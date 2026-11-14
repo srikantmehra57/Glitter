@@ -435,6 +435,18 @@ async function dispatchHarness(method: string, params: Record<string, unknown>) 
         modelId: String(params.modelId ?? ""),
         refresh: params.refresh === true,
       });
+    case "harnessLimits": {
+      // Defense in depth: the desktop DTO already refuses anything outside
+      // these bounds, but a direct bridge client gets the same walls.
+      const raw = (params.limits ?? {}) as Record<string, unknown>;
+      const bounds: ReadonlyArray<readonly ["maxSteps" | "maxSubagentSteps" | "approvalTtlMs" | "retryElapsedMs", number, number]> = [["maxSteps", 1, 400], ["maxSubagentSteps", 1, 100], ["approvalTtlMs", 30_000, 3_600_000], ["retryElapsedMs", 0, 600_000]];
+      const limits: Partial<{ maxSteps: number; maxSubagentSteps: number; approvalTtlMs: number; retryElapsedMs: number }> = {};
+      for (const [key, min, max] of bounds) {
+        const value = raw[key];
+        if (typeof value === "number" && Number.isFinite(value)) limits[key] = Math.min(max, Math.max(min, Math.floor(value)));
+      }
+      return harness.setLimits(limits);
+    }
     case "harnessRules":
       return harness.setPermissionRules(
         Array.isArray(params.rules) ? (params.rules as Array<{ effect?: unknown; rule?: unknown }>).filter((entry) => (entry.effect === "allow" || entry.effect === "deny") && typeof entry.rule === "string").map((entry) => ({ effect: entry.effect as "allow" | "deny", rule: entry.rule as string })) : [],

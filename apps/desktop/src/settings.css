@@ -150,6 +150,10 @@ html[data-sidebar-accent="true"] .settings-nav-group button.active { background:
 .setting-copy .field-help { max-width: 56ch; color: var(--tertiary); font-size: var(--text-sm); line-height: 1.45; text-wrap: pretty; }
 .setting-copy .text-btn { align-self: flex-start; height: 20px; margin-left: -6px; font-size: var(--text-sm); }
 .setting-control { flex: none; display: flex; align-items: center; justify-content: flex-end; gap: 8px; max-width: 60%; }
+.limit-input { display: flex; align-items: center; gap: 8px; }
+.limit-input input { width: 88px; height: 32px; padding: 0 10px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--well); color: var(--ink); font-size: var(--text-sm); outline: none; }
+.limit-input input:focus { border-color: var(--focus); box-shadow: 0 0 0 2px var(--accent-soft); }
+.limit-input .muted { white-space: nowrap; font-size: var(--text-2xs); }
 .setting-control .select-menu, .setting-control > input, .setting-control .input-with-action { width: 240px; max-width: 100%; }
 .setting-control .select-menu { --select-side: bottom; --select-match-width: true; }
 .setting-control .input-with-action input { width: 100%; }

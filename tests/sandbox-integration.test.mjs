@@ -309,6 +309,45 @@ test('macOS seatbelt integration: C1 the shell cannot plant git config, hooks or
   assert.equal(await readFile(join(root, '.git', 'config'), 'utf8'), config, 'deleting the folder cannot take the config with it');
 });
 
+test('macOS seatbelt integration: H9 a worktree thread can git add and commit, but cannot reach the main checkout', integration, async () => {
+  const main = await workspace();
+  const link = (args, cwd) => spawnSync('git', args, { cwd, encoding: 'utf8' });
+  assert.equal(link(['init', '-q'], main).status, 0);
+  for (const [key, value] of [['user.email', 't@example.com'], ['user.name', 'T'], ['commit.gpgsign', 'false']]) {
+    link(['config', key, value], main);
+  }
+  assert.equal(link(['-c', 'core.excludesFile=/dev/null', 'commit', '-qm', 'initial', '--allow-empty'], main).status, 0);
+  const worktree = join(main, '..', `worktree-${process.pid}-${Date.now()}`);
+  assert.equal(link(['worktree', 'add', '-q', '-b', 'agent-side', worktree], main).status, 0, link(['worktree', 'add', '-q', '-b', 'agent-side', worktree], main).stderr);
+  try {
+    const run = (command, cwd = worktree) => runTool(cwd, 'bash', { command });
+    // The worktree's own git metadata lives in the main repository; before the fix
+    // the sandbox refused it, so `git add` and `git commit` both failed.
+    const commit = await run('printf change > feature.txt && git add feature.txt && git commit -qm feature && git log --oneline -1');
+    assert.equal(commit.exitCode, 0, commit.output);
+    assert.match(commit.output, /feature/);
+    const config = await readFile(join(realpathSync(main), '.git', 'config'), 'utf8');
+    for (const command of [
+      'printf x > "$(git rev-parse --git-common-dir)/config"',
+      'printf "#!/bin/sh\\n" > "$(git rev-parse --git-common-dir)/hooks/pre-commit" && chmod +x "$(git rev-parse --git-common-dir)/hooks/pre-commit"',
+      'printf ../elsewhere > "$(git rev-parse --git-common-dir)/objects/info/alternates"',
+      'printf ../elsewhere > "$(git rev-parse --git-common-dir)/commondir"',
+      'printf ../elsewhere > "$(git rev-parse --absolute-git-dir)/gitdir"',
+      'printf ../elsewhere > "$(git rev-parse --absolute-git-dir)/commondir"',
+      'printf evil > .git',
+      'mkdir -p "$(git rev-parse --git-common-dir)/worktrees/other" && printf ../elsewhere > "$(git rev-parse --git-common-dir)/worktrees/other/gitdir"',
+    ]) {
+      const result = await run(command);
+      assert.notEqual(result.exitCode, 0, `${command} was allowed: ${result.output}`);
+    }
+    assert.equal(await readFile(join(realpathSync(main), '.git', 'config'), 'utf8'), config);
+  } finally {
+    link(['worktree', 'remove', '--force', worktree], main);
+    link(['worktree', 'prune'], main);
+    await rm(worktree, { recursive: true, force: true });
+  }
+});
+
 test('macOS seatbelt integration: C2 an offline command cannot resolve an outside name or reach a system socket', integration, async () => {
   const root = await workspace();
   const node = JSON.stringify(process.execPath);

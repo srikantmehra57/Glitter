@@ -1790,3 +1790,51 @@ must respect. Don't log routine changes here; they belong in git history and
   one tab, no downloads, no arbitrary page-script tool and no Safari/WKWebView
   verification claim. The mock browser preview remains a separate UI-only
   development mode.
+
+### A worktree thread's git directories are writable; its ignored files are never copied
+
+- **Date:** 2026-11-15
+- **Decision:** In a linked worktree the agent's shell may write to the worktree's
+  git directory and the main repository's shared (common) object store, resolved
+  from the `.git` file and the `commondir` redirect. They are granted the same
+  narrowed shape a root repository's own `.git` gets: `objects/`, `refs/`, the
+  index and reflogs are writable; `config`, `config.worktree`, `commondir`,
+  `gitdir`, `hooks/`, `objects/info/alternates` (and `http-alternates`) and the
+  `worktrees/*/{config.worktree,commondir,gitdir}` redirect files are not. The
+  main checkout's working files are never granted. A redirect that does not
+  lead to a real git directory grants nothing; the filesystem root, the home
+  folder and temp never qualify. A fresh worktree also gets no ignored files:
+  `node_modules` and `.env` are not copied, symlinked or clonefile-cloned from
+  the source workspace. `npm install` (and the other package managers) now
+  work under the package-cache policy, so a worktree is expected to reinstall.
+- **Why:** A linked worktree's git directory lives inside the main repository,
+  outside the worktree's write roots, so the sandbox allowed file edits in a
+  worktree thread but refused `git add` and `git commit` there (H9). Copying
+  ignored files was rejected: `.env` holds secrets, and duplicating it into a
+  second folder the agent can write only widens who can read them; bulk-copying
+  `node_modules` duplicates hundreds of megabytes that `npm ci` reproduces from
+  a warm cache, and APFS clonefiles would hard-link dependency binaries across
+  two checkouts with no benefit over a reinstall.
+- **Residuals, accepted:** the ref namespace is shared by design, so any
+  worktree's agent can move the branch another thread is standing on, and the
+  main checkout's `HEAD` is writable through the common grant for the same
+  reason. Sibling worktrees' redirect files are denied for current and future
+  siblings (the `worktrees/*/…` regex is static), but a sibling's index and
+  `HEAD` are not; that is denial of service against a thread, not privilege
+  escalation, and `git status` in that worktree shows the truth. Config and
+  hooks stay off limits everywhere, in both directions.
+
+### Run limits are bounded settings
+
+- **Date:** 2026-11-15
+- **Decision:** Settings → Permissions sets turn steps (1–400), delegated steps
+  (1–100), approval expiry (30–3600 seconds) and the transient provider retry
+  budget (0–600 seconds). Defaults remain 80, 24, 600 seconds and 120 seconds.
+  The CLI reads the same saved values. The native bridge rejects out-of-bounds
+  values and the host clamps direct clients. Limits do not grant permissions;
+  an unanswered approval still expires as a refusal. Existing approvals retain
+  their original expiry, and a turn's step cap is set when the turn starts.
+- **Tradeoff:** Higher caps permit longer work but can increase cost and delay
+  recovery from a stuck run. Exhausted runs do not resume automatically. The
+  retry budget applies to transient retries, not request adjustments after a
+  rejected effort or context overflow, and does not impose a call timeout.

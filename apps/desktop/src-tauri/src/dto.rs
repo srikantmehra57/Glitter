@@ -421,6 +421,38 @@ const RULE_LIMIT: usize = 300;
 const PROTECTED_PATHS_LIMIT: usize = 100;
 const PROTECTED_PATH_LIMIT: usize = 200;
 
+/// Settings → Permissions' run limits for the built-in agent. The same bounds
+/// live in the bridge (`harness/host.ts`) and in the renderer's
+/// `HARNESS_LIMITS_BOUNDS` (`lib/types.ts`); the desktop DTO refuses anything
+/// outside them before the bridge ever sees it.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct HarnessLimitsParams {
+    agent_id: AgentId,
+    limits: HarnessLimits,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct HarnessLimits {
+    max_steps: u64,
+    max_subagent_steps: u64,
+    approval_ttl_ms: u64,
+    retry_elapsed_ms: u64,
+}
+
+const LIMIT_MAX_STEPS: (u64, u64) = (1, 400);
+const LIMIT_MAX_SUBAGENT_STEPS: (u64, u64) = (1, 100);
+const LIMIT_APPROVAL_TTL_MS: (u64, u64) = (30_000, 3_600_000);
+const LIMIT_RETRY_ELAPSED_MS: (u64, u64) = (0, 600_000);
+
+fn check_limit(method: &str, name: &str, value: u64, (min, max): (u64, u64)) -> Result<(), String> {
+    if value < min || value > max {
+        return Err(format!("Invalid {method} parameters: {name} must be between {min} and {max}."));
+    }
+    Ok(())
+}
+
 /// Settings → Orchestrator's role check: one probe against one Harness model.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1139,6 +1171,14 @@ pub fn validate_params(method: &str, params: &Value) -> Result<Value, String> {
             capped(method, "name", &parsed.name, MCP_NAME_LIMIT)?;
             emit(method, &parsed)
         }
+        "harnessLimits" => {
+            let parsed: HarnessLimitsParams = parse(method, body)?;
+            check_limit(method, "maxSteps", parsed.limits.max_steps, LIMIT_MAX_STEPS)?;
+            check_limit(method, "maxSubagentSteps", parsed.limits.max_subagent_steps, LIMIT_MAX_SUBAGENT_STEPS)?;
+            check_limit(method, "approvalTtlMs", parsed.limits.approval_ttl_ms, LIMIT_APPROVAL_TTL_MS)?;
+            check_limit(method, "retryElapsedMs", parsed.limits.retry_elapsed_ms, LIMIT_RETRY_ELAPSED_MS)?;
+            emit(method, &parsed)
+        }
         "harnessRules" => {
             let parsed: HarnessRulesParams = parse(method, body)?;
             if parsed.rules.len() > RULES_LIMIT {
@@ -1342,6 +1382,17 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[test]
+    fn run_limits_require_bounded_integer_fields() {
+        let limits = json!({ "maxSteps": 80, "maxSubagentSteps": 24, "approvalTtlMs": 600000, "retryElapsedMs": 0 });
+        assert!(validate_params("harnessLimits", &json!({ "agentId": "harness", "limits": limits })).is_ok());
+        for (key, value) in [("maxSteps", json!(401)), ("maxSubagentSteps", json!(0)), ("approvalTtlMs", json!(29999)), ("retryElapsedMs", json!(600001)), ("maxSteps", json!(1.5))] {
+            let mut invalid = limits.clone();
+            invalid[key] = value;
+            assert!(validate_params("harnessLimits", &json!({ "agentId": "harness", "limits": invalid })).is_err());
+        }
+    }
+
     /// Every allowlisted verb accepts the shape its real callers send.
     #[test]
     fn every_method_accepts_its_documented_shape() {
@@ -1351,6 +1402,7 @@ mod tests {
             ("startHost", json!({})),
             ("startHost", json!({ "agentId": "harness" })),
             ("stopHost", json!({})),
+            ("harnessLimits", json!({ "agentId": "harness", "limits": { "maxSteps": 80, "maxSubagentSteps": 24, "approvalTtlMs": 600000, "retryElapsedMs": 120000 } })),
             ("listSessions", json!({ "agentId": "harness", "grantId": "wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "cursor": "c", "limit": 5 })),
             ("listSessions", json!({ "agentId": "harness", "limit": 200, "updatedAfter": "2026-09-01T00:00:00Z" })),
             ("listModels", json!({})),
@@ -1481,6 +1533,21 @@ mod tests {
         assert!(validate_params("harnessMcpAddServer", &json!({ "sessionId": "s", "scope": "workspace", "server": { "name": "x", "transport": "stdio", "command": "x", "timeoutMs": 100 } })).is_err());
         assert!(validate_params("harnessMcpAddServer", &json!({ "sessionId": "s", "scope": "workspace", "server": { "name": "x".repeat(65), "transport": "stdio", "command": "x" } })).is_err());
         assert!(validate_params("harnessRules", &json!({ "agentId": "muse", "rules": [] })).is_err(), "no other agent exists");
+        // Run limits are closed and bounded: agent, exact key set, per-field bounds.
+        let limits = json!({ "agentId": "harness", "limits": { "maxSteps": 80, "maxSubagentSteps": 24, "approvalTtlMs": 600_000, "retryElapsedMs": 120_000 } });
+        let parsed = validate_params("harnessLimits", &limits).expect("valid limits parse");
+        assert_eq!(parsed["limits"]["maxSteps"], json!(80));
+        assert!(validate_params("harnessLimits", &json!({ "agentId": "muse", "limits": { "maxSteps": 80, "maxSubagentSteps": 24, "approvalTtlMs": 600_000, "retryElapsedMs": 120_000 } })).is_err(), "no other agent exists");
+        assert!(validate_params("harnessLimits", &json!({ "agentId": "harness", "limits": { "maxSteps": 0, "maxSubagentSteps": 24, "approvalTtlMs": 600_000, "retryElapsedMs": 120_000 } })).is_err(), "maxSteps below the floor");
+        assert!(validate_params("harnessLimits", &json!({ "agentId": "harness", "limits": { "maxSteps": 401, "maxSubagentSteps": 24, "approvalTtlMs": 600_000, "retryElapsedMs": 120_000 } })).is_err(), "maxSteps above the ceiling");
+        assert!(validate_params("harnessLimits", &json!({ "agentId": "harness", "limits": { "maxSteps": 80, "maxSubagentSteps": 101, "approvalTtlMs": 600_000, "retryElapsedMs": 120_000 } })).is_err(), "maxSubagentSteps above the ceiling");
+        assert!(validate_params("harnessLimits", &json!({ "agentId": "harness", "limits": { "maxSteps": 80, "maxSubagentSteps": 24, "approvalTtlMs": 29_999, "retryElapsedMs": 120_000 } })).is_err(), "approvalTtlMs below the floor");
+        assert!(validate_params("harnessLimits", &json!({ "agentId": "harness", "limits": { "maxSteps": 80, "maxSubagentSteps": 24, "approvalTtlMs": 3_600_001, "retryElapsedMs": 120_000 } })).is_err(), "approvalTtlMs above the ceiling");
+        assert!(validate_params("harnessLimits", &json!({ "agentId": "harness", "limits": { "maxSteps": 80, "maxSubagentSteps": 24, "approvalTtlMs": 600_000, "retryElapsedMs": 600_001 } })).is_err(), "retryElapsedMs above the ceiling");
+        assert!(validate_params("harnessLimits", &json!({ "agentId": "harness", "limits": { "maxSteps": 80, "maxSubagentSteps": 24, "approvalTtlMs": 600_000, "retryElapsedMs": -1 } })).is_err(), "negative retry budget");
+        assert!(validate_params("harnessLimits", &json!({ "agentId": "harness", "limits": { "maxSteps": 80.5, "maxSubagentSteps": 24, "approvalTtlMs": 600_000, "retryElapsedMs": 120_000 } })).is_err(), "a fractional step cap is refused");
+        assert!(validate_params("harnessLimits", &json!({ "agentId": "harness", "limits": { "maxSteps": 80, "maxSubagentSteps": 24, "approvalTtlMs": 600_000 } })).is_err(), "a field may not be missing");
+        assert!(validate_params("harnessLimits", &json!({ "agentId": "harness", "limits": { "maxSteps": 80, "maxSubagentSteps": 24, "approvalTtlMs": 600_000, "retryElapsedMs": 120_000, "stepCap": 10 } })).is_err(), "unknown fields are refused");
         assert!(validate_params("harnessRules", &json!({ "agentId": "harness", "rules": [], "protectedPaths": [".env", "*.pem", ".glitter/**"] })).is_ok());
         for bad in ["../x", "/etc/passwd", "~/.ssh", "a//b", "a\"b", "a\\b", "[a]", ""] {
             assert!(validate_params("harnessRules", &json!({ "agentId": "harness", "rules": [], "protectedPaths": [bad] })).is_err(), "{bad}");

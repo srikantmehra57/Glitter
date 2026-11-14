@@ -285,6 +285,22 @@ Coding agents should start with [AGENTS.md](AGENTS.md).
   into that script.
 - **Leftover data.** Uninstalling leaves local data behind (see below).
 
+## Unattended runs
+
+Settings → Permissions has **Run limits**: how many steps one turn and one
+delegated task may take, how long an approval card waits before refusing its
+call, and how long a failing provider may be retried before the run gives up.
+The defaults (80 steps, 24 per delegated run, 10 minutes, 120 seconds) suit
+interactive use.
+
+Longer limits let an unattended run keep going, but a stuck or looping run
+also runs longer — and costs more — before it stops. Shorter limits stop sooner
+and lose less work. Raising them does not make a failed run resumable: a
+thread stopped at the step cap needs a message to continue. An exhausted
+provider retry budget fails the turn; the next message starts fresh. A limit
+never widens what the agent may do: it only changes how far it gets before
+it hands back.
+
 ## Uninstall
 
 Removing the app doesn't delete its local data.

@@ -15,6 +15,16 @@ superseded, including the retired Muse and ACP integrations.
 
 ### Changed
 
+- **Run limits are configurable.** Settings → Permissions controls turn and
+  delegated step caps, approval expiry and the transient provider retry budget.
+  Higher limits permit longer unattended runs and may increase cost; exhausted
+  runs still need a user to continue them. The CLI reads the same settings.
+- **A thread in a worktree can run git commands.** The agent's shell in a
+  worktree thread can now stage and commit: it reaches that worktree's git
+  directory and the shared object store in the main repository. The main
+  checkout's files and both repositories' settings, hooks and object-store
+  alternates stay off limits. A fresh worktree receives no ignored files;
+  reinstall in it (`npm install` works).
 - **Failed model calls keep their reported usage.** Tokens reported before an
   interrupted response now count for the Orchestrator's Router as well as
   retried agent calls, so the usage ledger includes them when available.

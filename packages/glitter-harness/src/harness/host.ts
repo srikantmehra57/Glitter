@@ -375,6 +375,12 @@ type HostLimits = {
   /** How long a Stop waits for the turn to end before answering `stopping`. */
   cancelWaitMs?: number;
   retryElapsedMs?: number;
+  /** Settings' run limit: steps one thread may take in a turn. */
+  maxSteps?: number;
+  /** Steps a delegated child may take. */
+  maxSubagentSteps?: number;
+  /** How long an approval card waits for an answer; afterwards the call is refused. */
+  approvalTtlMs?: number;
   /** Test seam: invoked after a call is approved and before it runs. Production leaves it unset. */
   beforeTool?: (name: string) => Promise<void> | void;
   /** False when nothing can answer an approval (a headless run): every request is refused as unavailable. */
@@ -417,7 +423,7 @@ export class HarnessHost {
   /** Tools, prompt sections and hooks. Each turn works from a snapshot taken when it starts. */
   readonly registry = new ExtensionRegistry();
 
-  constructor(emit: Emit, private readonly store = new SessionStore(), private readonly fetchImpl: typeof fetch = fetch, private readonly limits: HostLimits = {}, private readonly authorization: (sessionId: string) => McpAuthorization | undefined = () => undefined) {
+  constructor(emit: Emit, private readonly store = new SessionStore(), private readonly fetchImpl: typeof fetch = fetch, private limits: HostLimits = {}, private readonly authorization: (sessionId: string) => McpAuthorization | undefined = () => undefined) {
     this.emit = emit;
     store.onRepair = (message) => this.emit("agentNotice", { level: "warning", message });
     this.tuning = resolveOrchestratorTuning(this.limits.tuning);
@@ -929,6 +935,35 @@ export class HarnessHost {
     return { problems: this.rules.problems };
   }
 
+  /** How long an approval card waits before the call is refused. */
+  private approvalTtlMs(): number {
+    return this.limits.approvalTtlMs ?? APPROVAL_TTL_MS;
+  }
+
+  /**
+   * Settings → Permissions' run limits. Merges; absent values keep the current
+   * ones, and values are clamped to the same bounds the desktop DTO enforces,
+   * so a direct bridge client cannot widen a turn beyond what Settings offers.
+   */
+  setLimits(limits: Partial<HostLimits>) {
+    const bounds = { maxSteps: [1, 400], maxSubagentSteps: [1, 100], approvalTtlMs: [30_000, 3_600_000], retryElapsedMs: [0, 600_000] } as const;
+    const next = { ...this.limits };
+    for (const key of Object.keys(bounds) as Array<keyof typeof bounds>) {
+      const value = limits[key];
+      if (typeof value !== "number" || !Number.isFinite(value)) continue;
+      const [min, max] = bounds[key];
+      next[key] = Math.min(max, Math.max(min, Math.floor(value)));
+    }
+    this.limits = next;
+    // The applied values, so a caller (the CLI, a test) can see what stuck.
+    const applied: Record<string, number> = {};
+    for (const key of Object.keys(bounds) as Array<keyof typeof bounds>) {
+      const value = next[key];
+      if (value !== undefined) applied[key] = value;
+    }
+    return { applied: true, limits: applied };
+  }
+
   /** /compact returns immediately; the compaction item reports the result. */
   async compactSession(options: { sessionId: string }) {
     const live = this.requireLive(options.sessionId);
@@ -1123,7 +1158,7 @@ export class HarnessHost {
     child.prompting = true;
     let run: { outcome: Json; text: string; capped: boolean };
     try {
-      run = await this.runTurn(child, turnId, { stepCap: MAX_DELEGATED_STEPS, profileId: profile, signal });
+      run = await this.runTurn(child, turnId, { stepCap: this.limits.maxSubagentSteps ?? MAX_DELEGATED_STEPS, profileId: profile, signal });
     } finally {
       this.sessions.delete(childSessionId);
     }
@@ -1957,7 +1992,7 @@ export class HarnessHost {
         // The decision is on disk before the tool is allowed to start. A failed write still unblocks the turn.
         void this.store.append(live.meta.sessionId, [{ type: "checkpoint", checkpoint: { kind: "approval", turnId: live.turnId, callId: call.id, state } }]).then(() => resolve(outcome), () => resolve(outcome));
       };
-      this.approvals.set(approvalId, { sessionId: owner.meta.sessionId, turnId: owner.turnId, choices: outcomes, expiresAtMono: approvalExpiryMono(), resolve: finish });
+      this.approvals.set(approvalId, { sessionId: owner.meta.sessionId, turnId: owner.turnId, choices: outcomes, expiresAtMono: approvalExpiryMono(performance.now(), this.approvalTtlMs()), resolve: finish });
       expiry = setTimeout(() => {
         const approval = this.approvals.get(approvalId);
         if (!approval) return;
@@ -1965,7 +2000,7 @@ export class HarnessHost {
         this.emit("approvalResolved", { approvalId, sessionId: owner.meta.sessionId });
         this.emit("approvalAudit", { approvalId, sessionId: owner.meta.sessionId, turnId: owner.turnId, choiceId: null, outcome: "expired" });
         finish({ kind: "expired" });
-      }, APPROVAL_TTL_MS);
+      }, this.approvalTtlMs());
       expiry.unref?.();
       signal.addEventListener("abort", cancel, { once: true });
       if (signal.aborted) { cancel(); return; }
@@ -1981,7 +2016,7 @@ export class HarnessHost {
           : subject.kind === "browser"
             ? { kind: "browser", path: subject.origin || "this page", origin: subject.origin, ...(verdict.risk ? { risk: verdict.risk } : {}) }
             : { kind: kind === "shell" ? "command" : "edit", ...(verdict.risk ? { risk: verdict.risk } : {}) },
-        expiresAt: approvalExpiry(),
+        expiresAt: approvalExpiry(Date.now(), this.approvalTtlMs()),
         availableChoices: choices,
       });
     });
@@ -2023,7 +2058,7 @@ export class HarnessHost {
     }
     live.controller = controller;
     const sessionId = live.meta.sessionId;
-    const stepCap = options.stepCap ?? MAX_STEPS;
+    const stepCap = options.stepCap ?? this.limits.maxSteps ?? MAX_STEPS;
     let outcome: Json = { kind: "completed", params: { terminal: "completed" } };
     const cancelled = () => { outcome = { kind: "completed", params: { terminal: "cancelled" } }; };
     let turn: TurnContributions | undefined;

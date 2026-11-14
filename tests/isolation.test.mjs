@@ -13,7 +13,7 @@ const outfile = join(temporary, 'isolation.mjs');
 await build({ entryPoints: [resolve('packages/glitter-harness/src/isolation.ts')], bundle: true, platform: 'node', format: 'esm', outfile, logLevel: 'silent' });
 const {
   filterChildEnv, confinedCwd, approvalAlive, approvalExpiry, approvalExpiryMono, describeIsolation, HOST_QUEUE_LIMIT,
-  buildSeatbeltProfile, wrapSandboxedCommand, sandboxBackend, spawnIsolated, terminateTree, credentialRoots, sessionLogRoots, packageCacheRules,
+  buildSeatbeltProfile, wrapSandboxedCommand, sandboxBackend, spawnIsolated, terminateTree, credentialRoots, sessionLogRoots, packageCacheRules, linkedWorktreeGitDirs,
 } = await import(pathToFileURL(outfile).href);
 
 test('an offline profile keeps outbound traffic on this Mac, and the default stays online', () => {
@@ -267,6 +267,82 @@ test('C1: the seatbelt denies writes to the workspace git control files after al
   assert.ok(profile.includes(String.raw`(regex #"^\/work\/repo\/\.git\/worktrees/[^/]+/(config\.worktree|commondir|gitdir)$")`), profile);
   assert.doesNotMatch(profile, /\/tmp\/\.git/, 'temp and cache roots get no git rules');
   assert.doesNotMatch(buildSeatbeltProfile([]), /\.git/);
+});
+
+// H9. A linked worktree keeps its git directory and object store outside the
+// worktree, so the sandbox allowed edits but refused `git add` and `git commit`.
+const regexEscapeForTest = (text) => text.replace(/[\\^$.*+?()[\]{}|/"]/g, '\\$&');
+
+function worktreeFixture() {
+  const base = mkdtempSync(join(tmpdir(), 'glitter-worktree-'));
+  const main = join(base, 'main');
+  const common = join(main, '.git');
+  const gitDir = join(common, 'worktrees', 'wt');
+  const worktree = join(base, 'wt');
+  mkdirSync(join(common, 'objects', 'info'), { recursive: true });
+  mkdirSync(join(common, 'refs', 'heads'), { recursive: true });
+  mkdirSync(join(common, 'hooks'), { recursive: true });
+  mkdirSync(gitDir, { recursive: true });
+  mkdirSync(worktree);
+  writeFileSync(join(common, 'HEAD'), 'ref: refs/heads/main\n');
+  writeFileSync(join(common, 'config'), '[core]\n\trepositoryformatversion = 0\n');
+  writeFileSync(join(gitDir, 'HEAD'), 'ref: refs/heads/wt\n');
+  writeFileSync(join(gitDir, 'commondir'), '../..\n');
+  writeFileSync(join(gitDir, 'gitdir'), `${join(worktree, '.git')}\n`);
+  writeFileSync(join(gitDir, 'index'), '');
+  writeFileSync(join(worktree, '.git'), `gitdir: ${gitDir}\n`);
+  return { base, main, common, gitDir, worktree };
+}
+
+test('H9: a linked worktree grants its git directory and object store, keeps its control files denied', () => {
+  const { base, main, common, gitDir, worktree } = worktreeFixture();
+  try {
+    const dirs = linkedWorktreeGitDirs(worktree);
+    const rGitDir = realpathSync(gitDir), rCommon = realpathSync(common);
+    assert.deepEqual(new Set(dirs), new Set([rGitDir, rCommon]));
+    const profile = buildSeatbeltProfile([worktree]);
+    const allow = profile.indexOf('(allow file-write* ');
+    for (const dir of [rGitDir, rCommon]) {
+      assert.ok(profile.includes(`(subpath "${dir}")`), `the write allow names ${dir}`);
+      const deny = profile.indexOf(`(literal "${dir}")`);
+      assert.ok(deny > allow, `the deny for ${dir} comes after the allow`);
+    }
+    // The shared object store and this worktree's redirect files are off limits to writes.
+    for (const path of [
+      join(rCommon, 'config'), join(rCommon, 'config.worktree'), join(rCommon, 'commondir'),
+      join(rCommon, 'objects', 'info', 'alternates'), join(rCommon, 'objects', 'info', 'http-alternates'),
+      join(rGitDir, 'commondir'), join(rGitDir, 'gitdir'), join(rGitDir, 'config.worktree'),
+    ]) {
+      assert.ok(profile.includes(`(literal "${path}")`), path);
+    }
+    assert.ok(profile.includes(`(subpath "${join(rCommon, 'hooks')}")`));
+    assert.ok(profile.includes(String.raw`(regex #"^` + regexEscapeForTest(join(rCommon, 'worktrees')) + String.raw`/[^/]+/(config\.worktree|commondir|gitdir)$")`), profile);
+    // The main checkout's working files are never granted.
+    assert.doesNotMatch(profile, new RegExp(`\\(subpath "${regexEscapeForTest(realpathSync(main))}"\\)`));
+    // A redirect that does not lead to a real git directory grants nothing.
+    const stray = join(base, 'stray');
+    mkdirSync(stray);
+    writeFileSync(join(stray, '.git'), `gitdir: ${join(homedir(), '.git-hostile')}\n`);
+    assert.deepEqual(linkedWorktreeGitDirs(stray), []);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('H9: a plain repository or a folder without git is unchanged', () => {
+  const { base, worktree } = worktreeFixture();
+  const plain = join(base, 'plain');
+  const linked = realpathSync(join(base, 'main'));
+  mkdirSync(join(plain, '.git'), { recursive: true });
+  try {
+    assert.deepEqual(linkedWorktreeGitDirs(plain), [], 'a real .git directory is not a redirect');
+    assert.deepEqual(linkedWorktreeGitDirs(join(base, 'missing')), []);
+    const profile = buildSeatbeltProfile([plain]);
+    assert.doesNotMatch(profile, new RegExp(regexEscapeForTest(linked)), 'a plain repository pulls in no linked-git grants');
+    assert.ok(buildSeatbeltProfile([worktree]).includes(`(subpath "${join(linked, '.git')}")`), 'the worktree pulls in its git directories');
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
 });
 
 test('H8: the seatbelt denies protected paths after the workspace allow, gives node_modules back, and keeps git rules last', () => {

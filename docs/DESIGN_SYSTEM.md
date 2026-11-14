@@ -729,7 +729,10 @@ and the navigation, search and the command palette all read those names.
   retry for a failed application. Copy states that Edit rules cover built-in
   edits, while shell commands can still change those files, that Read rules
   keep the read tools and search out of a file, and that commands
-  executed indirectly by other programs cannot be inspected.
+  executed indirectly by other programs cannot be inspected. **Run limits**
+  follows in a settings card with labelled numeric fields for turn steps,
+  delegated steps, approval expiry and the transient retry budget. Each field
+  shows its units and bounds; failed application offers a retry in the card.
 - **Usage**: the heading reads **Usage stats**, with an **App usage** pill beside
   it and no sentence or hairline. The column is 960px so the year of activity
   fits; every other page stays 760px. A stat strip leads with total tokens

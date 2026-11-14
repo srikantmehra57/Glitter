@@ -94,6 +94,8 @@ test('app defaults come from the app settings file, and unusable ones are droppe
   await writeFile(file, JSON.stringify({ settings: { defaultModel: 'grok-4.7' } }));
   assert.deepEqual(appDefaults(file), { rules: [] }, 'a model id without a provider is from an earlier agent');
   assert.deepEqual(appDefaults(join(temporary, 'missing.json')), { rules: [] });
+  await writeFile(file, JSON.stringify({ settings: { harnessLimits: { maxSteps: 12, retryElapsedMs: 0, approvalTtlMs: 'bad' } } }));
+  assert.deepEqual(appDefaults(file), { rules: [], limits: { maxSteps: 12, retryElapsedMs: 0 } });
   assert.equal(appDataDir('/Users/me', 'darwin'), '/Users/me/Library/Application Support/com.glitter.desktop');
 });
 

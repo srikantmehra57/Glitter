@@ -116,6 +116,19 @@ describe("settings navigation", () => {
     await vi.waitFor(() => expect(useAppStore.getState().harnessRules).toEqual([]));
   });
 
+  it("saves bounded run limits in their displayed units", async () => {
+    seedStore({ settingsTab: "Permissions" });
+    render(<SettingsModal />);
+    const steps = screen.getByRole("textbox", { name: "Steps per turn" });
+    fireEvent.change(steps, { target: { value: "900" } });
+    fireEvent.blur(steps);
+    await vi.waitFor(() => expect(useAppStore.getState().harnessLimits?.maxSteps).toBe(400));
+    const expiry = screen.getByRole("textbox", { name: "Auto-deny approvals after" });
+    fireEvent.change(expiry, { target: { value: "45" } });
+    fireEvent.blur(expiry);
+    await vi.waitFor(() => expect(useAppStore.getState().harnessLimits?.approvalTtlMs).toBe(45000));
+  });
+
   it("shows the protected files, saves a change, and restores the defaults", async () => {
     seedStore({ settingsTab: "Permissions", protectedPaths: undefined });
     render(<SettingsModal />);

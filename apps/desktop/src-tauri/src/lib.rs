@@ -168,6 +168,7 @@ const BRIDGE_METHODS: &[&str] = &[
     "harnessMcpAddServer",
     "harnessMcpRemoveServer",
     "testModel",
+    "harnessLimits",
     "harnessRules",
     "orchestratorProbe",
     "browserOpen",

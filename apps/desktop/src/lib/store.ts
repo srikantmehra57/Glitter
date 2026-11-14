@@ -4,6 +4,7 @@ import { readTokenSpeed, recordTokenSpeed } from "./tokenSpeed";
 import { LazyStore } from "@tauri-apps/plugin-store";
 import { SettingsPersistence, settingsFields } from "./settingsPersistence";
 import { effectiveProtectedPaths, normalizeHarnessRules } from "./permissionRules";
+import { normalizeHarnessLimits } from "./harnessLimits";
 import { composeLineComments, LINE_COMMENT_LIMIT, type LineComment } from "./lineComments";
 import { rememberCommand } from "./palette";
 import { menuAccelerators } from "./shortcuts";
@@ -81,6 +82,9 @@ let hydration: Promise<void> | null = null;
 let harnessRulesApplied: string | null = null;
 let harnessRulesGeneration = 0;
 let harnessRulesQueue: Promise<void> = Promise.resolve();
+/** The run limits the running bridge was last told. A new process starts with the built-in defaults. */
+let harnessLimitsApplied: string | null = null;
+let harnessLimitsQueue: Promise<void> = Promise.resolve();
 /**
  * The newest agent detection still running. The UI no longer waits for it at
  * launch, so anything that needs to know which agents exist (listing threads,
@@ -446,6 +450,10 @@ type AppStore = Settings & {
   /** Rules the harness could not read at the last apply. It ignores them and says why. */
   harnessRuleProblems: string[];
   harnessRulesError: string | null;
+  /** Run limits the bridge could not apply at the last call. */
+  harnessLimitsError: string | null;
+  /** Tell the harness host the saved limits. Never rejects: a send proceeds with the previous limits. */
+  applyHarnessLimits: (force?: boolean) => Promise<void>;
   /** Tell the harness host the saved rules. Rejects so a thread cannot run without them. */
   applyHarnessRules: (force?: boolean) => Promise<void>;
   refreshDetection: () => Promise<void>;
@@ -1181,6 +1189,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   harnessMcpConfigError: null,
   harnessRuleProblems: [],
   harnessRulesError: null,
+  harnessLimitsError: null,
   catalogEntries: [],
   catalogSkillsRoot: null,
   catalogLoading: false,
@@ -1366,11 +1375,10 @@ export const useAppStore = create<AppStore>((set, get) => ({
     // Apply before the first await: a later change must build its complete
     // settings document from this patch, not from the pre-change state.
     set({ ...patch });
-    // Begin applying a rule change before persistence yields: a concurrent send
-    // must wait for this change, even while the settings file is being saved.
     const rulesUpdate = "harnessRules" in patch || "protectedPaths" in patch
       ? get().applyHarnessRules(true).catch((error) => { set({ error: describeError("Could not apply the permission rules", error) }); })
       : null;
+    const limitsUpdate = "harnessLimits" in patch ? get().applyHarnessLimits(true) : null;
     const settings = settingsFields(get());
     applyTheme(settings);
     // A failed write must not reject into a `void` call site (which would leave
@@ -1383,10 +1391,38 @@ export const useAppStore = create<AppStore>((set, get) => ({
     // The native menu holds its own copy of the accelerators.
     if ("shortcutOverrides" in patch) void setMenuShortcuts(menuAccelerators(settings.shortcutOverrides ?? {})).catch((error) => log.warn("shortcuts.menu_failed", { error: message(error) }));
     if (rulesUpdate) await rulesUpdate;
+    if (limitsUpdate) await limitsUpdate;
     // Only the workspace draft shows the chips. A toggle from an open thread
     // must not start a suggestion turn in the background.
     if (patch.suggestionsEnabled === true && get().selectedSessionId == null && !get().restoringSession) void get().refreshSuggestions(true);
     else if (patch.suggestionsEnabled === false) set({ suggestions: null });
+  },
+
+  applyHarnessLimits: async (force = false) => {
+    if (get().preview) return;
+    if (force) harnessLimitsApplied = null;
+    const apply = async () => {
+      try {
+        for (;;) {
+          const generation = harnessRulesGeneration;
+          const limits = normalizeHarnessLimits(get().harnessLimits);
+          const signature = JSON.stringify(limits);
+          if (harnessLimitsApplied === signature) return;
+          await bridge("harnessLimits", { agentId: "harness", limits });
+          if (generation !== harnessRulesGeneration) throw new Error("The agent connection restarted while applying limits.");
+          harnessLimitsApplied = signature;
+          if (JSON.stringify(normalizeHarnessLimits(get().harnessLimits)) !== signature) continue;
+          set({ harnessLimitsError: null });
+          return;
+        }
+      } catch (error) {
+        harnessLimitsApplied = null;
+        set({ harnessLimitsError: sentenceAfter(describeError("Could not apply the run limits", error), "Open threads may still use the previous limits.") });
+      }
+    };
+    const operation = harnessLimitsQueue.then(apply);
+    harnessLimitsQueue = operation;
+    await operation;
   },
 
   applyHarnessRules: async (force = false) => {
@@ -2319,6 +2355,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     update({ opening: true, error: null });
     try {
       await get().applyHarnessRules();
+      await get().applyHarnessLimits();
       const opened = await bridge<{ agentConfig?: AgentSessionConfig; alreadyOpen?: boolean }>("resumeSession", { agentId: "harness", sessionId });
       // A reopened thread keeps the app's permission mode.
       const approvalMode = approvalModeForAgent("harness", thread.config?.approvalMode);
@@ -2407,6 +2444,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
         // the composer carries its own answer; otherwise Settings decides.
         const orchestrator = config.orchestrator !== undefined ? config.orchestrator ?? undefined : orchestratorStart(get());
         await get().applyHarnessRules();
+        await get().applyHarnessLimits();
         let opened: { sessionId: string; agentConfig?: AgentSessionConfig };
         try {
           opened = await bridge<{ sessionId: string; agentConfig?: AgentSessionConfig }>("startSession", { agentId, grantId: worktree?.grantId ?? workspace.grantId ?? undefined, ...(orchestrator ? { orchestrator } : { modelId: ownModel ? config.modelId : undefined, reasoningEffort: config.effort }), ...(mode ? { mode } : {}), ...(approvalMode ? { approvalMode } : {}) });
@@ -2534,6 +2572,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       const thread = get().threads.find((item) => item.sessionId === sessionId);
       if (!thread?.opened && !get().preview) throw new Error("Thread is not open. Select it again to reconnect before sending.");
       await get().applyHarnessRules();
+      await get().applyHarnessLimits();
       // A leading `/selector` invokes a session skill for real: the typed
       // spelling matches the catalog verbatim (unknown stays plain text),
       // and the invocation travels as a structured skill part.
@@ -2697,6 +2736,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     update({ userInputPending: userInputId, error: null });
     try {
       await get().applyHarnessRules();
+      await get().applyHarnessLimits();
       if (!get().preview) await bridge("respondUserInput", { sessionId, userInputId, response });
       update({ userInputs: get().threads.find((item) => item.sessionId === sessionId)?.userInputs?.filter((request) => request.userInputId !== userInputId) });
     } catch (error) { update({ error: sentenceAfter(describeError("Could not respond", error), "Your answer is retained; retry or cancel the question.") }); }
@@ -3423,6 +3463,7 @@ async function deliverApprovalFeedback(sessionId: string): Promise<void> {
   let before: Partial<Thread> = {};
   try {
     await useAppStore.getState().applyHarnessRules();
+    await useAppStore.getState().applyHarnessLimits();
     let steered = false;
     if (thread.status === "running" && !state.preview) {
       try {
@@ -3607,6 +3648,7 @@ export function bindBridgeEvents() {
       modelsInFlight = null;
       harnessRulesApplied = null;
       harnessRulesGeneration += 1;
+      harnessLimitsApplied = null;
       // The Harness runs inside the agent process, so its exit ends every
       // session; a stopping notice comes before the exit itself.
       const exited = event === "hostExit" || event === "bridgeExit";

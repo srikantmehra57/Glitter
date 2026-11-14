@@ -454,6 +454,18 @@ test('a stopped turn\'s unanswered tool calls are filled in before the next requ
   assert.match(started[1].results[0].output, /Do not retry blindly/);
 });
 
+test('configured turn cap stops further model calls and reports the cap', async () => {
+  const root = await workspace();
+  const { calls, fetchImpl } = anthropicStub([() => toolReply('tu_1', 'read_file', { path: 'hello.txt' })]);
+  const { instance, events } = host(fetchImpl, new SessionStore(await seededStore()));
+  instance.setLimits({ maxSteps: 1 });
+  const started = await instance.startSession({ workspaceRoot: root });
+  await instance.sendTurn({ sessionId: started.sessionId, text: 'Read the file' });
+  await until(events, ({ event }) => event === 'turnCompleted');
+  assert.equal(calls.length, 1);
+  assert.ok(events.some(({ event, payload }) => event === 'agentNotice' && /stopped after 1 steps/.test(payload.message)));
+});
+
 test('a turn streams thinking and text, runs a read tool, and persists for resume', async () => {
   const root = await workspace();
   const store = new SessionStore(await seededStore());
@@ -6315,6 +6327,61 @@ test('a nested delegated approval reaches the visible ancestor', async () => {
   instance.decideApproval({ approvalId: approval.payload.approvalId, choiceId: 'allow-once' });
   assert.equal((await settled(events, 1))[0]?.payload.outcome.params.terminal, 'completed');
   assert.equal(await readFile(join(root, 'nested.txt'), 'utf8'), 'nested');
+});
+
+// F2.6 / L8. The step caps, approval expiry and retry budget were hard-wired; an
+// unattended run hit them with no way to tune. These pin the configurable path.
+test('run limits bound a turn: the step cap stops the loop, names itself, and is clamped', async () => {
+  const root = await workspace();
+  const store = new SessionStore(await seededStore());
+  const alwaysTool = () => toolReply('tu_cap', 'bash', { command: 'true' });
+  const { calls, fetchImpl } = anthropicStub([alwaysTool, alwaysTool, alwaysTool, alwaysTool, alwaysTool]);
+  const { instance, events } = host(fetchImpl, store);
+  const clamped = instance.setLimits({ maxSteps: 2, maxSubagentSteps: 3, approvalTtlMs: 45_000, retryElapsedMs: 0 });
+  assert.deepEqual(clamped.limits, { maxSteps: 2, maxSubagentSteps: 3, approvalTtlMs: 45_000, retryElapsedMs: 0 });
+  const widened = instance.setLimits({ maxSteps: 10_000, approvalTtlMs: 1, retryElapsedMs: 999_999_999 });
+  assert.deepEqual(widened.limits, { maxSteps: 400, maxSubagentSteps: 3, approvalTtlMs: 30_000, retryElapsedMs: 600_000 }, 'values are clamped to the supported bounds, never widened');
+  instance.setLimits({ maxSteps: 2 });
+  const { sessionId } = await instance.startSession({ workspaceRoot: root, approvalMode: 'allowAll' });
+  await instance.sendTurn({ sessionId, text: 'loop' });
+  await until(events, ({ event }) => event === 'turnCompleted', 12_000);
+  assert.equal(calls.length, 2, 'the model gets the configured number of steps, not the default');
+  assert.ok(events.some(({ event, payload }) => event === 'agentNotice' && /stopped after 2 steps/.test(payload.message ?? '')), 'the notice names the configured cap');
+});
+
+test('an unanswered approval refuses its call after the configured expiry', async () => {
+  const root = await workspace();
+  const store = new SessionStore(await seededStore());
+  const { fetchImpl } = anthropicStub([
+    () => toolReply('tu_exp', 'edit_file', { path: 'hello.txt', old_string: 'two', new_string: 'TWO' }),
+    () => textReply('It expired.'),
+  ]);
+  const { instance, events } = host(fetchImpl, store, { approvalTtlMs: 40 });
+  const { sessionId } = await instance.startSession({ workspaceRoot: root, approvalMode: 'promptUnmatched' });
+  await instance.sendTurn({ sessionId, text: 'Edit two' });
+  await until(events, ({ event }) => event === 'approval');
+  // Nobody answers; the card expires on its own and the edit never runs.
+  const done = await until(events, ({ event }) => event === 'turnCompleted', 8_000);
+  assert.equal(done.payload.outcome.params.terminal, 'completed');
+  assert.equal(await readFile(join(root, 'hello.txt'), 'utf8'), 'one\ntwo\nthree\n');
+  assert.ok(events.some(({ event, payload }) => event === 'approvalAudit' && payload.outcome === 'expired'), 'the audit records the expiry');
+});
+
+test('a zero retry budget turns retrying off on a transient failure', async () => {
+  const root = await workspace();
+  let attempts = 0;
+  const fetchImpl = async (url) => {
+    if (String(url).endsWith('/models?limit=1000')) return Response.json({ data: [{ id: 'claude-sonnet-9' }] });
+    attempts += 1;
+    return new Response(JSON.stringify({ error: { message: 'slow down' } }), { status: 429, headers: { 'retry-after': '0' } });
+  };
+  const { instance, events } = host(fetchImpl, new SessionStore(await seededStore()));
+  instance.setLimits({ retryElapsedMs: 0 });
+  const { sessionId } = await instance.startSession({ workspaceRoot: root });
+  await instance.sendTurn({ sessionId, text: 'hi' });
+  const done = await until(events, ({ event }) => event === 'turnCompleted', 8_000);
+  assert.equal(done.payload.outcome.params.terminal, 'failed');
+  assert.equal(attempts, 1, 'the rate limit is not retried');
 });
 
 test('browser approval is rechecked when the page changes origin while waiting', async () => {

@@ -126,6 +126,8 @@ export type AppDefaults = {
   rules: PermissionRule[];
   /** Settings → Permissions' protected paths; absent means the defaults. */
   protectedPaths?: string[];
+  /** Settings → Permissions' run limits; absent means the built-in defaults. The host clamps each value. */
+  limits?: { maxSteps?: number; maxSubagentSteps?: number; approvalTtlMs?: number; retryElapsedMs?: number };
 };
 
 /** The app's saved defaults and permission rules from its settings file. */
@@ -144,8 +146,19 @@ export function appDefaults(file = join(appDataDir(), "glitter.json")): AppDefau
       .map((entry) => ({ effect: entry.effect as "allow" | "deny", rule: entry.rule as string }))
     : [];
   const modelId = text(settings.defaultModel);
+  const limits = (() => {
+    if (!settings.harnessLimits || typeof settings.harnessLimits !== "object" || Array.isArray(settings.harnessLimits)) return undefined;
+    const source = settings.harnessLimits as Record<string, unknown>;
+    const picked: AppDefaults["limits"] = {};
+    for (const key of ["maxSteps", "maxSubagentSteps", "approvalTtlMs", "retryElapsedMs"] as const) {
+      const value = source[key];
+      if (typeof value === "number" && Number.isFinite(value)) picked[key] = value;
+    }
+    return Object.keys(picked).length ? picked : undefined;
+  })();
   return {
     ...(Array.isArray(settings.protectedPaths) ? { protectedPaths: normalizeProtectedPaths(settings.protectedPaths) } : {}),
+    ...(limits ? { limits } : {}),
     // Harness models are `provider/model`. An id saved for an earlier agent has no provider and is ignored.
     ...(modelId?.includes("/") ? { modelId } : {}),
     ...(text(settings.defaultEffort) ? { effort: text(settings.defaultEffort) } : {}),

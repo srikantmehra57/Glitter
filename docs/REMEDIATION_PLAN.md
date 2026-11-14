@@ -528,7 +528,8 @@ other threads, or kills the process; cancellation and timeouts are truthful.
 
 ## Phase F2 — Make the agent usable on a real project
 
-**Status:** in progress (F2.1, F2.3, F2.4, F2.5) · **Depends on:** F0, F1 · **Gate for:** daily-driver
+**Status:** in progress (F2.6 and F2.7 done 2026-11-15; F2.1/F2.3 await maintainer-owned
+packaged/JDK checks; F2.2 open) · **Depends on:** F0, F1 · **Gate for:** daily-driver
 adoption.
 
 The agent must install dependencies, undo on a normal repo, find the user's
@@ -566,11 +567,38 @@ toolchains, and delegate usefully in the default mode.
       This also removes the whole-workspace capture on every send (L14). After
       an Undo or Reapply, tell the agent what was restored so its next turn does
       not assume the undone edits exist (M22).
-- [ ] **F2.7 Git inside worktree threads (H9).** Add the worktree's git directory
+      **M22 done 2026-11-15.** After an Undo or Reapply the next sendTurn carries
+      `workspaceRestores` (native `restore_context` in `snapshots.rs`; the bridge
+      folds them into the model's own message, once per restore id), so the agent
+      is told which files were restored instead of assuming its edits exist.
+      Tests: `tests/harness.test.mjs` (restore ids are sent once and survive a
+      failed send). **Scoped capture stays open**: the 2000-file / 2 MiB / 32 MiB
+      refusal still stands, every send still captures the whole tree under the git
+      write lock (L14), and the shell can change paths the edit tools never see, so
+      a scoped design must either intercept shell writes or re-diff cheaply; that
+      redesign is not started.
+- [x] **F2.7 Git inside worktree threads (H9).** Add the worktree's git directory
       and the common object store (`git rev-parse --git-dir --git-common-dir`)
       to the sandbox write roots for that thread, without exposing the main
       checkout's working files. Decide how a fresh worktree gets its ignored
       files (`node_modules`, `.env`); today it has none and cannot reinstall.
+      **Done 2026-11-15** (decision: "A worktree thread's git directories are
+      writable; its ignored files are never copied" in DECISIONS.md). The
+      sandbox resolves a linked worktree's git directory and shared object
+      store at profile build (`linkedWorktreeGitDirs` in `isolation.ts`), grants
+      them the same narrowed shape a root repository's own `.git` gets, and
+      denies `config`, `config.worktree`, `commondir`, `gitdir`, `hooks/`,
+      `objects/info/alternates` and every worktree's redirect files. A redirect
+      that does not lead to a real git directory grants nothing; the main
+      checkout's working files are never granted. A fresh worktree gets no
+      ignored files (`npm install` works under F2.1). Evidence: H9 unit tests
+      in `tests/isolation.test.mjs` and the real-seatbelt H9 case in
+      `tests/sandbox-integration.test.mjs` (commit succeeds; config, hooks,
+      alternates and redirect writes are refused). Residuals, accepted: worktrees
+      share the ref namespace and the main `HEAD` is writable through the common
+      grant; a sibling worktree's index and `HEAD` are not denied. A packaged
+      desktop pass (a real thread in a linked worktree) has not been driven
+      (owner: repository maintainer).
 - [ ] **F2.3 Toolchain PATH and environment (H7).** Extend `extra_bin_dirs()` with
       `~/.cargo/bin`, pyenv, rbenv, bun and a default nvm layout; preserve
       tool-specific variables (`JAVA_HOME`, `GOPATH`, `NVM_DIR`, …) or derive the
@@ -613,9 +641,24 @@ toolchains, and delegate usefully in the default mode.
       Only provider-reported usage can be counted; a failed stream that reports
       none remains unknown. `npm run verify` passed: 863 Node tests (one
       live-browser test skipped), 501 UI tests and 221 native tests.
-- [ ] **F2.6 Configurable limits (L8).** Make step caps, approval expiry and retry
+- [x] **F2.6 Configurable limits (L8).** Make step caps, approval expiry and retry
       budget configurable with safe defaults; document the unattended-run
       tradeoffs. (Auto-resume is D6.8.)
+      **Done 2026-11-15.** Settings → Permissions and the CLI share bounded
+      turn and delegated step limits, approval expiry and transient retry budget;
+      the prior caps remain the defaults. Changes are serialized before sends,
+      and a failed application is surfaced for retry. Existing approval expiry
+      and a running turn's step cap remain fixed. Request adjustment retries and
+      individual call timeouts are separate from the transient retry budget.
+      `npm run verify` passed on the combined change set: 866 Node tests (one
+      live-browser skip), 502 UI tests, 222 native tests and zero audit
+      vulnerabilities. Not run: a live multi-hour unattended run on a real
+      provider (owner: repository maintainer).
+      Regression coverage includes settings persistence and UI, concurrent
+      changes, native validation, CLI loading and a capped turn. `npm run verify`
+      passed: 873 Node tests (one real-browser test skipped), 502 UI tests,
+      222 native tests and zero audit vulnerabilities. A packaged desktop pass
+      has not been driven (owner: repository maintainer).
 
 **Primary surfaces:** `isolation.ts`, `snapshots.rs`, `lib.rs`
 (`extra_bin_dirs`/`command`), `process.rs`, `harness/host.ts` (delegation, usage),

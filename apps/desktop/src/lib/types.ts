@@ -736,6 +736,8 @@ export type Settings = {
   defaultApprovalMode: ApprovalMode | undefined;
   /** Persistent allow and deny rules for every built-in agent thread. Syntax is checked by the harness. */
   harnessRules?: PermissionRule[];
+  /** Run limits for the built-in agent: step caps, approval patience and the retry budget. Absent means the defaults. */
+  harnessLimits?: HarnessLimits;
   /** Files the built-in agent's edits ask about in every mode and its shell cannot write. Absent means the defaults. */
   protectedPaths?: string[];
   /** Prevent the app's interactive Terminal pane from starting a shell. */
@@ -760,6 +762,36 @@ export type Settings = {
   workspaces: Workspace[];
 };
 
+/**
+ * Settings → Permissions' run limits for the built-in agent. The built-in
+ * defaults are the historical hard caps; the bounds are enforced by the
+ * desktop DTO, the bridge and the renderer alike.
+ */
+export type HarnessLimits = {
+  /** Steps (model round-trips) one turn may take. */
+  maxSteps: number;
+  /** Steps a delegated child may take. */
+  maxSubagentSteps: number;
+  /** How long an approval card waits for an answer; afterwards the call is refused. */
+  approvalTtlMs: number;
+  /** Budget for transient provider retries. Zero disables transient retries. */
+  retryElapsedMs: number;
+};
+
+export const DEFAULT_HARNESS_LIMITS: HarnessLimits = {
+  maxSteps: 80,
+  maxSubagentSteps: 24,
+  approvalTtlMs: 600_000,
+  retryElapsedMs: 120_000,
+};
+
+export const HARNESS_LIMITS_BOUNDS: Record<keyof HarnessLimits, { min: number; max: number }> = {
+  maxSteps: { min: 1, max: 400 },
+  maxSubagentSteps: { min: 1, max: 100 },
+  approvalTtlMs: { min: 30_000, max: 3_600_000 },
+  retryElapsedMs: { min: 0, max: 600_000 },
+};
+
 export const DEFAULT_SETTINGS: Settings = {
   theme: "system",
   uiFont: "system",
@@ -775,6 +807,7 @@ export const DEFAULT_SETTINGS: Settings = {
   defaultEffort: undefined,
   defaultApprovalMode: "onRequest",
   harnessRules: [],
+  harnessLimits: DEFAULT_HARNESS_LIMITS,
   disableTerminal: false,
   notifications: true,
   editor: "default",

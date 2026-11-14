@@ -26,6 +26,28 @@ async function bundle(entry, replacements = {}) {
 const deferred = () => { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 
+test('run limit updates serialize and apply the newest settings before returning', async () => {
+  const store = await frontendStore();
+  const first = deferred();
+  const calls = [];
+  globalThis.storeBridge = async (method, params) => {
+    if (method === 'harnessLimits') {
+      calls.push(params.limits.maxSteps);
+      if (calls.length === 1) await first.promise;
+    }
+    return {};
+  };
+  store.setState({ harnessLimits: { maxSteps: 10, maxSubagentSteps: 24, approvalTtlMs: 600000, retryElapsedMs: 120000 } });
+  const older = store.getState().applyHarnessLimits();
+  await new Promise(setImmediate);
+  store.setState({ harnessLimits: { ...store.getState().harnessLimits, maxSteps: 20 } });
+  const newer = store.getState().applyHarnessLimits();
+  first.resolve();
+  await Promise.all([older, newer]);
+  assert.deepEqual(calls, [10, 20]);
+  assert.equal(store.getState().harnessLimitsError, null);
+});
+
 const storeReplacements = {
   // The atomic saver reads the whole document back through `entries()`, and the
   // plugin's own `save()` is the truncate-and-write we must never fall back to.
@@ -751,9 +773,9 @@ test('denial feedback waits for acknowledgement and stays with its original thre
   store.setState({ selectedSessionId: 's2', composer: 'Other thread draft' });
   denial.resolve({});
   await deciding;
-  assert.deepEqual(calls.map(([method]) => method), ['decideApproval', 'harnessRules', 'steerTurn']);
-  assert.equal(calls[2][1].sessionId, 's1');
-  assert.equal(calls[2][1].text, 'Use the existing helper');
+  assert.deepEqual(calls.map(([method]) => method), ['decideApproval', 'harnessRules', 'harnessLimits', 'steerTurn']);
+  assert.equal(calls[3][1].sessionId, 's1');
+  assert.equal(calls[3][1].text, 'Use the existing helper');
   assert.equal(store.getState().composer, 'Other thread draft');
   assert.deepEqual(store.getState().promptHistory.w, ['Use the existing helper']);
 });
@@ -779,7 +801,7 @@ test('an uncertain steer is never duplicated and can be reclaimed without replac
     return {};
   };
   await store.getState().decide('a1', 'deny', 'Keep the public API');
-  assert.deepEqual(calls, ['decideApproval', 'harnessRules', 'steerTurn']);
+  assert.deepEqual(calls, ['decideApproval', 'harnessRules', 'harnessLimits', 'steerTurn']);
   const feedback = store.getState().threads[0].approvalFeedback[0];
   assert.equal(feedback.state, 'uncertain');
   store.getState().reclaimApprovalFeedback('s1', feedback.id);

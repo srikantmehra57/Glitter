@@ -297,6 +297,12 @@ test('retired agent settings are dropped and appearance settings persist', () =>
   assert.equal(settingsFields({ ...DEFAULT_SETTINGS, darkIntensity: 'nope' }).darkIntensity, 'mid');
 });
 
+test('run limits survive settings persistence with bounded defaults', () => {
+  assert.deepEqual(settingsFields({ ...DEFAULT_SETTINGS, harnessLimits: undefined }).harnessLimits, DEFAULT_SETTINGS.harnessLimits);
+  assert.deepEqual(settingsFields({ ...DEFAULT_SETTINGS, harnessLimits: { maxSteps: 999, maxSubagentSteps: -3, approvalTtlMs: 'bad', retryElapsedMs: 0 } }).harnessLimits,
+    { maxSteps: 400, maxSubagentSteps: 1, approvalTtlMs: 600000, retryElapsedMs: 0 });
+});
+
 test('the theme engine resolves appearance settings to root attributes and the shell opacity', () => {
   const base = { theme: 'system', darkIntensity: 'mid', accentColor: 'ember', accentSidebar: false, sidebarTranslucency: 50 };
   const desktop = { prefersDark: true, windowMaterial: true, reducedTransparency: false };
@@ -1089,6 +1095,7 @@ test('a derived thread title drops attachment markers and keeps the words', () =
 
 test('permission rules normalize to what the native side accepts and stay findable in Settings', async () => {
   const { normalizeHarnessRules, harnessRuleProblem, HARNESS_RULE_LIMIT, HARNESS_RULE_LENGTH } = await bundle('apps/desktop/src/lib/permissionRules.ts');
+  const { normalizeHarnessLimits } = await bundle('apps/desktop/src/lib/harnessLimits.ts');
   assert.equal(harnessRuleProblem('Bash(npm test)'), null);
   assert.match(harnessRuleProblem('   '), /Write a rule/);
   assert.match(harnessRuleProblem('x'.repeat(HARNESS_RULE_LENGTH + 1)), /at most 300 bytes/);
@@ -1112,4 +1119,15 @@ test('permission rules normalize to what the native side accepts and stay findab
   assert.deepEqual(settingsFields({ ...DEFAULT_SETTINGS, harnessRules: 'nonsense' }).harnessRules, []);
   assert.deepEqual(settingsFields(DEFAULT_SETTINGS).harnessRules, []);
   for (const query of ['rules', 'denylist', 'always allow', 'permission rules']) assert.ok(settingsTabsMatching(query).includes('Permissions'), query);
+
+  // Run limits (L8): clamped to the shared bounds on load, garbage falls back to defaults.
+  const limits = { maxSteps: 40, maxSubagentSteps: 5, approvalTtlMs: 45_000, retryElapsedMs: 60_000 };
+  assert.deepEqual(normalizeHarnessLimits(limits), limits);
+  assert.deepEqual(normalizeHarnessLimits({ maxSteps: 0, maxSubagentSteps: 10_000, approvalTtlMs: 5, retryElapsedMs: 10_000_000 }), { maxSteps: 1, maxSubagentSteps: 100, approvalTtlMs: 30_000, retryElapsedMs: 600_000 });
+  for (const bad of [null, undefined, 'x', [], { maxSteps: NaN }, { maxSteps: Infinity, maxSubagentSteps: 2 }]) {
+    const normalized = normalizeHarnessLimits(bad);
+    assert.equal(Number.isFinite(normalized.maxSteps), true);
+    assert.equal(normalized.maxSubagentSteps >= 1 && normalized.maxSubagentSteps <= 100, true);
+  }
+  for (const query of ['steps limit', 'retry', 'unattended']) assert.ok(settingsTabsMatching(query).includes('Permissions'), query);
 });

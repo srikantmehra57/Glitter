@@ -9,9 +9,9 @@
 
 import { DEFAULT_PROTECTED_PATHS, protectedSeatbeltRules } from "./harness/permission/protected.js";
 import { execFile, spawn, type ChildProcess, type ChildProcessWithoutNullStreams, type SpawnOptions } from "node:child_process";
-import { existsSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join, sep } from "node:path";
+import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 
 export const APPROVAL_TTL_MS = 10 * 60 * 1000;
 export const CANCEL_WAIT_MS = 2_000;
@@ -225,6 +225,102 @@ export function gitControlRules(roots: string[]): string {
   return rules.length ? `(deny file-write* ${rules.join(" ")})\n` : "";
 }
 
+/** Read a redirect file at most this big; these files are tiny and a hostile one must not be read whole. */
+const REDIRECT_FILE_LIMIT = 4096;
+
+function readSmallFile(path: string): string | undefined {
+  try {
+    const stat = statSync(path);
+    if (!stat.isFile() || stat.size > REDIRECT_FILE_LIMIT) return undefined;
+    return readFileSync(path, "utf8");
+  } catch {
+    return undefined;
+  }
+}
+
+/** A common git directory has a HEAD and an object store. */
+function isCommonGitDir(path: string): boolean {
+  try {
+    return statSync(path).isDirectory() && existsSync(join(path, "HEAD")) && statSync(join(path, "objects")).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * A linked worktree's `.git` is a file naming the real git directory, which
+ * lives inside the main repository (`<main>/.git/worktrees/<name>`). Its object
+ * store, refs and this worktree's index live there and in the shared common
+ * directory — outside the worktree's write roots — so the sandbox let the agent
+ * edit files in a worktree thread but not `git add` them (H9). Resolve that git
+ * directory and the common object store so they can be granted the same write
+ * shape a root repository's own `.git` gets: objects, refs, the index and
+ * reflogs are writable; config, hooks and the redirect files are not. The
+ * main checkout's working files are never granted. A redirect that does not
+ * lead to a real git directory grants nothing.
+ */
+export function linkedWorktreeGitDirs(workspace: string): string[] {
+  const dotGit = readSmallFile(join(workspace, ".git"));
+  if (dotGit == null) return [];
+  const match = /^\s*gitdir:\s*(.+)$/m.exec(dotGit);
+  const raw = match?.[1]?.trim();
+  if (!raw) return [];
+  // A gitdir redirect may never hand out the home folder, temp or the root,
+  // whatever it parses to. The shape check alone is not enough on its own.
+  const forbidden = [homedir(), tmpdir(), "/", "/private", "/var", "/Users", "/home"];
+  const resolveInside = (base: string, value: string): string | undefined => {
+    try {
+      const candidate = realpathSync(isAbsolute(value) ? value : resolve(base, value));
+      return forbidden.includes(candidate) ? undefined : candidate;
+    } catch {
+      return undefined;
+    }
+  };
+  const gitDir = resolveInside(workspace, raw);
+  if (!gitDir) return [];
+  try {
+    if (!statSync(gitDir).isDirectory() || !existsSync(join(gitDir, "HEAD"))) return [];
+  } catch {
+    return [];
+  }
+  const commonDir = readSmallFile(join(gitDir, "commondir"));
+  if (commonDir == null) {
+    // No commondir file: standalone git directory (a normal clone's `.git` reached by redirect).
+    return isCommonGitDir(gitDir) ? [gitDir] : [];
+  }
+  const value = commonDir.trim();
+  if (!value) return [];
+  const common = resolveInside(gitDir, value);
+  // A linked git directory always shares its object store; a commondir that
+  // does not lead to a real git directory grants nothing.
+  if (!common || !isCommonGitDir(common)) return [];
+  return common === gitDir ? [gitDir] : [gitDir, common];
+}
+
+/**
+ * The redirect files inside a linked worktree's git directories decide where
+ * the object store lives and where its settings come from, so a command in the
+ * sandbox must not be able to re-point them — for this worktree or for any
+ * sibling worktree of the main repository. Config, hooks and the object-store
+ * alternates stay denied for the same reason they are under the root's `.git`.
+ */
+function linkedGitControlRules(gitDirs: string[]): string {
+  const dirs = new Set<string>();
+  for (const raw of gitDirs) {
+    try { dirs.add(realpathSync(raw)); } catch { dirs.add(raw); }
+  }
+  const rules: string[] = [];
+  for (const dir of dirs) {
+    rules.push(`(literal ${seatbeltString(dir)})`);
+    for (const name of ["config", "config.worktree", "commondir", "gitdir"]) rules.push(`(literal ${seatbeltString(join(dir, name))})`);
+    rules.push(`(literal ${seatbeltString(join(dir, "objects", "info", "alternates"))})`);
+    rules.push(`(literal ${seatbeltString(join(dir, "objects", "info", "http-alternates"))})`);
+    rules.push(`(subpath ${seatbeltString(join(dir, "hooks"))})`);
+    rules.push(`(regex #"^${regexEscape(join(dir, "worktrees"))}/[^/]+/(config\\.worktree|commondir|gitdir)$")`);
+  }
+  return rules.length ? `(deny file-write* ${rules.join(" ")})\n` : "";
+}
+
 /**
  * Writes are allowed only under the extra roots (the workspace) and temp/cache
  * folders and package caches, except the workspace's protected paths (Settings → Permissions;
@@ -233,12 +329,16 @@ export function gitControlRules(roots: string[]): string {
  * narrows, and the git rules come last so nothing gives them back.
  */
 export function buildSeatbeltProfile(extraRoots: string[] = [], denyReadRoots: string[] = [], network = true, protectedPaths: readonly string[] = DEFAULT_PROTECTED_PATHS): string {
+  // A linked worktree cannot be used for git until its real git directory and
+  // shared object store are writable (H9); they are granted with the same
+  // shape a root repository's own `.git` gets, and nothing more.
+  const gitDirs = extraRoots.flatMap((root) => linkedWorktreeGitDirs(root));
   const socketRoots = canonicalRoots([...writeRoots(extraRoots), join(homedir(), ".gnupg")]);
   const networkRule = network ? "" : networkOff(socketRoots);
   const readDeny = canonicalRoots(denyReadRoots.filter(safeDenyRoot)).map(seatbeltPath).join(" ");
   const readRule = readDeny ? `(deny file-read-data ${readDeny})\n` : "";
-  const writes = canonicalRoots(writeRoots(extraRoots)).map(seatbeltPath).join(" ");
-  return `(version 1)\n(allow default)\n(deny file-write*)\n(allow file-write-data (regex #"^/dev/"))\n(allow file-write* ${writes})\n${packageCacheRules()}${protectedSeatbeltRules(canonicalRoots(extraRoots), protectedPaths)}${gitControlRules(extraRoots)}${readRule}${networkRule}`;
+  const writes = canonicalRoots(writeRoots([...extraRoots, ...gitDirs])).map(seatbeltPath).join(" ");
+  return `(version 1)\n(allow default)\n(deny file-write*)\n(allow file-write-data (regex #"^/dev/"))\n(allow file-write* ${writes})\n${packageCacheRules()}${protectedSeatbeltRules(canonicalRoots(extraRoots), protectedPaths)}${gitControlRules(extraRoots)}${linkedGitControlRules(gitDirs)}${readRule}${networkRule}`;
 }
 
 export type WrappedCommand = { command: string; args: string[]; sandboxed: boolean };

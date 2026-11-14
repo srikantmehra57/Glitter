@@ -64,6 +64,7 @@ async function main(argv: string[]): Promise<number> {
   host.setCredentials(credentials);
   const ruleProblems = host.setPermissionRules(defaults.rules, defaults.protectedPaths).problems;
   if (ruleProblems.length && !args.print) renderer.notice(`Some saved permission rules were skipped: ${ruleProblems.join(" ")}`);
+  if (defaults.limits) host.setLimits(defaults.limits);
 
   try {
     // Reads the model library the app keeps beside the threads.
