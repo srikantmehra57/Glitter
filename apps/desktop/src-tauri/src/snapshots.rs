@@ -8,9 +8,11 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-const FILE_LIMIT: usize = 2000;
-const FILE_BYTES: u64 = 2 * 1024 * 1024;
+const FILE_LIMIT: usize = 100_000;
+const FILE_BYTES: u64 = 16 * 1024 * 1024;
 const TOTAL_BYTES: u64 = 32 * 1024 * 1024;
+const BASELINE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+const FALLBACK_COPY_BYTES: u64 = 512 * 1024 * 1024;
 const OUTPUT_BYTES: u64 = 96 * 1024 * 1024;
 const METADATA_BYTES: usize = 1024 * 1024;
 const RETENTION_SECONDS: u64 = 7 * 24 * 60 * 60;
@@ -83,6 +85,13 @@ pub struct Snapshots {
     requests: HashMap<String, String>,
     active: HashMap<String, String>,
     stop_requests: HashSet<String>,
+    baselines: HashMap<String, Baseline>,
+    surveys: HashMap<String, BTreeMap<String, std::fs::Metadata>>,
+}
+
+struct Baseline {
+    root: PathBuf,
+    files: BTreeMap<String, std::fs::Metadata>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -196,7 +205,7 @@ fn file_list(root: &Path) -> Result<Vec<String>, String> {
         paths.sort();
         paths.dedup();
         if paths.len() > FILE_LIMIT {
-            return Err("Undo is unavailable: more than 2,000 workspace files.".into());
+            return Err("Undo is unavailable: workspace file limit reached.".into());
         }
         return Ok(paths);
     }
@@ -209,7 +218,7 @@ fn file_list(root: &Path) -> Result<Vec<String>, String> {
         for entry in std::fs::read_dir(dir).map_err(|_| "A snapshot directory is unavailable.".to_string())? {
             let entry = entry.map_err(|_| "A snapshot entry is unavailable.".to_string())?;
             entries_seen += 1;
-            if entries_seen > 10_000 {
+            if entries_seen > FILE_LIMIT * 2 {
                 return Err("Undo is unavailable: workspace scan limit reached.".into());
             }
             let name = entry.file_name();
@@ -225,7 +234,7 @@ fn file_list(root: &Path) -> Result<Vec<String>, String> {
                 let raw = path.strip_prefix(root).map_err(|_| "Snapshot paths must stay in the workspace.")?.to_str().ok_or("Snapshot paths must be UTF-8.")?.to_string();
                 paths.push(raw);
                 if paths.len() > FILE_LIMIT {
-                    return Err("Undo is unavailable: more than 2,000 workspace files.".into());
+                    return Err("Undo is unavailable: workspace file limit reached.".into());
                 }
             } else {
                 return Err("Undo is unavailable: workspace contains symlinks or special files.".into());
@@ -260,6 +269,14 @@ impl Snapshots {
         std::fs::write(repo.join("info/attributes"), b"* -text -eol -crlf -ident -filter -working-tree-encoding\n").map_err(|_| "Snapshot storage is unavailable.")?;
         let records_dir = dir.join("records");
         std::fs::create_dir_all(&records_dir).map_err(|_| "Snapshot storage is unavailable.".to_string())?;
+        // An interrupted turn cannot be reconstructed after relaunch. Its
+        // temporary baseline is private to this app process and is not a
+        // completed checkpoint; discard it before accepting new work.
+        let staging = dir.join("staging");
+        if staging.exists() {
+            std::fs::remove_dir_all(&staging).map_err(|_| "Snapshot staging could not be cleaned.".to_string())?;
+        }
+        std::fs::create_dir_all(&staging).map_err(|_| "Snapshot storage is unavailable.".to_string())?;
         self.dir = Some(dir);
         // Bounded native metadata; file content stays in the private object store.
         for entry in std::fs::read_dir(records_dir).map_err(|_| "Snapshot storage is unavailable.".to_string())?.take(1000).flatten() {
@@ -281,7 +298,7 @@ impl Snapshots {
             if !valid_id(&record.info.snapshot_id) || !record.before.iter().chain(record.after.iter()).all(|t| valid_oid(t)) || record.info.files.iter().any(|p| !valid_path(p)) {
                 continue;
             }
-            if record.info.state == "capturing" {
+            if matches!(record.info.state.as_str(), "capturing" | "validating") {
                 record.info.state = "unavailable".into();
                 record.info.reason = Some("The app closed before the turn's end state was captured.".into());
             }
@@ -306,7 +323,7 @@ impl Snapshots {
         run(self.cmd(root)?, args, input, OUTPUT_BYTES)
     }
 
-    fn entry(&self, root: &Path, path: &str, write: bool) -> Result<Option<(Entry, u64)>, String> {
+    fn read_entry(&self, root: &Path, path: &str) -> Result<Option<(String, Vec<u8>)>, String> {
         let file_path = confined(root, path)?;
         let meta = match file_path.symlink_metadata() {
             Ok(m) => m,
@@ -314,16 +331,16 @@ impl Snapshots {
             Err(_) => return Err("A snapshot file is unavailable.".into()),
         };
         if meta.len() > FILE_BYTES {
-            return Err("Undo is unavailable: a workspace file exceeds 2 MiB.".into());
+            return Err("Undo is unavailable: a changed file exceeds 16 MiB.".into());
         }
-        let file = std::fs::File::open(&file_path).map_err(|_| "A snapshot file is unavailable.".to_string())?;
+        let file = open_snapshot_file(&file_path).map_err(|_| "A snapshot file is unavailable.".to_string())?;
         if !same_file(&meta, &file.metadata().map_err(|_| "A snapshot file is unavailable.")?) {
             return Err("Undo is unavailable: a file changed during capture.".into());
         }
         let mut bytes = Vec::new();
         (&file).take(FILE_BYTES + 1).read_to_end(&mut bytes).map_err(|_| "A snapshot file could not be read.".to_string())?;
         if bytes.len() as u64 > FILE_BYTES {
-            return Err("Undo is unavailable: a workspace file exceeds 2 MiB.".into());
+            return Err("Undo is unavailable: a changed file exceeds 16 MiB.".into());
         }
         // Detect a file replaced or grown while it was read, rather than pinning
         // an impossible baseline. The pre/post stat also preserves mode changes.
@@ -339,50 +356,175 @@ impl Snapshots {
                 "100644"
             }
         };
-        let args = if write {
-            vec!["hash-object", "-w", "--no-filters", "--stdin"]
-        } else {
-            vec!["hash-object", "--no-filters", "--stdin"]
+        Ok(Some((mode.into(), bytes)))
+    }
+
+    fn entry(&self, root: &Path, path: &str) -> Result<Option<Entry>, String> {
+        let Some((mode, bytes)) = self.read_entry(root, path)? else {
+            return Ok(None);
         };
-        let oid = String::from_utf8(self.git(root, &args, &bytes)?).map_err(|_| "Snapshot hash is invalid.")?.trim().to_string();
+        let oid = String::from_utf8(self.git(root, &["hash-object", "--no-filters", "--stdin"], &bytes)?).map_err(|_| "Snapshot hash is invalid.")?.trim().to_string();
         if !valid_oid(&oid) {
             return Err("Snapshot hash is invalid.".into());
         }
-        Ok(Some((
-            Entry {
-                mode: mode.into(),
-                oid,
-            },
-            bytes.len() as u64,
-        )))
+        Ok(Some(Entry { mode, oid }))
     }
 
-    fn capture(&self, root: &Path, previous: Option<&BTreeMap<String, Entry>>) -> Result<String, String> {
+    fn survey(&self, root: &Path) -> Result<BTreeMap<String, std::fs::Metadata>, String> {
+        let started = Instant::now();
+        let mut files = BTreeMap::new();
+        for path in file_list(root)? {
+            if started.elapsed() > Duration::from_secs(30) {
+                return Err("Undo is unavailable: workspace scan took too long.".into());
+            }
+            let source = confined(root, &path)?;
+            match source.symlink_metadata() {
+                Ok(meta) => { files.insert(path, meta); }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return Err("A snapshot file is unavailable.".into()),
+            }
+        }
+        Ok(files)
+    }
+
+    fn survey_matches(&self, root: &Path, expected: &BTreeMap<String, std::fs::Metadata>) -> Result<bool, String> {
+        let current = self.survey(root)?;
+        Ok(current.len() == expected.len() && expected.iter().all(|(path, meta)| current.get(path).is_some_and(|now| same_file(meta, now))))
+    }
+
+    fn stage_baseline(&self, root: &Path, id: &str, expected: &BTreeMap<String, std::fs::Metadata>) -> Result<Baseline, String> {
+        let stage = self.dir.as_ref().ok_or("Snapshot storage is unavailable.")?.join("staging").join(id);
+        std::fs::create_dir(&stage).map_err(|_| "Snapshot staging is unavailable.")?;
+        let stage = stage.canonicalize().map_err(|_| "Snapshot staging is unavailable.")?;
+        let result = (|| {
+            let started = Instant::now();
+            let mut files = BTreeMap::new();
+            let mut logical = 0u64;
+            let mut copied = 0u64;
+            for (path, original) in expected {
+                if started.elapsed() > Duration::from_secs(30) {
+                    return Err("Undo is unavailable: workspace baseline took too long.".into());
+                }
+                let source = confined(root, path)?;
+                let meta = match source.symlink_metadata() {
+                    Ok(meta) => meta,
+                    Err(_) => return Err("A snapshot file is unavailable.".into()),
+                };
+                if !same_file(original, &meta) {
+                    return Err("Undo is unavailable: workspace files changed before the first tool ran.".into());
+                }
+                logical = logical.checked_add(meta.len()).ok_or("Undo is unavailable: workspace baseline is too large.")?;
+                if logical > BASELINE_BYTES {
+                    return Err("Undo is unavailable: workspace baseline exceeds 4 GiB.".into());
+                }
+                let mut file = open_snapshot_file(&source).map_err(|_| "A snapshot file is unavailable.")?;
+                if !same_file(&meta, &file.metadata().map_err(|_| "A snapshot file is unavailable.")?) {
+                    return Err("Undo is unavailable: a file changed during capture.".into());
+                }
+                let dest = stage.join(&path);
+                std::fs::create_dir_all(dest.parent().ok_or("Snapshot path is invalid.")?).map_err(|_| "Snapshot staging is unavailable.")?;
+                if !clone_file(&file, &dest) {
+                    copied = copied.checked_add(meta.len()).ok_or("Undo is unavailable: workspace baseline is too large.")?;
+                    if copied > FALLBACK_COPY_BYTES {
+                        return Err("Undo is unavailable: this filesystem requires more than 512 MiB of baseline copies.".into());
+                    }
+                    let mut target = std::fs::OpenOptions::new().write(true).create_new(true).open(&dest).map_err(|_| "Snapshot staging is unavailable.")?;
+                    let count = std::io::copy(&mut (&mut file).take(meta.len() + 1), &mut target).map_err(|_| "A snapshot file could not be copied.")?;
+                    if count != meta.len() {
+                        return Err("Undo is unavailable: a file changed during capture.".into());
+                    }
+                    std::fs::set_permissions(&dest, meta.permissions()).map_err(|_| "Snapshot file permissions could not be saved.")?;
+                }
+                let after = source.symlink_metadata().map_err(|_| "A workspace file changed during capture.")?;
+                if !same_file(&meta, &after) || !same_file(&meta, &file.metadata().map_err(|_| "A snapshot file is unavailable.")?) {
+                    return Err("Undo is unavailable: a file changed during capture.".into());
+                }
+                files.insert(path.clone(), meta);
+            }
+            if !self.survey_matches(root, expected)? {
+                return Err("Undo is unavailable: workspace files changed while preparing the baseline.".into());
+            }
+            Ok(Baseline { root: stage.clone(), files })
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_dir_all(&stage);
+        }
+        result
+    }
+
+    fn changed_paths(&self, root: &Path, baseline: &Baseline) -> Result<Vec<String>, String> {
         let started = Instant::now();
         let mut paths = file_list(root)?;
-        // A new .gitignore (or git init) must not make an existing baseline
-        // file look deleted while it is still present in the workspace.
-        if let Some(previous) = previous {
-            paths.extend(previous.keys().cloned());
-        }
+        // A file that became ignored during the turn remains visible.
+        paths.extend(baseline.files.keys().cloned());
         paths.sort();
         paths.dedup();
         if paths.len() > FILE_LIMIT {
-            return Err("Undo is unavailable: more than 2,000 workspace paths.".into());
+            return Err("Undo is unavailable: workspace file limit reached.".into());
         }
+        let mut changed = Vec::new();
+        for path in paths {
+            if started.elapsed() > Duration::from_secs(30) {
+                return Err("Undo is unavailable: workspace comparison took too long.".into());
+            }
+            let current_path = confined(root, &path)?;
+            let current = match current_path.symlink_metadata() {
+                Ok(meta) => Some(meta),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(_) => return Err("A snapshot file is unavailable.".into()),
+            };
+            match (baseline.files.get(&path), current.as_ref()) {
+                (None, None) => continue,
+                (Some(before), Some(after)) if same_file(before, after) => continue,
+                (Some(_), Some(_)) => {
+                    if same_contents(&baseline.root, root, &path, started)? {
+                        continue;
+                    }
+                }
+                _ => {}
+            }
+            changed.push(path);
+        }
+        Ok(changed)
+    }
+
+    fn capture(&self, root: &Path, source: &Path, paths: &[String]) -> Result<String, String> {
+        let started = Instant::now();
         let mut index = Vec::new();
+        let mut blobs = Vec::new();
+        let mut entries = Vec::new();
         let mut size = 0;
         for path in paths {
             if started.elapsed() > Duration::from_secs(8) {
                 return Err("Undo is unavailable: workspace capture took too long.".into());
             }
-            if let Some((entry, bytes)) = self.entry(root, &path, true)? {
-                size += bytes;
+            if let Some((mode, bytes)) = self.read_entry(source, path)? {
+                size += bytes.len() as u64;
                 if size > TOTAL_BYTES {
-                    return Err("Undo is unavailable: workspace files exceed 32 MiB.".into());
+                    return Err("Undo is unavailable: changed files exceed 32 MiB.".into());
                 }
-                index.extend_from_slice(format!("{} {}\t{path}\0", entry.mode, entry.oid).as_bytes());
+                let mark = entries.len() + 1;
+                blobs.extend_from_slice(format!("blob\nmark :{mark}\ndata {}\n", bytes.len()).as_bytes());
+                blobs.extend_from_slice(&bytes);
+                blobs.push(b'\n');
+                entries.push((mode, path.clone()));
             }
+        }
+        // Feed the already-validated bytes to one Git process. Passing workspace
+        // paths to Git would reopen them after confinement and permit a swap to
+        // a symlink; inline blobs keep the same checked bytes as the old path.
+        for mark in 1..=entries.len() {
+            blobs.extend_from_slice(format!("get-mark :{mark}\n").as_bytes());
+        }
+        blobs.extend_from_slice(b"done\n");
+        let hashes = self.git(root, &["fast-import", "--quiet", "--done"], &blobs)?;
+        let hashes = std::str::from_utf8(&hashes).map_err(|_| "Snapshot hashes are invalid.")?;
+        let hashes: Vec<_> = hashes.lines().collect();
+        if hashes.len() != entries.len() || hashes.iter().any(|oid| !valid_oid(oid)) {
+            return Err("Snapshot hashes are invalid.".into());
+        }
+        for ((mode, path), oid) in entries.iter().zip(hashes) {
+            index.extend_from_slice(format!("{mode} {oid}\t{path}\0").as_bytes());
         }
         self.git(root, &["read-tree", "--empty"], &[])?;
         self.git(root, &["update-index", "-z", "--index-info"], &index)?;
@@ -437,12 +579,54 @@ impl Snapshots {
     }
 
     fn unavailable(&mut self, id: &str, reason: &str) {
+        self.drop_baseline(id);
         if let Some(record) = self.records.get_mut(id) {
             record.info.state = "unavailable".into();
             record.info.reason = Some(reason.into());
         }
         if let Some(record) = self.records.get(id) {
             let _ = self.save(record);
+        }
+    }
+
+    fn drop_baseline(&mut self, id: &str) {
+        self.surveys.remove(id);
+        if let Some(baseline) = self.baselines.remove(id) {
+            let _ = std::fs::remove_dir_all(baseline.root);
+        }
+    }
+
+    /// Called by the native bridge before a potentially mutating tool runs.
+    /// A lost or changed survey makes Undo unavailable, never a later baseline.
+    pub fn prepare_mutation(&mut self, grant: &str, root: &Path, session: &str, turn: &str) {
+        let Some(id) = self.active.get(session).cloned() else { return; };
+        let Some(record) = self.records.get(&id) else { return; };
+        if record.grant != grant || record.root != root || record.info.turn_id.as_deref() != Some(turn) || record.info.state != "capturing" || self.baselines.contains_key(&id) {
+            return;
+        }
+        let result = match self.surveys.get(&id) {
+            Some(survey) => self.stage_baseline(root, &id, survey),
+            None => Err("Snapshot baseline is unavailable.".into()),
+        };
+        match result {
+            Ok(baseline) => {
+                self.surveys.remove(&id);
+                self.baselines.insert(id, baseline);
+            }
+            Err(reason) => self.unavailable(&id, &reason),
+        }
+    }
+
+    pub fn invalidate_request(&mut self, request: &str, reason: &str) {
+        if let Some(id) = self.requests.get(request).cloned() {
+            self.unavailable(&id, reason);
+        }
+    }
+
+    pub fn invalidate_turn(&mut self, grant: &str, root: &Path, session: &str, turn: &str, reason: &str) {
+        let Some(id) = self.active.get(session).cloned() else { return; };
+        if self.records.get(&id).is_some_and(|record| record.grant == grant && record.root == root && record.info.turn_id.as_deref() == Some(turn)) {
+            self.unavailable(&id, reason);
         }
     }
 
@@ -477,11 +661,6 @@ impl Snapshots {
         } else {
             None
         };
-        let before = if reason.is_none() {
-            self.capture(root, None)
-        } else {
-            Err(reason.clone().unwrap_or_default())
-        };
         let mut record = Record {
             info: TurnSnapshot {
                 snapshot_id: format!("snap-{}", uuid::Uuid::new_v4().simple()),
@@ -500,28 +679,29 @@ impl Snapshots {
             restore_to: None,
             last_restore: None,
         };
-        match before {
-            Ok(tree) => record.before = Some(tree),
+        let id = record.info.snapshot_id.clone();
+        let survey = if reason.is_none() {
+            self.survey(root)
+        } else {
+            Err(reason.clone().unwrap_or_default())
+        };
+        match survey {
+            Ok(survey) => { self.surveys.insert(id.clone(), survey); }
             Err(reason) => {
                 record.info.state = "unavailable".into();
                 record.info.reason = Some(reason);
             }
         }
         if self.pin(&record).is_err() {
+            self.drop_baseline(&id);
             record.info.state = "unavailable".into();
             record.info.reason = Some("Snapshot storage failed. Undo is unavailable.".into());
         }
-        let id = record.info.snapshot_id.clone();
         self.records.insert(id.clone(), record);
         self.requests.insert(request.into(), id.clone());
         // A queued submit never displaces the snapshot of the running turn.
         self.active.entry(session.into()).or_insert(id.clone());
         let _ = self.prune();
-        if self.records.get(&id).is_some_and(|r| r.before.is_none()) {
-            if let Some(dir) = &self.dir {
-                let _ = self.git(dir, &["gc", "--prune=now", "--quiet"], &[]);
-            }
-        }
     }
 
     pub fn stop_request(&mut self, request: &str) {
@@ -577,6 +757,14 @@ impl Snapshots {
     }
 
     pub fn event(&mut self, event: &str, payload: &Value, binding: Option<(&str, &Path)>) -> Vec<TurnSnapshot> {
+        self.event_inner(event, payload, binding, false)
+    }
+
+    pub fn event_deferred(&mut self, event: &str, payload: &Value, binding: Option<(&str, &Path)>) -> Vec<TurnSnapshot> {
+        self.event_inner(event, payload, binding, true)
+    }
+
+    fn event_inner(&mut self, event: &str, payload: &Value, binding: Option<(&str, &Path)>, deferred: bool) -> Vec<TurnSnapshot> {
         if matches!(event, "bridgeExit" | "connectionError") {
             return self.disconnect(event == "bridgeExit");
         }
@@ -658,19 +846,27 @@ impl Snapshots {
             record.info.reason = Some("Workspace access changed before capture finished.".into());
         }
         if record.info.state == "capturing" {
-            let finished: Result<(String, Vec<String>), String> = (|| {
-                let before = record.before.as_ref().ok_or("Snapshot baseline is unavailable.")?;
-                let old = self.tree(&record.root, before)?;
-                let after = self.capture(&record.root, Some(&old))?;
-                let new = self.tree(&record.root, &after)?;
-                let files: Vec<_> = old.keys().chain(new.keys()).collect::<std::collections::BTreeSet<_>>().into_iter().filter(|p| old.get(*p) != new.get(*p)).cloned().collect();
-                Ok((after, files))
+            let finished: Result<(String, String, Vec<String>), String> = (|| {
+                if let Some(baseline) = self.baselines.get(&id) {
+                    let files = self.changed_paths(&record.root, baseline)?;
+                    let before = self.capture(&record.root, &baseline.root, &files)?;
+                    let after = self.capture(&record.root, &record.root, &files)?;
+                    Ok((before, after, files))
+                } else {
+                    let survey = self.surveys.get(&id).ok_or("Snapshot baseline is unavailable.")?;
+                    if !self.survey_matches(&record.root, survey)? {
+                        return Err("Undo is unavailable: workspace files changed without a captured baseline.".into());
+                    }
+                    let empty = self.capture(&record.root, &record.root, &[])?;
+                    Ok((empty.clone(), empty, Vec::new()))
+                }
             })();
             match finished {
-                Ok((after, files)) => {
+                Ok((before, after, files)) => {
+                    record.before = Some(before);
                     record.after = Some(after);
                     record.info.files = files;
-                    record.info.state = "ready".into();
+                    record.info.state = if deferred { "validating" } else { "ready" }.into();
                 }
                 Err(reason) => {
                     record.info.state = "unavailable".into();
@@ -678,14 +874,37 @@ impl Snapshots {
                 }
             }
         }
+        self.drop_baseline(&id);
         if self.pin(&record).is_err() {
             record.info.files.clear();
             record.info.state = "unavailable".into();
             record.info.reason = Some("The end snapshot could not be saved. Undo is unavailable.".into());
         }
-        self.active.remove(session);
+        if !deferred || record.info.state != "validating" {
+            self.active.remove(session);
+        }
         self.records.insert(id, record.clone());
         vec![record.info]
+    }
+
+    /// Finish a capture only after the native side rechecks its grant and that
+    /// no overlapping app mutation ran during the lock-free scan.
+    pub fn finish_validation(&mut self, info: &TurnSnapshot, safe: bool) -> TurnSnapshot {
+        let id = &info.snapshot_id;
+        let Some(mut record) = self.records.get(id).cloned() else { return info.clone(); };
+        if record.info.state == "validating" {
+            record.info.state = if safe { "ready" } else { "unavailable" }.into();
+            if !safe { record.info.reason = Some("Workspace access or files changed during snapshot capture. Undo is unavailable.".into()); }
+            if self.save(&record).is_err() {
+                record.info.state = "unavailable".into();
+                record.info.reason = Some("The snapshot status could not be saved. Undo is unavailable.".into());
+            }
+            self.records.insert(id.clone(), record.clone());
+        }
+        if self.active.get(&record.info.session_id) == Some(id) {
+            self.active.remove(&record.info.session_id);
+        }
+        record.info
     }
 
     fn disconnect(&mut self, stopped: bool) -> Vec<TurnSnapshot> {
@@ -773,7 +992,7 @@ impl Snapshots {
         let expected = self.tree(root, source)?;
         let mut conflicts = Vec::new();
         for path in &record.info.files {
-            if self.entry(root, path, false).map(|entry| entry.map(|(e, _)| e)).ok().as_ref() != Some(&expected.get(path).cloned()) {
+            if self.entry(root, path).ok().as_ref() != Some(&expected.get(path).cloned()) {
                 conflicts.push(path.clone());
             }
         }
@@ -861,7 +1080,7 @@ impl Snapshots {
         let Some(next) = record.restore_to.clone() else {
             return;
         };
-        let matches = |tree: &Option<String>| -> bool { tree.as_ref().and_then(|tree| self.tree(&record.root, tree).ok()).is_some_and(|entries| record.info.files.iter().all(|path| self.entry(&record.root, path, false).map(|entry| entry.map(|(e, _)| e)).ok().as_ref() == Some(&entries.get(path).cloned()))) };
+        let matches = |tree: &Option<String>| -> bool { tree.as_ref().and_then(|tree| self.tree(&record.root, tree).ok()).is_some_and(|entries| record.info.files.iter().all(|path| self.entry(&record.root, path).ok().as_ref() == Some(&entries.get(path).cloned()))) };
         let target = if next == "undone" {
             &record.before
         } else {
@@ -904,6 +1123,7 @@ impl Snapshots {
     }
 
     fn remove(&mut self, id: &str) -> Result<(), String> {
+        self.drop_baseline(id);
         if let Some(record) = self.records.get(id) {
             // Storage commands run from storage even if the old workspace vanished.
             let root = self.dir.clone().ok_or("Snapshot storage is unavailable.")?;
@@ -952,6 +1172,71 @@ fn valid_oid(id: &str) -> bool {
 fn overlaps(a: &Path, b: &Path) -> bool {
     a.starts_with(b) || b.starts_with(a)
 }
+
+fn open_snapshot_file(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // O_NOFOLLOW_ANY prevents a swapped path component redirecting a read;
+        // O_NONBLOCK prevents a replaced FIFO from stalling the native thread.
+        options.custom_flags(0x2000_0000 | 0x0000_0004);
+    }
+    options.open(path)
+}
+
+fn same_contents(left_root: &Path, right_root: &Path, path: &str, started: Instant) -> Result<bool, String> {
+    use std::os::unix::fs::PermissionsExt;
+    let left_path = confined(left_root, path)?;
+    let right_path = confined(right_root, path)?;
+    let left_meta = left_path.symlink_metadata().map_err(|_| "A snapshot file is unavailable.")?;
+    let right_meta = right_path.symlink_metadata().map_err(|_| "A snapshot file is unavailable.")?;
+    if left_meta.len() != right_meta.len() || (left_meta.permissions().mode() & 0o111 != 0) != (right_meta.permissions().mode() & 0o111 != 0) {
+        return Ok(false);
+    }
+    let mut left = open_snapshot_file(&left_path).map_err(|_| "A snapshot file is unavailable.")?;
+    let mut right = open_snapshot_file(&right_path).map_err(|_| "A snapshot file is unavailable.")?;
+    if !same_file(&left_meta, &left.metadata().map_err(|_| "A snapshot file is unavailable.")?) || !same_file(&right_meta, &right.metadata().map_err(|_| "A snapshot file is unavailable.")?) {
+        return Err("Undo is unavailable: a file changed during comparison.".into());
+    }
+    let mut left_bytes = [0u8; 64 * 1024];
+    let mut right_bytes = [0u8; 64 * 1024];
+    let mut remaining = left_meta.len();
+    while remaining > 0 {
+        if started.elapsed() > Duration::from_secs(30) {
+            return Err("Undo is unavailable: workspace comparison took too long.".into());
+        }
+        let size = remaining.min(left_bytes.len() as u64) as usize;
+        left.read_exact(&mut left_bytes[..size]).map_err(|_| "A snapshot file changed during comparison.")?;
+        right.read_exact(&mut right_bytes[..size]).map_err(|_| "A snapshot file changed during comparison.")?;
+        if left_bytes[..size] != right_bytes[..size] {
+            return Ok(false);
+        }
+        remaining -= size as u64;
+    }
+    if !same_file(&left_meta, &left_path.symlink_metadata().map_err(|_| "A snapshot file changed during comparison.")?) || !same_file(&right_meta, &right_path.symlink_metadata().map_err(|_| "A snapshot file changed during comparison.")?) || !same_file(&left_meta, &left.metadata().map_err(|_| "A snapshot file changed during comparison.")?) || !same_file(&right_meta, &right.metadata().map_err(|_| "A snapshot file changed during comparison.")?) {
+        return Err("Undo is unavailable: a file changed during comparison.".into());
+    }
+    Ok(true)
+}
+
+#[cfg(target_os = "macos")]
+fn clone_file(source: &std::fs::File, destination: &Path) -> bool {
+    use std::ffi::CString;
+    use std::os::unix::{ffi::OsStrExt, io::AsRawFd};
+    unsafe extern "C" {
+        fn fclonefileat(srcfd: std::ffi::c_int, dst_dirfd: std::ffi::c_int, dst: *const std::ffi::c_char, flags: u32) -> std::ffi::c_int;
+    }
+    let Some(parent) = destination.parent().and_then(|p| std::fs::File::open(p).ok()) else { return false; };
+    let Some(name) = destination.file_name().and_then(|n| CString::new(n.as_bytes()).ok()) else { return false; };
+    // The already-open source prevents following a replaced source path. The
+    // destination is a fresh filename inside the private staging directory.
+    unsafe { fclonefileat(source.as_raw_fd(), parent.as_raw_fd(), name.as_ptr(), 0x0002) == 0 }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn clone_file(_source: &std::fs::File, _destination: &Path) -> bool { false }
 
 fn same_file(before: &std::fs::Metadata, after: &std::fs::Metadata) -> bool {
     if !after.is_file() || before.len() != after.len() || before.modified().ok() != after.modified().ok() {
@@ -1043,6 +1328,7 @@ mod tests {
         fn begin(&mut self, session: &str, turn: &str) {
             self.store.prepare(turn, "grant", &self.root, session, Some(turn), None);
             self.store.event("turnStarted", &json!({ "sessionId": session, "turnId": turn }), Some(("grant", &self.root)));
+            self.store.prepare_mutation("grant", &self.root, session, turn);
         }
         fn end(&mut self, session: &str, turn: &str) -> TurnSnapshot {
             self.store.event("turnCompleted", &json!({ "sessionId": session, "turnId": turn }), Some(("grant", &self.root))).pop().unwrap()
@@ -1184,14 +1470,168 @@ mod tests {
     }
 
     #[test]
+    fn readonly_turn_does_not_copy_the_workspace() {
+        let mut f = Fixture::new(false);
+        f.write("big.txt", &vec![7; 3 * 1024 * 1024]);
+        f.store.prepare("t1", "grant", &f.root, "s1", Some("t1"), None);
+        f.store.event("turnStarted", &json!({ "sessionId": "s1", "turnId": "t1" }), Some(("grant", &f.root)));
+        assert_eq!(std::fs::read_dir(f.dir.join("snapshots/staging")).unwrap().count(), 0);
+        let info = f.end("s1", "t1");
+        assert_eq!(info.state, "ready", "{:?}", info.reason);
+        assert!(info.files.is_empty());
+    }
+
+    #[test]
+    fn deferred_snapshot_is_not_restorable_before_validation_or_after_a_crash() {
+        let mut f = Fixture::new(false);
+        f.write("a.txt", b"before");
+        f.begin("s1", "t1");
+        f.write("a.txt", b"after");
+        let info = f.store.event_deferred("turnCompleted", &json!({ "sessionId": "s1", "turnId": "t1" }), Some(("grant", &f.root))).pop().unwrap();
+        assert_eq!(info.state, "validating");
+        assert!(f.store.restore("grant", &f.root, "s1", &info.snapshot_id, false).is_err());
+        let info = f.store.finish_validation(&info, false);
+        assert_eq!(info.state, "unavailable");
+        assert_eq!(std::fs::read(f.root.join("a.txt")).unwrap(), b"after");
+        f.begin("s1", "t2");
+        f.write("a.txt", b"later");
+        let info = f.store.event_deferred("turnCompleted", &json!({ "sessionId": "s1", "turnId": "t2" }), Some(("grant", &f.root))).pop().unwrap();
+        assert_eq!(info.state, "validating");
+        f.store = Snapshots::default();
+        f.store.open(f.dir.join("snapshots")).unwrap();
+        assert_eq!(f.store.list("grant", &f.root, "s1").iter().find(|item| item.snapshot_id == info.snapshot_id).unwrap().state, "unavailable");
+    }
+
+    #[test]
+    fn changes_before_the_first_mutation_never_become_a_false_baseline() {
+        let mut f = Fixture::new(false);
+        f.write("a.txt", b"before");
+        f.store.prepare("t1", "grant", &f.root, "s1", Some("t1"), None);
+        f.store.event("turnStarted", &json!({ "sessionId": "s1", "turnId": "t1" }), Some(("grant", &f.root)));
+        f.write("a.txt", b"user edit");
+        f.store.prepare_mutation("grant", &f.root, "s1", "t1");
+        f.write("a.txt", b"agent edit");
+        let info = f.end("s1", "t1");
+        assert_eq!(info.state, "unavailable");
+        assert_eq!(std::fs::read(f.root.join("a.txt")).unwrap(), b"agent edit");
+        assert_eq!(std::fs::read_dir(f.dir.join("snapshots/staging")).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn scoped_snapshot_handles_large_workspaces_and_shell_changes() {
+        let mut f = Fixture::new(true);
+        for index in 0..2100 {
+            f.write(&format!("src/file-{index:04}.txt"), b"unchanged\n");
+        }
+        let original = vec![b'a'; 3 * 1024 * 1024];
+        f.write("big.txt", &original);
+        f.write("untouched.bin", &vec![7; 33 * 1024 * 1024]);
+        super::super::run_git(&f.root, &["add", "src/file-0000.txt"]).unwrap();
+        let index = std::fs::read(f.root.join(".git/index")).unwrap();
+        f.begin("s1", "t1");
+        assert!(std::process::Command::new("/bin/sh").args(["-c", "printf shell > big.txt; printf new > new.txt; rm src/file-0000.txt"]).current_dir(&f.root).status().unwrap().success());
+        let info = f.end("s1", "t1");
+        assert_eq!(info.state, "ready", "{:?}", info.reason);
+        assert_eq!(info.files, ["big.txt", "new.txt", "src/file-0000.txt"]);
+        let record = &f.store.records[&info.snapshot_id];
+        let before = f.store.tree(&f.root, record.before.as_ref().unwrap()).unwrap();
+        let after = f.store.tree(&f.root, record.after.as_ref().unwrap()).unwrap();
+        assert_eq!(before.keys().map(String::as_str).collect::<Vec<_>>(), ["big.txt", "src/file-0000.txt"]);
+        assert_eq!(after.keys().map(String::as_str).collect::<Vec<_>>(), ["big.txt", "new.txt"]);
+        assert_eq!(std::fs::read_dir(f.dir.join("snapshots/staging")).unwrap().count(), 0);
+        f.write("new.txt", b"user edit");
+        assert_eq!(f.restore(&info, false).conflicts, ["new.txt"]);
+        assert_eq!(std::fs::read(f.root.join("big.txt")).unwrap(), b"shell");
+        f.write("new.txt", b"new");
+        assert!(f.restore(&info, false).conflicts.is_empty());
+        assert_eq!(std::fs::read(f.root.join("big.txt")).unwrap(), original);
+        assert_eq!(std::fs::read(f.root.join("src/file-0000.txt")).unwrap(), b"unchanged\n");
+        assert!(!f.root.join("new.txt").exists());
+        assert!(f.restore(&info, true).conflicts.is_empty());
+        assert_eq!(std::fs::read(f.root.join("big.txt")).unwrap(), b"shell");
+        assert_eq!(std::fs::read(f.root.join(".git/index")).unwrap(), index);
+    }
+
+    #[test]
+    fn temporary_baselines_are_removed_after_failure_overlap_and_relaunch() {
+        let mut f = Fixture::new(false);
+        f.write("a.txt", b"before");
+        let staging = f.dir.join("snapshots/staging");
+        f.begin("s1", "t1");
+        assert_eq!(std::fs::read_dir(&staging).unwrap().count(), 1);
+        f.begin("s2", "t2");
+        assert_eq!(std::fs::read_dir(&staging).unwrap().count(), 0, "overlapping turns discard their unusable baselines");
+        assert_eq!(f.end("s1", "t1").state, "unavailable");
+        assert_eq!(f.end("s2", "t2").state, "unavailable");
+        f.begin("s1", "t3");
+        assert_eq!(std::fs::read_dir(&staging).unwrap().count(), 1);
+        f.store = Snapshots::default();
+        f.store.open(f.dir.join("snapshots")).unwrap();
+        assert_eq!(std::fs::read_dir(&staging).unwrap().count(), 0, "relaunch removes interrupted baselines");
+        assert!(f.store.list("grant", &f.root, "s1").iter().any(|info| info.turn_id.as_deref() == Some("t3") && info.state == "unavailable"));
+    }
+
+    #[test]
+    fn capture_and_restore_a_large_workspace_with_a_small_turn() {
+        let mut f = Fixture::new(false);
+        for index in 0..2000 {
+            f.write(&format!("src/file-{index:04}.txt"), b"before\n");
+        }
+        f.begin("s1", "t1");
+        f.write("src/file-0000.txt", b"after\n");
+        let info = f.end("s1", "t1");
+        assert_eq!(info.state, "ready", "{:?}", info.reason);
+        assert_eq!(info.files, ["src/file-0000.txt"]);
+        assert!(f.restore(&info, false).conflicts.is_empty());
+        assert_eq!(std::fs::read(f.root.join("src/file-0000.txt")).unwrap(), b"before\n");
+    }
+
+    #[test]
+    fn capture_keeps_binary_bytes_that_look_like_git_commands() {
+        let mut f = Fixture::new(false);
+        let original = b"done\nblob\nmark :9\ndata 2\n\0\xff\n";
+        f.write("empty", b"");
+        f.write("binary", original);
+        f.begin("s1", "t1");
+        f.write("empty", original);
+        f.write("binary", b"changed");
+        let info = f.end("s1", "t1");
+        assert_eq!(info.state, "ready", "{:?}", info.reason);
+        assert!(f.restore(&info, false).conflicts.is_empty());
+        assert_eq!(std::fs::read(f.root.join("binary")).unwrap(), original);
+        assert_eq!(std::fs::read(f.root.join("empty")).unwrap(), b"");
+        assert!(f.restore(&info, true).conflicts.is_empty());
+        assert_eq!(std::fs::read(f.root.join("empty")).unwrap(), original);
+    }
+
+    #[test]
     fn oversized_files_disable_undo_without_partial_snapshots() {
         let mut f = Fixture::new(false);
         f.write("huge.bin", &vec![1; FILE_BYTES as usize + 1]);
         f.begin("s1", "t1");
+        f.write("huge.bin", b"changed");
         f.write("small.txt", b"new\n");
         let info = f.end("s1", "t1");
         assert_eq!(info.state, "unavailable");
-        assert!(info.reason.unwrap().contains("2 MiB"));
+        assert!(info.reason.unwrap().contains("16 MiB"));
+        assert!(info.files.is_empty());
+        assert_eq!(std::fs::read_dir(f.dir.join("snapshots/staging")).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn unchanged_large_file_does_not_consume_changed_file_budget() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut f = Fixture::new(false);
+        f.write("huge.bin", &vec![7; FILE_BYTES as usize + 1]);
+        f.write("small.txt", b"before");
+        f.begin("s1", "t1");
+        std::fs::set_permissions(f.root.join("huge.bin"), std::fs::Permissions::from_mode(0o600)).unwrap();
+        f.write("small.txt", b"after");
+        let info = f.end("s1", "t1");
+        assert_eq!(info.state, "ready", "{:?}", info.reason);
+        assert_eq!(info.files, ["small.txt"]);
+        assert!(f.restore(&info, false).conflicts.is_empty());
+        assert_eq!(std::fs::read(f.root.join("small.txt")).unwrap(), b"before");
     }
 
     #[test]

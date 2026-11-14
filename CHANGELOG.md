@@ -15,6 +15,11 @@ superseded, including the retired Muse and ACP integrations.
 
 ### Changed
 
+- **Undo handles larger workspaces.** Temporary baselines use copy-on-write
+  clones where available; completed snapshots keep only changed files, including
+  shell changes. The previous 2,000-file and 2 MiB limits are raised, with
+  bounded fallbacks and changed-file limits. Read-only turns avoid copying file
+  contents, and capture scans no longer hold the global Git write lock.
 - **Run limits are configurable.** Settings → Permissions controls turn and
   delegated step caps, approval expiry and the transient provider retry budget.
   Higher limits permit longer unattended runs and may increase cost; exhausted

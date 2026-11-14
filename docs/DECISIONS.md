@@ -917,11 +917,21 @@ must respect. Don't log routine changes here; they belong in git history and
 - **Context:** Restoring a receipt's paths from HEAD destroys edits made before
   or after the turn and cannot be reapplied. File restoration also crosses the
   native workspace-grant boundary.
-- **Decision:** Rust captures the workspace immediately before an authorized
-  `sendTurn` enters the bridge and captures its end state before forwarding the
-  trusted terminal event. Raw file bytes and executable bits live in a private
-  bare repository under app-data `turn-snapshots`; an independent disposable
-  index builds the trees. The workspace index, HEAD and refs never move. This
+- **Decision (updated 2026-11-15):** Rust records a bounded file-metadata census
+  before an authorized `sendTurn` enters the bridge. Read-only turns do not
+  copy file contents. Before a potentially mutating tool executes, the bundled
+  host awaits a private native checkpoint acknowledgement. Rust verifies that
+  the census still matches, then prepares a temporary workspace baseline;
+  changes since submission disable Undo instead of creating a late baseline.
+  Delegated tools use their visible ancestor's turn. On macOS the baseline uses
+  copy-on-write clones when the filesystem supports them, otherwise bounded
+  copies from already-open files. At the trusted terminal event it compares the
+  baseline with the workspace and saves only changed paths in before and after
+  trees. This also captures shell changes, not just the built-in file tools.
+  Temporary baselines are discarded at completion, failure, overlap and
+  relaunch. Raw file bytes and executable bits in completed states live in a
+  private bare repository under app-data `turn-snapshots`; an independent
+  disposable index builds the trees. The workspace index, HEAD and refs never move. This
   also works in non-git folders, without creating a workspace repository.
   Private [`info/attributes` overrides](https://git-scm.com/docs/gitattributes)
   disable content conversions for capture and restore, preserving CRLF, ident
@@ -936,13 +946,22 @@ must respect. Don't log routine changes here; they belong in git history and
   relaunch; mixed states disable restoration and retain the saved objects for
   inspection. Disk failures and process termination cannot guarantee atomic
   writes across several filesystem paths.
-- **Bounds:** 2,000 files, 2 MiB per file, 32 MiB per tree, an 8-second scan
-  budget checked between files, 10 seconds per Git subprocess and 1 MiB of
-  metadata per record. Git workspaces
+- **Bounds:** Up to 100,000 paths and 4 GiB of logical baseline data, with at
+  most 512 MiB physically copied when cloning is unavailable; changed files are
+  bounded at 16 MiB each and 32 MiB per saved tree. Baseline creation and end
+  comparison each check a 30-second budget between files; saved-tree capture
+  checks eight seconds between files. Git subprocesses have a 10-second limit
+  and record metadata is capped at 1 MiB. Git workspaces
   include tracked and non-ignored untracked paths; non-git scans include
   dotfiles and skip `.git` and the file index's build/dependency directories.
   Symlinks, submodules, special files, non-UTF-8 paths and backslash filenames
-  disable Undo. Snapshot metadata returns when a thread opens; saved contents
+  disable Undo. Census, baseline creation and completion scans run outside the
+  global Git write lock. A bounded native mutation journal detects overlapping
+  app writes; completion stays non-restorable until a short locked validation
+  checks that journal and the workspace grant again. Interrupted validation
+  disables Undo on relaunch. Scans still enumerate eligible paths; arbitrary
+  shell writes require a temporary baseline before tools can mutate files.
+  Snapshot metadata returns when a thread opens; saved contents
   reach the renderer only as bounded, explicitly requested review patches.
   Storage is private
   to the OS account, expires after seven days, and retains at most 100 completed

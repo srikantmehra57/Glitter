@@ -454,6 +454,32 @@ test('a stopped turn\'s unanswered tool calls are filled in before the next requ
   assert.match(started[1].results[0].output, /Do not retry blindly/);
 });
 
+test('native checkpoint waits before a mutating tool and does not hold pure reads', async () => {
+  const root = await workspace();
+  const { calls, fetchImpl } = anthropicStub([
+    () => toolReply('r1', 'read_file', { path: 'hello.txt' }),
+    () => toolReply('w1', 'write_file', { path: 'new.txt', content: 'written' }),
+    () => textReply('done'),
+  ]);
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const barriers = [];
+  const { instance, events } = host(fetchImpl, new SessionStore(await seededStore()), {
+    snapshotBarrier: async (sessionId, turnId) => { barriers.push({ sessionId, turnId }); await gate; },
+  });
+  const { sessionId } = await instance.startSession({ workspaceRoot: root, approvalMode: 'guarded' });
+  await instance.sendTurn({ sessionId, text: 'Read and write' });
+  for (let n = 0; n < 400 && !barriers.length; n += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(calls.length, 2, 'the read completes without a barrier');
+  assert.equal(barriers.length, 1);
+  assert.equal(barriers[0].sessionId, sessionId);
+  assert.ok(barriers[0].turnId);
+  await assert.rejects(stat(join(root, 'new.txt')), { code: 'ENOENT' });
+  release();
+  await until(events, ({ event }) => event === 'turnCompleted');
+  assert.equal(await readFile(join(root, 'new.txt'), 'utf8'), 'written');
+});
+
 test('configured turn cap stops further model calls and reports the cap', async () => {
   const root = await workspace();
   const { calls, fetchImpl } = anthropicStub([() => toolReply('tu_1', 'read_file', { path: 'hello.txt' })]);

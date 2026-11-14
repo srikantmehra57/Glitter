@@ -529,7 +529,7 @@ other threads, or kills the process; cancellation and timeouts are truthful.
 ## Phase F2 — Make the agent usable on a real project
 
 **Status:** in progress (F2.6 and F2.7 done 2026-11-15; F2.1/F2.3 await maintainer-owned
-packaged/JDK checks; F2.2 open) · **Depends on:** F0, F1 · **Gate for:** daily-driver
+packaged/JDK checks; F2.2 done) · **Depends on:** F0, F1 · **Gate for:** daily-driver
 adoption.
 
 The agent must install dependencies, undo on a normal repo, find the user's
@@ -560,7 +560,7 @@ toolchains, and delegate usefully in the default mode.
       reproduction and a bundled pinned server's uncached registry startup are
       still unrun** (owner: repository maintainer); the fixture MCP server is
       not evidence of those checks. F2.1 stays open until they pass.
-- [ ] **F2.2 Snapshots that scale (C5).** Snapshot only the files a turn touches
+- [x] **F2.2 Snapshots that scale (C5).** Snapshot only the files a turn touches
       (plus their pre-turn state) instead of the whole workspace, so Undo works on
       large repos. Keep conflict detection and retention. Raise/remove the
       whole-tree caps once snapshots are scoped. (Foundation for checkpoints D3.3.)
@@ -572,11 +572,26 @@ toolchains, and delegate usefully in the default mode.
       folds them into the model's own message, once per restore id), so the agent
       is told which files were restored instead of assuming its edits exist.
       Tests: `tests/harness.test.mjs` (restore ids are sent once and survive a
-      failed send). **Scoped capture stays open**: the 2000-file / 2 MiB / 32 MiB
-      refusal still stands, every send still captures the whole tree under the git
-      write lock (L14), and the shell can change paths the edit tools never see, so
-      a scoped design must either intercept shell writes or re-diff cheaply; that
-      redesign is not started.
+      failed send). **Implemented 2026-11-15:** submission records a metadata
+      census without copying contents. Before a potentially mutating tool, a
+      native barrier verifies that census and prepares a temporary baseline,
+      using copy-on-write clones when supported and bounded copies otherwise.
+      Read-only turns avoid content capture. At turn end only changed paths enter the durable before/after
+      Git trees. Regression coverage includes a real shell changing a workspace
+      with over 2,000 files and a 3 MiB changed file, conflict refusal, large
+      unchanged files, and cleanup on overlap or relaunch. The prior whole-tree
+      caps have been raised; exact bounds and fallback costs are in DECISIONS.md.
+      **Done 2026-11-15.** Census, baseline and completion scans run outside the global Git write
+      lock (L14); a bounded mutation journal and a non-restorable validation
+      state prevent overlapping native writes or revocation from publishing an
+      unsafe checkpoint. Tests cover lock release, overlapping/unrelated
+      mutations, interrupted validation, stale census refusal, and the private
+      native bridge acknowledgement before a tool writes. Eligible paths are
+      still enumerated; arbitrary shell writes need a temporary baseline before
+      mutation. `npm run verify` passed on this implementation, including the
+      Node and UI suites, accessibility/contrast checks, dependency audit,
+      production asset builds and all 233 native tests. The standard real-browser
+      test remains skipped. A packaged desktop pass is unrun (owner: repository maintainer).
 - [x] **F2.7 Git inside worktree threads (H9).** Add the worktree's git directory
       and the common object store (`git rev-parse --git-dir --git-common-dir`)
       to the sandbox write roots for that thread, without exposing the main

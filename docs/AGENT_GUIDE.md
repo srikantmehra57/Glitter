@@ -39,7 +39,7 @@ files (see the README's known limitations).
 | A keyboard shortcut | an entry in `lib/shortcuts.ts` and its action in `runShortcut` (`App.tsx`); add a native menu item in `lib.rs` only if it needs one |
 | Browser-preview mock data | `apps/desktop/src/lib/mock.ts` + `mockBridge` in `bridge.ts` |
 | A native command, git, files, dialogs, grants, logging | `apps/desktop/src-tauri/src/lib.rs` |
-| Per-turn file snapshots, retention, Undo and Reapply | `apps/desktop/src-tauri/src/snapshots.rs` |
+| Per-turn file snapshots, retention, Undo and Reapply | `apps/desktop/src-tauri/src/snapshots.rs`; the private `snapshotBarrier`/`snapshotBarrierAck` handshake in native `lib.rs` and bridge `index.ts`, `snapshotBarrier` in `harness/host.ts`, and `snapshot_window`/the native mutation journal in `lib.rs` keep capture outside the Git write lock |
 | Per-thread worktrees and their derived grants | `apps/desktop/src-tauri/src/worktrees.rs`, `git_worktree_*` in `lib.rs`, `threadScope` / `activeWorkspace` in `store.ts` |
 | The Files view and read-only viewer | `FilesPanel.tsx`, `lib/fileTree.ts`, native `read_workspace_file` in `lib.rs` |
 | Branches, commits, push, history and pull requests | `BranchMenu.tsx`, `CommitDialog.tsx`, `GitGraphPanel.tsx`, `ReviewDock.tsx`, native `git_branches` / `git_switch` / `git_commit` / `git_push` / `git_graph` / `git_pull_request` in `lib.rs` |

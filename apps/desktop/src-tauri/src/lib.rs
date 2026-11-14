@@ -793,6 +793,43 @@ fn sidecar_path(state: &AppState) -> Result<PathBuf, String> {
     Ok(canonical)
 }
 
+/// A private handshake with the bundled host. The agent waits for this native
+/// acknowledgement before a potentially mutating tool executes, so the
+/// pre-turn census can be converted into a baseline without trusting the UI.
+fn snapshot_barrier<R: Runtime>(app: &AppHandle<R>, payload: &Value) {
+    let Some(session) = payload.get("sessionId").and_then(Value::as_str).filter(|s| !s.is_empty() && s.len() <= 128) else { return; };
+    let Some(turn) = payload.get("turnId").and_then(Value::as_str).filter(|s| !s.is_empty() && s.len() <= 128) else { return; };
+    let Some(barrier) = payload.get("barrierId").and_then(Value::as_str).filter(|s| uuid::Uuid::parse_str(s).is_ok()) else { return; };
+    let (session, turn, barrier) = (session.to_owned(), turn.to_owned(), barrier.to_owned());
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        let state = handle.state::<AppState>();
+        if let Ok(grant) = require_session(&state, &session) {
+            if let Ok(root) = grant_root(&state, &grant) {
+                snapshot_window(&root, || {
+                    if let Ok(mut snapshots) = state.snapshots.lock() {
+                        snapshots.prepare_mutation(&grant, &root, &session, &turn);
+                    }
+                }, |(), clean| {
+                    if !clean || snapshot_owner(&state, &grant, &session).ok().as_ref() != Some(&root) {
+                        if let Ok(mut snapshots) = state.snapshots.lock() {
+                            snapshots.invalidate_turn(&grant, &root, &session, &turn, "Workspace access or files changed while preparing the baseline. Undo is unavailable.");
+                        }
+                    }
+                });
+            }
+        }
+        // Do not start a replacement bridge after an exit. An acknowledgement
+        // for a vanished process has no effect on a later one.
+        if let Ok(mut guard) = state.bridge.lock() {
+            if let Some(bridge) = guard.as_mut() {
+                let message = json!({ "id": format!("snapshot-{barrier}"), "method": "snapshotBarrierAck", "params": { "barrierId": barrier } });
+                let _ = writeln!(bridge.stdin, "{message}").and_then(|_| bridge.stdin.flush());
+            }
+        };
+    });
+}
+
 fn spawn_bridge_stdio<R: Runtime>(mut child: Child, app: &AppHandle<R>) -> Result<Bridge, String> {
     let stdout = child.stdout.take().ok_or("Bridge stdout missing")?;
     let stderr = child.stderr.take().ok_or("Bridge stderr missing")?;
@@ -808,6 +845,10 @@ fn spawn_bridge_stdio<R: Runtime>(mut child: Child, app: &AppHandle<R>) -> Resul
                         continue;
                     }
                     if let Ok(value) = serde_json::from_str::<Value>(&line) {
+                        if value.get("event").and_then(Value::as_str) == Some("snapshotBarrier") {
+                            snapshot_barrier(&handle, &value["payload"]);
+                            continue;
+                        }
                         snoop_bridge_response(&handle.state::<AppState>(), &value);
                         snoop_bridge_event(&handle.state::<AppState>(), &value);
                         observe_snapshots(&handle, &value);
@@ -927,6 +968,7 @@ fn spawn_bridge<R: Runtime>(app: &AppHandle<R>, state: &AppState) -> Result<Brid
         let mut cmd = command(node);
         cmd.arg(script);
         process::isolate_command(&mut cmd);
+        cmd.env("GLITTER_SNAPSHOT_BARRIER", "1");
         cmd.env("PATH", augmented_path());
         harness_env(app, &mut cmd);
         browser_env(state, &mut cmd);
@@ -942,6 +984,7 @@ fn spawn_bridge<R: Runtime>(app: &AppHandle<R>, state: &AppState) -> Result<Brid
         let mut cmd = command(runtime);
         cmd.arg(script);
         process::isolate_command(&mut cmd);
+        cmd.env("GLITTER_SNAPSHOT_BARRIER", "1");
         cmd.env("PATH", augmented_path());
         harness_env(app, &mut cmd);
         browser_env(state, &mut cmd);
@@ -1100,12 +1143,12 @@ fn bridge_request_impl<R: Runtime>(state: &AppState, app: &AppHandle<R>, id: Str
         track_pending(state, &id, &method, call_grant)?;
     }
     if method == "sendTurn" {
-        let session = params.get("sessionId").and_then(Value::as_str).unwrap_or("");
-        let grant = require_session(state, session)?;
+        let session = params.get("sessionId").and_then(Value::as_str).unwrap_or("").to_owned();
+        let grant = require_session(state, &session)?;
         let root = grant_root(state, &grant)?;
-        let _write = git_write_lock();
-        snapshot_owner(state, &grant, session)?;
-        if let Ok(mut snapshots) = state.snapshots.lock() {
+        snapshot_owner(state, &grant, &session)?;
+        snapshot_window(&root, || {
+          if let Ok(mut snapshots) = state.snapshots.lock() {
             // A failed capture never prevents the prompt from running; its
             // receipt explains why Undo is unavailable instead.
             let opened = app.path().app_data_dir().ok().map(|dir| snapshots.open(dir.join("turn-snapshots")));
@@ -1113,11 +1156,22 @@ fn bridge_request_impl<R: Runtime>(state: &AppState, app: &AppHandle<R>, id: Str
                 // `ifBusy` lets a queued (or steering) submit keep the running
                 // turn's baseline: it cannot overlap its own session's turn,
                 // only a run in another session.
-                snapshots.prepare(&id, &grant, &root, session, params.get("clientTurnId").and_then(Value::as_str), params.get("ifBusy").and_then(Value::as_str));
+                snapshots.prepare(&id, &grant, &root, &session, params.get("clientTurnId").and_then(Value::as_str), params.get("ifBusy").and_then(Value::as_str));
                 let restored = snapshots.restore_context(&grant, &root);
                 params.as_object_mut().ok_or("Bridge parameters must be an object")?.insert("workspaceRestores".into(), serde_json::to_value(restored).map_err(|_| "Restored file context is unavailable.")?);
             }
-        }
+          }
+          Ok::<(), String>(())
+        }, |result, clean| {
+            let owner = snapshot_owner(state, &grant, &session);
+            if !clean || owner.as_ref().ok() != Some(&root) {
+                if let Ok(mut snapshots) = state.snapshots.lock() {
+                    snapshots.invalidate_request(&id, "Workspace access or files changed during the initial scan. Undo is unavailable.");
+                }
+            }
+            if owner? != root { return Err("Workspace access changed during the initial scan.".into()); }
+            result
+        })?;
     }
     if method == "stopHost" {
         let _write = git_write_lock();
@@ -1172,6 +1226,26 @@ fn observe_snapshots<R: Runtime>(app: &AppHandle<R>, value: &Value) {
         return;
     }
     let binding = payload.get("sessionId").and_then(Value::as_str).and_then(|session| require_session(&state, session).ok()).and_then(|grant| grant_root(&state, &grant).ok().map(|root| (grant, root)));
+    if matches!(event, "turnCompleted" | "turnError") {
+        if let Some((grant, root)) = &binding {
+            let session = payload.get("sessionId").and_then(Value::as_str).unwrap_or("");
+            let infos = snapshot_window(root, || {
+                if let Ok(mut snapshots) = state.snapshots.lock() {
+                    snapshots.response(value);
+                    snapshots.event_deferred(event, payload, Some((grant, root.as_path())))
+                } else { Vec::new() }
+            }, |infos, clean| {
+                let safe = clean && snapshot_owner(&state, grant, session).ok().as_ref() == Some(root);
+                if let Ok(mut snapshots) = state.snapshots.lock() {
+                    infos.into_iter().map(|info| snapshots.finish_validation(&info, safe)).collect::<Vec<_>>()
+                } else { Vec::new() }
+            });
+            for info in infos {
+                let _ = app.emit("bridge-line", json!({ "type": "event", "event": "turnSnapshot", "payload": info }));
+            }
+            return;
+        }
+    }
     let _write = git_write_lock();
     if let Ok(mut snapshots) = state.snapshots.lock() {
         snapshots.response(value);
@@ -1209,6 +1283,7 @@ async fn turn_snapshot_restore<R: Runtime>(app: AppHandle<R>, grant_id: String, 
         let state = app.state::<AppState>();
         let root = snapshot_owner(&state, &grant_id, &session_id)?;
         let _write = git_write_lock();
+        record_workspace_mutation(&root);
         let mut snapshots = state.snapshots.lock().map_err(|_| "Snapshot storage is unavailable.")?;
         snapshots.open(app.path().app_data_dir().map_err(|_| "Snapshot storage is unavailable.")?.join("turn-snapshots"))?;
         // Resolve again after waiting behind another native mutation.
@@ -1483,6 +1558,51 @@ fn run_git_command_capped(mut cmd: Command, args: &[&str], limit: usize) -> Resu
 /// clicks cannot race for `index.lock`. Reads run without optional locks and
 /// never wait on this.
 static GIT_WRITE_LOCK: Mutex<()> = Mutex::new(());
+
+/// Mutations are journalled while holding GIT_WRITE_LOCK. Snapshot scans can
+/// then run without that global lock and fail closed if a native write touched
+/// the same workspace during the scan. The bounded journal fails closed if a
+/// particularly busy scan outlives the retained history.
+#[derive(Default)]
+struct WorkspaceMutations {
+    sequence: u64,
+    discarded_through: u64,
+    entries: VecDeque<(u64, PathBuf)>,
+}
+
+impl WorkspaceMutations {
+    fn record(&mut self, root: &Path) {
+        self.sequence = self.sequence.saturating_add(1);
+        self.entries.push_back((self.sequence, root.to_path_buf()));
+        if self.entries.len() > 4096 {
+            if let Some((sequence, _)) = self.entries.pop_front() { self.discarded_through = sequence; }
+        }
+    }
+
+    fn changed_since(&self, root: &Path, sequence: u64) -> bool {
+        sequence < self.discarded_through || self.entries.iter().any(|(at, path)| *at > sequence && (root.starts_with(path) || path.starts_with(root)))
+    }
+}
+
+static WORKSPACE_MUTATIONS: Mutex<WorkspaceMutations> = Mutex::new(WorkspaceMutations { sequence: 0, discarded_through: 0, entries: VecDeque::new() });
+
+/// Caller holds GIT_WRITE_LOCK and records before touching the workspace.
+fn record_workspace_mutation(root: &Path) {
+    WORKSPACE_MUTATIONS.lock().unwrap_or_else(|error| error.into_inner()).record(root);
+}
+
+/// Run expensive snapshot I/O without GIT_WRITE_LOCK. The finish callback runs
+/// under the lock and must validate ownership and publish or reject the result.
+fn snapshot_window<T, U>(root: &Path, capture: impl FnOnce() -> T, finish: impl FnOnce(T, bool) -> U) -> U {
+    let sequence = {
+        let _write = git_write_lock();
+        WORKSPACE_MUTATIONS.lock().unwrap_or_else(|error| error.into_inner()).sequence
+    };
+    let result = capture();
+    let _write = git_write_lock();
+    let clean = !WORKSPACE_MUTATIONS.lock().unwrap_or_else(|error| error.into_inner()).changed_since(root, sequence);
+    finish(result, clean)
+}
 
 fn git_write_lock() -> std::sync::MutexGuard<'static, ()> {
     // The guarded value is `()`, so a poisoned lock holds no broken state.
@@ -2030,6 +2150,7 @@ async fn git_init(state: State<'_, AppState>, grant_id: String) -> Result<GitSna
     let cwd = grant_root(&state, &grant_id)?;
     blocking(move || {
         let _write = git_write_lock();
+        record_workspace_mutation(&cwd);
         git_init_at(&cwd, &grant_id)
     })
     .await
@@ -2112,6 +2233,8 @@ fn git_worktree_create_inner(state: &AppState, store: &Path, grant_id: &str, bas
         return Err("Start a worktree thread from the workspace, not from another worktree.".into());
     }
     let _write = git_write_lock();
+    record_workspace_mutation(&root);
+    record_workspace_mutation(store);
     let created = worktrees::create(&root, store, base)?;
     // The grant may have been revoked while git ran. Its worktrees go with it.
     if grant_root(state, grant_id).ok().as_ref() != Some(&root) || !created.path.starts_with(store) {
@@ -2180,6 +2303,7 @@ fn git_worktree_handoff_inner(state: &AppState, store: &Path, grant_id: &str) ->
         .filter(|repo| repo.exists())
         .ok_or("The workspace this worktree came from is not open. Re-open it, then try again.")?;
     let _write = git_write_lock();
+    record_workspace_mutation(&repo);
     let Some(patch) = worktrees::changes(&repo, &dir)? else {
         return Ok(WorktreeHandoff {
             files: 0,
@@ -2230,6 +2354,8 @@ fn git_worktree_remove_inner(state: &AppState, store: &Path, grant_id: &str) -> 
         let repo = grants.values().find(|root| !root.starts_with(store) && worktrees::repo_store(store, root) == home).cloned();
         (dir, repo)
     };
+    record_workspace_mutation(&dir);
+    if let Some(repo) = &repo { record_workspace_mutation(repo); }
     let removed = worktrees::remove(repo.as_deref().filter(|repo| repo.exists()), &dir, true)?;
     native_log("info", "worktree.remove", &format!("git worktree removed: grant {}", grant_tag(grant_id)));
     if let Ok(mut terminals) = state.terminals.lock() {
@@ -2358,6 +2484,7 @@ async fn git_switch(state: State<'_, AppState>, grant_id: String, branch: String
     let cwd = grant_root(&state, &grant_id)?;
     blocking(move || {
         let _guard = git_write_lock();
+        record_workspace_mutation(&cwd);
         git_switch_at(&cwd, &branch, create)?;
         native_log(
             "info",
@@ -2485,6 +2612,7 @@ async fn git_pull(state: State<'_, AppState>, grant_id: String) -> Result<GitSna
     let cwd = grant_root(&state, &grant_id)?;
     blocking(move || {
         let _guard = git_write_lock();
+        record_workspace_mutation(&cwd);
         git_pull_at(&cwd)?;
         native_log("info", "git.pull", &format!("git pull in grant {}", grant_tag(&grant_id)));
         git_snapshot_for(&cwd)
@@ -2729,6 +2857,7 @@ async fn git_discard_files(state: State<'_, AppState>, grant_id: String, paths: 
     let cwd = grant_root(&state, &grant_id)?;
     blocking(move || {
         let _write = git_write_lock();
+        record_workspace_mutation(&cwd);
         git_discard_files_at(&cwd, &grant_id, paths)
     })
     .await
@@ -2816,6 +2945,7 @@ async fn git_discard_all(state: State<'_, AppState>, grant_id: String) -> Result
     let cwd = grant_root(&state, &grant_id)?;
     blocking(move || {
         let _write = git_write_lock();
+        record_workspace_mutation(&cwd);
         git_discard_all_at(&cwd, &grant_id)
     })
     .await
@@ -2877,6 +3007,7 @@ async fn git_discard_hunk(state: State<'_, AppState>, grant_id: String, path: St
     let cwd = grant_root(&state, &grant_id)?;
     blocking(move || {
         let _write = git_write_lock();
+        record_workspace_mutation(&cwd);
         let rel = discard_path(&cwd, &path)?;
         let scoped = format!(":(literal){rel}");
         let has_head = run_git(&cwd, &["rev-parse", "--verify", "HEAD"]).is_ok();
@@ -2927,6 +3058,7 @@ async fn git_stage(state: State<'_, AppState>, grant_id: String, paths: Vec<Stri
     let cwd = grant_root(&state, &grant_id)?;
     blocking(move || {
         let _write = git_write_lock();
+        record_workspace_mutation(&cwd);
         git_stage_at(&cwd, &grant_id, paths, stage)
     })
     .await
@@ -2974,6 +3106,7 @@ async fn git_commit(state: State<'_, AppState>, grant_id: String, message: Strin
     // Git can take a long time; it must not run on the UI thread.
     blocking(move || {
         let _write = git_write_lock();
+        record_workspace_mutation(&cwd);
         let snapshot = git_commit_at(&cwd, &trimmed, include_unstaged)?;
         native_log("info", "git.commit", &format!("git commit in grant {}", grant_tag(&grant_id)));
         Ok(snapshot)
@@ -4820,6 +4953,65 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snapshot_scan_releases_git_lock_and_detects_overlapping_mutations() {
+        let root = std::env::temp_dir().join(format!("snapshot-window-{}", uuid::Uuid::new_v4()));
+        let other = std::env::temp_dir().join(format!("snapshot-other-{}", uuid::Uuid::new_v4()));
+        let clean = snapshot_window(&root, || {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let nested = root.join("nested");
+            std::thread::spawn(move || {
+                let _write = git_write_lock();
+                record_workspace_mutation(&nested);
+                tx.send(()).unwrap();
+            });
+            rx.recv_timeout(Duration::from_secs(3)).expect("scan held the Git write lock");
+        }, |(), clean| clean);
+        assert!(!clean, "an overlapping mutation must invalidate the scan");
+        let clean = snapshot_window(&root, || {
+            let _write = git_write_lock();
+            record_workspace_mutation(&other);
+        }, |(), clean| clean);
+        assert!(clean, "an unrelated workspace must not invalidate the scan");
+    }
+
+    #[test]
+    fn snapshot_mutation_journal_fails_closed_when_history_is_evicted() {
+        let mut journal = WorkspaceMutations::default();
+        for index in 0..4097 { journal.record(&PathBuf::from(format!("/other/{index}"))); }
+        assert!(journal.changed_since(Path::new("/workspace"), 0));
+        assert!(!journal.changed_since(Path::new("/workspace"), journal.sequence));
+    }
+
+    #[test]
+    fn a_native_mutation_during_completion_cannot_publish_a_restorable_snapshot() {
+        let scratch = std::env::temp_dir().join(format!("snapshot-race-{}", uuid::Uuid::new_v4()));
+        let root = scratch.join("workspace");
+        std::fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        std::fs::write(root.join("a"), b"before").unwrap();
+        let store = Mutex::new(snapshots::Snapshots::default());
+        {
+            let mut snapshots = store.lock().unwrap();
+            snapshots.open(scratch.join("store")).unwrap();
+            snapshots.prepare("req", "grant", &root, "s", Some("key"), None);
+            snapshots.event("turnStarted", &json!({"sessionId":"s", "turnId":"t"}), Some(("grant", &root)));
+            snapshots.prepare_mutation("grant", &root, "s", "t");
+        }
+        std::fs::write(root.join("a"), b"agent").unwrap();
+        let info = snapshot_window(&root, || {
+            let info = store.lock().unwrap().event_deferred("turnCompleted", &json!({"sessionId":"s", "turnId":"t"}), Some(("grant", &root))).pop().unwrap();
+            let _write = git_write_lock();
+            record_workspace_mutation(&root);
+            std::fs::write(root.join("a"), b"native change").unwrap();
+            info
+        }, |info, clean| store.lock().unwrap().finish_validation(&info, clean));
+        assert_eq!(info.state, "unavailable");
+        assert!(store.lock().unwrap().restore("grant", &root, "s", &info.snapshot_id, false).is_err());
+        assert_eq!(std::fs::read(root.join("a")).unwrap(), b"native change");
+        let _ = std::fs::remove_dir_all(scratch);
+    }
 
     struct LogTestDir(PathBuf);
 

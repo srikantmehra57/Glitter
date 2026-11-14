@@ -12,6 +12,7 @@ import { join } from "node:path";
 
 let buffer = "";
 let workspaceRoot;
+let pendingCheckpoint;
 
 function respond(id, result) {
   process.stdout.write(`${JSON.stringify({ id, ok: true, result })}\n`);
@@ -52,11 +53,20 @@ function handle(request) {
     case "sendTurn":
       if (params.text === "checkpoint test") {
         emit("turnStarted", { sessionId: params.sessionId, turnId: "t-1" });
-        writeFileSync(join(workspaceRoot, "checkpoint.txt"), "agent edit\n");
-        // Exercise the terminal-before-ack ordering against the native shell.
-        emit("turnCompleted", { sessionId: params.sessionId, turnId: "t-1", outcome: { kind: "completed", params: { terminal: "completed" } } });
+        pendingCheckpoint = { id, sessionId: params.sessionId, text: params.text };
+        emit("snapshotBarrier", { sessionId: params.sessionId, turnId: "t-1", barrierId: "12345678-1234-4234-8234-123456789abc" });
+        return;
       }
       return respond(id, { turnId: "t-1", sessionId: params.sessionId, text: params.text });
+    case "snapshotBarrierAck": {
+      if (!pendingCheckpoint || params.barrierId !== "12345678-1234-4234-8234-123456789abc") return;
+      const pending = pendingCheckpoint;
+      pendingCheckpoint = undefined;
+      writeFileSync(join(workspaceRoot, "checkpoint.txt"), "agent edit\n");
+      // Exercise the terminal-before-ack ordering against the native shell.
+      emit("turnCompleted", { sessionId: pending.sessionId, turnId: "t-1", outcome: { kind: "completed", params: { terminal: "completed" } } });
+      return respond(pending.id, { turnId: "t-1", sessionId: pending.sessionId, text: pending.text });
+    }
     case "cancelTurn":
       return respond(id, { status: "accepted", sessionId: params.sessionId });
     case "decideApproval":

@@ -9,6 +9,7 @@ import type { BrowserControlInput, BrowserManager } from "./browser.js";
 import type { BridgeRequest, UserInputResponse } from "./protocol.js";
 import { CREATE_CACHE_TTL_MS, HOST_QUEUE_LIMIT } from "./isolation.js";
 import { normalizeProtectedPaths } from "./harness/permission/protected.js";
+import { randomUUID } from "node:crypto";
 
 /**
  * The app's agent process. The native shell spawns it once and speaks NDJSON
@@ -21,7 +22,28 @@ diagnostics.remember(process.env);
 const harnessAuthorizations = new Map<string, McpAuthorization>();
 let browser: BrowserManager | undefined;
 let browserLoading: Promise<BrowserManager> | null = null;
-const harness = new HarnessHost((event, payload) => emit(event, payload), undefined, undefined, undefined, (sessionId) => harnessAuthorizations.get(sessionId));
+const snapshotWaiters = new Map<string, () => void>();
+function waitForSnapshot(sessionId: string, turnId: string, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.reject(new Error("The user stopped this turn."));
+  const barrierId = randomUUID();
+  return new Promise((resolve, reject) => {
+    const finish = (error?: Error) => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", stopped);
+      snapshotWaiters.delete(barrierId);
+      if (error) reject(error); else resolve();
+    };
+    const stopped = () => finish(new Error("The user stopped this turn."));
+    const timer = setTimeout(() => finish(new Error("The file checkpoint did not respond; the tool was not run.")), 60_000);
+    timer.unref?.();
+    snapshotWaiters.set(barrierId, () => finish());
+    signal.addEventListener("abort", stopped, { once: true });
+    emit("snapshotBarrier", { sessionId, turnId, barrierId });
+  });
+}
+const harness = new HarnessHost((event, payload) => emit(event, payload), undefined, undefined,
+  process.env.GLITTER_SNAPSHOT_BARRIER === "1" ? { snapshotBarrier: waitForSnapshot } : undefined,
+  (sessionId) => harnessAuthorizations.get(sessionId));
 async function ensureBrowser(): Promise<BrowserManager> {
   if (!browserLoading) browserLoading = (async () => {
     const { BrowserManager, browserExtension } = await import("./browser.js");
@@ -498,6 +520,13 @@ process.stdin.on("data", (chunk: Buffer) => {
       const deadlineInMs = typeof request.deadlineInMs === "number" && Number.isFinite(request.deadlineInMs) ? Math.max(0, request.deadlineInMs) : undefined;
       const deadlineAt = deadlineInMs == null ? undefined : performance.now() + deadlineInMs;
       const params = request.params ?? {};
+      // This private acknowledgement comes only from the native bridge, not
+      // the renderer. It bypasses session queues so a waiting tool cannot
+      // deadlock behind its own turn.
+      if (request.method === "snapshotBarrierAck") {
+        if (typeof params.barrierId === "string") snapshotWaiters.get(params.barrierId)?.();
+        return;
+      }
       void enqueue(queueKey(request.method, params), deadlineAt, () => dispatch(request.method, params))
         .then((result) => write({ id: request.id, ok: true, result }))
         .catch((error: unknown) => write({ id: request.id, ok: false, ...failureOf(error) }));

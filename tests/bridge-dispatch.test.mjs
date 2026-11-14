@@ -20,7 +20,7 @@ const harnessStub = `
 export const HARNESS_ID = 'harness';
 export const HARNESS_NAME = 'Harness';
 export class HarnessHost {
-  constructor() { this.spec = { id: HARNESS_ID, name: HARNESS_NAME }; this.registry = { register() {} }; this.sessions = new Set(); }
+  constructor(_emit, _store, _fetch, limits) { this.spec = { id: HARNESS_ID, name: HARNESS_NAME }; this.registry = { register() {} }; this.sessions = new Set(); this.limits = limits; }
   setCredentials(credentials) { this.credentials = credentials; }
   async start() {}
   isolation() { return { env: 'minimal', osSandbox: 'enforced', platform: 'test', cwd: '/tmp', consentRequired: false }; }
@@ -36,6 +36,7 @@ export class HarnessHost {
     return { closed: true };
   }
   async sendTurn(options) {
+    if (options.text === 'wait-checkpoint') await this.limits.snapshotBarrier(options.sessionId, 'turn-1', new AbortController().signal);
     if (process.env.GLITTER_TEST_HANG_SUBMIT) return new Promise(() => {});
     if (options.text === 'throw-credential') throw new Error('Authorization: Bearer CANARY-DISPATCH');
     if (options.text === 'throw-known-key') throw new Error('rejected CANARY-KNOWN-KEY');
@@ -80,6 +81,7 @@ function link(child) {
   let buffer = '';
   const waiters = new Map();
   const stderr = [];
+  const events = [];
   child.stdout.setEncoding('utf8');
   child.stderr.setEncoding('utf8');
   child.stderr.on('data', (chunk) => stderr.push(chunk));
@@ -91,6 +93,7 @@ function link(child) {
       buffer = buffer.slice(newline + 1);
       if (!line) continue;
       const message = JSON.parse(line);
+      if (message.type === 'event') events.push(message);
       const waiter = waiters.get(message.id ?? null);
       if (waiter) { waiters.delete(message.id ?? null); waiter(message); }
     }
@@ -112,9 +115,25 @@ function link(child) {
     },
     raw: (line) => pending(null, () => child.stdin.write(`${line}\n`)),
     send: (line) => child.stdin.write(`${line}\n`),
+    events,
     stderr,
   };
 }
+
+test('native checkpoint acknowledgement bypasses the waiting session queue', async () => {
+  await withBridge(async (bridge) => {
+    await bridge.request('startSession', { workspaceRoot: '/repo' });
+    let finished = false;
+    const pending = bridge.request('sendTurn', { sessionId: 'h-owned', text: 'wait-checkpoint' }).then((result) => { finished = true; return result; });
+    for (let n = 0; n < 300 && !bridge.events.some((event) => event.event === 'snapshotBarrier'); n += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+    const barrier = bridge.events.find((event) => event.event === 'snapshotBarrier');
+    assert.equal(barrier?.payload.sessionId, 'h-owned');
+    assert.equal(barrier?.payload.turnId, 'turn-1');
+    assert.equal(finished, false);
+    bridge.send(JSON.stringify({ id: 'native-ack', method: 'snapshotBarrierAck', params: { barrierId: barrier.payload.barrierId } }));
+    assert.equal((await pending).ok, true);
+  }, { GLITTER_SNAPSHOT_BARRIER: '1' });
+});
 
 async function withBridge(body, env = {}) {
   const child = spawn(process.execPath, [outfile], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, ...env } });

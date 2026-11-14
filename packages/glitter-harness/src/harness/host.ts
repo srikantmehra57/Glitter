@@ -383,6 +383,8 @@ type HostLimits = {
   approvalTtlMs?: number;
   /** Test seam: invoked after a call is approved and before it runs. Production leaves it unset. */
   beforeTool?: (name: string) => Promise<void> | void;
+  /** Native desktop checkpoint barrier, before any tool that can affect files. */
+  snapshotBarrier?: (sessionId: string, turnId: string, signal: AbortSignal) => Promise<void>;
   /** False when nothing can answer an approval (a headless run): every request is refused as unavailable. */
   approvalChannel?: boolean;
   /** Test seam: the folder user skills load from. Production uses the OS home folder. */
@@ -3556,6 +3558,10 @@ export class HarnessHost {
       }
     }
     if (this.limits.beforeTool) await this.limits.beforeTool(call.name);
+    if (this.limits.snapshotBarrier && (kind !== "read" && kind !== "plan" || call.name === "kill_shell")) {
+      const owner = this.surface(live);
+      await this.limits.snapshotBarrier(owner.meta.sessionId, owner.turnId, signal);
+    }
     const observed = { id: call.id, name: call.name, input: frozen };
     await this.hook(turn, "toolStarting", { context: turn.context, call: observed });
     if (signal.aborted) {
