@@ -733,6 +733,9 @@ and the navigation, search and the command palette all read those names.
   follows in a settings card with labelled numeric fields for turn steps,
   delegated steps, approval expiry and the transient retry budget. Each field
   shows its units and bounds; failed application offers a retry in the card.
+- **Threads deletion**: the existing destructive confirmation states that saved
+  and delegated conversations are permanently deleted. A failed deletion keeps
+  the thread and unsent draft available for retry; Archive stays reversible.
 - **Usage**: the heading reads **Usage stats**, with an **App usage** pill beside
   it and no sentence or hairline. The column is 960px so the year of activity
   fits; every other page stays 760px. A stat strip leads with total tokens

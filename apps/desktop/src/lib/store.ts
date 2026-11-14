@@ -85,6 +85,7 @@ let harnessRulesQueue: Promise<void> = Promise.resolve();
 /** The run limits the running bridge was last told. A new process starts with the built-in defaults. */
 let harnessLimitsApplied: string | null = null;
 let harnessLimitsQueue: Promise<void> = Promise.resolve();
+const deletingThreads = new Set<string>();
 /**
  * The newest agent detection still running. The UI no longer waits for it at
  * launch, so anything that needs to know which agents exist (listing threads,
@@ -469,7 +470,7 @@ type AppStore = Settings & {
   /** Persist a drag-reordered thread list; ids are given in the order they now appear. */
   reorderThreads: (sessionIds: string[]) => void;
   archiveThread: (sessionId: string, archived?: boolean) => void;
-  deleteThread: (sessionId: string) => void;
+  deleteThread: (sessionId: string) => Promise<void>;
   compactThread: () => Promise<void>;
   /** Child drill-down: a delegated child's result and transcript (`readChildSession`). */
   childSession: { sessionId: string; itemId: string; title: string; loading: boolean; error: string | null; result: SubagentResult | null; items: TranscriptItem[] } | null;
@@ -1742,23 +1743,32 @@ export const useAppStore = create<AppStore>((set, get) => ({
     rescope(get, set, scope);
   },
 
-  deleteThread: (sessionId) => {
+  deleteThread: async (sessionId) => {
+    if (deletingThreads.has(sessionId)) return;
+    const removed = get().threads.find((thread) => thread.sessionId === sessionId);
+    if (!removed) return;
+    deletingThreads.add(sessionId);
+    try {
+      if (!get().preview) {
+        await cancelThreadTurns([removed]);
+        await bridge("deleteSession", { sessionId });
+      }
+    } catch (error) {
+      set({ error: describeError("Could not delete the thread. Retry deletion", error) });
+      deletingThreads.delete(sessionId);
+      return;
+    }
+    deletingThreads.delete(sessionId);
     const selected = get().selectedSessionId === sessionId;
     const scope = activeWorkspace(get())?.grantId;
-    // The host keeps running the turn whether or not this app still lists the
-    // thread, so it has to be stopped here: a deleted thread has nowhere to show
-    // an approval, and the agent would keep spending the user's quota invisibly.
-    const removed = get().threads.find((thread) => thread.sessionId === sessionId);
-    const stopped = cancelThreadTurns(removed ? [removed] : []);
     const owner = threadScope(get(), removed);
     const forgotten = owner?.grantId && !get().preview ? forgetTurnSnapshots(owner.grantId, sessionId).catch(() => {}) : Promise.resolve();
-    releaseThreadSessions([sessionId], stopped);
     // A worktree goes with its last thread. Forks share their source's worktree,
     // so it stays while any other thread still lives there. Removal waits for
     // the stop and the snapshot cleanup, which both still need the grant.
     const worktree = removed?.worktree;
     if (worktree && !get().preview && !get().threads.some((thread) => thread.sessionId !== sessionId && thread.worktree?.grantId === worktree.grantId)) {
-      void Promise.all([stopped, forgotten]).then(() => gitWorktreeRemove(worktree.grantId)).then((result) => {
+      void forgotten.then(() => gitWorktreeRemove(worktree.grantId)).then((result) => {
         if (result.branchKept && result.branch) set({ error: `Worktree removed. Branch ${result.branch} was kept because it has commits that are not on another branch.` });
       }, (error) => set({ error: describeError("The thread was deleted, but its worktree could not be removed", error) }));
     }

@@ -701,15 +701,25 @@ the user's toolchains, and delegates usefully in the default permission mode.
 
 ## Phase F3 — Thread lifecycle and data ownership (fix side)
 
-**Status:** not started · **Depends on:** F1 · **Gate for:** trust in local data
+**Status:** in progress · **Depends on:** F1 · **Gate for:** trust in local data
 handling. (Conversation fork/export/edit-resend is D3.4.)
 
-- [ ] **F3.1 Wire thread deletion (H5).** Add an authorized bridge verb that calls
+- [x] **F3.1 Wire thread deletion (H5).** Add an authorized bridge verb that calls
       `SessionStore.remove()` (index + JSONL), with native session/grant
       authorization and a preview mock; call it from `deleteThread`. Remove the
       thread's delegated child sessions (their logs and index rows) with it. Keep CLI and
       app views consistent. Decide and document whether deletion is recoverable
       (trash) or permanent.
+      **Done 2026-11-15:** permanent deletion, with native session/grant
+      authorization and a stored-workspace check. The host waits for stopped
+      turn/compaction work, deletes descendants before the parent, and removes
+      their logs and index rows. Backup recovery cannot resurrect the rows.
+      The UI waits for success and preserves the draft on failure. Regression
+      coverage includes descendants, index recovery, active-turn settlement,
+      workspace mismatch and retry after a failed deletion.
+      `npm run verify` passed: 879 Node tests (one real-browser test skipped),
+      502 UI tests and 233 native tests. A packaged desktop deletion pass is
+      unrun (owner: repository maintainer).
 - [ ] **F3.2 Cross-process session lock.** Add a per-session writer lease so the
       app and CLI cannot append divergent histories to one thread; a second
       writer is refused with a clear error, not a README warning.

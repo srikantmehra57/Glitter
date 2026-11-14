@@ -312,6 +312,7 @@ type Live = {
   /** Commands, prefixes, files and folders the user allowed for the rest of the thread. */
   grants: Grant[];
   prompting: boolean;
+  work?: Promise<unknown>;
   controller: AbortController | null;
   turnId: string;
   counter: number;
@@ -401,6 +402,7 @@ export class HarnessHost {
   /** Files an edit asks about in every mode and the shell cannot write (Settings → Permissions). */
   private protected: ProtectedPaths = compileProtectedPaths(DEFAULT_PROTECTED_PATHS);
   private sessions = new Map<string, Live>();
+  private deleting = new Set<string>();
   private approvals = new Map<string, Approval>();
   private catalog: { key: string; at: number; models: CatalogModel[] } | null = null;
   /** The listing in flight and the keys it was started with; a newly added key starts a new one. */
@@ -813,6 +815,7 @@ export class HarnessHost {
   }
 
   async resumeSession(options: { sessionId: string; workspaceRoot: string; approvalMode?: string }) {
+    if (this.deleting.has(options.sessionId)) throw new Error("This thread is being deleted.");
     const open = this.sessions.get(options.sessionId);
     if (open) return { sessionId: options.sessionId, alreadyOpen: true, agentConfig: this.config(open), userInputs: this.openQuestions(open) };
     const meta = await this.store.meta(options.sessionId);
@@ -923,6 +926,47 @@ export class HarnessHost {
     return { closed: true };
   }
 
+  /** Permanent deletion is scoped to the native-authorized workspace. */
+  async deleteSession(options: { sessionId: string; workspaceRoot: string }) {
+    const meta = await this.store.meta(options.sessionId);
+    if (!meta) return { deleted: true };
+    if (meta.workspaceRoot !== options.workspaceRoot || meta.delegation) throw new Error("That thread does not belong to this workspace.");
+    if (this.deleting.has(options.sessionId)) throw new Error("This thread is being deleted.");
+    this.deleting.add(options.sessionId);
+    try {
+      const live = this.sessions.get(options.sessionId);
+      if (live) {
+        this.stopInFlight(live);
+        live.compactionController?.abort();
+        await Promise.all([live.work, live.compacting]);
+      }
+      // The parent turn has fully settled, so it cannot create another child or
+      // enqueue a late transcript write after the logs have been removed.
+      const rows = await this.store.list();
+      const ids = new Set([options.sessionId]);
+      for (let changed = true; changed;) {
+        changed = false;
+        for (const row of rows) if (row.delegation && ids.has(row.delegation.parentSessionId) && !ids.has(row.sessionId)) {
+          if (row.workspaceRoot !== options.workspaceRoot) throw new Error("A delegated thread has an inconsistent workspace; deletion was refused.");
+          ids.add(row.sessionId);
+          changed = true;
+        }
+      }
+      for (const sessionId of [...ids].reverse()) {
+        const child = this.sessions.get(sessionId);
+        if (child) {
+          this.stopInFlight(child);
+          child.compactionController?.abort();
+          await Promise.all([child.work, child.compacting]);
+        }
+        await this.closeSession({ sessionId });
+        await this.store.settled();
+        await this.store.remove(sessionId);
+      }
+      return { deleted: true };
+    } finally { this.deleting.delete(options.sessionId); }
+  }
+
   /**
    * Settings → Permissions' rules and protected paths. Answers with the rules
    * that could not be read, so the app can say so. Leaving the protected paths
@@ -1021,6 +1065,7 @@ export class HarnessHost {
   }
 
   private requireLive(sessionId: string) {
+    if (this.deleting.has(sessionId)) throw new Error("This thread is being deleted.");
     const live = this.sessions.get(sessionId);
     if (!live) throw new Error("Session is not open. Reopen the thread.");
     return live;
@@ -3098,7 +3143,7 @@ export class HarnessHost {
 
   /** The net under a turn: `runTurn` settles its own failures, so anything that reaches here is a bug, and it must not end the process. */
   private guardTurn(live: Live, turnId: string, work: Promise<unknown>): void {
-    work.catch((error: unknown) => this.abandonTurn(live, turnId, error));
+    live.work = work.catch((error: unknown) => this.abandonTurn(live, turnId, error));
   }
 
   /** End a turn that could not start or finish, so the thread is never left busy and the app is told. */

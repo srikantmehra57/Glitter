@@ -35,6 +35,7 @@ export class HarnessHost {
     this.sessions.delete(options.sessionId);
     return { closed: true };
   }
+  async deleteSession(options) { this.sessions.delete(options.sessionId); return { deleted: true, workspaceRoot: options.workspaceRoot }; }
   async sendTurn(options) {
     if (options.text === 'wait-checkpoint') await this.limits.snapshotBarrier(options.sessionId, 'turn-1', new AbortController().signal);
     if (process.env.GLITTER_TEST_HANG_SUBMIT) return new Promise(() => {});
@@ -368,6 +369,13 @@ test('session verbs route to the Harness with their parameters', async () => {
     assert.deepEqual((await bridge.request('listSessions', { workspaceRoot: '/repo' })).result, { sessions: [{ sessionId: 'h-owned' }] });
     const skill = await bridge.request('sendTurn', { sessionId: 'h-owned', text: 'go', skill: { selector: 'review', arguments: 42 } });
     assert.deepEqual(skill.result.skill, { selector: 'review' }, 'non-string skill arguments are dropped');
+  });
+});
+
+test('deletion forwards the authorized workspace to the Harness', async () => {
+  await withBridge(async (bridge) => {
+    const result = await bridge.request('deleteSession', { sessionId: 'h-owned', workspaceRoot: '/repo' });
+    assert.deepEqual(result.result, { deleted: true, workspaceRoot: '/repo' });
   });
 });
 

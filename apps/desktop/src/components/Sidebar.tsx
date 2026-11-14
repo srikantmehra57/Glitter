@@ -666,7 +666,7 @@ export function Sidebar({ onOpenThreads }: { onOpenThreads?: () => void } = {}) 
       reportIssue: (id) => { setMenu(null); void reportThreadIssue(id); },
       remove: (row) => {
         setMenu(null);
-        void store().confirm({ title: `Delete “${row.title}”?`, body: ["It is removed from Glitter. This cannot be undone.", worktreeRemovalNote(store().threads, [row.sessionId])].filter(Boolean).join(" "), confirmLabel: "Delete", danger: true }).then((ok) => { if (ok) store().deleteThread(row.sessionId); });
+        void store().confirm({ title: `Delete “${row.title}”?`, body: ["Its saved conversation and delegated conversations are permanently deleted. This cannot be undone.", worktreeRemovalNote(store().threads, [row.sessionId])].filter(Boolean).join(" "), confirmLabel: "Delete", danger: true }).then((ok) => { if (ok) void store().deleteThread(row.sessionId); });
       },
       dragStart: (event, id) => { draggingId.current = id; setDragging(id); event.dataTransfer.effectAllowed = "move"; event.dataTransfer.setData("text/plain", id); },
       dragOver: (event, row) => {

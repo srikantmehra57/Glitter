@@ -603,7 +603,7 @@ export function SettingsModal() {
               className="ghost-btn small"
               onClick={() => {
                 const count = s.threads.filter((thread) => thread.archived).length;
-                void s.confirm({ title: `Delete ${count} archived thread${count === 1 ? "" : "s"} from Glitter?`, body: ["They are removed from Glitter and cannot be brought back into this list.", worktreeRemovalNote(s.threads, s.threads.filter((thread) => thread.archived).map((thread) => thread.sessionId))].filter(Boolean).join(" "), confirmLabel: "Delete all", danger: true }).then((ok) => {
+                void s.confirm({ title: `Delete ${count} archived thread${count === 1 ? "" : "s"} from Glitter?`, body: ["Their saved conversations and delegated conversations are permanently deleted. This cannot be undone.", worktreeRemovalNote(s.threads, s.threads.filter((thread) => thread.archived).map((thread) => thread.sessionId))].filter(Boolean).join(" "), confirmLabel: "Delete all", danger: true }).then((ok) => {
                   if (!ok) return;
                   for (const thread of s.threads.filter((item) => item.archived)) s.deleteThread(thread.sessionId);
                 });
@@ -627,7 +627,7 @@ export function SettingsModal() {
                     type="button"
                     className="ghost-btn small"
                     onClick={() => {
-                      void s.confirm({ title: `Delete “${thread.title}” from Glitter?`, body: worktreeRemovalNote(s.threads, [thread.sessionId]) || undefined, confirmLabel: "Delete", danger: true }).then((ok) => { if (ok) s.deleteThread(thread.sessionId); });
+                      void s.confirm({ title: `Delete “${thread.title}” from Glitter?`, body: ["Its saved conversation and delegated conversations are permanently deleted. This cannot be undone.", worktreeRemovalNote(s.threads, [thread.sessionId])].filter(Boolean).join(" "), confirmLabel: "Delete", danger: true }).then((ok) => { if (ok) void s.deleteThread(thread.sessionId); });
                     }}
                   >
                     <Trash2 size={11} />Delete

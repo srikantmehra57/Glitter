@@ -266,7 +266,7 @@ export class SessionStore {
   }
 
   /** Re-read under the lock, apply one change, and write the result. */
-  private changeIndex(change: (index: Map<string, SessionMeta>) => void | Promise<void>): Promise<void> {
+  private changeIndex(change: (index: Map<string, SessionMeta>) => void | Promise<void>, scrubBackup = false): Promise<void> {
     return this.locked(async () => {
       const index = await this.load();
       await change(index);
@@ -276,6 +276,7 @@ export class SessionStore {
       else await copyFile(this.indexFile, this.backupFile).catch(() => undefined);
       const temporary = `${this.indexFile}.${process.pid}.tmp`;
       await writeFile(temporary, JSON.stringify([...index.values()]), { mode: 0o600 });
+      if (scrubBackup) await copyFile(temporary, this.backupFile);
       await rename(temporary, this.indexFile);
       this.restored = false;
       this.indexStamp = await this.stampOf();
@@ -475,9 +476,12 @@ export class SessionStore {
   }
 
   remove(sessionId: string): Promise<void> {
+    this.file(sessionId); // Validate before touching the index.
     return this.serial(async () => {
-      await this.changeIndex((index) => { index.delete(sessionId); });
-      await rm(this.file(sessionId), { force: true });
+      await this.changeIndex(async (index) => {
+        await rm(this.file(sessionId), { force: true });
+        index.delete(sessionId);
+      }, true);
     });
   }
 }

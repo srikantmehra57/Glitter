@@ -480,6 +480,55 @@ test('native checkpoint waits before a mutating tool and does not hold pure read
   assert.equal(await readFile(join(root, 'new.txt'), 'utf8'), 'written');
 });
 
+test('thread deletion removes persisted descendants and survives index recovery', async () => {
+  const root = await workspace();
+  const directory = await seededStore();
+  const store = new SessionStore(directory);
+  const { instance } = host(async () => { throw new Error('no provider call expected'); }, store);
+  const { sessionId } = await instance.startSession({ workspaceRoot: root });
+  const parent = await store.meta(sessionId);
+  const child = { ...parent, sessionId: 'h-delete-child', delegation: { parentSessionId: sessionId, depth: 1, profile: 'delegate', approvalMode: 'guarded', planMode: false } };
+  const leaf = { ...child, sessionId: 'h-delete-leaf', delegation: { ...child.delegation, parentSessionId: child.sessionId, depth: 2 } };
+  const other = { ...parent, sessionId: 'h-keep-thread' };
+  for (const meta of [child, leaf, other]) {
+    await store.create(meta);
+    await store.append(meta.sessionId, [{ type: 'message', message: { role: 'user', content: [{ type: 'text', text: 'saved' }] } }]);
+  }
+  await assert.rejects(instance.deleteSession({ sessionId, workspaceRoot: '/wrong' }), /does not belong/);
+  assert.deepEqual(await instance.deleteSession({ sessionId, workspaceRoot: root }), { deleted: true });
+  assert.deepEqual((await store.list()).map((meta) => meta.sessionId), ['h-keep-thread']);
+  for (const id of [sessionId, child.sessionId, leaf.sessionId]) await assert.rejects(stat(join(directory, 'sessions', `${id}.jsonl`)), { code: 'ENOENT' });
+  await writeFile(join(directory, 'index.json'), '{broken');
+  assert.deepEqual((await new SessionStore(directory).list()).map((meta) => meta.sessionId), ['h-keep-thread'], 'backup recovery must not resurrect deleted sessions');
+  assert.deepEqual(await instance.deleteSession({ sessionId, workspaceRoot: root }), { deleted: true });
+});
+
+test('deletion waits for an active turn to settle before removing its log', async () => {
+  const root = await workspace();
+  const directory = await seededStore();
+  const store = new SessionStore(directory);
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  let started = false;
+  const { fetchImpl } = anthropicStub([() => toolReply('w1', 'write_file', { path: 'new.txt', content: 'must not land' })]);
+  const { instance } = host(fetchImpl, store, { beforeTool: async () => { started = true; await held; } });
+  const { sessionId } = await instance.startSession({ workspaceRoot: root, approvalMode: 'guarded' });
+  await instance.sendTurn({ sessionId, text: 'write' });
+  for (let n = 0; n < 400 && !started; n += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(started, true);
+  let deleted = false;
+  const deletion = instance.deleteSession({ sessionId, workspaceRoot: root }).then(() => { deleted = true; });
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(deleted, false);
+  assert.ok(await stat(join(directory, 'sessions', `${sessionId}.jsonl`)));
+  release();
+  await deletion;
+  await store.settled();
+  await assert.rejects(stat(join(directory, 'sessions', `${sessionId}.jsonl`)), { code: 'ENOENT' });
+  await assert.rejects(stat(join(root, 'new.txt')), { code: 'ENOENT' });
+  assert.deepEqual((await instance.listSessions(root)).sessions, []);
+});
+
 test('configured turn cap stops further model calls and reports the cap', async () => {
   const root = await workspace();
   const { calls, fetchImpl } = anthropicStub([() => toolReply('tu_1', 'read_file', { path: 'hello.txt' })]);

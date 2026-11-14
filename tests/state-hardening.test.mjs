@@ -676,7 +676,7 @@ test('deleting during the send acknowledgement cancels before closing the sessio
   });
   store.getState().deleteThread('pending');
   await sleep(20);
-  assert.deepEqual(calls.map(([method]) => method), ['cancelTurn', 'closeSession']);
+  assert.deepEqual(calls.map(([method]) => method), ['cancelTurn', 'deleteSession']);
   assert.equal(calls[0][1].sessionId, 'pending');
   assert.equal(calls[0][1].turnId, undefined, 'cancel does not need the missing acknowledgement id');
   assert.equal(store.getState().threads.length, 0);
@@ -722,7 +722,22 @@ test('deleting a thread releases its session from the bridge', async () => {
   store.getState().deleteThread('s1');
   await sleep(20);
 
-  assert.deepEqual(calls, [['closeSession', { sessionId: 's1' }]], 'exactly the deleted session is released');
+  assert.deepEqual(calls, [['deleteSession', { sessionId: 's1' }]], 'exactly the deleted session is removed');
+});
+
+test('failed deletion keeps the thread and draft available for retry', async () => {
+  const store = await frontendStore();
+  workspace(store);
+  store.setState({ threads: [{ sessionId: 's1', workspacePath: '/repo', items: [], opened: true, status: 'idle', title: 'Keep' }], selectedSessionId: 's1', composer: 'unsent' });
+  globalThis.storeBridge = async (method) => { if (method === 'deleteSession') throw new Error('disk full'); return {}; };
+  await store.getState().deleteThread('s1');
+  assert.equal(store.getState().threads.length, 1);
+  assert.equal(store.getState().composer, 'unsent');
+  assert.match(store.getState().error, /delete.*disk full/i);
+  assert.equal(store.getState().threadMeta.s1?.deleted, undefined);
+  globalThis.storeBridge = async () => ({});
+  await store.getState().deleteThread('s1');
+  assert.equal(store.getState().threads.length, 0);
 });
 
 test('removing a workspace releases every session it owned', async () => {
@@ -1569,7 +1584,7 @@ test('pending line comments survive a relaunch and go with a deleted thread', as
   await flushMemorySave();
   globalThis.persistStoreDocument = undefined;
   assert.deepEqual(document.sessionMemory.lineComments['thread:s1'].map((comment) => comment.text), ['Rename', 'And this']);
-  store.getState().deleteThread('s1');
+  await store.getState().deleteThread('s1');
   assert.equal(store.getState().lineComments['thread:s1'], undefined);
 });
 

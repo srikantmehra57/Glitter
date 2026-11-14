@@ -15,6 +15,9 @@ superseded, including the retired Muse and ACP integrations.
 
 ### Changed
 
+- **Deleting a thread removes its saved conversations.** Its transcript and
+  delegated child transcripts are permanently removed from the session store.
+  Active work settles before deletion; failures keep the thread available to retry.
 - **Undo handles larger workspaces.** Temporary baselines use copy-on-write
   clones where available; completed snapshots keep only changed files, including
   shell changes. The previous 2,000-file and 2 MiB limits are raised, with

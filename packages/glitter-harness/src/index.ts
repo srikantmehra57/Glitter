@@ -481,6 +481,11 @@ async function dispatchHarness(method: string, params: Record<string, unknown>) 
       if (sessionId) harnessAuthorizations.delete(sessionId);
       return closed;
     }
+    case "deleteSession": {
+      const deleted = await harness.deleteSession({ sessionId, workspaceRoot });
+      harnessAuthorizations.delete(sessionId);
+      return deleted;
+    }
     case "readChildSession":
       return harness.readChildSession({
         sessionId,

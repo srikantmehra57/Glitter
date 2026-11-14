@@ -911,6 +911,23 @@ must respect. Don't log routine changes here; they belong in git history and
   block its restore. No transcript truncation or new native file command is
   introduced, and the source thread’s composer draft remains separate.
 
+### Thread deletion permanently removes Harness conversations
+
+- **Date:** 2026-11-15
+- **Decision:** Delete permanently removes a thread's JSONL log and index row,
+  together with every persisted delegated descendant in the same workspace.
+  Archive remains the reversible action. The confirmation explains permanence.
+  The native `deleteSession` verb requires a session bound to a workspace grant
+  and injects its canonical root; the host checks the stored root before deletion.
+  It cancels the parent, waits for turn and compaction work to settle, closes
+  child resources, drains writes, then calls `SessionStore.remove()` from leaves
+  to parent. The index backup is scrubbed before publishing the new index, so
+  recovery cannot resurrect removed rows. The UI hides the row and discards
+  its draft only after deletion succeeds; failures remain retryable.
+- **Limits:** This is filesystem deletion, not secure erasure. A failure midway
+  through a descendant tree may have deleted some child logs; retry completes
+  the rest. Cross-process writer exclusion remains F3.2.
+
 ### Turn file states use a private native Git object store
 
 - **Date:** 2026-10-12

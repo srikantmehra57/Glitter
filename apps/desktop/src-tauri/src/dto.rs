@@ -1137,6 +1137,11 @@ pub fn validate_params(method: &str, params: &Value) -> Result<Value, String> {
             check_id(method, "sessionId", &parsed.session_id)?;
             emit(method, &parsed)
         }
+        "deleteSession" => {
+            let parsed: CloseSessionParams = parse(method, body)?;
+            check_id(method, "sessionId", &parsed.session_id)?;
+            emit(method, &parsed)
+        }
         "readChildSession" => {
             let parsed: ReadChildSessionParams = parse(method, body)?;
             check_id(method, "sessionId", &parsed.session_id)?;
@@ -1428,6 +1433,7 @@ mod tests {
             ("resumeSession", json!({ "agentId": "harness", "sessionId": "s-1", "cursor": null })),
             ("compactSession", json!({ "sessionId": "s-1" })),
             ("closeSession", json!({ "sessionId": "s-1" })),
+            ("deleteSession", json!({ "sessionId": "s-1" })),
             ("readChildSession", json!({ "sessionId": "h-1", "childSessionId": "h-2" })),
             ("readChildSession", json!({ "agentId": "harness", "sessionId": "h-1", "childSessionId": "h-2", "excludeItems": false })),
             ("browserOpen", json!({ "grantId": "wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "url": "http://localhost:3000", "width": 1100, "height": 760 })),
@@ -1602,6 +1608,7 @@ mod tests {
         assert!(validate_params("unqueueTurn", &json!({ "sessionId": "s" })).is_err());
         assert!(validate_params("compactSession", &json!({ "sessionId": "s", "turnId": "t" })).is_err());
         assert!(validate_params("closeSession", &json!({ "sessionId": "s", "turnId": "t" })).is_err());
+        assert!(validate_params("deleteSession", &json!({ "sessionId": "s", "workspaceRoot": "/foreign" })).is_err());
         assert!(validate_params("readChildSession", &json!({ "sessionId": "h-1" })).is_err());
         assert!(validate_params("readChildSession", &json!({ "sessionId": "h-1", "childSessionId": "h-2", "excludeItems": "no" })).is_err());
         for agent in ["muse", "opencode", "grok", "gemini", "qwen", "goose", "cline", "chatgpt"] {

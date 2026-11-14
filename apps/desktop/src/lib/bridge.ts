@@ -289,6 +289,8 @@ function mockBridge(method: string, params: Record<string, unknown>): unknown {
       return { problems: [] };
     case "harnessLimits":
       return { applied: true };
+    case "deleteSession":
+      return { deleted: true };
     case "testModel": {
       // A preview model answers after a short, varied wait; a "busy" one shows the failure path.
       const modelId = String(params.modelId ?? "");
