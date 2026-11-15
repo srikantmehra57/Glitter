@@ -7,6 +7,7 @@ import { SettingsPersistence, settingsFields } from "./settingsPersistence";
 import { modelLibraryExclusions } from "../../../../packages/glitter-harness/src/model-library-migration";
 import { effectiveProtectedPaths, normalizeHarnessRules } from "./permissionRules";
 import { normalizeHarnessLimits } from "./harnessLimits";
+import { normalizeHarnessHooks } from "./harnessHooks";
 import { composeLineComments, LINE_COMMENT_LIMIT, type LineComment } from "./lineComments";
 import { rememberCommand } from "./palette";
 import { menuAccelerators } from "./shortcuts";
@@ -87,6 +88,9 @@ let harnessRulesQueue: Promise<void> = Promise.resolve();
 /** The run limits the running bridge was last told. A new process starts with the built-in defaults. */
 let harnessLimitsApplied: string | null = null;
 let harnessLimitsQueue: Promise<void> = Promise.resolve();
+/** The post-tool hooks the running bridge was last told. A new process starts with none. */
+let harnessHooksApplied: string | null = null;
+let harnessHooksQueue: Promise<void> = Promise.resolve();
 const deletingThreads = new Set<string>();
 /**
  * The newest agent detection still running. The UI no longer waits for it at
@@ -468,10 +472,14 @@ type AppStore = Settings & {
   harnessRulesError: string | null;
   /** Run limits the bridge could not apply at the last call. */
   harnessLimitsError: string | null;
+  /** Post-tool hooks the bridge could not apply at the last call. */
+  harnessHooksError: string | null;
   /** Tell the harness host the saved limits. Never rejects: a send proceeds with the previous limits. */
   applyHarnessLimits: (force?: boolean) => Promise<void>;
   /** Tell the harness host the saved rules. Rejects so a thread cannot run without them. */
   applyHarnessRules: (force?: boolean) => Promise<void>;
+  /** Tell the harness host the saved post-tool hooks. Never rejects: a send proceeds with the previous hooks. */
+  applyHarnessHooks: (force?: boolean) => Promise<void>;
   refreshDetection: () => Promise<void>;
   startHost: (restart?: boolean) => Promise<void>;
   chooseProject: () => Promise<void>;
@@ -1208,6 +1216,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   harnessRuleProblems: [],
   harnessRulesError: null,
   harnessLimitsError: null,
+  harnessHooksError: null,
   catalogEntries: [],
   catalogSkillsRoot: null,
   catalogLoading: false,
@@ -1471,6 +1480,33 @@ export const useAppStore = create<AppStore>((set, get) => ({
     };
     const operation = harnessRulesQueue.then(apply);
     harnessRulesQueue = operation.catch(() => {});
+    await operation;
+  },
+
+  applyHarnessHooks: async (force = false) => {
+    if (get().preview) return;
+    if (force) harnessHooksApplied = null;
+    const apply = async () => {
+      try {
+        for (;;) {
+          const generation = harnessRulesGeneration;
+          const hooks = normalizeHarnessHooks(get().harnessHooks);
+          const signature = JSON.stringify(hooks);
+          if (harnessHooksApplied === signature) return;
+          await bridge("harnessHooks", { agentId: "harness", hooks });
+          if (generation !== harnessRulesGeneration) throw new Error("The agent connection restarted while applying hooks.");
+          harnessHooksApplied = signature;
+          if (JSON.stringify(normalizeHarnessHooks(get().harnessHooks)) !== signature) continue;
+          set({ harnessHooksError: null });
+          return;
+        }
+      } catch (error) {
+        harnessHooksApplied = null;
+        set({ harnessHooksError: sentenceAfter(describeError("Could not apply the hooks", error), "Open threads may still use the previous hooks.") });
+      }
+    };
+    const operation = harnessHooksQueue.then(apply);
+    harnessHooksQueue = operation;
     await operation;
   },
 
@@ -2462,6 +2498,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     try {
       await get().applyHarnessRules();
       await get().applyHarnessLimits();
+      await get().applyHarnessHooks();
       const opened = await bridge<{ agentConfig?: AgentSessionConfig; alreadyOpen?: boolean }>("resumeSession", { agentId: "harness", sessionId });
       // A reopened thread keeps the app's permission mode.
       const approvalMode = approvalModeForAgent("harness", thread.config?.approvalMode);
@@ -2551,6 +2588,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
         const orchestrator = config.orchestrator !== undefined ? config.orchestrator ?? undefined : orchestratorStart(get());
         await get().applyHarnessRules();
         await get().applyHarnessLimits();
+        await get().applyHarnessHooks();
         let opened: { sessionId: string; agentConfig?: AgentSessionConfig };
         try {
           opened = await bridge<{ sessionId: string; agentConfig?: AgentSessionConfig }>("startSession", { agentId, grantId: worktree?.grantId ?? workspace.grantId ?? undefined, ...(orchestrator ? { orchestrator } : { modelId: ownModel ? config.modelId : undefined, reasoningEffort: config.effort }), ...(mode ? { mode } : {}), ...(approvalMode ? { approvalMode } : {}) });
@@ -2679,6 +2717,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       if (!thread?.opened && !get().preview) throw new Error("Thread is not open. Select it again to reconnect before sending.");
       await get().applyHarnessRules();
       await get().applyHarnessLimits();
+      await get().applyHarnessHooks();
       // A leading `/selector` invokes a session skill for real: the typed
       // spelling matches the catalog verbatim (unknown stays plain text),
       // and the invocation travels as a structured skill part.
@@ -2843,6 +2882,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     try {
       await get().applyHarnessRules();
       await get().applyHarnessLimits();
+      await get().applyHarnessHooks();
       if (!get().preview) await bridge("respondUserInput", { sessionId, userInputId, response });
       update({ userInputs: get().threads.find((item) => item.sessionId === sessionId)?.userInputs?.filter((request) => request.userInputId !== userInputId) });
     } catch (error) { update({ error: sentenceAfter(describeError("Could not respond", error), "Your answer is retained; retry or cancel the question.") }); }
@@ -3570,6 +3610,7 @@ async function deliverApprovalFeedback(sessionId: string): Promise<void> {
   try {
     await useAppStore.getState().applyHarnessRules();
     await useAppStore.getState().applyHarnessLimits();
+    await useAppStore.getState().applyHarnessHooks();
     let steered = false;
     if (thread.status === "running" && !state.preview) {
       try {

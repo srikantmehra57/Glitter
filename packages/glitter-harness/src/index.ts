@@ -476,6 +476,10 @@ async function dispatchHarness(method: string, params: Record<string, unknown>) 
         Array.isArray(params.rules) ? (params.rules as Array<{ effect?: unknown; rule?: unknown }>).filter((entry) => (entry.effect === "allow" || entry.effect === "deny") && typeof entry.rule === "string").map((entry) => ({ effect: entry.effect as "allow" | "deny", rule: entry.rule as string })) : [],
         Array.isArray(params.protectedPaths) ? normalizeProtectedPaths(params.protectedPaths) : undefined,
       );
+    case "harnessHooks":
+      return harness.setHooks(
+        Array.isArray(params.hooks) ? (params.hooks as Array<{ tool?: unknown; command?: unknown }>).filter((entry) => typeof entry?.tool === "string" && typeof entry?.command === "string").map((entry) => ({ tool: entry.tool as string, command: entry.command as string })) : [],
+      );
     case "compactSession":
       return harness.compactSession({ sessionId });
     case "closeSession": {

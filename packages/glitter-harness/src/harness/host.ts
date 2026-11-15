@@ -3,7 +3,8 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { homedir, platform, tmpdir } from "node:os";
-import { approvalAlive, approvalExpiry, approvalExpiryMono, APPROVAL_TTL_MS, describeIsolation, osSandboxAvailable, type IsolationReport } from "../isolation.js";
+import { StringDecoder } from "node:string_decoder";
+import { approvalAlive, approvalExpiry, approvalExpiryMono, APPROVAL_TTL_MS, describeIsolation, osSandboxAvailable, terminateTree, type IsolationReport } from "../isolation.js";
 import { UNKNOWN_CONTEXT_WINDOW, budgetWindow, clipRecency, contextBudget, estimateRequestTokens, fitHistory, fitRequest } from "./context.js";
 import type { Grant, Subject } from "./permission/grants.js";
 import { runGuards } from "./permission/guards.js";
@@ -19,7 +20,7 @@ import { discoverSkills, expandInvocation, skillIcon, skillsExtension } from "./
 import { SessionStore, COMPACTION_RECORD_VERSION, type BuilderSessionRecord, type DelegationPolicy, type PendingSteer, type SessionMeta, type WorkspaceRestore } from "./store.js";
 import { EXPORT_LOG_LIMIT, exportSecretValues, renderThreadJson, renderThreadMarkdown } from "./export.js";
 import { excludedFromModelImports, normalizeModelLibraryImport, type ModelLibraryImport } from "../model-library-migration.js";
-import { BUILTIN_EXTENSION, BUILTIN_TOOLS, canonicalize, confine, executeTool, executionMode, prepareTool, repeatReminder, scheduleToolCalls, type PresentationMeta, type ToolDefinition, type ToolKind } from "./tools.js";
+import { BUILTIN_EXTENSION, BUILTIN_TOOLS, canonicalize, confine, executeTool, executionMode, prepareTool, repeatReminder, scheduleToolCalls, spawnShell, type PresentationMeta, type ToolDefinition, type ToolKind } from "./tools.js";
 import { stopAllShells, stopSessionShells } from "./shells.js";
 import { webExtension } from "./web.js";
 import { COMPACT_AT, COMPACTION_TIMEOUT_MS, SUMMARY_SYSTEM, compactable, compactedHistory, lastUserContent, summaryCharLimit, summaryRequest } from "./compaction.js";
@@ -401,6 +402,14 @@ type HostLimits = {
   tuning?: unknown;
 };
 
+/** A user-configured post-tool hook: a shell command run after a matching tool finishes. */
+export type UserHook = { tool: string; command: string };
+const MAX_USER_HOOKS = 20;
+const HOOK_TOOL_LIMIT = 120;
+const HOOK_COMMAND_LIMIT = 4096;
+const HOOK_TIMEOUT_MS = 120_000;
+const HOOK_OUTPUT_MAX = 100_000;
+
 export class HarnessHost {
   readonly spec = { id: HARNESS_ID, name: HARNESS_NAME };
   private credentials: ProviderCredentials = {};
@@ -408,6 +417,8 @@ export class HarnessHost {
   private rules: CompiledRules = compileRules([]);
   /** Files an edit asks about in every mode and the shell cannot write (Settings → Permissions). */
   private protected: ProtectedPaths = compileProtectedPaths(DEFAULT_PROTECTED_PATHS);
+  /** User-configured post-tool hooks (Settings → Permissions), run in the workspace sandbox. */
+  private userHooks: readonly UserHook[] = [];
   private sessions = new Map<string, Live>();
   private opening = new Set<string>();
   private closing = new Set<string>();
@@ -1195,6 +1206,20 @@ export class HarnessHost {
       if (value !== undefined) applied[key] = value;
     }
     return { applied: true, limits: applied };
+  }
+
+  /** Settings → Permissions' post-tool hooks. Replaces the set; invalid entries are dropped. */
+  setHooks(hooks: readonly UserHook[]) {
+    const cleaned: UserHook[] = [];
+    for (const hook of (Array.isArray(hooks) ? hooks : []).slice(0, 100)) {
+      if (cleaned.length >= MAX_USER_HOOKS) break;
+      const tool = typeof hook?.tool === "string" ? hook.tool.trim() : "";
+      const command = typeof hook?.command === "string" ? hook.command.trim() : "";
+      if (!tool || !command || tool.length > HOOK_TOOL_LIMIT || command.length > HOOK_COMMAND_LIMIT) continue;
+      cleaned.push({ tool, command });
+    }
+    this.userHooks = cleaned;
+    return { applied: true, hooks: cleaned.length };
   }
 
   /** /compact returns immediately; the compaction item reports the result. */
@@ -2317,6 +2342,69 @@ export class HarnessHost {
     for (const failure of failures) {
       if (this.sessions.get(turn.context.sessionId)?.muted) continue;
       this.emit("agentNotice", { sessionId: turn.context.sessionId, level: "warning", message: `The ${failure.extensionId} extension failed in ${failure.hook}: ${failure.message}` });
+    }
+  }
+
+  /** Run the user's post-tool hooks for a finished call. Sandboxed, bounded and non-fatal. */
+  private async runUserHooks(live: Live, call: { name: string }, signal: AbortSignal) {
+    if (!this.userHooks.length) return;
+    const matching = this.userHooks.filter((hook) => hook.tool === "*" || hook.tool === call.name);
+    for (const hook of matching) {
+      if (signal.aborted || this.stopping) break;
+      await this.runUserHook(live, hook, call.name, signal);
+    }
+  }
+
+  private async runUserHook(live: Live, hook: UserHook, toolName: string, signal: AbortSignal) {
+    const sessionId = this.surface(live).meta.sessionId;
+    const notify = (level: "info" | "warning", message: string) => {
+      if (!live.muted && this.sessions.get(sessionId)) this.emit("agentNotice", { sessionId, level, message });
+    };
+    let child: ReturnType<typeof spawnShell>["child"] | undefined;
+    try {
+      child = spawnShell(live.meta.workspaceRoot, hook.command, false, this.protected.patterns).child;
+      const proc = child;
+      proc.stdin.end();
+      let stdout = "";
+      const decoder = new StringDecoder("utf8");
+      const take = (chunk: Buffer) => {
+        if (stdout.length >= HOOK_OUTPUT_MAX) return;
+        stdout += decoder.write(chunk);
+        if (stdout.length > HOOK_OUTPUT_MAX) stdout = stdout.slice(0, HOOK_OUTPUT_MAX);
+      };
+      proc.stdout.on("data", take);
+      proc.stderr.on("data", take);
+      let endNow: (() => void) | undefined;
+      const stop = () => { void terminateTree(proc); const ceiling = setTimeout(() => endNow?.(), 3000); ceiling.unref(); };
+      const timer = setTimeout(stop, HOOK_TIMEOUT_MS);
+      timer.unref();
+      const abort = () => stop();
+      signal.addEventListener("abort", abort, { once: true });
+      if (signal.aborted) abort();
+      const exitCode = await new Promise<number>((done) => {
+        let finished = false;
+        let status = 1;
+        let drain: ReturnType<typeof setTimeout> | undefined;
+        const finish = (code: number) => {
+          if (finished) return;
+          finished = true;
+          if (drain) clearTimeout(drain);
+          proc.stdout.destroy();
+          proc.stderr.destroy();
+          done(code);
+        };
+        endNow = () => finish(status);
+        proc.on("exit", (code) => { status = code ?? 1; drain = setTimeout(() => finish(status), 200); });
+        proc.on("close", (code) => finish(code ?? status));
+        proc.on("error", () => finish(127));
+      });
+      clearTimeout(timer);
+      signal.removeEventListener("abort", abort);
+      const summary = stdout.trim() ? stdout.trim().slice(0, 2000) : "no output";
+      notify(exitCode === 0 ? "info" : "warning", `Hook after ${toolName} exited ${exitCode}: ${summary}`);
+    } catch (error) {
+      if (child) void terminateTree(child).catch(() => undefined);
+      notify("warning", `Hook after ${toolName} (${hook.command}) failed: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 
@@ -3926,6 +4014,7 @@ export class HarnessHost {
     // Background shells belong to the visible thread, so a delegated task's dev server outlives the task but not the thread.
     const result = Object.freeze(await executeTool(definition, live.meta.workspaceRoot, frozen, signal, { canRead: live.meta.mode !== "plan", sessionId: this.surface(live).meta.sessionId, protectedPaths: this.protected.patterns, readDenied: this.rules.readDenied, ...(live.approvalMode === "allowAll" ? { fullAccess: true } : {}) }));
     await this.hook(turn, "toolFinished", { context: turn.context, call: observed, outcome: result });
+    await this.runUserHooks(live, call, signal);
     const rules = !result.isError && (kind === "read" || kind === "edit") && typeof frozen.path === "string" ? await this.nestedRules(live, frozen.path) : "";
     const output = rules ? `${noted(result.output)}\n\n${rules}` : noted(result.output);
     const visible = noted(result.display ?? result.output);

@@ -669,6 +669,50 @@ test('fork cut after a compaction keeps the compacted history', async () => {
   await instance.stop();
 });
 
+test('a post-tool hook runs after a matching tool and reports its output', async () => {
+  const root = await workspace();
+  const store = new SessionStore(await seededStore());
+  const { fetchImpl } = anthropicStub([
+    () => toolReply('c1', 'bash', { command: 'echo tool-ran' }),
+    () => textReply('done'),
+  ]);
+  const { instance, events } = host(fetchImpl, store);
+  instance.setHooks([{ tool: 'bash', command: 'echo hook-ran' }]);
+  const { sessionId } = await instance.startSession({ workspaceRoot: root, approvalMode: 'allowAll' });
+  await instance.sendTurn({ sessionId, text: 'go' });
+  await until(events, ({ event }) => event === 'turnCompleted');
+  const hookNotices = events.filter(({ event, payload }) => event === 'agentNotice' && /Hook after bash/.test(payload.message));
+  assert.ok(hookNotices.some(({ payload }) => /hook-ran/.test(payload.message)), 'the hook output is reported');
+  await instance.stop();
+});
+
+test('a post-tool hook only runs for its matching tool, and a failing hook does not fail the turn', async () => {
+  const root = await workspace();
+  const store = new SessionStore(await seededStore());
+  const { fetchImpl } = anthropicStub([
+    () => toolReply('c1', 'bash', { command: 'echo tool-ran' }),
+    () => textReply('done'),
+  ]);
+  const { instance, events } = host(fetchImpl, store);
+  instance.setHooks([{ tool: 'write_file', command: 'echo should-not-run' }, { tool: 'bash', command: 'exit 3' }]);
+  const { sessionId } = await instance.startSession({ workspaceRoot: root, approvalMode: 'allowAll' });
+  await instance.sendTurn({ sessionId, text: 'go' });
+  const done = await until(events, ({ event }) => event === 'turnCompleted');
+  assert.equal(done.payload.outcome.params.terminal, 'completed', 'a failing hook is non-fatal');
+  assert.ok(!events.some(({ event, payload }) => event === 'agentNotice' && /should-not-run/.test(payload.message)), 'a non-matching hook does not run');
+  assert.ok(events.some(({ event, payload }) => event === 'agentNotice' && /Hook after bash exited 3/.test(payload.message)), 'the failing hook is reported');
+  await instance.stop();
+});
+
+test('setHooks drops invalid entries and caps the count', async () => {
+  const store = new SessionStore(await seededStore());
+  const { instance } = host(async () => sse(textReply('ok')), store);
+  const tooMany = Array.from({ length: 30 }, (_, index) => ({ tool: 'bash', command: `echo ${index}` }));
+  const result = instance.setHooks([{ tool: 'bash', command: 'echo ok' }, { tool: '', command: 'x' }, { tool: 'bash', command: '   ' }, { tool: 'bash', command: 'x'.repeat(5000) }, ...tooMany]);
+  assert.equal(result.hooks, 20, 'the hook count is capped and invalid entries dropped');
+  await instance.stop();
+});
+
 test('F3.2: a second host cannot resume or delete an open thread, and close hands it off', async (t) => {
   const root = await workspace();
   const directory = await seededStore();

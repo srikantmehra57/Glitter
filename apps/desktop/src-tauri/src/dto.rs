@@ -458,6 +458,27 @@ const RULE_LIMIT: usize = 300;
 const PROTECTED_PATHS_LIMIT: usize = 100;
 const PROTECTED_PATH_LIMIT: usize = 200;
 
+/// Settings → Permissions' post-tool hooks for the built-in agent. Each runs a
+/// shell command in the workspace sandbox after a matching tool finishes.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct HarnessHooksParams {
+    agent_id: AgentId,
+    hooks: Vec<HookParam>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct HookParam {
+    tool: String,
+    command: String,
+}
+
+/// Mirrors `MAX_USER_HOOKS`, `HOOK_TOOL_LIMIT` and `HOOK_COMMAND_LIMIT` in the harness.
+const HOOKS_LIMIT: usize = 20;
+const HOOK_TOOL_LIMIT: usize = 120;
+const HOOK_COMMAND_LIMIT: usize = 4096;
+
 /// Settings → Permissions' run limits for the built-in agent. The same bounds
 /// live in the bridge (`harness/host.ts`) and in the renderer's
 /// `HARNESS_LIMITS_BOUNDS` (`lib/types.ts`); the desktop DTO refuses anything
@@ -1289,6 +1310,25 @@ pub fn validate_params(method: &str, params: &Value) -> Result<Value, String> {
             }
             emit(method, &parsed)
         }
+        "harnessHooks" => {
+            let parsed: HarnessHooksParams = parse(method, body)?;
+            if parsed.hooks.len() > HOOKS_LIMIT {
+                return Err(format!("Invalid {method} parameters: at most {HOOKS_LIMIT} hooks."));
+            }
+            for hook in &parsed.hooks {
+                required(method, "tool", &hook.tool)?;
+                capped(method, "tool", &hook.tool, HOOK_TOOL_LIMIT)?;
+                required(method, "command", &hook.command)?;
+                capped(method, "command", &hook.command, HOOK_COMMAND_LIMIT)?;
+                if hook.tool.chars().any(char::is_control) {
+                    return Err(format!("Invalid {method} parameters: a hook tool cannot contain control characters."));
+                }
+                if hook.command.chars().any(|ch| ch.is_control() && ch != '\n' && ch != '\t') {
+                    return Err(format!("Invalid {method} parameters: a hook command cannot contain control characters."));
+                }
+            }
+            emit(method, &parsed)
+        }
         "testModel" => {
             let parsed: TestModelParams = parse(method, body)?;
             required(method, "modelId", &parsed.model_id)?;
@@ -1555,6 +1595,9 @@ mod tests {
             ("testModel", json!({ "agentId": "harness", "modelId": "anthropic/claude-sonnet-5" })),
             ("harnessRules", json!({ "agentId": "harness", "rules": [{ "effect": "allow", "rule": "Bash(npm test)" }, { "effect": "deny", "rule": "Edit(.env)" }] })),
             ("harnessRules", json!({ "agentId": "harness", "rules": [] })),
+            ("harnessHooks", json!({ "agentId": "harness", "hooks": [{ "tool": "edit_file", "command": "npm run format" }] })),
+            ("harnessHooks", json!({ "agentId": "harness", "hooks": [] })),
+            ("harnessHooks", json!({ "agentId": "harness", "hooks": [{ "tool": "*", "command": "echo done\nexit 0" }] })),
             ("orchestratorProbe", json!({ "agentId": "harness", "role": "builder", "providerId": "anthropic", "modelId": "anthropic/claude-sonnet-5" })),
             ("harnessMcpAddServer", json!({ "sessionId": "h-1", "scope": "workspace", "server": { "name": "docs", "transport": "stdio", "command": "npx", "args": ["-y", "server-filesystem", "."], "env": { "LOG_LEVEL": "warn" } } })),
             ("harnessMcpAddServer", json!({ "sessionId": "h-1", "scope": "home", "server": { "name": "docs", "transport": "http", "url": "https://example.com/mcp", "headers": { "Authorization": "Bearer token" }, "timeoutMs": 30000 } })),
@@ -1667,6 +1710,10 @@ mod tests {
         assert!(validate_params("harnessRules", &json!({ "agentId": "harness", "rules": [{ "effect": "allow", "rule": "" }] })).is_err());
         assert!(validate_params("harnessRules", &json!({ "agentId": "harness", "rules": [{ "effect": "allow", "rule": "x".repeat(301) }] })).is_err());
         assert!(validate_params("harnessRules", &json!({ "agentId": "harness", "rules": (0..201).map(|_| json!({ "effect": "deny", "rule": "WebSearch" })).collect::<Vec<_>>() })).is_err());
+        assert!(validate_params("harnessHooks", &json!({ "agentId": "harness", "hooks": [{ "tool": "", "command": "x" }] })).is_err());
+        assert!(validate_params("harnessHooks", &json!({ "agentId": "harness", "hooks": [{ "tool": "bash", "command": "" }] })).is_err());
+        assert!(validate_params("harnessHooks", &json!({ "agentId": "harness", "hooks": [{ "tool": "bash", "command": "x".repeat(4097) }] })).is_err());
+        assert!(validate_params("harnessHooks", &json!({ "agentId": "harness", "hooks": (0..21).map(|_| json!({ "tool": "bash", "command": "x" })).collect::<Vec<_>>() })).is_err());
         assert!(validate_params("testModel", &json!({ "agentId": "muse", "modelId": "m" })).is_err());
         assert!(validate_params("testModel", &json!({ "agentId": "harness", "modelId": "" })).is_err());
         assert!(validate_params("testModel", &json!({ "modelId": "anthropic/m" })).is_err());

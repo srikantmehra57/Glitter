@@ -173,6 +173,7 @@ const BRIDGE_METHODS: &[&str] = &[
     "testModel",
     "harnessLimits",
     "harnessRules",
+    "harnessHooks",
     "orchestratorProbe",
     "browserOpen",
     "browserControl",

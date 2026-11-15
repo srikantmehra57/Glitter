@@ -130,6 +130,8 @@ export type AppDefaults = {
   protectedPaths?: string[];
   /** Settings → Permissions' run limits; absent means the built-in defaults. The host clamps each value. */
   limits?: { maxSteps?: number; maxSubagentSteps?: number; approvalTtlMs?: number; retryElapsedMs?: number };
+  /** Settings → Permissions' post-tool hooks; absent means none. The host bounds the set. */
+  hooks?: { tool: string; command: string }[];
 };
 
 /** The app's saved defaults and permission rules from its settings file. */
@@ -159,10 +161,16 @@ export function appDefaults(file = join(appDataDir(), "glitter.json")): AppDefau
     }
     return Object.keys(picked).length ? picked : undefined;
   })();
+  const hooks = Array.isArray(settings.harnessHooks)
+    ? (settings.harnessHooks as Array<{ tool?: unknown; command?: unknown }>)
+      .filter((entry) => entry && typeof entry.tool === "string" && typeof entry.command === "string" && entry.tool.trim() && entry.command.trim())
+      .map((entry) => ({ tool: (entry.tool as string).trim(), command: (entry.command as string).trim() }))
+    : [];
   return {
     ...(modelLibraryMigration ? { modelLibraryMigration } : {}),
     ...(Array.isArray(settings.protectedPaths) ? { protectedPaths: normalizeProtectedPaths(settings.protectedPaths) } : {}),
     ...(limits ? { limits } : {}),
+    ...(hooks.length ? { hooks } : {}),
     // Harness models are `provider/model`. An id saved for an earlier agent has no provider and is ignored.
     ...(modelId?.includes("/") ? { modelId } : {}),
     ...(text(settings.defaultEffort) ? { effort: text(settings.defaultEffort) } : {}),

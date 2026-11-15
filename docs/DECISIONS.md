@@ -710,6 +710,26 @@ must respect. Don't log routine changes here; they belong in git history and
 - **Scope:** The default export stays message-only Markdown. Whether a
   full-fidelity export changes sharing behavior is unmeasured (D1).
 
+### User hooks run sandboxed after a tool, and never fail the turn
+
+- **Date:** 2026-11-16
+- **Decision:** Settings → Permissions exposes post-tool hooks: a list of
+  { tool, command } where tool is a tool name or "*" and command runs in the
+  workspace sandbox after a matching tool finishes. Hooks run offline (no
+  network), bounded (at most 20, a 120 s timeout and a 100 KB output cap), and
+  their result is reported as a notice — a failing hook never fails the turn or
+  blocks the next tool. The set is applied like rules and limits (serialized
+  before sends, re-applied on a bridge restart) and the CLI reads the same
+  saved hooks.
+- **Trust boundary:** The native DTO bounds the list and each field and refuses
+  control characters (newlines/tabs allowed in a command); the harness re-checks
+  the same bounds. Hook commands are user-configured, run through the existing
+  seatbelt sandbox, and cannot be rewritten by the model. The agent cannot edit
+  the hook configuration (it lives in Settings).
+- **Scope:** Post-tool only; pre-tool/blocking hooks, model-visible hook output,
+  and Claude Code-style hook compatibility remain open. Whether hooks improve
+  task outcomes is unmeasured (D1).
+
 ### Orchestrator separates judgement from execution in the built-in harness
 
 - **Date:** 2026-10-26

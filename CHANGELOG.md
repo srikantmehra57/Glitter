@@ -25,6 +25,11 @@ superseded, including the retired Muse and ACP integrations.
   reasoning text — alongside the message-only Markdown export. Thinking
   signatures and delegated child transcripts are omitted; secrets are redacted
   best effort and the file asks for review before sharing.
+- **Post-tool hooks.** Settings → Permissions can run a command after a matching
+  tool finishes (for example, a formatter after edits, or tests after a write).
+  Hooks run in the workspace sandbox with no network; their output is shown as a
+  notice and a failing hook never fails the turn. Use * to run after every tool.
+  The CLI reads the same hooks.
 
 ### Changed
 

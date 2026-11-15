@@ -307,6 +307,8 @@ function mockBridge(method: string, params: Record<string, unknown>): unknown {
       return { problems: [] };
     case "harnessLimits":
       return { applied: true };
+    case "harnessHooks":
+      return { applied: true, hooks: Array.isArray(params.hooks) ? params.hooks.length : 0 };
     case "deleteSession":
       return { deleted: true };
     case "forkSession":

@@ -25,6 +25,7 @@ import { ModelsProviders } from "./ModelsProviders";
 import { OrchestratorPanel } from "./OrchestratorPanel";
 import { PermissionRulesCard, ProtectedPathsCard } from "./PermissionRulesCard";
 import { RunLimitsCard } from "./RunLimitsCard";
+import { HooksCard } from "./HooksCard";
 import { SelectMenu, type SelectMenuOption } from "./SelectMenu";
 import { Orb } from "./Orb";
 import { SectionHead, SettingRow } from "./SettingsSection";
@@ -344,6 +345,7 @@ function PermissionsPanel({ draft, onChange }: { draft: Settings; onChange: (pat
   const ruleProblems = useAppStore((state) => state.harnessRuleProblems);
   const rulesError = useAppStore((state) => state.harnessRulesError);
   const limitsError = useAppStore((state) => state.harnessLimitsError);
+  const hooksError = useAppStore((state) => state.harnessHooksError);
   const offered: ApprovalMode[] = draft.defaultApprovalMode === "denyUnmatched" ? ["denyUnmatched", ...APPROVAL_ORDER] : [...APPROVAL_ORDER];
   const modes = offered.filter((mode) => mode !== "allowAll");
   return <div className="permissions-panel">
@@ -365,6 +367,7 @@ function PermissionsPanel({ draft, onChange }: { draft: Settings; onChange: (pat
     <ProtectedPathsCard paths={draft.protectedPaths} onChange={(protectedPaths) => onChange({ protectedPaths })} />
     <PermissionRulesCard rules={draft.harnessRules ?? []} onChange={(harnessRules) => onChange({ harnessRules })} problems={ruleProblems} syncError={rulesError} onRetry={() => { void useAppStore.getState().applyHarnessRules(true).catch(() => {}); }} />
     <RunLimitsCard limits={draft.harnessLimits} onChange={(harnessLimits) => onChange({ harnessLimits })} syncError={limitsError} onRetry={() => { void useAppStore.getState().applyHarnessLimits(true); }} />
+    <HooksCard hooks={draft.harnessHooks ?? []} onChange={(harnessHooks) => onChange({ harnessHooks })} syncError={hooksError} onRetry={() => { void useAppStore.getState().applyHarnessHooks(true); }} />
   </div>;
 }
 

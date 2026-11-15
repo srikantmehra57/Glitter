@@ -64,6 +64,7 @@ export class HarnessHost {
   async setOption(sessionId, option, value) { return { option, value }; }
   async setApprovalMode(sessionId, mode) { return { mode }; }
   setPermissionRules(rules) { return { rules }; }
+  setHooks(hooks) { return { hooks }; }
 }`;
 
 const browserStub = `
@@ -421,6 +422,18 @@ test('permission rules keep only allow and deny entries with a rule', async () =
       { effect: 'deny', rule: 'Read(.env)' },
     ] });
     assert.deepEqual(response.result.rules, [{ effect: 'allow', rule: 'Bash(git status)' }, { effect: 'deny', rule: 'Read(.env)' }]);
+  });
+});
+
+test('post-tool hooks keep only entries with a tool and a command', async () => {
+  await withBridge(async (bridge) => {
+    const response = await bridge.request('harnessHooks', { hooks: [
+      { tool: 'edit_file', command: 'npm run format' },
+      { tool: 'bash', command: 7 },
+      { tool: 7, command: 'echo x' },
+      { tool: '*', command: 'echo done' },
+    ] });
+    assert.deepEqual(response.result.hooks, [{ tool: 'edit_file', command: 'npm run format' }, { tool: '*', command: 'echo done' }]);
   });
 });
 

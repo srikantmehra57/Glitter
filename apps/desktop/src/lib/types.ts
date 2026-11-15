@@ -4,6 +4,8 @@ export type CliApprovalMode = Exclude<ApprovalMode, "guarded">;
 /** A persistent built-in-agent rule, written `Tool(pattern)`. Allow grants, deny refuses in every mode. */
 export type PermissionRuleEffect = "allow" | "deny";
 export type PermissionRule = { effect: PermissionRuleEffect; rule: string };
+/** A post-tool hook: a shell command run in the workspace sandbox after a matching tool. */
+export type UserHook = { tool: string; command: string };
 export type ReasoningEffort = "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
 export type ThemeMode = "system" | "dark" | "light";
 export type AccentColor = "ember" | "mono" | "blue" | "violet" | "pink" | "orange" | "yellow" | "green" | "teal";
@@ -741,6 +743,8 @@ export type Settings = {
   defaultApprovalMode: ApprovalMode | undefined;
   /** Persistent allow and deny rules for every built-in agent thread. Syntax is checked by the harness. */
   harnessRules?: PermissionRule[];
+  /** Post-tool hooks for the built-in agent: a command run after a matching tool finishes. */
+  harnessHooks?: UserHook[];
   /** Run limits for the built-in agent: step caps, approval patience and the retry budget. Absent means the defaults. */
   harnessLimits?: HarnessLimits;
   /** Files the built-in agent's edits ask about in every mode and its shell cannot write. Absent means the defaults. */
@@ -813,6 +817,7 @@ export const DEFAULT_SETTINGS: Settings = {
   defaultEffort: undefined,
   defaultApprovalMode: "onRequest",
   harnessRules: [],
+  harnessHooks: [],
   harnessLimits: DEFAULT_HARNESS_LIMITS,
   disableTerminal: false,
   notifications: true,

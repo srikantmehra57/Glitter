@@ -45,7 +45,7 @@ const SEARCH_TERMS: Record<SettingsTab, string> = {
   "Models & providers": "default model effort reasoning context window modality images documents video add edit remove library test latency api key byok bring your own anthropic claude openai gpt google gemini openrouter cline kilo xai grok deepseek groq mistral nvidia nim ollama lm studio local custom endpoint picker hide show",
   Orchestrator: "lead builder small task router goal cost balanced output plan review routes roles model mixing delegation sub-agents subagents",
   Extensions: "skills mcp servers plugins import store install github marketplace source repository update",
-  Permissions: "approval sandbox read only ask auto full access rules allow deny always never allowlist denylist bash edit webfetch websearch mcp steps limit retry expiry attempts unattended",
+  Permissions: "approval sandbox read only ask auto full access rules allow deny always never allowlist denylist bash edit webfetch websearch mcp steps limit retry expiry attempts unattended hooks hook post-tool formatter",
   Threads: "archive restore delete history",
   General: "notifications alerts editor vscode cursor zed intellij suggestions",
   Theme: "light dark system intensity subtle mid pure black oled display interface zoom scale magnify enlarge shrink reduce motion accessibility animation font typeface inter google sans helvetica avenir gill futura accent color colour sidebar density standard comfortable compact rows spacing tint translucent translucency transparency thinking orb animation",

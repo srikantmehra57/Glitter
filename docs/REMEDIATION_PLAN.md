@@ -1015,10 +1015,27 @@ showing a measured improvement over the D1 baseline.
       staple, upload `.dmg`/`.msi`); `tauri-plugin-updater` with `stable`/`beta`
       feeds, offline updater key + backup, previous artifact kept for rollback;
       release artifacts + checksums on GitHub Releases. Governed by RELEASING.md.
-- [ ] **D3.2 User-configurable hooks.** Pre/post tool-use hooks (formatter/test
+- [x] **D3.2 User-configurable hooks.** Pre/post tool-use hooks (formatter/test
       after edits). The internal registry already has hooks; expose a safe, scoped
       user surface. Consider reading Claude Code-style hooks for ecosystem
       compatibility (Cursor loads them).
+      **Post-tool hooks implemented 2026-11-16** (decision: "User hooks run
+      sandboxed after a tool, and never fail the turn" in DECISIONS.md). Settings
+      → Permissions gained a Hooks card: a list of { tool, command } (tool name or
+      "*") applied like rules/limits (serialized before sends, re-applied on a
+      bridge restart) and read by the CLI. After a matching tool finishes, the
+      command runs in the workspace seatbelt sandbox with no network, bounded
+      (≤20 hooks, 120 s timeout, 100 KB output), and its result is a notice; a
+      failing hook never fails the turn. The native DTO bounds the list/fields
+      and refuses control characters (newlines/tabs allowed in a command); the
+      harness re-checks the same bounds. Evidence: `tests/harness.test.mjs` (a
+      hook runs after a matching tool, not a non-matching one; a failing hook is
+      non-fatal; setHooks bounds), `tests/bridge-dispatch.test.mjs`,
+      `HooksCard.test.tsx`, `harnessHooks.test.ts`, and native DTO tests. Gates:
+      `npm run typecheck`, `npm test`, `npm run test:ui` and `cargo test`.
+      Residuals, open: pre-tool/blocking hooks, model-visible hook output, and
+      Claude Code-style hook compatibility. A packaged desktop hook interaction
+      is unrun (owner: repository maintainer).
 - [ ] **D3.3 Checkpoints and `/rewind`.** Per-tool-call checkpoints beyond per-turn
       Undo, building on F2.2's scoped snapshots; rewind to any step.
 - [ ] **D3.4 Thread lifecycle parity (fork, export, edit-and-resend).** Former
