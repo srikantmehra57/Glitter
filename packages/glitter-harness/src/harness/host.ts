@@ -1126,7 +1126,7 @@ export class HarnessHost {
    * worktree (the app carries that over) and restores no files: it is a
    * conversation operation, not a file operation.
    */
-  async forkSession(options: { sessionId: string; workspaceRoot: string }) {
+  async forkSession(options: { sessionId: string; workspaceRoot: string; cutTurnId?: string }) {
     if (this.stopping) throw new Error("Harness is stopping.");
     const meta = await this.store.meta(options.sessionId);
     if (!meta) throw new Error("This thread's history is no longer on this device.");
@@ -1148,7 +1148,7 @@ export class HarnessHost {
       ...(meta.effort ? { effort: meta.effort } : {}),
       mode: meta.mode === "plan" ? "plan" : "build",
     };
-    await this.store.fork(options.sessionId, forkMeta);
+    await this.store.fork(options.sessionId, forkMeta, options.cutTurnId);
     return { sessionId: forkMeta.sessionId };
   }
 

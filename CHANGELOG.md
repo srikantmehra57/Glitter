@@ -23,6 +23,11 @@ superseded, including the retired Muse and ACP integrations.
 
 ### Changed
 
+- **Edit and resend branches the conversation.** Editing a message (or resending
+  it) now forks the thread before that message and sends the revision in the
+  fork, labelled "Edited from …" for a first message or "Fork of …" otherwise.
+  The original thread keeps its history; a message with no recorded turn still
+  sends as a new turn.
 - **Compaction keeps permissions and open questions.** A thread summary now
   records what you approved or denied (so a denied action is not re-attempted),
   any question still waiting on you, and saved artifact paths. A summary larger

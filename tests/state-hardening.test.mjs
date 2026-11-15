@@ -293,6 +293,28 @@ test('fork creates a provenance-tagged thread sharing the source worktree, and r
   assert.match(store.getState().error, /turn to finish/);
 });
 
+test('edit-and-resend forks before the edited turn then sends the revision in the fork', async () => {
+  const store = await frontendStore();
+  workspace(store);
+  const calls = [];
+  store.setState({
+    selectedSessionId: 's1',
+    threads: [{ sessionId: 's1', workspacePath: '/repo', title: 'Source', status: 'idle', opened: true, items: [
+      { itemId: 'u1', kind: 'userMessage', status: 'completed', turnId: 't1', text: 'first' },
+      { itemId: 'u2', kind: 'userMessage', status: 'completed', turnId: 't2', text: 'second' },
+    ] }],
+    forkThread: async (sessionId, options) => { calls.push({ fork: sessionId, options }); return 'h-fork'; },
+    sendPrompt: async (options) => { calls.push({ send: options, composer: store.getState().composer }); return true; },
+  });
+  await store.getState().editAndResend('s1', 't2', 'revised', [], []);
+  assert.deepEqual(calls[0], { fork: 's1', options: { cutTurnId: 't2', firstMessage: false } });
+  assert.equal(calls[1].composer, 'revised', 'the revision is placed in the composer before sending');
+  assert.deepEqual(calls[1].send, { resetTaskState: true });
+  calls.length = 0;
+  await store.getState().editAndResend('s1', 't1', 'revised first', [], []);
+  assert.deepEqual(calls[0].options, { cutTurnId: 't1', firstMessage: true }, 'editing the first message is labelled separately');
+});
+
 async function rewindStore(patch = {}) {
   const store = await frontendStore(); workspace(store);
   const images = [{ name: 'screen.png', mediaType: 'image/png', base64Data: 'aW1hZ2U=' }];

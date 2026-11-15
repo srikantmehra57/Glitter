@@ -249,6 +249,17 @@ struct CloseSessionParams {
     session_id: String,
 }
 
+/// A fork of a settled thread, optionally cut before a turn (edit-and-resend).
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ForkSessionParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agent_id: Option<AgentId>,
+    session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cut_turn_id: Option<String>,
+}
+
 /// A delegated child's transcript, read through the parent session's binding.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1188,8 +1199,9 @@ pub fn validate_params(method: &str, params: &Value) -> Result<Value, String> {
             emit(method, &parsed)
         }
         "forkSession" => {
-            let parsed: CloseSessionParams = parse(method, body)?;
+            let parsed: ForkSessionParams = parse(method, body)?;
             check_id(method, "sessionId", &parsed.session_id)?;
+            check_maybe_id(method, "cutTurnId", parsed.cut_turn_id.as_deref())?;
             emit(method, &parsed)
         }
         "readChildSession" => {
@@ -1504,6 +1516,7 @@ mod tests {
             ("exportSession", json!({ "sessionId": "s-1" })),
             ("forkSession", json!({ "sessionId": "s-1" })),
             ("forkSession", json!({ "agentId": "harness", "sessionId": "h-1" })),
+            ("forkSession", json!({ "sessionId": "h-1", "cutTurnId": "turn-abc123" })),
             ("readChildSession", json!({ "sessionId": "h-1", "childSessionId": "h-2" })),
             ("readChildSession", json!({ "agentId": "harness", "sessionId": "h-1", "childSessionId": "h-2", "excludeItems": false })),
             ("browserOpen", json!({ "grantId": "wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "url": "http://localhost:3000", "width": 1100, "height": 760 })),

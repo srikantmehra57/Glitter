@@ -433,6 +433,8 @@ function UserMessageView({ step }: { step: AgentStep }) {
   const editRef = useRef<HTMLTextAreaElement>(null);
   const openViewer = useAppStore((state) => state.openViewer);
   const sendPrompt = useAppStore((state) => state.sendPrompt);
+  const editAndResend = useAppStore((state) => state.editAndResend);
+  const sessionId = useAppStore((state) => state.selectedSessionId);
   const busy = useAppStore(selectThreadBusy);
   const text = step.detail ?? "";
   const resendable = Boolean(text || step.item.images?.length || step.item.refs?.length);
@@ -445,8 +447,13 @@ function UserMessageView({ step }: { step: AgentStep }) {
     }
   }, [editing]);
   const resend = (value: string) => {
-    useAppStore.setState({ composer: value, images: step.item.images ?? [], contextRefs: step.item.refs ?? [] });
-    void sendPrompt({ resetTaskState: true });
+    // Canonical edit-and-resend branches the conversation at this message; a
+    // message with no recorded turn falls back to sending a new turn.
+    if (sessionId && step.item.turnId) void editAndResend(sessionId, step.item.turnId, value, step.item.images, step.item.refs);
+    else {
+      useAppStore.setState({ composer: value, images: step.item.images ?? [], contextRefs: step.item.refs ?? [] });
+      void sendPrompt({ resetTaskState: true });
+    }
   };
   const save = () => {
     if (!draft.trim() || busy) return;

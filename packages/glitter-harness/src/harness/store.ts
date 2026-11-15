@@ -36,6 +36,19 @@ function cleanForkMessage(message: ChatMessage): ChatMessage {
 }
 
 /**
+ * The canonical records a fork keeps. Running state (checkpoints, tool-started
+ * replay markers) and role/delegation state are dropped; the kept records are
+ * projected by the normal reader, so compaction, settled steers and tool
+ * pairing stay correct. The source must be a settled manual thread.
+ */
+const FORK_KEEP = new Set<Record_["type"]>(["message", "item", "compaction", "route", "workspaceRestores", "steer", "steerSettled", "question", "questionSettled"]);
+function cleanForkRecord(record: Record_): Record_ {
+  if (record.type === "message") return { ...record, message: cleanForkMessage(record.message) };
+  if (record.type === "item") return { ...record, item: record.item.status === "inProgress" ? { ...record.item, status: "cancelled" } : record.item };
+  return record;
+}
+
+/**
  * The harness owns its sessions, so it keeps them: one append-only JSONL file
  * per session (the model-facing messages and the transcript items the app
  * renders), plus a small index for listing. The native shell points
@@ -449,28 +462,54 @@ export class SessionStore {
   }
 
   /**
-   * Clone a settled thread's model history and transcript into a new session.
-   * The source is never changed. Running state is not copied: an open turn or a
-   * pending question refuses the fork, in-progress items become cancelled, and
-   * the transient flags a read stamps on tool calls are stripped. Compaction is
-   * already reflected in the projected history, so the clone starts from the
-   * same model history the source had.
+   * Clone a settled thread's canonical records into a new session, optionally
+   * cutting before a turn (edit-and-resend / fork-from-here). The source is
+   * never changed. Running state is not copied: an open turn or a pending
+   * question refuses the fork, in-progress items become cancelled, and the
+   * transient flags a read stamps on tool calls are stripped. The kept records
+   * are projected by the normal reader, so compaction, settled steers and tool
+   * pairing stay correct up to the cut.
    */
-  fork(sourceId: string, meta: SessionMeta): Promise<void> {
+  fork(sourceId: string, meta: SessionMeta, cutTurnId?: string): Promise<void> {
     this.file(sourceId);
     this.file(meta.sessionId);
     return this.serial(() => this.withWriter(meta.sessionId, async () => {
-      const { messages, items, question, checkpoint, damaged } = await this.read(sourceId, { requirePresent: true });
+      const { question, checkpoint, damaged } = await this.read(sourceId, { requirePresent: true });
       if (damaged) throw new Error("This thread's saved conversation is damaged or unreadable; it cannot be forked.");
       if (question) throw new Error("Finish the pending question before forking this thread.");
       if (checkpoint.turn?.state === "open") throw new Error("Wait for the turn to finish before forking this thread.");
-      const records: Record_[] = [
-        ...messages.map((message) => ({ type: "message" as const, message: cleanForkMessage(message) })),
-        ...items.map((item) => ({ type: "item" as const, item: item.status === "inProgress" ? { ...item, status: "cancelled" } : item })),
-      ];
+      const kept: Record_[] = [];
+      // A turn's user message (and any restore notices) precede its opening
+      // checkpoint; hold them so a cut can drop the whole turn, not just its tail.
+      let pending: Record_[] = [];
+      const flush = () => { for (const record of pending) kept.push(cleanForkRecord(record)); pending = []; };
+      let unreadable = 0;
+      let badLast = false;
+      let foundCut = !cutTurnId;
+      for await (const line of this.lines(this.file(sourceId))) {
+        if (!line.trim()) continue;
+        if (badLast) { unreadable += 1; badLast = false; }
+        let record: Record_;
+        try { record = JSON.parse(line) as Record_; } catch { badLast = true; continue; }
+        if (cutTurnId && record.type === "checkpoint" && record.checkpoint?.kind === "turn" && record.checkpoint.state === "open" && record.checkpoint.turnId === cutTurnId) {
+          pending = [];
+          foundCut = true;
+          break;
+        }
+        if ((record.type === "message" && record.message.role === "user") || record.type === "workspaceRestores") {
+          pending.push(record);
+          continue;
+        }
+        flush();
+        if (FORK_KEEP.has(record.type)) kept.push(cleanForkRecord(record));
+      }
+      if (badLast) unreadable += 1;
+      if (unreadable) throw new Error("This thread's saved conversation is damaged or unreadable; it cannot be forked.");
+      if (!foundCut) throw new Error("That message is no longer in this thread; it cannot be forked from.");
+      flush();
       await this.changeIndex(async (index) => {
         await mkdir(this.sessionsDir, { recursive: true, mode: 0o700 });
-        await writeFile(this.file(meta.sessionId), records.length ? `${records.map((record) => JSON.stringify(record)).join("\n")}\n` : "", { mode: 0o600 });
+        await writeFile(this.file(meta.sessionId), kept.length ? `${kept.map((record) => JSON.stringify(record)).join("\n")}\n` : "", { mode: 0o600 });
         index.set(meta.sessionId, meta);
       });
     }));
@@ -560,6 +599,30 @@ export class SessionStore {
     return { role: "user", content };
   }
 
+  /** Complete log lines, reassembled across stream chunks; a torn tail is yielded as its own line. */
+  private async *lines(path: string, maxBytes?: number): AsyncGenerator<string> {
+    let fragments: string[] = [];
+    let bytes = 0;
+    for await (const value of createReadStream(path, { encoding: "utf8" })) {
+      const chunk = String(value);
+      if (maxBytes !== undefined) {
+        bytes += Buffer.byteLength(chunk);
+        if (bytes > maxBytes) throw new Error(`This thread is too large to read (over ${Math.floor(maxBytes / (1024 * 1024))} MiB of saved records).`);
+      }
+      let from = 0;
+      for (;;) {
+        const end = chunk.indexOf("\n", from);
+        if (end < 0) break;
+        const last = chunk.slice(from, end);
+        yield fragments.length ? [...fragments, last].join("") : last;
+        fragments = [];
+        from = end + 1;
+      }
+      if (from < chunk.length) fragments.push(chunk.slice(from));
+    }
+    if (fragments.length) yield fragments.join("");
+  }
+
   /** Messages for the model and items for the transcript. A torn last line (a crash mid-write) is skipped. */
   async read(sessionId: string, options?: { maxBytes?: number; requirePresent?: boolean }): Promise<{ messages: ChatMessage[]; items: Array<Record<string, unknown>>; workspaceRestoreIds?: string[]; steering?: PendingSteer[]; question?: PendingQuestion; delegation?: DelegationPolicy; routes?: Array<{ turnId: string; route: RouteRecord }>; leadMessages?: ChatMessage[]; builder?: BuilderSessionRecord; damaged?: { lines: number; tornTail: boolean }; checkpoint: { turn?: TurnCheckpoint; approvals: ApprovalCheckpoint[] } }> {
     const path = this.file(sessionId);
@@ -629,26 +692,7 @@ export class SessionStore {
         else if (checkpoint?.kind === "approval" && typeof checkpoint.turnId === "string" && typeof checkpoint.callId === "string" && APPROVAL_STATES.has(checkpoint.state)) approvals.set(checkpoint.callId, checkpoint);
       }
     };
-    let fragments: string[] = [];
-    let bytes = 0;
-    for await (const value of createReadStream(path, { encoding: "utf8" })) {
-      const chunk = String(value);
-      if (options?.maxBytes !== undefined) {
-        bytes += Buffer.byteLength(chunk);
-        if (bytes > options.maxBytes) throw new Error(`This thread is too large to read (over ${Math.floor(options.maxBytes / (1024 * 1024))} MiB of saved records).`);
-      }
-      let from = 0;
-      for (;;) {
-        const end = chunk.indexOf("\n", from);
-        if (end < 0) break;
-        const last = chunk.slice(from, end);
-        project(fragments.length ? [...fragments, last].join("") : last);
-        fragments = [];
-        from = end + 1;
-      }
-      if (from < chunk.length) fragments.push(chunk.slice(from));
-    }
-    if (fragments.length) project(fragments.join(""));
+    for await (const line of this.lines(path, options?.maxBytes)) project(line);
     const tornTail = badLast;
     // A crash mid-tool leaves an assistant message without a result. The marker
     // says the call had started, in every history the thread keeps — the thread's

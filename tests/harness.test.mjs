@@ -603,6 +603,72 @@ test('fork cancels in-progress items and refuses an unsettled or damaged source'
   await instance.stop();
 });
 
+test('fork cuts before a turn, keeping earlier history and tool pairing', async () => {
+  const root = await workspace();
+  const store = new SessionStore(await seededStore());
+  const { fetchImpl } = anthropicStub([
+    () => toolReply('c1', 'read_file', { path: 'hello.txt' }),
+    () => textReply('first done'),
+    () => textReply('second done'),
+    () => textReply('third done'),
+  ]);
+  const { instance, events } = host(fetchImpl, store);
+  const { sessionId } = await instance.startSession({ workspaceRoot: root, modelId: 'anthropic/claude-sonnet-9' });
+  const t1 = await instance.sendTurn({ sessionId, text: 'first' });
+  await until(events, ({ event }) => event === 'turnCompleted');
+  events.length = 0;
+  const t2 = await instance.sendTurn({ sessionId, text: 'second' });
+  await until(events, ({ event }) => event === 'turnCompleted');
+  events.length = 0;
+  const t3 = await instance.sendTurn({ sessionId, text: 'third' });
+  await until(events, ({ event }) => event === 'turnCompleted');
+  const forked = await instance.forkSession({ sessionId, workspaceRoot: root, cutTurnId: t3.turnId });
+  const cut = await store.read(forked.sessionId);
+  assert.match(JSON.stringify(cut.messages), /first/);
+  assert.match(JSON.stringify(cut.messages), /second/);
+  assert.doesNotMatch(JSON.stringify(cut.messages), /third/, 'the cut turn and its reply are excluded');
+  const assistant = cut.messages.find((message) => message.role === 'assistant' && message.toolCalls?.length);
+  const toolMessage = cut.messages.find((message) => message.role === 'tool');
+  assert.ok(assistant && toolMessage, 'the earlier tool call and its result both survive');
+  assert.equal(toolMessage.results[0].id, assistant.toolCalls[0].id, 'tool pairing is preserved');
+  assert.ok(cut.items.every((item) => item.turnId !== t3.turnId), 'no cut-turn items');
+  assert.ok(cut.items.some((item) => item.turnId === t1.turnId), 'earlier items remain');
+  await assert.rejects(instance.forkSession({ sessionId, workspaceRoot: root, cutTurnId: 'h-not-a-turn' }), /no longer in this thread/);
+  const empty = await instance.forkSession({ sessionId, workspaceRoot: root, cutTurnId: t1.turnId });
+  const emptyRead = await store.read(empty.sessionId);
+  assert.equal(emptyRead.messages.length, 0, 'cutting the first turn yields an empty history');
+  assert.equal(emptyRead.items.length, 0);
+  await instance.stop();
+});
+
+test('fork cut after a compaction keeps the compacted history', async () => {
+  const root = await workspace();
+  const store = new SessionStore(await seededStore());
+  const { instance } = host(async () => sse(textReply('ok')), store);
+  const { sessionId } = await instance.startSession({ workspaceRoot: root });
+  await store.append(sessionId, [
+    { type: 'message', message: { role: 'user', content: [{ type: 'text', text: 'old request' }] } },
+    { type: 'checkpoint', checkpoint: { kind: 'turn', turnId: 't1', state: 'open' } },
+    { type: 'item', item: { itemId: 't1:user', kind: 'userMessage', status: 'completed', turnId: 't1', text: 'old request' } },
+    { type: 'message', message: { role: 'assistant', text: 'old reply' } },
+    { type: 'checkpoint', checkpoint: { kind: 'turn', turnId: 't1', state: 'completed' } },
+  ]);
+  await store.append(sessionId, [{ type: 'compaction', version: COMPACTION_RECORD_VERSION, messages: [{ role: 'user', content: [{ type: 'text', text: 'SUMMARY of old work' }] }] }]);
+  await store.append(sessionId, [
+    { type: 'message', message: { role: 'user', content: [{ type: 'text', text: 'new request' }] } },
+    { type: 'checkpoint', checkpoint: { kind: 'turn', turnId: 't2', state: 'open' } },
+    { type: 'item', item: { itemId: 't2:user', kind: 'userMessage', status: 'completed', turnId: 't2', text: 'new request' } },
+    { type: 'message', message: { role: 'assistant', text: 'new reply' } },
+    { type: 'checkpoint', checkpoint: { kind: 'turn', turnId: 't2', state: 'completed' } },
+  ]);
+  const forked = await instance.forkSession({ sessionId, workspaceRoot: root, cutTurnId: 't2' });
+  const cut = await store.read(forked.sessionId);
+  assert.match(JSON.stringify(cut.messages), /SUMMARY of old work/, 'the compaction before the cut is kept');
+  assert.doesNotMatch(JSON.stringify(cut.messages), /new request/);
+  assert.doesNotMatch(JSON.stringify(cut.messages), /old request/, 'pre-compaction messages stay compacted');
+  await instance.stop();
+});
+
 test('F3.2: a second host cannot resume or delete an open thread, and close hands it off', async (t) => {
   const root = await workspace();
   const directory = await seededStore();

@@ -160,6 +160,19 @@ describe("message editing", () => {
     expect(useAppStore.getState().images).toEqual(images); expect(useAppStore.getState().contextRefs).toEqual(refs);
   });
 
+  it("branches the conversation by forking before the edited turn", async () => {
+    const editAndResend = vi.fn(async () => {});
+    const images = [{ name: "a.png", mediaType: "image/png", base64Data: "aW1hZ2U=" }];
+    seedStore({ editAndResend });
+    mount(thread({ agentId: "harness", items: [item({ itemId: "u", kind: "userMessage", turnId: "t1", text: "Original", images })] }));
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Edit and resend" }));
+    await user.clear(screen.getByRole("textbox", { name: "Edit message" }));
+    await user.type(screen.getByRole("textbox", { name: "Edit message" }), "Revised");
+    await user.click(screen.getByRole("button", { name: "Resend" }));
+    expect(editAndResend).toHaveBeenCalledWith("s1", "t1", "Revised", images, undefined);
+  });
+
 });
 
 describe("AgentTimeline", () => {

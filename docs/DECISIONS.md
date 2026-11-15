@@ -670,6 +670,26 @@ must respect. Don't log routine changes here; they belong in git history and
   an earlier message boundary, edit-and-resend and full-fidelity export remain
   open (D3.4). Whether a fork improves task outcomes is unmeasured (D1).
 
+### Edit-and-resend forks before the edited turn
+
+- **Date:** 2026-11-16
+- **Decision:** Editing or resending a user message branches the conversation
+  rather than appending a correction. `forkSession` accepts a `cutTurnId` and
+  clones the canonical records up to (not including) that turn; the revision is
+  then sent as a new turn in the fork. The cut keeps whole turns only, so tool
+  call/result pairing stays valid, and because the kept records are projected by
+  the normal reader, compaction and settled steers before the cut survive
+  intact. The fork carries `forkedFrom.cutTurnId` (and `firstMessage` when the
+  edited message is the thread's first), shown as "Fork of …" / "Edited from …".
+- **Mechanics:** A turn's user message and restore notices precede its opening
+  checkpoint in the log; the fork buffers them and drops them when it reaches
+  the cut turn's checkpoint. Running state (checkpoints, tool-started markers)
+  is never copied. A source with an open turn or pending question, a damaged
+  log, or an unknown cut turn refuses the fork.
+- **Scope:** A message with no recorded turn falls back to sending a new turn in
+  place. Orchestrator threads and delegated children are not forkable. The
+  benefit to task outcomes is unmeasured (D1).
+
 ### Orchestrator separates judgement from execution in the built-in harness
 
 - **Date:** 2026-10-26

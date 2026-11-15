@@ -491,7 +491,7 @@ async function dispatchHarness(method: string, params: Record<string, unknown>) 
     case "exportSession":
       return harness.exportSession({ sessionId, workspaceRoot });
     case "forkSession":
-      return harness.forkSession({ sessionId, workspaceRoot });
+      return harness.forkSession({ sessionId, workspaceRoot, cutTurnId: typeof params.cutTurnId === "string" ? params.cutTurnId : undefined });
     case "readChildSession":
       return harness.readChildSession({
         sessionId,

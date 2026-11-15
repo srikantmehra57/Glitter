@@ -405,6 +405,8 @@ test('fork forwards the native workspace and source session to the Harness', asy
   await withBridge(async (bridge) => {
     const result = await bridge.request('forkSession', { sessionId: 'h-owned', workspaceRoot: '/repo' });
     assert.deepEqual(result.result, { sessionId: 'h-fork', options: { sessionId: 'h-owned', workspaceRoot: '/repo' } });
+    const cut = await bridge.request('forkSession', { sessionId: 'h-owned', workspaceRoot: '/repo', cutTurnId: 'turn-1' });
+    assert.equal(cut.result.options.cutTurnId, 'turn-1', 'the cut turn reaches the Harness');
   });
 });
 

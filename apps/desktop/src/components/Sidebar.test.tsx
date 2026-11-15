@@ -215,7 +215,7 @@ describe("Sidebar", () => {
   });
 
   it("forks a thread from the menu", async () => {
-    const forkThread = vi.fn(async () => {});
+    const forkThread = vi.fn(async () => null);
     seed([thread("h-thread-123", { agentId: "harness", title: "Alpha" })]);
     seedStore({ forkThread });
     const user = userEvent.setup();

@@ -486,7 +486,8 @@ type AppStore = Settings & {
   reorderThreads: (sessionIds: string[]) => void;
   archiveThread: (sessionId: string, archived?: boolean) => void;
   deleteThread: (sessionId: string) => Promise<void>;
-  forkThread: (sessionId: string) => Promise<void>;
+  forkThread: (sessionId: string, options?: { cutTurnId?: string; firstMessage?: boolean }) => Promise<string | null>;
+  editAndResend: (sessionId: string, turnId: string, value: string, images?: TranscriptItem["images"], refs?: TranscriptItem["refs"]) => Promise<void>;
   compactThread: () => Promise<void>;
   /** Child drill-down: a delegated child's result and transcript (`readChildSession`). */
   childSession: { sessionId: string; itemId: string; title: string; loading: boolean; error: string | null; result: SubagentResult | null; items: TranscriptItem[] } | null;
@@ -1830,15 +1831,21 @@ export const useAppStore = create<AppStore>((set, get) => ({
     rescope(get, set, scope);
   },
 
-  forkThread: async (sessionId) => {
+  forkThread: async (sessionId, options) => {
     const source = get().threads.find((thread) => thread.sessionId === sessionId);
-    if (!source) return;
-    if (source.status === "running") { set({ error: "Wait for the turn to finish before forking this thread." }); return; }
+    if (!source) return null;
+    if (source.status === "running") { set({ error: "Wait for the turn to finish before forking this thread." }); return null; }
     const preview = get().preview;
+    const cutTurnId = options?.cutTurnId;
     try {
-      const opened = preview ? { sessionId: `preview-${uid()}` } : await bridge<{ sessionId: string }>("forkSession", { agentId: "harness", sessionId });
+      const opened = preview ? { sessionId: `preview-${uid()}` } : await bridge<{ sessionId: string }>("forkSession", { agentId: "harness", sessionId, ...(cutTurnId ? { cutTurnId } : {}) });
       // A fork shares its source's worktree and restores no files; the clone's
       // transcript loads through the normal resume path when it is selected.
+      const cutItems = () => {
+        if (!cutTurnId) return [...source.items];
+        const at = source.items.findIndex((item) => item.turnId === cutTurnId);
+        return at < 0 ? [...source.items] : source.items.slice(0, at);
+      };
       const fork: Thread = {
         sessionId: opened.sessionId,
         agentId: source.agentId,
@@ -1849,18 +1856,32 @@ export const useAppStore = create<AppStore>((set, get) => ({
         updatedAt: new Date().toISOString(),
         status: "idle",
         unread: false,
-        items: preview ? [...source.items] : [],
+        items: preview ? cutItems() : [],
         opened: preview,
         config: { ...source.config },
         modes: source.modes,
-        forkedFrom: { sessionId: source.sessionId, title: source.title || "Untitled thread" },
+        forkedFrom: { sessionId: source.sessionId, title: source.title || "Untitled thread", ...(cutTurnId ? { cutTurnId } : {}), ...(options?.firstMessage ? { firstMessage: true } : {}) },
       };
       set({ threads: [fork, ...get().threads] });
       scheduleMemory(get);
       await get().selectThread(opened.sessionId);
+      return opened.sessionId;
     } catch (error) {
       set({ error: describeError("Could not fork the thread", error) });
+      return null;
     }
+  },
+
+  editAndResend: async (sessionId, turnId, value, images, refs) => {
+    const source = get().threads.find((thread) => thread.sessionId === sessionId);
+    if (!source || !turnId) return;
+    // Editing branches the conversation: fork before the edited turn, then send
+    // the revision in the fork, so the original thread keeps its history.
+    const firstMessage = source.items.find((item) => item.kind === "userMessage")?.turnId === turnId;
+    const forkedId = await get().forkThread(sessionId, { cutTurnId: turnId, firstMessage });
+    if (!forkedId) return;
+    set({ composer: value, images: images ?? [], contextRefs: refs ?? [] });
+    await get().sendPrompt({ resetTaskState: true });
   },
 
   compactThread: async () => {

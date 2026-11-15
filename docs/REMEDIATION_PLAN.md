@@ -1004,7 +1004,7 @@ showing a measured improvement over the D1 baseline.
 
 ## Phase D3 — Basic parity (incomplete without these)
 
-**Status:** in progress (message-only Markdown export and whole-thread fork implemented) · **Depends on:** F0–F2; D1 for any quality claim ·
+**Status:** in progress (message-only Markdown export, whole-thread fork and canonical edit-and-resend implemented) · **Depends on:** F0–F2; D1 for any quality claim ·
 **Gate for:** any "top-3" claim.
 
 - [ ] **D3.1 Signed, notarized releases + auto-updater.** Gatekeeper blocks every
@@ -1053,6 +1053,28 @@ showing a measured improvement over the D1 baseline.
         Orchestrator/child forks, edit-and-resend and full-fidelity export remain
         open. A packaged desktop fork interaction is unrun (owner: repository
         maintainer).
+        **Boundary fork and canonical edit-and-resend implemented 2026-11-16**
+        (decision: "Edit-and-resend forks before the edited turn" in DECISIONS.md).
+        `SessionStore.fork` now clones canonical records (message, item,
+        compaction, route, restore notices, settled steers/questions) by streaming
+        the log, dropping running state, and optionally cutting before a turn's
+        opening checkpoint (`cutTurnId`); the normal reader projects the kept
+        records, so compaction, settled steers and tool pairing survive the cut.
+        `read()` was refactored onto a shared streaming line generator (no
+        behavior change; session-store suite green). Editing or resending a user
+        message forks before that turn and sends the revision in the fork
+        (`editAndResend`), labelled "Edited from …" for a first message; a
+        turn-less message falls back to a new turn. The native DTO gained an
+        optional validated `cutTurnId`. Evidence: `tests/harness.test.mjs` (cut
+        excludes the target turn, preserves tool pairing, keeps a pre-cut
+        compaction, empty first-turn cut, unknown-cut refusal),
+        `tests/state-hardening.test.mjs` (edit-and-resend orchestration and
+        first-message labelling), an AgentTimeline fork-path test, and dispatch
+        and native DTO tests. Gates: `npm run typecheck`, `npm test` (992: 991
+        passed, one live-browser skip), `npm run test:ui` (519) and `cargo test`
+        (234). Orchestrator/child forks and full-fidelity export remain open; a
+        packaged desktop edit-and-resend interaction is unrun (owner: repository
+        maintainer).
       - Wire fork/history-paging/compact through the shared store, slash commands,
         timeline and native DTO/session checks; unsupported operations stay
         hidden/disabled with an accurate reason, never fall through to Muse.
@@ -1070,8 +1092,8 @@ showing a measured improvement over the D1 baseline.
         omitted. Redaction covers current provider and MCP values and common
         credential formats, but unknown or retired secrets can remain, so the
         file asks for review before sharing. Tests cover redaction, log bounds,
-        grant binding and failed/cancelled saves. Fork, canonical edit-and-resend
-        and full-fidelity export remain open. Packaged save-dialog testing is
+        grant binding and failed/cancelled saves. Full-fidelity export remains
+        open. Packaged save-dialog testing is
         unrun (owner: repository maintainer).
       - Preserve drafts and queued intent across a failed fork/compact/export.
 - [ ] **D3.5 Cross-platform strategy.** Windows and Linux builds, or a recorded
