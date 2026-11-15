@@ -11,6 +11,12 @@ import type { ChatMessage, ContentPart, ToolSchema } from "./wire.js";
  * knows the tail is not the whole output. Oversized *single* results are
  * handled earlier, in tools.ts, by spilling to `.glitter/tool-output`; this module
  * fits the accumulated history.
+ *
+ * The ladder is the cheap deterministic trim: before any summary compacts a
+ * thread, output a tool call can produce again (a file page, a listing, a
+ * search, a saved artifact) gives up bytes first, and the newest round keeps
+ * its evidence. A shortened result names how to recover its full text, and a
+ * spilled result keeps its artifact path at every rung.
  */
 
 /** How far one tool result has been shortened. */
@@ -49,19 +55,72 @@ export function safeSuffixStart(text: string, start: number): number {
   return start;
 }
 
+/** The first line of a spilled tool output's receipt; tools.ts writes it. */
+export const ARTIFACT_RECEIPT_MARKER = "[Tool output externalized";
+const ARTIFACT_LINE = /^Artifact: (.+)$/m;
+/** The tool calls behind the results, by id, so a shortened result can be recovered. */
+type CallIndex = Map<string, { name: string; input: Record<string, unknown> }>;
+
+function callsById(messages: readonly ChatMessage[]): CallIndex {
+  const calls: CallIndex = new Map();
+  for (const message of messages) {
+    if (message.role !== "assistant") continue;
+    for (const call of message.toolCalls ?? []) calls.set(call.id, call);
+  }
+  return calls;
+}
+
+/** The artifact a spilled result was saved to, when the result is a receipt. */
+export function artifactPathOf(output: string): string | undefined {
+  if (!output.startsWith(ARTIFACT_RECEIPT_MARKER)) return undefined;
+  const path = ARTIFACT_LINE.exec(output)?.[1]?.trim();
+  return path || undefined;
+}
+
+/**
+ * How the full text of a shortened result can be obtained again, for the
+ * outputs a cheap deterministic call reproduces: a saved artifact, a file page,
+ * a listing, or a search. Evidence that cannot be reproduced (a command's
+ * output, a web page, a delegated run) has no hint and is trimmed last.
+ */
+export function recoveryHint(result: { name: string; output: string }, call?: { name: string; input: Record<string, unknown> }): string | undefined {
+  const artifact = artifactPathOf(result.output);
+  if (artifact) return `the full output is saved at ${artifact}; read it with read_file if needed`;
+  if (!call) return undefined;
+  const input = call.input;
+  if (result.name === "read_file" && typeof input.path === "string" && input.path.trim()) {
+    const range = [typeof input.offset === "number" ? `offset ${input.offset}` : "", typeof input.limit === "number" ? `limit ${input.limit}` : ""].filter(Boolean).join(", ");
+    return `re-read ${input.path} with read_file${range ? ` (${range})` : ""} if needed`;
+  }
+  if (result.name === "list_files") {
+    const path = typeof input.path === "string" && input.path.trim() ? ` ${input.path}` : "";
+    return `run list_files${path} again if needed`;
+  }
+  if (result.name === "grep" && typeof input.pattern === "string") {
+    const path = typeof input.path === "string" && input.path.trim() ? ` in ${input.path}` : "";
+    return `run grep with pattern ${JSON.stringify(input.pattern)}${path} again if needed`;
+  }
+  return undefined;
+}
+
 /**
  * The recency clip: long threads keep their recent tool output in full and
  * shorten older output. This is rung zero of the ladder — it applies before any
  * budget pressure, and a result already past it enters the ladder at head_tail.
+ * A shortened read or search names how to get the full text again, so the clip
+ * never strands output a tool call could reproduce.
  */
 export function clipRecency(messages: readonly ChatMessage[]): ChatMessage[] {
   const keepFrom = Math.max(0, Math.floor((messages.length - RECENT_MESSAGES) / CLIP_STEP) * CLIP_STEP);
+  const calls = callsById(messages);
   return messages.map((message, index) => {
     if (index >= keepFrom || message.role !== "tool") return message;
     return {
       ...message,
       results: message.results.map((result) => {
-        const shortened = result.output.length > OLD_OUTPUT_CHARS ? `${result.output.slice(0, safePrefixEnd(result.output, OLD_OUTPUT_CHARS / 2))}\n… (older output shortened)` : result.output;
+        const hint = recoveryHint(result, calls.get(result.id));
+        const marker = hint ? `\n… (older output shortened; ${hint})` : "\n… (older output shortened)";
+        const shortened = result.output.length > OLD_OUTPUT_CHARS ? `${result.output.slice(0, safePrefixEnd(result.output, OLD_OUTPUT_CHARS / 2))}${marker}` : result.output;
         if (!result.images?.length) return shortened === result.output ? result : { ...result, output: shortened };
         return { ...result, output: `${shortened}\n[Older tool image omitted from this context view.]`, images: undefined };
       }),
@@ -168,22 +227,36 @@ export const HEADTAIL_MARKER = "chars elided";
 /** The marker a skeleton carries. A result containing it is on the lowest rung. */
 export const SKELETON_MARKER = "shortened to fit the context window";
 
-/** Head + tail, marked; the model sees that the middle is gone. */
-export function headTail(output: string, head = HEAD_CHARS, tail = TAIL_CHARS, offTranscript = false): string {
+/** Head + tail, marked; the model sees that the middle is gone and how to recover it. */
+export function headTail(output: string, head = HEAD_CHARS, tail = TAIL_CHARS, offTranscript = false, recovery?: string): string {
   if (output.length <= head + tail) return output;
   const firstEnd = safePrefixEnd(output, head);
   const lastStart = safeSuffixStart(output, output.length - tail);
   const elided = lastStart - firstEnd;
-  const where = offTranscript ? "the omitted text is not included in this request" : "the full text is in the transcript's earlier messages and in any saved tool output";
+  const where = recovery ?? (offTranscript ? "the omitted text is not included in this request" : "the full text is in the transcript's earlier messages and in any saved tool output");
   return `${output.slice(0, firstEnd)}\n… (${elided.toLocaleString("en-US")} ${HEADTAIL_MARKER} — ${where}) …\n${output.slice(lastStart)}`;
 }
 
-/** The lowest rung: what the call was, its first line, and how big the *original* result was. */
-export function skeleton(name: string, output: string, originalChars = output.length, offTranscript = false): string {
+/** The lowest rung: what the call was, its first line, how big the *original* result was, and any recovery. */
+export function skeleton(name: string, output: string, originalChars = output.length, offTranscript = false, recovery?: string): string {
   const line = output.split("\n", 1)[0];
   const first = line.slice(0, safePrefixEnd(line, 200));
-  const where = offTranscript ? "The omitted text is not included in this request." : "The full text is in the transcript's earlier messages and in any saved tool output.";
+  const where = recovery ? `${recovery[0].toUpperCase()}${recovery.slice(1)}.` : offTranscript ? "The omitted text is not included in this request." : "The full text is in the transcript's earlier messages and in any saved tool output.";
   return `[Tool result ${SKELETON_MARKER}. Tool: ${name}. First line: ${first}. Size: ${originalChars.toLocaleString("en-US")} chars. ${where}]`;
+}
+
+/**
+ * The bottom rung for one result. A spilled result is already a reference:
+ * shorten it to the artifact line it exists to carry, never to a first line
+ * that would strand the saved output.
+ */
+function lowestRung(name: string, output: string, originalChars: number, offTranscript = false, recovery?: string): string {
+  const artifact = artifactPathOf(output);
+  if (artifact) {
+    const source = /^Source: (.+)$/m.exec(output)?.[1]?.trim();
+    return `[Tool output is saved in a pageable artifact.${source ? ` Source: ${source}.` : ""} Artifact: ${artifact}. Read it with read_file if its content is needed.]`;
+  }
+  return skeleton(name, output, originalChars, offTranscript, recovery);
 }
 
 /** Which rung a result is on, by its own marker. Our markers are deterministic; a tool result that happens to contain one is trimmed one rung deeper, which is safe. */
@@ -254,25 +327,40 @@ export function fitHistory(options: { messages: readonly ChatMessage[]; budget?:
       changed = true;
     }
   }
-  outer: for (let index = 0; index < messages.length && (options.force || tokens > budget); index += 1) {
-    const message = messages[index];
+
+  const calls = callsById(options.messages);
+  const recentFrom = Math.max(0, messages.length - RECENT_MESSAGES);
+  const hintFor = (result: { id: string; name: string; output: string }) => (options.offTranscript ? undefined : recoveryHint(result, calls.get(result.id)));
+  // Cheap and deterministic first: outside the recent window, output a tool
+  // call can produce again gives up bytes before evidence that cannot be
+  // reproduced, so the newest round and irreplaceable results stay verbatim.
+  const reproducible: Array<{ index: number; result: { id: string; name: string; output: string } }> = [];
+  const rest: typeof reproducible = [];
+  for (const [index, message] of messages.entries()) {
     if (message.role !== "tool") continue;
     for (const result of message.results) {
-      const recorded = state.get(`${index}:${result.id}`) ?? { rung: rungOf(result.output), original: result.output.length };
-      while ((options.force || tokens > budget) && recorded.rung !== "skeleton") {
-        const current = result.output;
-        const next = recorded.rung === "full" ? headTail(current, HEAD_CHARS, TAIL_CHARS, options.offTranscript) : skeleton(result.name, current, recorded.original, options.offTranscript);
-        recorded.rung = recorded.rung === "full" ? "head_tail" : "skeleton";
-        state.set(`${index}:${result.id}`, recorded);
-        // A no-op (already short) or a cut that does not pay for its marker leaves the result alone.
-        const saved = textTokens(current) - textTokens(next);
-        if (next === current || saved <= 0) continue;
-        tokens -= saved;
-        result.output = next;
-        changed = true;
-      }
-      if (tokens <= budget) break outer;
+      if (!options.force && index < recentFrom && hintFor(result)) reproducible.push({ index, result });
+      else rest.push({ index, result });
     }
+  }
+  const targets = options.force ? rest : [...reproducible, ...rest];
+  outer: for (const { index, result } of targets) {
+    if (!options.force && tokens <= budget) break;
+    const hint = hintFor(result);
+    const recorded = state.get(`${index}:${result.id}`) ?? { rung: rungOf(result.output), original: result.output.length };
+    while ((options.force || tokens > budget) && recorded.rung !== "skeleton") {
+      const current = result.output;
+      const next = recorded.rung === "full" ? headTail(current, HEAD_CHARS, TAIL_CHARS, options.offTranscript, hint) : lowestRung(result.name, current, recorded.original, options.offTranscript, hint);
+      recorded.rung = recorded.rung === "full" ? "head_tail" : "skeleton";
+      state.set(`${index}:${result.id}`, recorded);
+      // A no-op (already short) or a cut that does not pay for its marker leaves the result alone.
+      const saved = textTokens(current) - textTokens(next);
+      if (next === current || saved <= 0) continue;
+      tokens -= saved;
+      result.output = next;
+      changed = true;
+    }
+    if (tokens <= budget) break outer;
   }
   return { messages, trimmed: changed, tokens: Math.max(0, tokens), outcome: tokens <= budget ? "fitted" : "unfittable" };
 }

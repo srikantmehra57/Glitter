@@ -1187,6 +1187,11 @@ pub fn validate_params(method: &str, params: &Value) -> Result<Value, String> {
             check_id(method, "sessionId", &parsed.session_id)?;
             emit(method, &parsed)
         }
+        "forkSession" => {
+            let parsed: CloseSessionParams = parse(method, body)?;
+            check_id(method, "sessionId", &parsed.session_id)?;
+            emit(method, &parsed)
+        }
         "readChildSession" => {
             let parsed: ReadChildSessionParams = parse(method, body)?;
             check_id(method, "sessionId", &parsed.session_id)?;
@@ -1497,6 +1502,8 @@ mod tests {
             ("closeSession", json!({ "sessionId": "s-1" })),
             ("deleteSession", json!({ "sessionId": "s-1" })),
             ("exportSession", json!({ "sessionId": "s-1" })),
+            ("forkSession", json!({ "sessionId": "s-1" })),
+            ("forkSession", json!({ "agentId": "harness", "sessionId": "h-1" })),
             ("readChildSession", json!({ "sessionId": "h-1", "childSessionId": "h-2" })),
             ("readChildSession", json!({ "agentId": "harness", "sessionId": "h-1", "childSessionId": "h-2", "excludeItems": false })),
             ("browserOpen", json!({ "grantId": "wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "url": "http://localhost:3000", "width": 1100, "height": 760 })),
@@ -1549,13 +1556,14 @@ mod tests {
         assert!(validate_params("startHost", &json!({ "sandboxNetwork": "restricted" })).is_err());
         assert!(validate_params("startHost", &json!({ "museBin": "/usr/local/bin/muse" })).is_err());
         assert!(validate_params("detect", &json!({ "museApiKey": "k" })).is_err());
-        for retired in ["status", "usage", "startLogin", "cancelLogin", "checkCliUpdate", "updateCli", "forkSession", "readSession", "pageHistory", "readOutput", "renameSession", "userShell", "mcpServers", "setReasoningEffort", "subagentControl", "taskControl", "workflowControl", "goalControl"] {
+        for retired in ["status", "usage", "startLogin", "cancelLogin", "checkCliUpdate", "updateCli", "readSession", "pageHistory", "readOutput", "renameSession", "userShell", "mcpServers", "setReasoningEffort", "subagentControl", "taskControl", "workflowControl", "goalControl"] {
             assert!(validate_params(retired, &json!({})).is_err(), "{retired} is no longer a verb");
         }
         // Nominated roots never reach the bridge: the native side injects them.
         assert!(validate_params("startSession", &json!({ "grantId": "g", "workspaceRoot": "/etc" })).is_err());
         assert!(validate_params("resumeSession", &json!({ "sessionId": "s", "workspaceRoot": "/etc" })).is_err());
         assert!(validate_params("exportSession", &json!({ "sessionId": "s", "workspaceRoot": "/etc" })).is_err());
+        assert!(validate_params("forkSession", &json!({ "sessionId": "s", "workspaceRoot": "/etc" })).is_err());
         assert!(validate_params("listSessions", &json!({ "grantId": "g", "workspaceRoot": "/etc" })).is_err());
         assert!(validate_params("suggest", &json!({ "grantId": "g", "prompt": "names", "workspaceRoot": "/etc" })).is_err());
         for (method, mut params) in [

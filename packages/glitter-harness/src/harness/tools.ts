@@ -13,6 +13,7 @@ import type { Asked, Question } from "./questions.js";
 import { dangerGuard, gitControlGuard } from "./permission/guards.js";
 import type { Extension } from "./registry.js";
 import type { ImagePart, ToolSchema } from "./wire.js";
+import { ARTIFACT_RECEIPT_MARKER } from "./context.js";
 
 /**
  * The harness's tools. Every path is resolved against the workspace root and
@@ -690,7 +691,7 @@ function sourceLabel(input: Record<string, unknown>): string {
 
 function receipt(tool: string, source: string, artifact: string): string {
   return [
-    "[Tool output externalized",
+    ARTIFACT_RECEIPT_MARKER,
     `Tool: ${tool}`,
     `Source: ${source}`,
     `Artifact: ${artifact}`,

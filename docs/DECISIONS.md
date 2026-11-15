@@ -475,6 +475,37 @@ must respect. Don't log routine changes here; they belong in git history and
   manages their credentials. The `glitter` terminal CLI runs the same Harness
   engine with the app's provider keys and session store (see the next entry).
 
+### Cheap trimming keeps what a tool call can produce again
+
+- **Date:** 2026-11-15
+- **Decision:** Request fitting trims cheaply and deterministically before any
+  summary compaction. Outside the newest eight messages, a tool result that a
+  cheap call reproduces — a file page, a listing, a search, or output saved to
+  a pageable artifact under `.glitter/tool-output` — gives up bytes before
+  evidence that cannot be reproduced (command output, a web page, a delegated
+  run). The newest round keeps recency priority, and a provider-reported
+  overflow (`force`) keeps the oldest-first ladder. Every shortened result
+  names how to get its full text again ("re-read <path> with read_file
+  (offset, limit)", "run grep … again"), and a spilled result is never reduced
+  below the artifact line it exists to carry: at the lowest rung it becomes the
+  artifact path plus a read instruction. Diagnostic and probe histories
+  (`offTranscript`) add no recovery hints because they are not thread
+  transcripts and may have no tools. The receipt marker is exported from
+  `context.ts` and written by `tools.ts`, so the two cannot drift.
+- **Cache implications:** The view is deterministic for the same history and
+  budget, and the recency clip moves its boundary in steps of eight messages,
+  so the shortened prefix is byte-identical across calls within a step and the
+  provider's prompt cache keeps hitting it. Cache reads and writes remain
+  recorded per call (`modelCall`, usage ledger) and are shown as an average hit
+  rate in the composer's context card, so the effect of a trim stays visible in
+  measurements.
+- **Tradeoff:** A reproducible result is re-obtained only if the file or search
+  input still produces it; the model pays one call to recover a page it still
+  needs. The stored transcript keeps the full output either way, and the app
+  never re-runs a tool on the model's behalf. Whether the ordering improves
+  task success or cache hit rates under live traffic is unmeasured until D2.6
+  and D1.
+
 ### A fitted request reserves the output it asks for
 
 - **Date:** 2026-11-15
@@ -592,6 +623,52 @@ must respect. Don't log routine changes here; they belong in git history and
 - **Scope:** Muse delegates compaction to its CLI. Third-party ACP adapters do
   not expose it. Summaries can miss details, and no automated test establishes
   coding quality with a live provider under long-session pressure.
+
+### Compaction keeps permissions and open questions; its record is versioned and bounded
+
+- **Date:** 2026-11-15
+- **Decision:** The summary prompt directs the model to keep what the user
+  approved or denied (a denied action is never re-attempted or assumed
+  permitted), any question still waiting on the user, and saved artifact paths
+  (such as `.glitter/tool-output`) alongside the goal, work and facts. The
+  durable `compaction` record carries a schema version
+  (`COMPACTION_RECORD_VERSION` in `harness/store.ts`); a record written before
+  versioning reads as version 1, and a newer version is reported as a skipped
+  entry rather than silently applied or dropped, leaving the full
+  pre-compaction history in place.
+- **Bounds:** A summary may not exceed `summaryCharLimit(outputTokens)` in
+  `harness/compaction.ts` — eight characters per requested output token, twice
+  the estimator's ~4-char ASCII rate. A provider that ignores the output cap
+  cannot replace the history with an unbounded summary; an over-cap summary is
+  refused and the previous history stays intact. The projection is at most the
+  summary plus the latest request, whose image parts are already bounded by the
+  input limits.
+- **Recovery:** Unchanged from the 2026-11-07 decision: a failed, truncated,
+  cancelled or over-cap summary leaves the previous projection intact, and the
+  append-only transcript remains the source of truth. Whether the added
+  categories improve long-session task success is unmeasured until D2.6/D1.
+
+### A fork clones the conversation, not the files
+
+- **Date:** 2026-11-16
+- **Decision:** `forkSession` creates a new saved thread from a settled source:
+  the model history (compaction already applied) and the transcript items are
+  cloned into a new append-only log; the source is never changed. Running state
+  is not copied — an open turn or a pending question refuses the fork,
+  in-progress items become cancelled, and the transient reconciliation flags a
+  read stamps on tool calls are stripped (thinking signatures are kept). The new
+  thread inherits the source's model, effort and mode, carries `forkedFrom`
+  provenance, and shares the source's worktree; it restores no files. The clone
+  is left on disk and opened through the normal resume path, so the fork verb
+  holds no live session or writer lease of its own.
+- **Trust boundary:** The native side authorizes the source session like
+  resume/delete/export (`require_session`, canonical root injected) and binds the
+  new session id to the same grant when the result returns. The renderer never
+  nominates a workspace root.
+- **Scope (first increment):** Whole-thread fork of a manual thread. Delegated
+  children and Orchestrator threads refuse with an accurate reason; forking at
+  an earlier message boundary, edit-and-resend and full-fidelity export remain
+  open (D3.4). Whether a fork improves task outcomes is unmeasured (D1).
 
 ### Orchestrator separates judgement from execution in the built-in harness
 

@@ -1,6 +1,6 @@
 import { memo, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { Archive, Bug, ChartColumn, ChevronRight, ChevronsUpDown, Copy, Download, ExternalLink, FileText, Folder, FolderOpen, GitBranch, Keyboard, LoaderCircle, LogOut, Mail, MailOpen, MoreHorizontal, Palette, PanelLeft, Pencil, Pin, PinOff, Plus, RotateCcw, Search, Settings, ShieldCheck, SquarePen, Trash2, X } from "lucide-react";
+import { Archive, Bug, ChartColumn, ChevronRight, ChevronsUpDown, Copy, Download, ExternalLink, FileText, Folder, FolderOpen, GitBranch, GitFork, Keyboard, LoaderCircle, LogOut, Mail, MailOpen, MoreHorizontal, Palette, PanelLeft, Pencil, Pin, PinOff, Plus, RotateCcw, Search, Settings, ShieldCheck, SquarePen, Trash2, X } from "lucide-react";
 import { formatTokens, isMacPlatform, needsAttention, relativeTime, threadMatches, worktreeRemovalNote } from "../lib/format";
 import { openPath } from "../lib/bridge";
 import { describeError } from "../lib/errors";
@@ -188,6 +188,7 @@ type ThreadActions = {
   copyLogPath: () => void;
   copySessionId: (id: string) => void;
   exportMarkdown: (id: string) => void;
+  fork: (id: string) => void;
   openConfig: () => void;
   viewTrajectory: (id: string) => void;
   reportIssue: (id: string) => void;
@@ -314,6 +315,7 @@ function ThreadItemView({ row, active, menuOpen, renaming, dragging, dropTarget,
           <button type="button" role="menuitem" onClick={() => actions.startRename(row.sessionId)}><Pencil size={13} />Rename</button>
           <button type="button" role="menuitem" onClick={() => actions.pin(row.sessionId)}>{row.pinned ? <PinOff size={13} /> : <Pin size={13} />}{row.pinned ? "Unpin" : "Pin"}</button>
           <button type="button" role="menuitem" onClick={() => actions.archive(row.sessionId)}><Archive size={13} />Archive</button>
+          <button type="button" role="menuitem" onClick={() => actions.fork(row.sessionId)}><GitFork size={13} />Fork</button>
           <button type="button" role="menuitem" onClick={() => actions.setUnread(row.sessionId, !row.unread)}>{row.unread ? <MailOpen size={13} /> : <Mail size={13} />}{row.unread ? "Mark as read" : "Mark as unread"}</button>
           <div className="menu-sep" />
           <button type="button" role="menuitem" onClick={() => actions.openFolder(row.sessionId)}><FolderOpen size={13} />Open in Finder</button>
@@ -664,6 +666,7 @@ export function Sidebar({ onOpenThreads }: { onOpenThreads?: () => void } = {}) 
       copyLogPath: () => { setMenu(null); void copyAppLogPath(); },
       copySessionId: (id) => { setMenu(null); void copySessionId(id); },
       exportMarkdown: (id) => { setMenu(null); void exportThreadMarkdown(id); },
+      fork: (id) => { setMenu(null); void store().forkThread(id); },
       openConfig: () => { setMenu(null); void openAppConfig(); },
       viewTrajectory: (id) => { setMenu(null); store().openThreadTrajectory(id); },
       reportIssue: (id) => { setMenu(null); void reportThreadIssue(id); },

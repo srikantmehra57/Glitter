@@ -21,6 +21,20 @@ export type BuilderSessionRecord = {
   messages: ChatMessage[];
 };
 
+/** The reconciliation flags a read stamps on tool calls; a fork starts clean. */
+const FORK_TRANSIENT_CALL_FLAGS = ["started", "replaySafe", "approvalPending", "approvalState"] as const;
+function cleanForkMessage(message: ChatMessage): ChatMessage {
+  if (message.role !== "assistant" || !message.toolCalls?.length) return message;
+  return {
+    ...message,
+    toolCalls: message.toolCalls.map((call) => {
+      const clean = { ...call };
+      for (const flag of FORK_TRANSIENT_CALL_FLAGS) delete clean[flag];
+      return clean;
+    }),
+  };
+}
+
 /**
  * The harness owns its sessions, so it keeps them: one append-only JSONL file
  * per session (the model-facing messages and the transcript items the app
@@ -63,6 +77,9 @@ export type SessionMeta = {
   usage?: { promptTokens: number; outputTokens: number; cacheReadTokens?: number; cacheWriteTokens?: number };
 };
 
+/** The durable compaction record's schema version. Records written before it existed carry no version and read as this one. */
+export const COMPACTION_RECORD_VERSION = 1;
+
 type Record_ =
   | { type: "message"; message: ChatMessage }
   /** Delivery survives model-history compaction and process restarts. */
@@ -87,7 +104,7 @@ type Record_ =
   | { type: "builderMessage"; planId: string; message: ChatMessage }
   | { type: "builderEnd"; planId: string }
   /** The model history was compacted: from here on it starts over from these messages. The transcript items stay. */
-  | { type: "compaction"; messages: ChatMessage[] }
+  | { type: "compaction"; version?: number; messages: ChatMessage[] }
   /**
    * Enough to reconcile an interruption. A later record for the same turn or
    * call replaces the earlier one. This is not a second transcript.
@@ -431,6 +448,34 @@ export class SessionStore {
     }));
   }
 
+  /**
+   * Clone a settled thread's model history and transcript into a new session.
+   * The source is never changed. Running state is not copied: an open turn or a
+   * pending question refuses the fork, in-progress items become cancelled, and
+   * the transient flags a read stamps on tool calls are stripped. Compaction is
+   * already reflected in the projected history, so the clone starts from the
+   * same model history the source had.
+   */
+  fork(sourceId: string, meta: SessionMeta): Promise<void> {
+    this.file(sourceId);
+    this.file(meta.sessionId);
+    return this.serial(() => this.withWriter(meta.sessionId, async () => {
+      const { messages, items, question, checkpoint, damaged } = await this.read(sourceId, { requirePresent: true });
+      if (damaged) throw new Error("This thread's saved conversation is damaged or unreadable; it cannot be forked.");
+      if (question) throw new Error("Finish the pending question before forking this thread.");
+      if (checkpoint.turn?.state === "open") throw new Error("Wait for the turn to finish before forking this thread.");
+      const records: Record_[] = [
+        ...messages.map((message) => ({ type: "message" as const, message: cleanForkMessage(message) })),
+        ...items.map((item) => ({ type: "item" as const, item: item.status === "inProgress" ? { ...item, status: "cancelled" } : item })),
+      ];
+      await this.changeIndex(async (index) => {
+        await mkdir(this.sessionsDir, { recursive: true, mode: 0o700 });
+        await writeFile(this.file(meta.sessionId), records.length ? `${records.map((record) => JSON.stringify(record)).join("\n")}\n` : "", { mode: 0o600 });
+        index.set(meta.sessionId, meta);
+      });
+    }));
+  }
+
   update(sessionId: string, patch: Partial<Omit<SessionMeta, "sessionId" | "workspaceRoot" | "createdAt">>): Promise<void> {
     return this.serial(() => this.withWriter(sessionId, async () => {
       if (!(await this.load()).has(sessionId)) return;
@@ -549,7 +594,12 @@ export class SessionStore {
       else if (record.type === "workspaceRestores" && Array.isArray(record.ids)) {
         for (const id of record.ids) if (typeof id === "string") workspaceRestoreIds.add(id);
       }
-      else if (record.type === "compaction" && Array.isArray(record.messages)) messages.splice(0, messages.length, ...record.messages);
+      else if (record.type === "compaction" && Array.isArray(record.messages)) {
+        // A newer schema is reported, not silently applied or dropped: the full
+        // pre-compaction history stays, and the reader says an entry was skipped.
+        if (record.version !== undefined && record.version !== COMPACTION_RECORD_VERSION) unreadable += 1;
+        else messages.splice(0, messages.length, ...record.messages);
+      }
       else if (record.type === "leadMessage" && record.message) leadMessages.push(record.message);
       else if (record.type === "leadReset") leadMessages.length = 0;
       else if (record.type === "builderStart" && typeof record.planId === "string" && record.plan) builder = { planId: record.planId, plan: record.plan, messages: [] };

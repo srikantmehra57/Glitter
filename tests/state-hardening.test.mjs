@@ -258,6 +258,41 @@ test('failed scope reads retain no stale patch and retry stays within the chosen
   assert.equal(store.getState().reviewScope, 'all', 'opening a path from Changes resets to its combined diff');
 });
 
+test('fork creates a provenance-tagged thread sharing the source worktree, and refuses a running thread', async () => {
+  const store = await frontendStore();
+  workspace(store);
+  const worktree = { grantId: 'g1', path: '/repo-wt', branch: 'feature', base: 'main', workspaceId: 'w' };
+  store.setState({
+    selectedSessionId: 's1',
+    threads: [{ sessionId: 's1', workspacePath: '/repo', worktree, title: 'Source', status: 'idle', opened: true, items: [{ itemId: 'u1', kind: 'userMessage', status: 'completed', turnId: 't1', text: 'hello' }], config: { modelId: 'anthropic/claude-sonnet-9', providerId: 'anthropic', approvalMode: 'ask', effort: 'medium' } }],
+  });
+  const calls = [];
+  globalThis.listSnapshots = async () => [];
+  globalThis.readGit = () => git([]);
+  globalThis.storeBridge = async (method, params) => {
+    calls.push({ method, params });
+    if (method === 'forkSession') return { sessionId: 'h-fork' };
+    if (method === 'resumeSession') return { alreadyOpen: false, agentConfig: { modes: [] } };
+    if (method === 'listModels') return { models: [] };
+    if (method === 'harnessRules') return { problems: [] };
+    return {};
+  };
+  await store.getState().forkThread('s1');
+  const fork = store.getState().threads.find((thread) => thread.sessionId === 'h-fork');
+  assert.ok(fork, 'the fork is added to the sidebar');
+  assert.deepEqual(fork.forkedFrom, { sessionId: 's1', title: 'Source' });
+  assert.equal(fork.worktree, worktree, 'the fork shares the source worktree');
+  assert.equal(fork.title, 'Source (fork)');
+  assert.equal(fork.workspacePath, '/repo');
+  assert.ok(calls.some((call) => call.method === 'forkSession' && call.params.sessionId === 's1'));
+  assert.equal(store.getState().threads.find((thread) => thread.sessionId === 's1').title, 'Source', 'the source is unchanged');
+  store.setState({ threads: store.getState().threads.map((thread) => thread.sessionId === 's1' ? { ...thread, status: 'running' } : thread) });
+  const before = store.getState().threads.length;
+  await store.getState().forkThread('s1');
+  assert.equal(store.getState().threads.length, before, 'a running thread is not forked');
+  assert.match(store.getState().error, /turn to finish/);
+});
+
 async function rewindStore(patch = {}) {
   const store = await frontendStore(); workspace(store);
   const images = [{ name: 'screen.png', mediaType: 'image/png', base64Data: 'aW1hZ2U=' }];

@@ -163,6 +163,7 @@ const BRIDGE_METHODS: &[&str] = &[
     "closeSession",
     "deleteSession",
     "exportSession",
+    "forkSession",
     "readChildSession",
     "listSkills",
     "harnessMcp",
@@ -1075,7 +1076,7 @@ fn bridge_request_impl<R: Runtime>(state: &AppState, app: &AppHandle<R>, id: Str
         let object = params.as_object_mut().ok_or("Bridge parameters must be an object")?;
         object.insert("workspaceRoot".into(), Value::String(root.to_string_lossy().into_owned()));
     }
-    if matches!(method.as_str(), "resumeSession" | "deleteSession" | "exportSession") {
+    if matches!(method.as_str(), "resumeSession" | "deleteSession" | "exportSession" | "forkSession") {
         let session_id = params.get("sessionId").and_then(Value::as_str).unwrap_or("");
         let grant_id = require_session(state, session_id)?;
         // Resume takes a workspace root for its cwd: always substitute the
@@ -6245,6 +6246,7 @@ mod tests {
         assert!(BRIDGE_METHODS.contains(&"closeSession"));
         assert!(BRIDGE_METHODS.contains(&"deleteSession"));
         assert!(BRIDGE_METHODS.contains(&"exportSession"));
+        assert!(BRIDGE_METHODS.contains(&"forkSession"));
         let state = AppState::new();
         let id = mint_grant_id();
         state.grants.lock().unwrap().insert(id.clone(), PathBuf::from("/tmp"));

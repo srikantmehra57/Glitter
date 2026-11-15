@@ -866,8 +866,8 @@ Subsequent phases compare against this baseline without inventing metrics.
 
 ## Phase D2 — Long-session coherence
 
-**Status:** in progress (D2.1 implemented; quality gate open) · **Depends
-on:** D1 · **Gate for:** long unattended tasks.
+**Status:** in progress (D2.1–D2.5 implemented; quality gate D2.6 open) ·
+**Depends on:** D1 · **Gate for:** long unattended tasks.
 
 Extend request-fitting into context management that survives more than
 tool-output growth. Model history stays a projection of the durable transcript;
@@ -905,21 +905,88 @@ subsumes M5, L5.)
       tokenizer comparisons remain open (D1/D2.6). `npm run verify` passed:
       974 Node tests (one real-browser test skipped), 517 UI tests and 234
       native tests, with zero audit vulnerabilities.
-- [ ] **D2.2 Cheap deterministic trimming first.** Preserve recent evidence,
+- [x] **D2.2 Cheap deterministic trimming first.** Preserve recent evidence,
       artifact references and explicit elision markers; do not resend output
       already available via a pageable artifact; keep cache implications visible.
-- [ ] **D2.3 Bounded semantic compaction of old spans.** Keep latest user intent,
+      **Done 2026-11-15** (decision: "Cheap trimming keeps what a tool call can
+      produce again" in DECISIONS.md). Outside the newest eight messages, results
+      a cheap call reproduces — file pages, listings, searches and saved
+      artifacts — give up bytes before evidence that cannot be reproduced; the
+      newest round keeps recency priority, and a provider-reported overflow
+      keeps the oldest-first ladder. Every shortened result names how to recover
+      its full text ("re-read <path> with read_file", "run grep … again"), and a
+      spilled result keeps its artifact line at the lowest rung instead of being
+      reduced to a first line. The receipt marker is shared with `tools.ts`, so
+      the two cannot drift. Cache relevance stays visible through per-call cache
+      read/write counts and the composer's average hit rate; the clip moves in
+      eight-message steps so the shortened prefix stays byte-identical within a
+      step. Evidence: `tests/harness.test.mjs` (a real spilled result keeps its
+      artifact path, reproducible-first order, recency priority, the clip's
+      recovery hint). Gates run on this change set: `npm run typecheck`,
+      `npm test` (979 tests: 978 passed, the live-browser test skipped) and
+      `npm run test:ui` (517). `npm run verify` and the native suite were not
+      run: the change is confined to the harness context fitter and its tests.
+      Not measured: whether the ordering improves task success or cache hit
+      rates under live traffic (D2.6/D1); the Anthropic wire still relies on the
+      fitter alone, as before.
+- [x] **D2.3 Bounded semantic compaction of old spans.** Keep latest user intent,
       active task, decisions, file edits, commands, test results, errors,
       approvals, unresolved questions and artifact references; preserve valid
       tool-call pairing and Anthropic thinking signatures; never invent success.
-- [ ] **D2.4 Recoverable, inspectable compaction.** A failed/cancelled
+      **Done 2026-11-15** (decision: "Compaction keeps permissions and open
+      questions; its record is versioned and bounded" in DECISIONS.md). The
+      summary prompt now names what the user approved or denied (a denied action
+      is never re-attempted or assumed permitted), any question still waiting on
+      the user, and saved artifact paths (`.glitter/tool-output`), alongside the
+      existing goal/done/current-state/next-steps/facts headings and the
+      do-not-invent instruction. The accepted 2026-11-07 design replaces the
+      whole model history with the summary plus the latest request rather than
+      literal old spans: `compactedHistory` emits user-only messages and replays
+      no thinking block, so tool-call pairing and Anthropic signatures stay valid
+      by construction. Evidence: `tests/harness.test.mjs` (the prompt names the
+      categories and the transcript carries a denial result, an artifact receipt
+      and an open question to the summarizer) plus the existing compaction suite.
+      Not measured: whether the categories improve long-session task success
+      (D2.6/D1).
+- [x] **D2.4 Recoverable, inspectable compaction.** A failed/cancelled
       summarization leaves the previous usable history intact; record only durable
       metadata/projection with schema versioning and bounds; no second transcript,
       no silent discard.
-- [ ] **D2.5 Honest manual and automatic paths.** `/compact` promises only what is
+      **Done 2026-11-15.** The durable `compaction` record carries
+      `COMPACTION_RECORD_VERSION` (store.ts); a pre-versioning record reads as
+      version 1, and a newer version is counted as a skipped entry (surfaced by
+      the existing damage notice, and refused by export) rather than silently
+      applied or dropped, so the full pre-compaction history stays. A summary
+      over `summaryCharLimit(outputTokens)` — eight chars per requested output
+      token, twice the estimator's ASCII rate — is refused before append, leaving
+      live and saved history intact; the projection is at most the summary plus
+      the latest request. The compaction item shows the summary, and the
+      append-only transcript remains the only record. Evidence:
+      `tests/harness.test.mjs` (oversized summary refused and history intact, a
+      completed compaction writes version 1, an unknown version is reported and
+      does not reset history) plus the existing failed-persistence, truncated and
+      cancelled-compaction tests.
+- [x] **D2.5 Honest manual and automatic paths.** `/compact` promises only what is
       supported; automatic compaction runs before the next call when needed, with
       a time/call budget and one clear notice; if no safe compaction is possible,
       stop without new tools and say what remains intact.
+      **Done 2026-11-15 (verified; no code change).** `/compact` ("Compact this
+      thread's context") and the context card promise only compaction; the manual
+      path refuses while busy or while a question/plan is pending, returns a
+      truthful `noop` when there is nothing to compact, and reports the result on
+      the compaction item. Automatic compaction runs before the next call above
+      80% of the input budget, under the 120 s limit with one summary call and at
+      most one learned-window retry, and says what happened on the item; a
+      failure falls back to trimming with a warning. When nothing fits,
+      `unfittableContextError` stops the turn before any tool call and states the
+      full transcript is preserved. Evidence: the existing suite — manual
+      noop/busy, the auto-threshold and learned-window tests, and "failed
+      provisional compaction keeps the history and does not send an over-budget
+      turn" (only the fitting turns and the failed summary reach the provider).
+      Gates on the D2.3–D2.5 change set: `npm run typecheck`, `npm test` (984
+      tests: 983 passed, the live-browser test skipped) and `npm run test:ui`
+      (517). `npm run verify` and the native suite were not run: the change is
+      confined to the harness compaction path and its session record.
 - [ ] **D2.6 Validate quality under pressure.** Long sessions with repeated reads,
       large logs, image/tool traffic, multiple decisions and errors that must not
       be forgotten; compare token use, latency, completion and lost-context
@@ -937,7 +1004,7 @@ showing a measured improvement over the D1 baseline.
 
 ## Phase D3 — Basic parity (incomplete without these)
 
-**Status:** in progress (message-only Markdown export implemented) · **Depends on:** F0–F2; D1 for any quality claim ·
+**Status:** in progress (message-only Markdown export and whole-thread fork implemented) · **Depends on:** F0–F2; D1 for any quality claim ·
 **Gate for:** any "top-3" claim.
 
 - [ ] **D3.1 Signed, notarized releases + auto-updater.** Gatekeeper blocks every
@@ -961,6 +1028,31 @@ showing a measured improvement over the D1 baseline.
         metadata into a new session without mutating the source; preserve valid
         tool pairing, delegated-parent exclusions, permissions and worktree
         ownership; do not copy active approvals or an uncertain running operation.
+        **Whole-thread fork implemented 2026-11-16** (decision: "A fork clones the
+        conversation, not the files" in DECISIONS.md). `forkSession` clones a
+        settled manual thread's projected model history (compaction already
+        applied) and transcript items into a new append-only log via
+        `SessionStore.fork`; the source is unchanged. An open turn or pending
+        question refuses the fork, in-progress items become cancelled, and the
+        transient reconciliation flags are stripped while thinking signatures
+        stay. The new thread inherits model/effort/mode, carries `forkedFrom`
+        provenance (the existing "Fork of …" chip), shares the source's worktree
+        and restores no files; it is left on disk and opened through the normal
+        resume path. Native side joins the resume/delete/export authorization
+        group (`require_session`, canonical root injected) and binds the new
+        session to the source grant; the verb is allowlisted with a strict DTO
+        and a preview mock. The Sidebar thread menu offers Fork (not the command
+        palette). Delegated children and Orchestrator threads refuse with an
+        accurate reason. Evidence: `tests/harness.test.mjs` (clone independence,
+        refusals, item cancellation, unsettled/damaged refusal),
+        `tests/bridge-dispatch.test.mjs`, `tests/state-hardening.test.mjs`
+        (provenance, shared worktree, running refusal), a Sidebar menu test, and
+        native DTO/allowlist/grant-binding tests. Gates: `npm run typecheck`,
+        `npm test` (989: 988 passed, one live-browser skip), `npm run test:ui`
+        (518) and `cargo test` (234). Forking at an earlier message boundary,
+        Orchestrator/child forks, edit-and-resend and full-fidelity export remain
+        open. A packaged desktop fork interaction is unrun (owner: repository
+        maintainer).
       - Wire fork/history-paging/compact through the shared store, slash commands,
         timeline and native DTO/session checks; unsupported operations stay
         hidden/disabled with an accurate reason, never fall through to Muse.
@@ -1115,7 +1207,10 @@ production-readiness backlog/verification.)
       live-provider behavior stay open. `npm run verify` reached the native
       suite but failed `capture_policy_keeps_previously_visible_files_when_ignore_rules_change`
       (snapshot state `unavailable`, expected `ready`); that test passed when
-      rerun alone. A full passing verification on this change set remains open.
+      rerun alone. A later full run failed a different snapshot test with
+      "Snapshot command failed"; all 25 snapshot tests passed when run
+      serially. The cause is unconfirmed and a full passing verification on
+      this change set remains open.
 - [ ] **D5.3 Packaged release matrix (7.3).** Trusted and untrusted workspaces,
       sandbox enforcement, provider credentials, cancellation, approvals, restart
       recovery, compaction, fork/export, child inspection. Record macOS/version/

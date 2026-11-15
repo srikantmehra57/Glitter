@@ -13,8 +13,27 @@ licence terms.
 Entries record changes as they landed. Some describe behavior since
 superseded, including the retired Muse and ACP integrations.
 
+### Added
+
+- **Fork a thread.** The thread menu can fork a conversation into a new thread
+  that keeps the model history and transcript, shares the source's worktree, and
+  is labelled "Fork of …". The source is unchanged and no files are restored.
+  Forking is refused while a turn is running or a question is pending; delegated
+  children and Orchestrator threads are not forkable yet.
+
 ### Changed
 
+- **Compaction keeps permissions and open questions.** A thread summary now
+  records what you approved or denied (so a denied action is not re-attempted),
+  any question still waiting on you, and saved artifact paths. A summary larger
+  than the model's output limit is refused rather than replacing the history,
+  and the durable compaction record is versioned so a future format is reported
+  instead of silently misread.
+- **Shortened tool output says how to get it again.** Long threads shorten file
+  pages, listings, searches and saved artifacts before command output that
+  cannot be reproduced, and the newest results keep recency priority. A
+  shortened result names how to recover its full text, and saved output keeps
+  its artifact path at every trim rung; the stored transcript is unchanged.
 - **Unknown model windows use a provisional budget.** Harness fits requests to
   an estimated 32,768-token total until a window is configured or reported.
   It says when that assumption is in use, compacts long threads when possible,

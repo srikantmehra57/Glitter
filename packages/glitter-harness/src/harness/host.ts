@@ -16,13 +16,13 @@ import { McpManager, addMcpServer as writeMcpServer, mcpExtension, readMcpConfig
 import { DELEGATE_LEAF_PROFILE, DELEGATE_PROFILE, MAX_DELEGATED_STEPS, MAX_DELEGATION_DEPTH, delegationExtension, type DelegationRequest, type DelegationResult } from "./delegation.js";
 import { ASK_USER_TOOL, EXIT_PLAN_TOOL, planReviewQuestion, questionRequest, settlement, type Asked, type PendingQuestion } from "./questions.js";
 import { discoverSkills, expandInvocation, skillIcon, skillsExtension } from "./skills.js";
-import { SessionStore, type BuilderSessionRecord, type DelegationPolicy, type PendingSteer, type SessionMeta, type WorkspaceRestore } from "./store.js";
+import { SessionStore, COMPACTION_RECORD_VERSION, type BuilderSessionRecord, type DelegationPolicy, type PendingSteer, type SessionMeta, type WorkspaceRestore } from "./store.js";
 import { EXPORT_LOG_LIMIT, exportSecretValues, renderThreadMarkdown } from "./export.js";
 import { excludedFromModelImports, normalizeModelLibraryImport, type ModelLibraryImport } from "../model-library-migration.js";
 import { BUILTIN_EXTENSION, BUILTIN_TOOLS, canonicalize, confine, executeTool, executionMode, prepareTool, repeatReminder, scheduleToolCalls, type PresentationMeta, type ToolDefinition, type ToolKind } from "./tools.js";
 import { stopAllShells, stopSessionShells } from "./shells.js";
 import { webExtension } from "./web.js";
-import { COMPACT_AT, COMPACTION_TIMEOUT_MS, SUMMARY_SYSTEM, compactable, compactedHistory, lastUserContent, summaryRequest } from "./compaction.js";
+import { COMPACT_AT, COMPACTION_TIMEOUT_MS, SUMMARY_SYSTEM, compactable, compactedHistory, lastUserContent, summaryCharLimit, summaryRequest } from "./compaction.js";
 import { compileRules, type CompiledRules, type PermissionRule } from "./permission/rules.js";
 import { compileProtectedPaths, DEFAULT_PROTECTED_PATHS, type ProtectedPaths } from "./permission/protected.js";
 import { capabilityGaps, modelCapabilities } from "./capabilities.js";
@@ -1118,6 +1118,41 @@ export class HarnessHost {
   }
 
   /**
+   * Fork a settled thread into a new saved thread in the same workspace. The
+   * source is never changed; the clone keeps the model history and transcript,
+   * not running state, delegations or role sessions. The new thread is left on
+   * disk for the caller to open like any other (resume loads its transcript),
+   * so no live session or writer lease is held here. A fork shares its source's
+   * worktree (the app carries that over) and restores no files: it is a
+   * conversation operation, not a file operation.
+   */
+  async forkSession(options: { sessionId: string; workspaceRoot: string }) {
+    if (this.stopping) throw new Error("Harness is stopping.");
+    const meta = await this.store.meta(options.sessionId);
+    if (!meta) throw new Error("This thread's history is no longer on this device.");
+    if (meta.workspaceRoot !== options.workspaceRoot) throw new Error("That thread belongs to another workspace.");
+    if (meta.delegation) throw new Error("A delegated child conversation cannot be forked.");
+    if (meta.orchestrator) throw new Error("Orchestrator threads cannot be forked yet.");
+    if (this.opening.has(options.sessionId) || this.closing.has(options.sessionId) || this.deleting.has(options.sessionId)) throw new Error("This thread is opening, closing or being deleted. Try again.");
+    const source = this.sessions.get(options.sessionId);
+    if (source && (source.prompting || source.compacting || source.question || source.pendingPlan || source.approvedPlan || source.builder)) throw new Error("Wait for the thread to finish its turn or pending question before forking.");
+    await this.store.settled();
+    const now = new Date().toISOString();
+    const forkMeta: SessionMeta = {
+      sessionId: `h-${randomUUID()}`,
+      workspaceRoot: meta.workspaceRoot,
+      title: meta.title ? `${meta.title} (fork)` : null,
+      createdAt: now,
+      updatedAt: now,
+      ...(meta.modelId ? { modelId: meta.modelId } : {}),
+      ...(meta.effort ? { effort: meta.effort } : {}),
+      mode: meta.mode === "plan" ? "plan" : "build",
+    };
+    await this.store.fork(options.sessionId, forkMeta);
+    return { sessionId: forkMeta.sessionId };
+  }
+
+  /**
    * Settings → Permissions' rules and protected paths. Answers with the rules
    * that could not be read, so the app can say so. Leaving the protected paths
    * out keeps the current set (the defaults until the app sends one).
@@ -1204,6 +1239,7 @@ export class HarnessHost {
         return { output, messages: summaryRequest(live.messages, { system: serving, inputBudget, provisional: limit == null }) };
       };
       const initial = summaryFor(window);
+      let outputCap = initial.output;
       const summarize = (limit: number | null, messages: ChatMessage[]) => this.callModel(live, provider, modelId, model, system, [], compactSignal, limit, listed?.listedReasoning, listed?.reasoningEfforts, listed?.listedImages, undefined, { messages, emitText: false, emitContext: false });
       let result: Awaited<ReturnType<typeof summarize>>;
       try {
@@ -1221,15 +1257,18 @@ export class HarnessHost {
         const size = (candidate: typeof initial) => estimateRequestTokens({ system: serving, messages: candidate.messages, tools: [] }) + candidate.output;
         if (size(retry) >= size(initial)) throw error;
         if (!live.muted) this.emit("agentNotice", { sessionId: live.meta.sessionId, level: "info", message: "The provider reported a different context window. Resizing the summary request and retrying once." });
+        outputCap = retry.output;
         result = await summarize(learned, retry.messages);
       }
       const { message, stopReason } = result;
       if (isTruncatedStop(stopReason)) throw new Error("the model's summary was cut off by a provider limit");
       const summary = message.text.trim();
       if (!summary) throw new Error("the model returned an empty summary");
+      const charLimit = summaryCharLimit(outputCap);
+      if (summary.length > charLimit) throw new Error(`the model's summary exceeded its output limit (${summary.length.toLocaleString("en-US")} chars over ${charLimit.toLocaleString("en-US")}) and was not used`);
       compactSignal.throwIfAborted();
       const next = compactedHistory(summary, lastUserContent(live.messages));
-      await this.store.append(live.meta.sessionId, [{ type: "compaction", messages: next }]);
+      await this.store.append(live.meta.sessionId, [{ type: "compaction", version: COMPACTION_RECORD_VERSION, messages: next }]);
       live.messages.splice(0, live.messages.length, ...next);
       live.contextNotified = false;
       this.resetRepeat(live);

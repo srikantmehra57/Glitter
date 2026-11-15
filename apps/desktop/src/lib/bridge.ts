@@ -309,6 +309,8 @@ function mockBridge(method: string, params: Record<string, unknown>): unknown {
       return { applied: true };
     case "deleteSession":
       return { deleted: true };
+    case "forkSession":
+      return { sessionId: `preview-${Date.now()}` };
     case "exportSession": {
       const thread = MOCK_THREADS.find((entry) => entry.sessionId === params.sessionId);
       if (!thread) throw new Error("This preview thread is no longer available.");

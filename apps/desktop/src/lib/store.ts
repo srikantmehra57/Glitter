@@ -486,6 +486,7 @@ type AppStore = Settings & {
   reorderThreads: (sessionIds: string[]) => void;
   archiveThread: (sessionId: string, archived?: boolean) => void;
   deleteThread: (sessionId: string) => Promise<void>;
+  forkThread: (sessionId: string) => Promise<void>;
   compactThread: () => Promise<void>;
   /** Child drill-down: a delegated child's result and transcript (`readChildSession`). */
   childSession: { sessionId: string; itemId: string; title: string; loading: boolean; error: string | null; result: SubagentResult | null; items: TranscriptItem[] } | null;
@@ -1827,6 +1828,39 @@ export const useAppStore = create<AppStore>((set, get) => ({
     });
     scheduleMemory(get);
     rescope(get, set, scope);
+  },
+
+  forkThread: async (sessionId) => {
+    const source = get().threads.find((thread) => thread.sessionId === sessionId);
+    if (!source) return;
+    if (source.status === "running") { set({ error: "Wait for the turn to finish before forking this thread." }); return; }
+    const preview = get().preview;
+    try {
+      const opened = preview ? { sessionId: `preview-${uid()}` } : await bridge<{ sessionId: string }>("forkSession", { agentId: "harness", sessionId });
+      // A fork shares its source's worktree and restores no files; the clone's
+      // transcript loads through the normal resume path when it is selected.
+      const fork: Thread = {
+        sessionId: opened.sessionId,
+        agentId: source.agentId,
+        workspacePath: source.workspacePath,
+        worktree: source.worktree,
+        title: source.title ? `${source.title} (fork)` : "Fork",
+        order: Date.now(),
+        updatedAt: new Date().toISOString(),
+        status: "idle",
+        unread: false,
+        items: preview ? [...source.items] : [],
+        opened: preview,
+        config: { ...source.config },
+        modes: source.modes,
+        forkedFrom: { sessionId: source.sessionId, title: source.title || "Untitled thread" },
+      };
+      set({ threads: [fork, ...get().threads] });
+      scheduleMemory(get);
+      await get().selectThread(opened.sessionId);
+    } catch (error) {
+      set({ error: describeError("Could not fork the thread", error) });
+    }
   },
 
   compactThread: async () => {

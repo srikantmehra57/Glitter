@@ -11,7 +11,7 @@ const temporary = await mkdtemp(join(tmpdir(), 'muse-harness-'));
 const outfile = join(temporary, 'harness.mjs');
 await writeFile(join(temporary, 'entry.ts'), `
 export { HarnessHost, retryBudgetOpen } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/host.ts'))};
-export { SessionStore } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/store.ts'))};
+export { SessionStore, COMPACTION_RECORD_VERSION } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/store.ts'))};
 export { heldShells } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/shells.ts'))};
 export { BUILTIN_TOOLS, confine, editProblem, globRegex, runTool, scheduleToolCalls, encodeSegment } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/tools.ts'))};
 export { ExtensionRegistry } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/registry.ts'))};
@@ -28,7 +28,7 @@ export { protectedPathProblem } from ${JSON.stringify(resolve('packages/glitter-
 export { catalogPrompt, discoverSkills, parseFrontmatter } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/skills.ts'))};
 export { isTruncatedStop, repairHistory, interruptedOutput, classifyProviderFailure, classifyStreamError, parseRetryAfter, anthropicReasoning, cacheHistory, requestOutputTokens } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/wire.ts'))};
 export { UNKNOWN_CONTEXT_WINDOW, UNKNOWN_OUTPUT_TOKENS, budgetWindow, clipRecency, contextBudget, estimateRequestTokens, fitHistory, fitRequest, headTail, outputReserve, skeleton } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/context.ts'))};
-export { transcriptOf, summaryRequest } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/compaction.ts'))};
+export { transcriptOf, summaryRequest, SUMMARY_SYSTEM, summaryCharLimit } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/compaction.ts'))};
 export { effortTiers, claudeThinking, nativeProviderCredentials, resolveProvider } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/providers.ts'))};
 export { capabilityGaps, modelCapabilities } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/capabilities.ts'))};
 export { entryKey, normalizeEntry, normalizeLibrary, seedFromSessions } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/library.ts'))};
@@ -38,7 +38,7 @@ export { diagnosticEvent } from ${JSON.stringify(resolve('packages/glitter-harne
 export { McpManager, readMcpServers, readMcpConfig, addMcpServer, removeMcpServer, mcpToolName } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/mcp.ts'))};
 `);
 await build({ entryPoints: [join(temporary, 'entry.ts')], bundle: true, platform: 'node', format: 'esm', outfile, logLevel: 'silent' });
-const { heldShells, webExtension, htmlToText, searchProvider, anthropicReasoning, cacheHistory, claudeThinking, HarnessHost, SessionStore, BUILTIN_TOOLS, editProblem, ExtensionRegistry, parseScript, isReadOnly, assessCommand, covers, scopesFor, runGuards, decide, catalogPrompt, discoverSkills, parseFrontmatter, confine, globRegex, runTool, scheduleToolCalls, encodeSegment, repairHistory, interruptedOutput, classifyStreamError, parseRetryAfter, isTruncatedStop, retryBudgetOpen, effortTiers, nativeProviderCredentials, resolveProvider, classifyProviderFailure, McpManager, diagnosticEvent, mcpConfigFingerprints, readMcpServers, readMcpConfig, addMcpServer, removeMcpServer, mcpToolName, UNKNOWN_CONTEXT_WINDOW, UNKNOWN_OUTPUT_TOKENS, budgetWindow, clipRecency, contextBudget, estimateRequestTokens, fitHistory, fitRequest, headTail, outputReserve, requestOutputTokens, skeleton, transcriptOf, summaryRequest, compileRules, parseRule, compileProtectedPaths, DEFAULT_PROTECTED_PATHS, APP_PROTECTED_PATHS, appProtectedPathProblem, protectedPathProblem, modelCapabilities, capabilityGaps, entryKey, normalizeEntry, normalizeLibrary, seedFromSessions } = await import(pathToFileURL(outfile).href);
+const { heldShells, webExtension, htmlToText, searchProvider, anthropicReasoning, cacheHistory, claudeThinking, HarnessHost, SessionStore, BUILTIN_TOOLS, editProblem, ExtensionRegistry, parseScript, isReadOnly, assessCommand, covers, scopesFor, runGuards, decide, catalogPrompt, discoverSkills, parseFrontmatter, confine, globRegex, runTool, scheduleToolCalls, encodeSegment, repairHistory, interruptedOutput, classifyStreamError, parseRetryAfter, isTruncatedStop, retryBudgetOpen, effortTiers, nativeProviderCredentials, resolveProvider, classifyProviderFailure, McpManager, diagnosticEvent, mcpConfigFingerprints, readMcpServers, readMcpConfig, addMcpServer, removeMcpServer, mcpToolName, UNKNOWN_CONTEXT_WINDOW, UNKNOWN_OUTPUT_TOKENS, budgetWindow, clipRecency, contextBudget, estimateRequestTokens, fitHistory, fitRequest, headTail, outputReserve, requestOutputTokens, skeleton, transcriptOf, summaryRequest, SUMMARY_SYSTEM, summaryCharLimit, COMPACTION_RECORD_VERSION, compileRules, parseRule, compileProtectedPaths, DEFAULT_PROTECTED_PATHS, APP_PROTECTED_PATHS, appProtectedPathProblem, protectedPathProblem, modelCapabilities, capabilityGaps, entryKey, normalizeEntry, normalizeLibrary, seedFromSessions } = await import(pathToFileURL(outfile).href);
 
 const authorization = async (root, home) => ({ workspaceTrusted: true, ...await mcpConfigFingerprints(root, home) });
 
@@ -527,6 +527,80 @@ test('deletion waits for an active turn to settle before removing its log', asyn
   await assert.rejects(stat(join(directory, 'sessions', `${sessionId}.jsonl`)), { code: 'ENOENT' });
   await assert.rejects(stat(join(root, 'new.txt')), { code: 'ENOENT' });
   assert.deepEqual((await instance.listSessions(root)).sessions, []);
+});
+
+test('fork clones the settled history into a new idle thread without mutating the source', async () => {
+  const root = await workspace();
+  const store = new SessionStore(await seededStore());
+  const { fetchImpl } = anthropicStub(Array.from({ length: 12 }, () => () => textReply('reply')));
+  const { instance, events } = host(fetchImpl, store);
+  const { sessionId } = await instance.startSession({ workspaceRoot: root, modelId: 'anthropic/claude-sonnet-9' });
+  for (const text of ['first request', 'second request']) {
+    events.length = 0;
+    await instance.sendTurn({ sessionId, text });
+    await until(events, ({ event }) => event === 'turnCompleted');
+  }
+  await store.update(sessionId, { title: 'Original' });
+  const sourceBefore = await store.read(sessionId);
+  const forked = await instance.forkSession({ sessionId, workspaceRoot: root });
+  assert.notEqual(forked.sessionId, sessionId);
+  const sourceMeta = await store.meta(sessionId);
+  const forkMeta = await store.meta(forked.sessionId);
+  assert.equal(forkMeta.workspaceRoot, root);
+  assert.equal(forkMeta.modelId, sourceMeta.modelId);
+  assert.equal(forkMeta.title, 'Original (fork)');
+  assert.ok(!forkMeta.delegation && !forkMeta.orchestrator);
+  const forkedRead = await store.read(forked.sessionId);
+  assert.deepEqual(forkedRead.messages, sourceBefore.messages, 'the model history is cloned');
+  assert.equal(forkedRead.items.length, sourceBefore.items.length, 'the transcript is cloned');
+  assert.deepEqual((await store.read(sessionId)).messages, sourceBefore.messages, 'the source is unchanged');
+  await instance.resumeSession({ sessionId: forked.sessionId, workspaceRoot: root });
+  events.length = 0;
+  await instance.sendTurn({ sessionId: forked.sessionId, text: 'third request' });
+  await until(events, ({ event }) => event === 'turnCompleted');
+  assert.match(JSON.stringify((await store.read(forked.sessionId)).messages), /third request/);
+  assert.doesNotMatch(JSON.stringify((await store.read(sessionId)).messages), /third request/, 'the fork continues independently');
+  await instance.stop();
+});
+
+test('fork refuses a foreign workspace, a delegated child and an orchestrator thread', async () => {
+  const root = await workspace();
+  const store = new SessionStore(await seededStore());
+  const { instance } = host(async () => sse(textReply('ok')), store);
+  const { sessionId } = await instance.startSession({ workspaceRoot: root });
+  await assert.rejects(instance.forkSession({ sessionId, workspaceRoot: '/wrong' }), /another workspace/);
+  await assert.rejects(instance.forkSession({ sessionId: 'h-missing-thread', workspaceRoot: root }), /no longer on this device/);
+  const parent = await store.meta(sessionId);
+  const childId = 'h-fork-child';
+  await store.create({ ...parent, sessionId: childId, delegation: { parentSessionId: sessionId, depth: 1, profile: 'delegate', approvalMode: 'guarded', planMode: false } });
+  await assert.rejects(instance.forkSession({ sessionId: childId, workspaceRoot: root }), /delegated child/);
+  await store.update(sessionId, { orchestrator: { roles: orchestratorRoles } });
+  await assert.rejects(instance.forkSession({ sessionId, workspaceRoot: root }), /Orchestrator threads/);
+  await instance.stop();
+});
+
+test('fork cancels in-progress items and refuses an unsettled or damaged source', async () => {
+  const root = await workspace();
+  const directory = await seededStore();
+  const store = new SessionStore(directory);
+  const { instance } = host(async () => sse(textReply('ok')), store);
+  const { sessionId } = await instance.startSession({ workspaceRoot: root });
+  await store.append(sessionId, [
+    { type: 'message', message: { role: 'user', content: [{ type: 'text', text: 'go' }] } },
+    { type: 'item', item: { itemId: 'i-running', kind: 'command', status: 'inProgress', turnId: 't1' } },
+    { type: 'item', item: { itemId: 'i-done', kind: 'agentMessage', status: 'completed', turnId: 't1', text: 'done' } },
+  ]);
+  const forked = await instance.forkSession({ sessionId, workspaceRoot: root });
+  const items = (await store.read(forked.sessionId)).items;
+  assert.equal(items.find((item) => item.itemId === 'i-running').status, 'cancelled', 'a running item is not copied as running');
+  assert.equal(items.find((item) => item.itemId === 'i-done').status, 'completed');
+  // An open turn refuses the fork.
+  await store.append(sessionId, [{ type: 'checkpoint', checkpoint: { kind: 'turn', turnId: 't2', state: 'open' } }]);
+  await assert.rejects(instance.forkSession({ sessionId, workspaceRoot: root }), /turn to finish/);
+  // A damaged source refuses the fork.
+  await writeFile(join(directory, 'sessions', `${sessionId}.jsonl`), '{"type":"message","message":{broken\n');
+  await assert.rejects(instance.forkSession({ sessionId, workspaceRoot: root }), /damaged/);
+  await instance.stop();
 });
 
 test('F3.2: a second host cannot resume or delete an open thread, and close hands it off', async (t) => {
@@ -2729,6 +2803,34 @@ test('the compaction request fits multilingual text without splitting characters
   assert.equal(JSON.stringify(messages), before, 'the input history is unchanged');
 });
 
+test('the summary keeps approvals, open questions and artifact references', () => {
+  // The prompt must direct the summarizer to keep these, not only the goal and work.
+  assert.match(SUMMARY_SYSTEM, /approv/i, 'the summary keeps what the user approved');
+  assert.match(SUMMARY_SYSTEM, /denied|deny/i, 'a denied action must not be re-attempted');
+  assert.match(SUMMARY_SYSTEM, /question/i, 'an open question stays visible');
+  assert.match(SUMMARY_SYSTEM, /artifact|tool-output/i, 'saved artifact paths survive');
+  // And the transcript it summarizes must actually carry them.
+  const messages = [
+    { role: 'user', content: [{ type: 'text', text: 'Deploy the change.' }] },
+    { role: 'assistant', text: '', toolCalls: [{ id: 'c1', name: 'bash', input: { command: 'rm -rf build' } }] },
+    { role: 'tool', results: [{ id: 'c1', name: 'bash', output: 'The tool call was not approved, and it did not run. Do not retry it unless the user asks.', isError: true }] },
+    { role: 'assistant', text: '', toolCalls: [{ id: 'c2', name: 'bash', input: { command: 'npm test' } }] },
+    { role: 'tool', results: [{ id: 'c2', name: 'bash', output: '[Tool output externalized\nTool: bash\nSource: npm test\nArtifact: /ws/.glitter/tool-output/out-1.txt\nRecover the needed facts from this artifact now, before answering.\nDo not treat this receipt as evidence.]' }] },
+    { role: 'user', content: [{ type: 'text', text: 'Should I also bump the version?' }] },
+  ];
+  const request = summaryRequest(messages, { system: { stable: SUMMARY_SYSTEM, volatile: '' }, inputBudget: 8_000 });
+  const text = request[0].content[0].text;
+  assert.match(text, /not approved, and it did not run/);
+  assert.match(text, /\.glitter\/tool-output\/out-1\.txt/);
+  assert.match(text, /Should I also bump the version/);
+});
+
+test('the summary character limit scales with the requested output', () => {
+  assert.equal(summaryCharLimit(1_000), 8_000);
+  assert.ok(summaryCharLimit(8_192) > 8_192 * 4, 'headroom over the estimator ASCII rate');
+  assert.equal(summaryCharLimit(0), 8, 'a zero reserve still yields a positive bound');
+});
+
 test('an unknown summary window has a bounded token estimate and tiny budgets fail clearly', () => {
   const messages = [{ role: 'user', content: [{ type: 'text', text: `FIRST ${'漢'.repeat(450_000)} LAST` }] }];
   const system = { stable: 'summary', volatile: '' };
@@ -2944,6 +3046,73 @@ test('clipRecency keeps the last 8 messages verbatim and shortens older output',
   assert.ok(clipped[1].results[0].output.length < 9_000);
   assert.equal(clipped[13].results[0].output.length, 9_000, 'a tool result inside the recency window is verbatim');
   assert.equal(clipped[19].results[0].output.length, 9_000, 'the newest tool result is verbatim');
+});
+
+test('a spilled tool output keeps its artifact path at every trim rung', async () => {
+  const root = await workspace();
+  const spilled = await runTool(root, 'bash', { command: 'seq 1 20000' }, undefined, { canRead: true });
+  assert.match(spilled.output, /\[Tool output externalized/, 'the large result is externalized');
+  const artifact = /^Artifact: (.+)$/m.exec(spilled.output)?.[1];
+  assert.ok(artifact, 'the receipt names the saved artifact');
+  const messages = [
+    { role: 'user', content: [{ type: 'text', text: 'count' }] },
+    { role: 'assistant', text: '', toolCalls: [{ id: 'seq', name: 'bash', input: { command: 'seq 1 20000' } }] },
+    { role: 'tool', results: [{ id: 'seq', name: 'bash', output: spilled.output }] },
+  ];
+  const fitted = fitHistory({ messages, budget: 1 });
+  const shortened = fitted.messages[2].results[0].output;
+  assert.match(shortened, /saved in a pageable artifact/, 'the receipt compresses under pressure');
+  assert.ok(shortened.includes(artifact), 'the artifact reference survives the lowest rung');
+  assert.match(shortened, /read it with read_file/i, 'the model is told how to recover the full output');
+  assert.doesNotMatch(shortened, /First line: \[Tool output externalized/, 'the receipt is not reduced to a useless first line');
+  assert.equal(messages[2].results[0].output, spilled.output, 'the canonical history is untouched');
+});
+
+test('older re-derivable results give up bytes before newer command evidence', () => {
+  const command = 'x'.repeat(12_000);
+  const page = 'y'.repeat(12_000);
+  const messages = [
+    { role: 'user', content: [{ type: 'text', text: 'work' }] },
+    { role: 'assistant', text: '', toolCalls: [{ id: 'cmd', name: 'bash', input: { command: 'make test' } }] },
+    { role: 'tool', results: [{ id: 'cmd', name: 'bash', output: command }] },
+    { role: 'assistant', text: '', toolCalls: [{ id: 'read', name: 'read_file', input: { path: 'src/a.ts', offset: 101, limit: 200 } }] },
+    { role: 'tool', results: [{ id: 'read', name: 'read_file', output: page }] },
+    ...Array.from({ length: 10 }, (_, index) => ({ role: 'user', content: [{ type: 'text', text: `keep ${index}` }] })),
+  ];
+  const fitted = fitHistory({ messages, budget: 4_500 });
+  assert.match(fitted.messages[4].results[0].output, /chars elided/, 'the re-derivable read is shortened first');
+  assert.match(fitted.messages[4].results[0].output, /re-read src\/a\.ts with read_file \(offset 101, limit 200\)/, 'the shortened read names its recovery');
+  assert.equal(fitted.messages[2].results[0].output, command, 'command output is evidence and stays verbatim while a page can be re-read');
+  assert.ok(fitted.tokens <= 4_500, `fits (${fitted.tokens})`);
+  assert.equal(messages[4].results[0].output, page, 'the canonical history is untouched');
+});
+
+test('a recent file read keeps recency priority over an older command result', () => {
+  const big = 'x'.repeat(12_000);
+  const messages = [
+    { role: 'user', content: [{ type: 'text', text: 'work' }] },
+    { role: 'assistant', text: '', toolCalls: [{ id: 'cmd', name: 'bash', input: { command: 'make test' } }] },
+    { role: 'tool', results: [{ id: 'cmd', name: 'bash', output: big }] },
+    ...Array.from({ length: 4 }, (_, index) => ({ role: 'user', content: [{ type: 'text', text: `keep ${index}` }] })),
+    { role: 'assistant', text: '', toolCalls: [{ id: 'read', name: 'read_file', input: { path: 'src/a.ts' } }] },
+    { role: 'tool', results: [{ id: 'read', name: 'read_file', output: big }] },
+  ];
+  const fitted = fitHistory({ messages, budget: 4_500 });
+  assert.equal(fitted.messages.at(-1).results[0].output, big, 'a page inside the recent window stays verbatim');
+  assert.match(fitted.messages[2].results[0].output, /chars elided/, 'the older command result gives up bytes instead');
+});
+
+test('the recency clip names the file a shortened read came from', () => {
+  const messages = [];
+  for (let index = 0; index < 10; index += 1) {
+    messages.push({ role: 'user', content: [{ type: 'text', text: `msg ${index}` }] });
+    messages.push({ role: 'assistant', text: '', toolCalls: [{ id: `r${index}`, name: 'read_file', input: { path: `src/f${index}.ts` } }] });
+    messages.push({ role: 'tool', results: [{ id: `r${index}`, name: 'read_file', output: 'y'.repeat(9_000) }] });
+  }
+  const clipped = clipRecency(messages);
+  assert.match(clipped[2].results[0].output, /older output shortened; re-read src\/f0\.ts with read_file/, 'the clip keeps the reference');
+  assert.match(clipped[5].results[0].output, /older output shortened; re-read src\/f1\.ts with read_file/);
+  assert.equal(clipped.at(-1).results[0].output.length, 9_000, 'the newest read stays verbatim');
 });
 
 test('tool-output fitting never splits supplementary Unicode characters', () => {
@@ -3560,6 +3729,70 @@ test('a truncated summary is never substituted for a thread history', async () =
   await until(events, ({ event }) => event === 'turnCompleted');
   assert.match(JSON.stringify(calls.at(-1).body.messages), /first request/);
   assert.doesNotMatch(JSON.stringify((await store.read(sessionId)).messages), /PARTIAL-SUMMARY/);
+});
+
+test('an oversized summary is refused and leaves the history intact', async () => {
+  const root = await workspace();
+  const store = new SessionStore(await seededStore());
+  const { calls, fetchImpl } = anthropicStub(Array.from({ length: 8 }, () => (body) => (/compacting a coding agent/.test(body.system[0].text) ? textReply('S'.repeat(9_000)) : textReply('reply'))));
+  const { instance, events } = host(fetchImpl, store);
+  const { sessionId } = await instance.startSession({ workspaceRoot: root });
+  for (const text of ['first request', 'second request', 'third request']) {
+    events.length = 0;
+    await instance.sendTurn({ sessionId, text });
+    await until(events, ({ event }) => event === 'turnCompleted');
+  }
+  await instance.modelLibraryPut({ providerId: 'anthropic', model: 'claude-sonnet-9', contextWindow: 6_000, maxOutputTokens: 1_000 });
+  events.length = 0;
+  await instance.compactSession({ sessionId });
+  const failed = await until(events, ({ event, payload }) => event === 'item' && payload.item.kind === 'compaction' && payload.item.status === 'failed');
+  assert.match(failed.payload.item.reason, /exceeded its output limit/);
+  assert.match(JSON.stringify((await store.read(sessionId)).messages), /first request/);
+  events.length = 0;
+  await instance.sendTurn({ sessionId, text: 'after failure' });
+  await until(events, ({ event }) => event === 'turnCompleted');
+  const next = JSON.stringify(calls.at(-1).body.messages);
+  assert.match(next, /first request/);
+  assert.doesNotMatch(next, /SSSSS/);
+  await instance.stop();
+});
+
+test('a completed compaction writes a versioned record', async () => {
+  const root = await workspace();
+  const store = new SessionStore(await seededStore());
+  const { fetchImpl } = anthropicStub(Array.from({ length: 8 }, () => (body) => (/compacting a coding agent/.test(body.system[0].text) ? textReply('## Goal\nSUMMARY') : textReply('reply'))));
+  const { instance, events } = host(fetchImpl, store);
+  const { sessionId } = await instance.startSession({ workspaceRoot: root });
+  for (const text of ['one', 'two', 'three']) {
+    events.length = 0;
+    await instance.sendTurn({ sessionId, text });
+    await until(events, ({ event }) => event === 'turnCompleted');
+  }
+  events.length = 0;
+  await instance.compactSession({ sessionId });
+  await until(events, ({ event, payload }) => event === 'item' && payload.item.kind === 'compaction' && payload.item.status === 'completed');
+  const log = await readFile(join(store.root, 'sessions', `${sessionId}.jsonl`), 'utf8');
+  const record = log.trim().split('\n').map((line) => JSON.parse(line)).find((entry) => entry.type === 'compaction');
+  assert.equal(record.version, COMPACTION_RECORD_VERSION);
+  await instance.stop();
+});
+
+test('an unknown compaction version is reported and does not reset history', async () => {
+  const store = new SessionStore(await seededStore());
+  const { instance } = host(async () => sse(textReply('ok')), store);
+  const { sessionId } = await instance.startSession({ workspaceRoot: await workspace() });
+  await store.append(sessionId, [{ type: 'message', message: { role: 'user', content: [{ type: 'text', text: 'original request' }] } }]);
+  await store.append(sessionId, [{ type: 'compaction', version: COMPACTION_RECORD_VERSION, messages: [{ role: 'user', content: [{ type: 'text', text: 'CURRENT-SUMMARY' }] }] }]);
+  let saved = await store.read(sessionId);
+  assert.equal(saved.messages.length, 1);
+  assert.match(JSON.stringify(saved.messages), /CURRENT-SUMMARY/);
+  assert.ok(!saved.damaged, 'a current-version record reads cleanly');
+  await store.append(sessionId, [{ type: 'compaction', version: COMPACTION_RECORD_VERSION + 1, messages: [{ role: 'user', content: [{ type: 'text', text: 'FUTURE-SUMMARY' }] }] }]);
+  saved = await store.read(sessionId);
+  assert.match(JSON.stringify(saved.messages), /CURRENT-SUMMARY/, 'the unknown version did not reset history');
+  assert.doesNotMatch(JSON.stringify(saved.messages), /FUTURE-SUMMARY/);
+  assert.ok(saved.damaged?.lines >= 1, 'the skipped record is reported, not silent');
+  await instance.stop();
 });
 
 test('a thread near the window is summarized before the call instead of failing', async () => {

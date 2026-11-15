@@ -38,6 +38,7 @@ export class HarnessHost {
   }
   async deleteSession(options) { this.sessions.delete(options.sessionId); return { deleted: true, workspaceRoot: options.workspaceRoot }; }
   async exportSession(options) { return { markdown: 'preview', options }; }
+  async forkSession(options) { return { sessionId: 'h-fork', options }; }
   async sendTurn(options) {
     if (options.text === 'wait-checkpoint') await this.limits.snapshotBarrier(options.sessionId, 'turn-1', new AbortController().signal);
     if (process.env.GLITTER_TEST_HANG_SUBMIT) return new Promise(() => {});
@@ -331,7 +332,7 @@ test('unknown methods fail closed', async () => {
 
 test('retired agent verbs are refused', async () => {
   await withBridge(async (bridge) => {
-    for (const method of ['startLogin', 'cancelLogin', 'usage', 'forkSession', 'readOutput', 'pageHistory', 'userShell', 'updateCli']) {
+    for (const method of ['startLogin', 'cancelLogin', 'usage', 'readOutput', 'pageHistory', 'userShell', 'updateCli']) {
       const response = await bridge.request(method, {});
       assert.equal(response.ok, false, method);
       assert.match(response.error, /does not support/, method);
@@ -397,6 +398,13 @@ test('export forwards the native workspace and session to the Harness', async ()
   await withBridge(async (bridge) => {
     const result = await bridge.request('exportSession', { sessionId: 'h-owned', workspaceRoot: '/repo' });
     assert.deepEqual(result.result, { markdown: 'preview', options: { sessionId: 'h-owned', workspaceRoot: '/repo' } });
+  });
+});
+
+test('fork forwards the native workspace and source session to the Harness', async () => {
+  await withBridge(async (bridge) => {
+    const result = await bridge.request('forkSession', { sessionId: 'h-owned', workspaceRoot: '/repo' });
+    assert.deepEqual(result.result, { sessionId: 'h-fork', options: { sessionId: 'h-owned', workspaceRoot: '/repo' } });
   });
 });
 

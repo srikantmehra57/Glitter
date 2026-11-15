@@ -214,6 +214,17 @@ describe("Sidebar", () => {
     }
   });
 
+  it("forks a thread from the menu", async () => {
+    const forkThread = vi.fn(async () => {});
+    seed([thread("h-thread-123", { agentId: "harness", title: "Alpha" })]);
+    seedStore({ forkThread });
+    const user = userEvent.setup();
+    render(<Sidebar />);
+    await user.click(screen.getByRole("button", { name: "Actions for Alpha" }));
+    await user.click(screen.getByRole("menuitem", { name: "Fork" }));
+    expect(forkThread).toHaveBeenCalledWith("h-thread-123");
+  });
+
   it("does not offer saved-thread export in preview", async () => {
     seed([thread("preview-1", { title: "Example" })]);
     seedStore({ preview: true });
