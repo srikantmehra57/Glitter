@@ -30,6 +30,10 @@ superseded, including the retired Muse and ACP integrations.
   Hooks run in the workspace sandbox with no network; their output is shown as a
   notice and a failing hook never fails the turn. Use * to run after every tool.
   The CLI reads the same hooks.
+- **Rewind the conversation.** A "Rewind to here" action on a message and a
+  `/rewind` command fork the thread before that message and hand its text back
+  to the composer, so you can continue differently from an earlier point. This
+  rewinds the conversation only; workspace files are not changed.
 
 ### Changed
 

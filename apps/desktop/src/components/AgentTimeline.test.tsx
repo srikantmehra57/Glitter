@@ -173,6 +173,15 @@ describe("message editing", () => {
     expect(editAndResend).toHaveBeenCalledWith("s1", "t1", "Revised", images, undefined);
   });
 
+  it("rewinds to a message by forking before its turn", async () => {
+    const rewindToMessage = vi.fn(async () => {});
+    seedStore({ rewindToMessage });
+    mount(thread({ agentId: "harness", items: [item({ itemId: "u", kind: "userMessage", turnId: "t1", text: "Original" })] }));
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Rewind to here" }));
+    expect(rewindToMessage).toHaveBeenCalledWith("s1", "u");
+  });
+
 });
 
 describe("AgentTimeline", () => {

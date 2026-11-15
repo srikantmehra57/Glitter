@@ -315,6 +315,27 @@ test('edit-and-resend forks before the edited turn then sends the revision in th
   assert.deepEqual(calls[0].options, { cutTurnId: 't1', firstMessage: true }, 'editing the first message is labelled separately');
 });
 
+test('rewind forks before a message and hands its text back to the composer', async () => {
+  const store = await frontendStore();
+  workspace(store);
+  const calls = [];
+  store.setState({
+    selectedSessionId: 's1',
+    threads: [{ sessionId: 's1', workspacePath: '/repo', title: 'Source', status: 'idle', opened: true, historyExhausted: true, items: [
+      { itemId: 'u1', kind: 'userMessage', status: 'completed', turnId: 't1', text: 'first' },
+      { itemId: 'a1', kind: 'agentMessage', status: 'completed', turnId: 't1', text: 'reply 1' },
+      { itemId: 'u2', kind: 'userMessage', status: 'completed', turnId: 't2', text: 'second' },
+    ] }],
+    forkThread: async (sessionId, options) => { calls.push({ sessionId, options }); return 'h-fork'; },
+  });
+  await store.getState().rewindToMessage('s1', 'u2');
+  assert.deepEqual(calls[0], { sessionId: 's1', options: { cutTurnId: 't2' } }, 'rewind cuts before the message turn');
+  assert.equal(store.getState().composer, 'second', 'the message text is handed back to the composer');
+  calls.length = 0;
+  await store.getState().rewindLast();
+  assert.deepEqual(calls[0].options, { cutTurnId: 't2' }, '/rewind targets the most recent user message');
+});
+
 async function rewindStore(patch = {}) {
   const store = await frontendStore(); workspace(store);
   const images = [{ name: 'screen.png', mediaType: 'image/png', base64Data: 'aW1hZ2U=' }];

@@ -41,6 +41,7 @@ export function runBuiltinCommand(name: string): string | undefined {
   switch (name) {
     case "new": void state.newThread(); break;
     case "compact": void state.compactThread(); break;
+    case "rewind": void state.rewindLast(); break;
     case "rename": if (thread) state.requestTitleEdit(); break;
     case "model": case "effort": case "permissions": openPicker(name); break;
     case "status":

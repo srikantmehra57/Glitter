@@ -730,6 +730,21 @@ must respect. Don't log routine changes here; they belong in git history and
   and Claude Code-style hook compatibility remain open. Whether hooks improve
   task outcomes is unmeasured (D1).
 
+### Rewind forks the conversation; file-state checkpoints are separate
+
+- **Date:** 2026-11-16
+- **Decision:** "Rewind to here" on a message and the `/rewind` command fork the
+  thread before that message's turn (reusing the edit-and-resend boundary fork)
+  and place the message's text, images and refs back in the composer, so the
+  user can continue differently from an earlier point. The boundary is validated
+  by `messageRewindBoundary` (a confirmed turn, complete history, the first
+  message of its run). This rewinds the conversation only — workspace files are
+  not changed, and the source thread keeps its history.
+- **Scope:** Per-tool-call file checkpoints and restoring files to an earlier
+  step (the rest of D3.3) remain open; they need native snapshot work beyond the
+  per-turn Undo/Reapply that exists today. Whether rewind improves task outcomes
+  is unmeasured (D1).
+
 ### Orchestrator separates judgement from execution in the built-in harness
 
 - **Date:** 2026-10-26

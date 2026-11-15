@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { providerKeySet } from "./bridge";
-import { estimateTurnTokens, planAnchorFor, relativeToWorkspace, stepFromItem } from "./agent";
+import { estimateTurnTokens, messageRewindBoundary, planAnchorFor, relativeToWorkspace, stepFromItem } from "./agent";
 import { readTokenSpeed, recordTokenSpeed } from "./tokenSpeed";
 import { LazyStore } from "@tauri-apps/plugin-store";
 import { SettingsPersistence, settingsFields } from "./settingsPersistence";
@@ -496,6 +496,10 @@ type AppStore = Settings & {
   deleteThread: (sessionId: string) => Promise<void>;
   forkThread: (sessionId: string, options?: { cutTurnId?: string; firstMessage?: boolean }) => Promise<string | null>;
   editAndResend: (sessionId: string, turnId: string, value: string, images?: TranscriptItem["images"], refs?: TranscriptItem["refs"]) => Promise<void>;
+  /** Rewind the conversation to before a message by forking there; the message text is placed in the composer. Files are not changed. */
+  rewindToMessage: (sessionId: string, itemId: string) => Promise<void>;
+  /** Rewind to the most recent user message boundary. */
+  rewindLast: () => Promise<void>;
   compactThread: () => Promise<void>;
   /** Child drill-down: a delegated child's result and transcript (`readChildSession`). */
   childSession: { sessionId: string; itemId: string; title: string; loading: boolean; error: string | null; result: SubagentResult | null; items: TranscriptItem[] } | null;
@@ -1918,6 +1922,32 @@ export const useAppStore = create<AppStore>((set, get) => ({
     if (!forkedId) return;
     set({ composer: value, images: images ?? [], contextRefs: refs ?? [] });
     await get().sendPrompt({ resetTaskState: true });
+  },
+
+  rewindToMessage: async (sessionId, itemId) => {
+    const state = get();
+    const thread = state.threads.find((item) => item.sessionId === sessionId);
+    if (!thread || thread.status === "running" || state.submitting || thread.rewindPending) return;
+    const item = thread.items.find((entry) => entry.itemId === itemId);
+    if (!item || item.kind !== "userMessage") return;
+    const boundary = messageRewindBoundary(thread, itemId);
+    if ("error" in boundary) { set({ error: boundary.error }); return; }
+    const text = item.text ?? "";
+    const images = item.images ?? [];
+    const refs = item.refs ?? [];
+    // Conversation rewind only: fork before the message's turn and hand its text
+    // back to the composer. Restoring files to an earlier step is separate work.
+    const forkedId = await get().forkThread(sessionId, { cutTurnId: boundary.turnId });
+    if (!forkedId) return;
+    set({ composer: text, images, contextRefs: refs });
+  },
+
+  rewindLast: async () => {
+    const thread = currentThread(get());
+    if (!thread) return;
+    const last = [...thread.items].reverse().find((item) => item.kind === "userMessage" && !item.optimistic);
+    if (!last) { set({ error: "There is no message to rewind to." }); return; }
+    await get().rewindToMessage(thread.sessionId, last.itemId);
   },
 
   compactThread: async () => {

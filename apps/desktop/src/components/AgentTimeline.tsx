@@ -364,7 +364,7 @@ function messageTimeValue(recordedAt?: string) {
   };
 }
 
-function MessageActions({ text, recordedAt, tooltipAlign = "start", onEdit, editLabel, onRetry, retryLabel, busy }: {
+function MessageActions({ text, recordedAt, tooltipAlign = "start", onEdit, editLabel, onRetry, retryLabel, onRewind, rewindLabel, busy }: {
   text: string;
   recordedAt?: string;
   tooltipAlign?: "start" | "end";
@@ -372,6 +372,8 @@ function MessageActions({ text, recordedAt, tooltipAlign = "start", onEdit, edit
   editLabel?: string;
   onRetry?: () => void;
   retryLabel?: string;
+  onRewind?: () => void;
+  rewindLabel?: string;
   busy?: boolean;
 }) {
   const [copied, setCopied] = useState(false);
@@ -408,6 +410,11 @@ function MessageActions({ text, recordedAt, tooltipAlign = "start", onEdit, edit
               <Pencil size={13} aria-hidden="true" />
             </button>
           ) : null}
+          {onRewind ? (
+            <button type="button" className="icon-btn small" aria-label={rewindLabel ?? "Rewind to here"} data-tooltip={rewindLabel ?? "Rewind"} data-tooltip-side="top" data-tooltip-align={tooltipAlign} disabled={busy} onClick={onRewind}>
+              <Undo2 size={13} aria-hidden="true" />
+            </button>
+          ) : null}
           {onRetry ? (
             <button type="button" className="icon-btn small" aria-label={retryLabel ?? "Retry"} data-tooltip={retryLabel ?? "Retry"} data-tooltip-side="top" data-tooltip-align={tooltipAlign} disabled={busy} onClick={onRetry}>
               <RotateCcw size={13} aria-hidden="true" />
@@ -434,6 +441,7 @@ function UserMessageView({ step }: { step: AgentStep }) {
   const openViewer = useAppStore((state) => state.openViewer);
   const sendPrompt = useAppStore((state) => state.sendPrompt);
   const editAndResend = useAppStore((state) => state.editAndResend);
+  const rewindToMessage = useAppStore((state) => state.rewindToMessage);
   const sessionId = useAppStore((state) => state.selectedSessionId);
   const busy = useAppStore(selectThreadBusy);
   const text = step.detail ?? "";
@@ -511,6 +519,8 @@ function UserMessageView({ step }: { step: AgentStep }) {
           editLabel="Edit and resend"
           onRetry={resendable ? () => resend(text) : undefined}
           retryLabel="Resend this message"
+          onRewind={sessionId && step.item.turnId ? () => void rewindToMessage(sessionId, step.item.itemId) : undefined}
+          rewindLabel="Rewind to here"
         />
       ) : null}
     </article>

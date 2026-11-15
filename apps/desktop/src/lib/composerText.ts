@@ -213,6 +213,7 @@ export type BuiltinCommand = { name: string; hint: string; needs?: "thread" | "l
 export const BUILTIN_COMMANDS: BuiltinCommand[] = [
   { name: "new", hint: "Start a new thread" },
   { name: "compact", hint: "Compact this thread's context", needs: "liveThread" },
+  { name: "rewind", hint: "Rewind to before the last message", needs: "liveThread" },
   { name: "rename", hint: "Rename this thread", needs: "thread" },
   { name: "model", hint: "Choose a model" },
   { name: "effort", hint: "Set reasoning effort" },

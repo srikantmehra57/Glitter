@@ -1038,6 +1038,19 @@ showing a measured improvement over the D1 baseline.
       is unrun (owner: repository maintainer).
 - [ ] **D3.3 Checkpoints and `/rewind`.** Per-tool-call checkpoints beyond per-turn
       Undo, building on F2.2's scoped snapshots; rewind to any step.
+      **Conversation rewind implemented 2026-11-16** (decision: "Rewind forks the
+      conversation; file-state checkpoints are separate" in DECISIONS.md). A
+      "Rewind to here" message action and a `/rewind` command fork the thread
+      before a message's turn (reusing the boundary fork) and hand its text back
+      to the composer; `messageRewindBoundary` validates the cut. This rewinds
+      the conversation only — files are not changed. Evidence:
+      `tests/state-hardening.test.mjs` (rewind cuts before the turn, hands back
+      the text, `/rewind` targets the last message) and an AgentTimeline test.
+      Gates: `npm run typecheck`, `npm test` (1000: 999 passed, one live-browser
+      skip) and `npm run test:ui` (528). **Still open:** per-tool-call file
+      checkpoints and restoring files to an earlier step (native snapshot work
+      beyond per-turn Undo/Reapply). A packaged desktop rewind interaction is
+      unrun (owner: repository maintainer).
 - [ ] **D3.4 Thread lifecycle parity (fork, export, edit-and-resend).** Former
       upgrade Phase 5; redo Harness export (the old Markdown export rode the
       retired Muse CLI).
