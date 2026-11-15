@@ -5,7 +5,7 @@ import { formatTokens, isMacPlatform, needsAttention, relativeTime, threadMatche
 import { openPath } from "../lib/bridge";
 import { describeError } from "../lib/errors";
 import { shortcutText } from "../lib/commands";
-import { copyAppLogPath, copySessionId, copyThreadLogPath, copyThreadPath, exportThreadMarkdown, openAppConfig, openThreadFolder, reportThreadIssue } from "../lib/threadActions";
+import { copyAppLogPath, copySessionId, copyThreadLogPath, copyThreadPath, exportThreadJson, exportThreadMarkdown, openAppConfig, openThreadFolder, reportThreadIssue } from "../lib/threadActions";
 import { activeWorkspace, currentWorkspace, readyAgents, useAppStore } from "../lib/store";
 import { threadChangeCounts } from "../lib/agent";
 import { AgentMark } from "./AgentPicker";
@@ -188,6 +188,7 @@ type ThreadActions = {
   copyLogPath: () => void;
   copySessionId: (id: string) => void;
   exportMarkdown: (id: string) => void;
+  exportJson: (id: string) => void;
   fork: (id: string) => void;
   openConfig: () => void;
   viewTrajectory: (id: string) => void;
@@ -324,6 +325,7 @@ function ThreadItemView({ row, active, menuOpen, renaming, dragging, dropTarget,
           {!preview ? <button type="button" role="menuitem" onClick={actions.copyLogPath}><FileText size={13} />Copy log path</button> : null}
           <button type="button" role="menuitem" onClick={() => actions.copySessionId(row.sessionId)}><Copy size={13} />Copy session ID</button>
           {!preview ? <button type="button" role="menuitem" onClick={() => actions.exportMarkdown(row.sessionId)}><Download size={13} />Export Markdown</button> : null}
+          {!preview ? <button type="button" role="menuitem" onClick={() => actions.exportJson(row.sessionId)}><Download size={13} />Export JSON</button> : null}
           {!preview ? <button type="button" role="menuitem" onClick={actions.openConfig}><Settings size={13} />Go to config</button> : null}
           <div className="menu-sep" />
           <button type="button" role="menuitem" onClick={() => actions.viewTrajectory(row.sessionId)}><ChartColumn size={13} />View model trajectory</button>
@@ -666,6 +668,7 @@ export function Sidebar({ onOpenThreads }: { onOpenThreads?: () => void } = {}) 
       copyLogPath: () => { setMenu(null); void copyAppLogPath(); },
       copySessionId: (id) => { setMenu(null); void copySessionId(id); },
       exportMarkdown: (id) => { setMenu(null); void exportThreadMarkdown(id); },
+      exportJson: (id) => { setMenu(null); void exportThreadJson(id); },
       fork: (id) => { setMenu(null); void store().forkThread(id); },
       openConfig: () => { setMenu(null); void openAppConfig(); },
       viewTrajectory: (id) => { setMenu(null); store().openThreadTrajectory(id); },

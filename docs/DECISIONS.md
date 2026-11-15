@@ -690,6 +690,26 @@ must respect. Don't log routine changes here; they belong in git history and
   place. Orchestrator threads and delegated children are not forkable. The
   benefit to task outcomes is unmeasured (D1).
 
+### A full-fidelity export is JSON, redacted and parent-only
+
+- **Date:** 2026-11-16
+- **Decision:** Alongside the message-only Markdown export, `exportSession`
+  accepts `format: "json"` and returns a bounded canonical projection of the
+  saved parent thread: metadata, the model history and the transcript items
+  (tool calls/results and reasoning text included). Every string leaf is
+  redacted with the same known-secret, private-key and credential-pattern rules
+  as the Markdown export, and sensitive field names (token, password,
+  authorization, …) are redacted regardless of value. Thinking and tool-call
+  signatures are stripped — they are opaque provider tokens, not shareable
+  content. Delegated child transcripts live in their own logs and never enter
+  the export.
+- **Bounds:** The log read is capped at 64 MiB and the JSON output at 32 MiB; a
+  single field over 8 MiB or 100,000 lines fails closed. Redaction is best
+  effort (unknown or retired secrets can remain), so the file asks for review
+  before sharing, exactly like the Markdown export.
+- **Scope:** The default export stays message-only Markdown. Whether a
+  full-fidelity export changes sharing behavior is unmeasured (D1).
+
 ### Orchestrator separates judgement from execution in the built-in harness
 
 - **Date:** 2026-10-26

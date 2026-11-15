@@ -1004,7 +1004,7 @@ showing a measured improvement over the D1 baseline.
 
 ## Phase D3 — Basic parity (incomplete without these)
 
-**Status:** in progress (message-only Markdown export, whole-thread fork and canonical edit-and-resend implemented) · **Depends on:** F0–F2; D1 for any quality claim ·
+**Status:** in progress (Markdown and full-fidelity JSON export, whole-thread fork and canonical edit-and-resend implemented) · **Depends on:** F0–F2; D1 for any quality claim ·
 **Gate for:** any "top-3" claim.
 
 - [ ] **D3.1 Signed, notarized releases + auto-updater.** Gatekeeper blocks every
@@ -1092,9 +1092,23 @@ showing a measured improvement over the D1 baseline.
         omitted. Redaction covers current provider and MCP values and common
         credential formats, but unknown or retired secrets can remain, so the
         file asks for review before sharing. Tests cover redaction, log bounds,
-        grant binding and failed/cancelled saves. Full-fidelity export remains
-        open. Packaged save-dialog testing is
+        grant binding and failed/cancelled saves. Packaged save-dialog testing is
         unrun (owner: repository maintainer).
+        **Full-fidelity JSON export implemented 2026-11-16** (decision: "A
+        full-fidelity export is JSON, redacted and parent-only" in DECISIONS.md).
+        `exportSession` accepts `format: "json"` and returns a bounded canonical
+        projection (metadata + model history + transcript items, including tool
+        calls/results and reasoning text). Every string leaf is redacted with the
+        Markdown export's rules plus sensitive-field-name redaction; thinking and
+        tool signatures are stripped; delegated child transcripts never enter it.
+        The log read stays capped at 64 MiB and the JSON output at 32 MiB; the
+        default export remains message-only Markdown. The thread menu gained
+        "Export JSON" and the native DTO validates the format. Evidence:
+        `tests/session-export.test.mjs` (tool records/reasoning kept, signatures
+        stripped, known secrets and sensitive fields redacted, bounds, default
+        format), dispatch and native DTO tests, and a Sidebar menu test. Gates:
+        `npm run typecheck`, `npm test`, `npm run test:ui` and `cargo test`. A
+        packaged save-dialog interaction is unrun (owner: repository maintainer).
       - Preserve drafts and queued intent across a failed fork/compact/export.
 - [ ] **D3.5 Cross-platform strategy.** Windows and Linux builds, or a recorded
       decision to stay macOS-only with rationale. Sandbox seams exist (seatbelt vs

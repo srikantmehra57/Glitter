@@ -260,6 +260,17 @@ struct ForkSessionParams {
     cut_turn_id: Option<String>,
 }
 
+/// A thread export: message-only Markdown (default) or full-fidelity JSON.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ExportSessionParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agent_id: Option<AgentId>,
+    session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    format: Option<String>,
+}
+
 /// A delegated child's transcript, read through the parent session's binding.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1194,8 +1205,13 @@ pub fn validate_params(method: &str, params: &Value) -> Result<Value, String> {
             emit(method, &parsed)
         }
         "exportSession" => {
-            let parsed: CloseSessionParams = parse(method, body)?;
+            let parsed: ExportSessionParams = parse(method, body)?;
             check_id(method, "sessionId", &parsed.session_id)?;
+            if let Some(format) = parsed.format.as_deref() {
+                if format != "markdown" && format != "json" {
+                    return Err(format!("Invalid {method} parameters: format must be markdown or json."));
+                }
+            }
             emit(method, &parsed)
         }
         "forkSession" => {
@@ -1514,6 +1530,8 @@ mod tests {
             ("closeSession", json!({ "sessionId": "s-1" })),
             ("deleteSession", json!({ "sessionId": "s-1" })),
             ("exportSession", json!({ "sessionId": "s-1" })),
+            ("exportSession", json!({ "sessionId": "h-1", "format": "json" })),
+            ("exportSession", json!({ "sessionId": "h-1", "format": "markdown" })),
             ("forkSession", json!({ "sessionId": "s-1" })),
             ("forkSession", json!({ "agentId": "harness", "sessionId": "h-1" })),
             ("forkSession", json!({ "sessionId": "h-1", "cutTurnId": "turn-abc123" })),
@@ -1576,6 +1594,7 @@ mod tests {
         assert!(validate_params("startSession", &json!({ "grantId": "g", "workspaceRoot": "/etc" })).is_err());
         assert!(validate_params("resumeSession", &json!({ "sessionId": "s", "workspaceRoot": "/etc" })).is_err());
         assert!(validate_params("exportSession", &json!({ "sessionId": "s", "workspaceRoot": "/etc" })).is_err());
+        assert!(validate_params("exportSession", &json!({ "sessionId": "s", "format": "pdf" })).is_err());
         assert!(validate_params("forkSession", &json!({ "sessionId": "s", "workspaceRoot": "/etc" })).is_err());
         assert!(validate_params("listSessions", &json!({ "grantId": "g", "workspaceRoot": "/etc" })).is_err());
         assert!(validate_params("suggest", &json!({ "grantId": "g", "prompt": "names", "workspaceRoot": "/etc" })).is_err());

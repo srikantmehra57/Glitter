@@ -17,7 +17,7 @@ import { DELEGATE_LEAF_PROFILE, DELEGATE_PROFILE, MAX_DELEGATED_STEPS, MAX_DELEG
 import { ASK_USER_TOOL, EXIT_PLAN_TOOL, planReviewQuestion, questionRequest, settlement, type Asked, type PendingQuestion } from "./questions.js";
 import { discoverSkills, expandInvocation, skillIcon, skillsExtension } from "./skills.js";
 import { SessionStore, COMPACTION_RECORD_VERSION, type BuilderSessionRecord, type DelegationPolicy, type PendingSteer, type SessionMeta, type WorkspaceRestore } from "./store.js";
-import { EXPORT_LOG_LIMIT, exportSecretValues, renderThreadMarkdown } from "./export.js";
+import { EXPORT_LOG_LIMIT, exportSecretValues, renderThreadJson, renderThreadMarkdown } from "./export.js";
 import { excludedFromModelImports, normalizeModelLibraryImport, type ModelLibraryImport } from "../model-library-migration.js";
 import { BUILTIN_EXTENSION, BUILTIN_TOOLS, canonicalize, confine, executeTool, executionMode, prepareTool, repeatReminder, scheduleToolCalls, type PresentationMeta, type ToolDefinition, type ToolKind } from "./tools.js";
 import { stopAllShells, stopSessionShells } from "./shells.js";
@@ -845,7 +845,7 @@ export class HarnessHost {
   }
 
   /** Export only the saved parent thread bound to the native workspace grant. */
-  async exportSession(options: { sessionId: string; workspaceRoot: string }) {
+  async exportSession(options: { sessionId: string; workspaceRoot: string; format?: string }) {
     const meta = await this.store.meta(options.sessionId);
     if (!meta) throw new Error("This thread's history is no longer on this device.");
     if (meta.workspaceRoot !== options.workspaceRoot) throw new Error("That thread belongs to another workspace.");
@@ -862,7 +862,9 @@ export class HarnessHost {
     if (!current || current.workspaceRoot !== options.workspaceRoot || current.createdAt !== meta.createdAt || current.delegation) {
       throw new Error("This thread changed while the export was prepared. Try again.");
     }
-    return { markdown: renderThreadMarkdown(current.title, saved.items, exportSecretValues(this.credentials, [...effective.servers, ...home.servers])) };
+    const secrets = exportSecretValues(this.credentials, [...effective.servers, ...home.servers]);
+    if (options.format === "json") return { json: renderThreadJson(current, { messages: saved.messages, items: saved.items }, secrets) };
+    return { markdown: renderThreadMarkdown(current.title, saved.items, secrets) };
   }
 
   async startSession(options: { workspaceRoot: string; modelId?: string; effort?: string; mode?: string; approvalMode?: string; mcpAuthorization?: McpAuthorization; orchestrator?: unknown }) {

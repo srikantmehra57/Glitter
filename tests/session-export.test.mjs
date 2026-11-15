@@ -10,10 +10,10 @@ const temporary = await mkdtemp(join(tmpdir(), 'glitter-export-'));
 after(() => rm(temporary, { recursive: true, force: true }));
 const outfile = join(temporary, 'export-host.mjs');
 await build({
-  stdin: { contents: 'export { HarnessHost } from ' + JSON.stringify(resolve('packages/glitter-harness/src/harness/host.ts')) + ';\nexport { SessionStore } from ' + JSON.stringify(resolve('packages/glitter-harness/src/harness/store.ts')) + ';\nexport { renderThreadMarkdown } from ' + JSON.stringify(resolve('packages/glitter-harness/src/harness/export.ts')) + ';', resolveDir: process.cwd(), loader: 'ts' },
+  stdin: { contents: 'export { HarnessHost } from ' + JSON.stringify(resolve('packages/glitter-harness/src/harness/host.ts')) + ';\nexport { SessionStore } from ' + JSON.stringify(resolve('packages/glitter-harness/src/harness/store.ts')) + ';\nexport { renderThreadMarkdown, renderThreadJson } from ' + JSON.stringify(resolve('packages/glitter-harness/src/harness/export.ts')) + ';', resolveDir: process.cwd(), loader: 'ts' },
   bundle: true, platform: 'node', format: 'esm', outfile, logLevel: 'silent',
 });
-const { HarnessHost, SessionStore, renderThreadMarkdown } = await import(pathToFileURL(outfile).href);
+const { HarnessHost, SessionStore, renderThreadMarkdown, renderThreadJson } = await import(pathToFileURL(outfile).href);
 
 async function fixture() {
   const base = await mkdtemp(join(temporary, 'fixture-'));
@@ -116,4 +116,57 @@ test('export refuses Markdown that exceeds the bridge output bound', () => {
 
 test('export bounds the number of lines in an individual message', () => {
   assert.throws(() => renderThreadMarkdown('Thread', [{ kind: 'userMessage', text: '\n'.repeat(100_001) }], []), /too many lines/i);
+});
+
+test('full-fidelity JSON export keeps tool records and reasoning, redacts secrets and strips signatures', async () => {
+  const { workspace, store, host, sessionId } = await fixture();
+  await mkdir(join(workspace, '.glitter'));
+  await writeFile(join(workspace, '.glitter', 'mcp.json'), JSON.stringify({ mcpServers: { s: { url: 'https://example.test/mcp', headers: { Authorization: 'workspace secret value' } } } }));
+  await store.append(sessionId, [
+    { type: 'message', message: { role: 'user', content: [{ type: 'text', text: 'run the tests' }] } },
+    { type: 'message', message: { role: 'assistant', text: 'checking', thinking: [{ text: 'reasoning text', signature: 'opaque-signature' }], toolCalls: [{ id: 'c1', name: 'bash', input: { command: 'npm test', token: 'workspace secret value' }, signature: 'tool-signature' }] } },
+    { type: 'message', message: { role: 'tool', results: [{ id: 'c1', name: 'bash', output: 'tests passed' }] } },
+    { type: 'item', item: { itemId: 'u1', kind: 'userMessage', status: 'completed', text: 'run the tests' } },
+    { type: 'item', item: { itemId: 't1', kind: 'toolCall', status: 'completed', tool: 'bash', turnId: 't1' } },
+    { type: 'item', item: { itemId: 'r1', kind: 'reasoning', status: 'completed', text: 'reasoning text' } },
+  ]);
+  const log = join(store.root, 'sessions', sessionId + '.jsonl');
+  const before = await readFile(log, 'utf8');
+  const result = await host.exportSession({ sessionId, workspaceRoot: workspace, format: 'json' });
+  const doc = JSON.parse(result.json);
+  assert.equal(doc.format, 'glitter-thread');
+  assert.equal(doc.messages.length, 3, 'the model history is included');
+  assert.match(result.json, /npm test/, 'tool arguments are kept');
+  assert.match(result.json, /tests passed/, 'tool results are kept');
+  assert.match(result.json, /reasoning text/, 'reasoning text is kept');
+  assert.ok(!result.json.includes('opaque-signature'), 'the thinking signature is stripped');
+  assert.ok(!result.json.includes('tool-signature'), 'the tool signature is stripped');
+  assert.ok(!result.json.includes('workspace secret value'), 'a known secret is redacted');
+  const assistant = doc.messages.find((message) => message.role === 'assistant');
+  assert.equal(assistant.toolCalls[0].name, 'bash');
+  assert.equal(assistant.toolCalls[0].input.command, 'npm test');
+  assert.equal(assistant.thinking[0].text, 'reasoning text');
+  assert.ok(!('signature' in assistant.thinking[0]) && !('signature' in assistant.toolCalls[0]));
+  assert.equal(await readFile(log, 'utf8'), before, 'export does not change the session');
+});
+
+test('JSON export redacts sensitive fields by name and known secrets in results', async () => {
+  const { workspace, store, host, sessionId } = await fixture();
+  await store.append(sessionId, [
+    { type: 'message', message: { role: 'assistant', text: '', toolCalls: [{ id: 'c1', name: 'bash', input: { password: 'unknown-password-value', command: 'echo hi' } }] } },
+    { type: 'message', message: { role: 'tool', results: [{ id: 'c1', name: 'bash', output: 'provider key with spaces' }] } },
+  ]);
+  const result = await host.exportSession({ sessionId, workspaceRoot: workspace, format: 'json' });
+  assert.ok(!result.json.includes('unknown-password-value'), 'a sensitive field is redacted even when the value is not a known secret');
+  assert.ok(!result.json.includes('provider key with spaces'), 'a known secret in a tool result is redacted');
+  assert.match(result.json, /echo hi/, 'non-sensitive arguments survive');
+});
+
+test('JSON export is bounded and the default format stays Markdown', async () => {
+  const { workspace, store, host, sessionId } = await fixture();
+  await store.append(sessionId, [{ type: 'item', item: { itemId: 'u1', kind: 'userMessage', status: 'completed', text: 'hello' } }]);
+  const markdown = await host.exportSession({ sessionId, workspaceRoot: workspace });
+  assert.ok(markdown.markdown && !markdown.json, 'the default export is Markdown');
+  const text = ('a'.repeat(8000) + '\n').repeat(1100);
+  assert.throws(() => renderThreadJson({ title: 'Long', createdAt: '2026-01-01' }, { messages: [], items: [{ kind: 'userMessage', text }] }, []), /too large/i);
 });

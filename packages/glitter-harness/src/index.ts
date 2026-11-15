@@ -489,7 +489,7 @@ async function dispatchHarness(method: string, params: Record<string, unknown>) 
       return deleted;
     }
     case "exportSession":
-      return harness.exportSession({ sessionId, workspaceRoot });
+      return harness.exportSession({ sessionId, workspaceRoot, format: typeof params.format === "string" ? params.format : undefined });
     case "forkSession":
       return harness.forkSession({ sessionId, workspaceRoot, cutTurnId: typeof params.cutTurnId === "string" ? params.cutTurnId : undefined });
     case "readChildSession":

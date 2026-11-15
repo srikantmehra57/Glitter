@@ -8,7 +8,7 @@ import { sidebarWidthBounds, sidebarWidthFor } from "../lib/reviewLayout";
 import { resetStore, seedStore } from "../test/store";
 import type { ApprovalRequest, Thread } from "../lib/types";
 
-const threadActions = vi.hoisted(() => ({ openThreadFolder: vi.fn(), copyThreadPath: vi.fn(), copyThreadLogPath: vi.fn(), copyAppLogPath: vi.fn(), copySessionId: vi.fn(), exportThreadMarkdown: vi.fn(), openAppConfig: vi.fn(), reportThreadIssue: vi.fn() }));
+const threadActions = vi.hoisted(() => ({ openThreadFolder: vi.fn(), copyThreadPath: vi.fn(), copyThreadLogPath: vi.fn(), copyAppLogPath: vi.fn(), copySessionId: vi.fn(), exportThreadMarkdown: vi.fn(), exportThreadJson: vi.fn(), openAppConfig: vi.fn(), reportThreadIssue: vi.fn() }));
 vi.mock("../lib/threadActions", () => threadActions);
 
 const thread = (sessionId: string, partial: Partial<Thread> = {}): Thread => ({
@@ -188,7 +188,7 @@ describe("Sidebar", () => {
     const user = userEvent.setup();
     render(<Sidebar />);
     await user.click(screen.getByRole("button", { name: "Actions for Alpha" }));
-    for (const name of ["Mark as unread", "Open in Finder", "Copy path", "Copy task path", "Copy log path", "Copy session ID", "Export Markdown", "Go to config", "View model trajectory", "Report issue"]) {
+    for (const name of ["Mark as unread", "Open in Finder", "Copy path", "Copy task path", "Copy log path", "Copy session ID", "Export Markdown", "Export JSON", "Go to config", "View model trajectory", "Report issue"]) {
       expect(screen.getByRole("menuitem", { name })).toBeInTheDocument();
     }
     await user.click(screen.getByRole("menuitem", { name: "Mark as unread" }));
@@ -204,6 +204,7 @@ describe("Sidebar", () => {
       ["Copy log path", threadActions.copyAppLogPath],
       ["Copy session ID", threadActions.copySessionId, "h-thread-123"],
       ["Export Markdown", threadActions.exportThreadMarkdown, "h-thread-123"],
+      ["Export JSON", threadActions.exportThreadJson, "h-thread-123"],
       ["Go to config", threadActions.openAppConfig],
       ["Report issue", threadActions.reportThreadIssue, "h-thread-123"],
     ];

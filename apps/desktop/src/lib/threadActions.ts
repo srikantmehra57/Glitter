@@ -58,6 +58,15 @@ export function exportThreadMarkdown(sessionId: string): Promise<void> {
   });
 }
 
+export function exportThreadJson(sessionId: string): Promise<void> {
+  return perform("Could not export the thread", async () => {
+    if (useAppStore.getState().preview) throw new Error("Export is unavailable in preview.");
+    actionThread(sessionId);
+    const result = await bridge<{ json: string }>("exportSession", { agentId: "harness", sessionId, format: "json" });
+    await saveOutputText("thread.json", result.json, false);
+  });
+}
+
 export function copyThreadLogPath(sessionId: string): Promise<void> {
   return perform("Could not copy the task log path", async () => {
     actionThread(sessionId);

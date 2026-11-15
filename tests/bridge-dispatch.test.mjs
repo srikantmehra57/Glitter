@@ -398,6 +398,8 @@ test('export forwards the native workspace and session to the Harness', async ()
   await withBridge(async (bridge) => {
     const result = await bridge.request('exportSession', { sessionId: 'h-owned', workspaceRoot: '/repo' });
     assert.deepEqual(result.result, { markdown: 'preview', options: { sessionId: 'h-owned', workspaceRoot: '/repo' } });
+    const json = await bridge.request('exportSession', { sessionId: 'h-owned', workspaceRoot: '/repo', format: 'json' });
+    assert.equal(json.result.options.format, 'json', 'the export format reaches the Harness');
   });
 });
 

@@ -316,6 +316,7 @@ function mockBridge(method: string, params: Record<string, unknown>): unknown {
       if (!thread) throw new Error("This preview thread is no longer available.");
       const messages = thread.items.filter((item) => (item.kind === "userMessage" || item.kind === "agentMessage") && item.text)
         .map((item) => `## ${item.kind === "userMessage" ? "You" : "Assistant"}\n\n${item.text}\n\n`).join("");
+      if (params.format === "json") return { json: JSON.stringify({ format: "glitter-thread", version: 1, title: thread.title, items: thread.items }, null, 2) };
       return { markdown: `# Preview thread\n\n> This export contains saved messages only.\n\n${messages}` };
     }
     case "testModel": {

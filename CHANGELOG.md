@@ -20,6 +20,11 @@ superseded, including the retired Muse and ACP integrations.
   is labelled "Fork of …". The source is unchanged and no files are restored.
   Forking is refused while a turn is running or a question is pending; delegated
   children and Orchestrator threads are not forkable yet.
+- **Full-fidelity JSON export.** The thread menu can export the saved parent
+  thread as JSON — model history and transcript, including tool calls and
+  reasoning text — alongside the message-only Markdown export. Thinking
+  signatures and delegated child transcripts are omitted; secrets are redacted
+  best effort and the file asks for review before sharing.
 
 ### Changed
 
