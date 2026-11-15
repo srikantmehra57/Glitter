@@ -37,7 +37,17 @@ export type BackgroundShell = {
 export type ShellRead = { id: string; command: string; output: string; running: boolean; exitCode?: number; missed: number };
 
 const shells = new Map<string, BackgroundShell>();
+const expiryTimers = new Map<string, ReturnType<typeof setTimeout>>();
 let counter = 0;
+
+/** Forgetting a shell must also release the timer closure that holds its output. */
+function forgetShell(shell: BackgroundShell): void {
+  if (shells.get(shell.id) !== shell) return;
+  const timer = expiryTimers.get(shell.id);
+  if (timer) clearTimeout(timer);
+  expiryTimers.delete(shell.id);
+  shells.delete(shell.id);
+}
 
 /**
  * A process cannot be told to follow its parent into the grave, and a SIGKILL
@@ -113,8 +123,11 @@ export function startShell(sessionId: string, command: string, spawn: () => Chil
   child.stderr.on("data", take(decoders[1]));
   const ended = () => {
     tell("del", child.pid);
+    // Teardown can finish before the child's close event arrives.
+    if (shells.get(shell.id) !== shell) return;
     // The output stays readable for a while; then the shell is dropped from memory.
-    const timer = setTimeout(() => { if (shells.get(shell.id) === shell) shells.delete(shell.id); }, EXITED_TTL_MS);
+    const timer = setTimeout(() => forgetShell(shell), EXITED_TTL_MS);
+    expiryTimers.set(shell.id, timer);
     timer.unref();
   };
   child.on("close", (code) => { if (shell.exitCode === undefined) ended(); shell.exitCode = code ?? 1; shell.endedAt = Date.now(); });
@@ -126,7 +139,7 @@ export function startShell(sessionId: string, command: string, spawn: () => Chil
 /** Drop a session's oldest exited shells beyond the number kept. */
 function forgetExited(sessionId: string): void {
   const exited = [...shells.values()].filter((shell) => shell.sessionId === sessionId && shell.exitCode !== undefined).sort((a, b) => (a.endedAt ?? 0) - (b.endedAt ?? 0));
-  for (const shell of exited.slice(0, Math.max(0, exited.length - EXITED_KEEP + 1))) shells.delete(shell.id);
+  for (const shell of exited.slice(0, Math.max(0, exited.length - EXITED_KEEP + 1))) forgetShell(shell);
 }
 
 /** How many shells are held, exited or not. For tests and diagnostics. */
@@ -154,7 +167,7 @@ export async function killShell(id: string, sessionId: string): Promise<ShellRea
   const shell = owned(id, sessionId);
   if (shell.exitCode === undefined) await terminateTree(shell.child);
   const last = readShell(id, sessionId);
-  shells.delete(id);
+  forgetShell(shell);
   return last;
 }
 
@@ -166,13 +179,13 @@ export function listShells(sessionId: string): BackgroundShell[] {
 export async function stopSessionShells(sessionId: string): Promise<void> {
   await Promise.all(listShells(sessionId).map(async (shell) => {
     if (shell.exitCode === undefined) await terminateTree(shell.child).catch(() => undefined);
-    shells.delete(shell.id);
+    forgetShell(shell);
   }));
 }
 
 export async function stopAllShells(): Promise<void> {
   await Promise.all([...shells.values()].map(async (shell) => {
     if (shell.exitCode === undefined) await terminateTree(shell.child).catch(() => undefined);
-    shells.delete(shell.id);
+    forgetShell(shell);
   }));
 }

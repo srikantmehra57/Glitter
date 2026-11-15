@@ -50,6 +50,9 @@ function handle(request) {
     }
     case "listSessions":
       return respond(id, { sessions: [{ sessionId: "s-listed" }] });
+    case "exportSession":
+      if (params.workspaceRoot !== workspaceRoot) return fail(id, "stub: wrong export workspace");
+      return respond(id, { markdown: "# Export\n", workspaceRoot: params.workspaceRoot });
     case "sendTurn":
       if (params.text === "checkpoint test") {
         emit("turnStarted", { sessionId: params.sessionId, turnId: "t-1" });

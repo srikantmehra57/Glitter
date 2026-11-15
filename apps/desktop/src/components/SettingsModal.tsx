@@ -391,6 +391,7 @@ export function SettingsModal() {
     thinkingOrb: state.thinkingOrb,
     defaultModel: state.defaultModel,
     defaultProviderId: state.defaultProviderId,
+    modelLibraryMigration: state.modelLibraryMigration,
     defaultEffort: state.defaultEffort,
     defaultApprovalMode: state.defaultApprovalMode,
     disableTerminal: state.disableTerminal,

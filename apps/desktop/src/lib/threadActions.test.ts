@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { copyAppLogPath, copySessionId, copyThreadLogPath, copyThreadPath, openAppConfig, openThreadFolder, reportThreadIssue, threadIssueUrl, threadRootPath } from "./threadActions";
+import { exportThreadMarkdown, copyAppLogPath, copySessionId, copyThreadLogPath, copyThreadPath, openAppConfig, openThreadFolder, reportThreadIssue, threadIssueUrl, threadRootPath } from "./threadActions";
 import { resetStore, seedStore } from "../test/store";
 import { useAppStore } from "./store";
 import type { Thread } from "./types";
 
-const native = vi.hoisted(() => ({ openPath: vi.fn(), supportPaths: vi.fn(), openConfigFile: vi.fn(), openUrl: vi.fn() }));
-vi.mock("./bridge", async (original) => ({ ...(await original<typeof import("./bridge")>()), openPath: native.openPath, supportPaths: native.supportPaths, openConfigFile: native.openConfigFile, openUrl: native.openUrl }));
+const native = vi.hoisted(() => ({ openPath: vi.fn(), supportPaths: vi.fn(), openConfigFile: vi.fn(), openUrl: vi.fn(), bridge: vi.fn(), saveOutputText: vi.fn() }));
+vi.mock("./bridge", async (original) => ({ ...(await original<typeof import("./bridge")>()), openPath: native.openPath, supportPaths: native.supportPaths, openConfigFile: native.openConfigFile, openUrl: native.openUrl, bridge: native.bridge, saveOutputText: native.saveOutputText }));
 
 const thread = (partial: Partial<Thread> = {}): Thread => ({
   sessionId: "h-thread-123",
@@ -74,5 +74,50 @@ describe("thread support actions", () => {
     expect(url.searchParams.get("body")).not.toContain("/repo");
     await reportThreadIssue(current.sessionId);
     expect(native.openUrl).toHaveBeenCalledWith(url.toString());
+  });
+});
+
+describe("thread Markdown export", () => {
+  beforeEach(() => {
+    resetStore();
+    native.bridge.mockReset();
+    native.saveOutputText.mockReset();
+    seedStore({
+      composer: "unsent draft",
+      threads: [{ sessionId: "h-one", workspacePath: "/repo", title: "Example", updatedAt: new Date().toISOString(), status: "idle", unread: false, items: [] }],
+    });
+  });
+
+  it("saves the host's redacted transcript and leaves a cancelled save harmless", async () => {
+    native.bridge.mockResolvedValue({ markdown: "# Redacted thread" });
+    native.saveOutputText.mockResolvedValue(null);
+    await exportThreadMarkdown("h-one");
+    expect(native.bridge).toHaveBeenCalledWith("exportSession", { agentId: "harness", sessionId: "h-one" });
+    expect(native.saveOutputText).toHaveBeenCalledWith("thread.md", "# Redacted thread", false);
+    expect(useAppStore.getState().composer).toBe("unsent draft");
+    expect(useAppStore.getState().error).toBeNull();
+  });
+
+  it("reports a failed export without opening a save dialog or changing the draft", async () => {
+    native.bridge.mockRejectedValue(new Error("Saved log is damaged"));
+    await exportThreadMarkdown("h-one");
+    expect(native.saveOutputText).not.toHaveBeenCalled();
+    expect(useAppStore.getState().error).toContain("Saved log is damaged");
+    expect(useAppStore.getState().composer).toBe("unsent draft");
+  });
+
+  it("reports a failed save without changing the draft", async () => {
+    native.bridge.mockResolvedValue({ markdown: "# Redacted thread" });
+    native.saveOutputText.mockRejectedValue(new Error("Disk is full"));
+    await exportThreadMarkdown("h-one");
+    expect(useAppStore.getState().error).toContain("Disk is full");
+    expect(useAppStore.getState().composer).toBe("unsent draft");
+  });
+
+  it("never calls the live host for preview threads", async () => {
+    seedStore({ preview: true });
+    await exportThreadMarkdown("h-one");
+    expect(native.bridge).not.toHaveBeenCalled();
+    expect(native.saveOutputText).not.toHaveBeenCalled();
   });
 });

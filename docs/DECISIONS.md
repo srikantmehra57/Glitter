@@ -125,9 +125,9 @@ must respect. Don't log routine changes here; they belong in git history and
     characters, is ignored: a search then looks at more, never less.
   - A process that left its session and is not a descendant of the command, a
     daemon it started earlier for example, is not stopped.
-  - Not done here: paging the thread log on open and an incremental index (L2,
-    M13's second half) wait for F3.4; the index is still rewritten whole, only
-    less often.
+  - The index is still rewritten whole, only less often. F3.4 streams the thread
+    log and makes index recovery available on open instead of making the index
+    incremental; full transcript paging remains future work.
 
 ---
 
@@ -332,8 +332,8 @@ must respect. Don't log routine changes here; they belong in git history and
   provider's own overflow statement) → the library entry → the live catalog row
   → the family table; user-set effort levels replace `effortTiers` entirely. A
   first run seeds the library once from the models past threads actually used
-  (thread model, manual model, Orchestrator roles), and the renderer quietly
-  adds any saved default or role model that predates it. The add-model dialog
+  (thread model, manual model, Orchestrator roles), and saved defaults and role
+  models import through `modelLibraryList` as migrated entries. The add-model dialog
   fetches the chosen provider's own listing for suggestions
   (`listProviderModels`, scoped and cached) and pre-fills what it reports;
   `hiddenModels`/`hiddenProviders` are retired.
@@ -348,6 +348,34 @@ must respect. Don't log routine changes here; they belong in git history and
   The `glitter` CLI lists models through the same host method, so its `/models`
   shows the library too; a model id typed at `/model` still resolves when the
   provider accepts it.
+
+### Retired hide choices constrain model imports, not explicit additions
+
+- **Date:** 2026-11-15
+- **Decision:** Before removing `hiddenModels` and `hiddenProviders`, settings
+  loading converts their built-in-agent keys into a bounded
+  `modelLibraryMigration` receipt: full model ids, provider ids and whether the
+  user acknowledged the notice. This is frozen upgrade metadata, not a new
+  visibility control. The receipt survives acknowledgement and unrelated save
+  or keychain-migration failures.
+- **Library:** `modelLibraryList` accepts bounded exclusions and saved defaults.
+  It removes only matching `source: migrated` entries and skips excluded
+  default imports. Explicit Add/Edit entries keep `source: user` and are never
+  removed by the migration, so adding a previously hidden model restores it.
+  Host mutations serialize so an import cannot overwrite a concurrent explicit
+  addition. Every renderer catalog read applies the exclusions first, and a
+  failure refuses the read instead of publishing an unfiltered picker. The CLI
+  reads the same legacy keys or receipt and applies it before listing models.
+  Existing thread configuration is not changed.
+- **Notice:** Models & providers uses the existing settings callout with a
+  persisted **Got it** acknowledgement. Fresh installs and unused old switches
+  are marked acknowledged without a notice. An existing settings file whose
+  earlier build already removed the keys gets an honest review notice; the
+  missing choices cannot be reconstructed. No warning is added to the composer.
+- **Limits:** No attempt is made to guess erased preferences or distinguish
+  older automatically added entries that were already marked `user`. Changes
+  serialize within one host; cross-process edits of `models.json` remain
+  outside the per-session writer lease.
 
 ---
 
@@ -372,6 +400,64 @@ must respect. Don't log routine changes here; they belong in git history and
   bundle ships `cli.js`, and `npm run install:cli` writes a launcher that runs
   it with the bundled Node rather than a system Node.
 
+### A Harness session has one writer, even across processes
+
+- **Date:** 2026-11-15
+- **Decision:** A host acquires a per-session writer lease before creating or
+  projecting a writable session and holds it while that session is open,
+  including idle time and pending questions. Another app/CLI process is refused
+  before it can reconcile history, append, change metadata or delete it.
+  Read-only listing and projection need no lease; different threads remain
+  independent. Standalone `SessionStore` mutations take a short lease too.
+- **Mechanism:** `sessions/<id>.jsonl.writer` atomically records the local PID
+  and a store-instance token, with mode 0600. Claim, dead-owner recovery and
+  release run under the existing short-lived index lock. A live PID's lease
+  never expires by age, even if it is suspended. Only `ESRCH` proves death;
+  permission errors mean the process may still be alive. A crashed process's
+  lease is replaced on the next acquisition. An unreadable owner fails closed.
+  Index locks atomically publish a complete PID and no longer age out a live
+  process. Dead-index-lock recovery uses a separate exclusive `.recovering`
+  directory and re-reads ownership inside it, so two recoverers cannot remove
+  a newly acquired live lock based on an earlier stale observation.
+- **Lifecycle:** Close and shutdown cancel work and compaction, drop queued
+  follow-ups, await turn admission/finalization and drain saves before release.
+  Failed opens release their claim. Delegated runs have their own leases and
+  release them when finished. Deletion acquires the parent and every persisted
+  descendant before removing any logs, retaining those claims through deletion.
+  CLI `/new` and `/resume` close the previous session only after the new open
+  succeeds. `stopHost` / `startHost` can release and reacquire in the same process.
+- **Limits:** Local-process coordination, not a network-filesystem distributed
+  lock or a boundary against a user editing the store. Older builds without
+  leases do not participate; quit them before using this build. PID reuse can
+  conservatively refuse a dead writer's thread rather than risk stealing a live
+  lease. A crash inside index-lock recovery can leave its `.recovering` guard;
+  an unreadable index owner or a stuck recovery guard needs inspection after
+  quitting all app/CLI processes, not automatic deletion. No heartbeat timeout
+  or automatic takeover of a live writer.
+
+---
+
+### Thread logs stream and the index repairs on open
+
+- **Date:** 2026-11-15
+- **Decision:** Project JSONL records as a UTF-8 stream, retaining at most one
+  unparsed record. Compactions, transcript item replacement, pending input,
+  tool-start and checkpoint records keep the same ordering and recovery rules.
+  A malformed last nonblank line is still reported separately from other damage.
+- **Index:** After a successful index write, atomically replace its backup with
+  the committed list. When a list or session is opened and the index is missing
+  or invalid, restore a valid backup under the shared index lock immediately,
+  set aside the damaged index, and show a dismissible storage warning. Readers
+  wait for a writer's temporary missing-index window instead of displaying an
+  empty list. Deletion still scrubs the backup before publishing the deletion.
+- **Limits:** A projected transcript and model history still occupy memory, as
+  does one large record; this is streaming, not transcript pagination. The index
+  is still rewritten as a whole. A stale backup may omit newer sessions; the
+  warning says their logs remain on disk. With no usable backup, refuse to guess a
+  workspace or overwrite the index and logs. If refreshing a backup fails, keep
+  the prior copy and warn rather than treating the already committed write as a
+  failure.
+
 ---
 
 ### Harness is the only agent runtime
@@ -389,9 +475,76 @@ must respect. Don't log routine changes here; they belong in git history and
   manages their credentials. The `glitter` terminal CLI runs the same Harness
   engine with the app's provider keys and session store (see the next entry).
 
+### A fitted request reserves the output it asks for
+
+- **Date:** 2026-11-15
+- **Decision:** A model call with a known context window reserves exactly the
+  output-token limit sent to the provider. A user or catalog maximum wins;
+  otherwise the harness uses ten percent of the window, up to 32,000 tokens
+  and any known family output maximum. A listed maximum above half the window
+  is reduced to half, with a notice, so input has room. If the window is
+  unknown, a listed maximum is used up to half the provisional budget; otherwise
+  the cap is the smaller of 8,192 tokens and any known family maximum. Anthropic
+  and compatible gateways receive `max_tokens`; OpenAI
+  Responses receives `max_output_tokens`. On a learned window the retry and
+  subsequent calls use the new reserve. Older Anthropic thinking budgets are
+  reduced to leave answer space; a cap of 1,024 or less fails before sending
+  when that thinking mode is requested.
+- **Estimate:** Request fitting counts message and tool structure, opaque
+  signatures, image estimates, and filler for interrupted tool calls. ASCII
+  prose is estimated at four characters per token, punctuation and line breaks
+  at two, and non-ASCII UTF-16 units at one. The estimates are not a provider
+  tokenizer and reported provider usage remains the accounting truth. History
+  and compaction shortening keep Unicode surrogate pairs intact.
+- **Compaction:** The summary request is estimated against the same input
+  budget and output cap, including the actual serving-system prompt. It uses
+  60% of the input space left after summary instructions, preserving the first
+  request and recent work with omission markers. Construction caps the text
+  view at two million characters; when the window is unknown it uses at most
+  400,000 characters and fits to the provisional input budget. If even a useful
+  excerpt cannot fit, compaction stops without replacing the saved history. If
+  an overflow supplies a different window, compaction rebuilds a smaller
+  request and retries once; a second rejection leaves the history intact.
+- **Auxiliary calls:** Routing, suggestions, model tests and role/read probes
+  use the same request fitter and output reserve as a turn, including fixed
+  instructions and tool schemas. They read available model metadata without a
+  new catalog fetch. An unfittable Router falls back through its existing
+  policy; other calls report the context error. A provider-stated window is
+  learned, and an overflow before any streamed event may be retried once only
+  if the fitted request is smaller. Reported usage or streamed output is never
+  replayed. Probe results trimmed outside a thread do not claim the full text
+  is saved in a transcript.
+- **Limits:** An unknown context window still cannot be fitted to a provider's
+  actual limit until it reports one. Image cost and provider overhead vary. A
+  gateway with a lower undocumented maximum may require the user to set Max
+  output tokens.
+
+### Unknown windows use a provisional request budget
+
+- **Date:** 2026-11-15
+- **Decision:** A model without a learned, user-set, catalog or family window
+  uses a provisional 32,768-token total request budget. Without a listed output
+  maximum, at most 8,192 tokens are reserved for output, or the family maximum
+  if smaller; a listed maximum is used up to half the provisional budget. Normal
+  turns, summaries and auxiliary calls fit against the same estimate. A long
+  thread may compact at the normal threshold; if it still cannot fit, the call
+  stops before sending and the conversation stays intact. A provider-reported
+  window replaces the provisional value, while a retry never increases its
+  output allowance.
+- **Presentation:** The provisional budget is not published as a model's actual
+  window or used for capability claims. A once-per-model notice identifies it
+  and points to the model's Context window field in Settings. An oversize error
+  offers that setting, a lower output maximum, a new thread or another model.
+- **Tradeoff:** A model may support more or less than the provisional budget,
+  and token estimates can differ from the provider's tokenizer. Users can enter
+  a known window to use it. This supersedes the older decision below to send an
+  unknown-window request unfitted until the provider rejects it.
+
 ### An unknown context window is learned from the provider's own rejection
 
 - **Date:** 2026-11-13
+- **Superseded in part:** The 2026-11-15 provisional-budget decision above
+  changes initial fitting; provider-reported limits are still learned as below.
 - **Decision:** A model whose window no catalog row or family table knows is
   treated as unknown until evidence arrives, not as unmanageable. When the
   provider rejects a request as an overflow, the harness parses the limit out
@@ -653,6 +806,8 @@ must respect. Don't log routine changes here; they belong in git history and
 ### Markdown export is a projection of the Muse session log
 
 - **Date:** 2026-10-12
+- **Status:** Historical; the Muse integration was retired. Harness exports use
+  the separate decision below.
 - **Decision:** "Export Markdown" runs `muse export` and renders a readable
   transcript from that document (export schema 1). It is not a second copy of
   the session, and it is not the full log.
@@ -663,6 +818,33 @@ must respect. Don't log routine changes here; they belong in git history and
   The header says the file is not the full export. A schema other than 1 is
   refused; the JSON export is the way to keep that document. A log over 64 MiB
   is refused for the same reason.
+
+### Harness Markdown export contains saved messages only
+
+- **Date:** 2026-11-15
+- **Decision:** A thread menu exports a Markdown projection of its saved parent
+  `userMessage` and `agentMessage` items. It omits tool calls and results,
+  reasoning and signatures, attachments and delegated conversations. Messages
+  are quoted under their roles so their own headings cannot impersonate a role.
+  The export is a copy, not a replacement session or full transcript backup;
+  work still streaming and not yet saved may be absent.
+- **Boundary:** The native bridge requires a bound session, injects the grant's
+  canonical workspace and refuses renderer-provided roots. The host checks the
+  stored workspace and refuses a delegated child even if only its log has the
+  delegation stamp. The native save dialog chooses the output path. Preview
+  hides the action and never calls the live host.
+- **Redaction:** The copy suppresses recognizable credential material and
+  known provider keys and MCP configuration values, including both workspace
+  and overridden home values, URL credentials/query values and arguments. It
+  refuses unreadable MCP settings rather than silently skipping them. Redaction
+  can remove harmless text and cannot identify every unknown or old secret; the
+  file explicitly asks for review before sharing. Private key blocks stay
+  redacted across message boundaries. The stored log is never modified. Shared
+  diagnostic matchers avoid unbounded prefix backtracking on long ordinary text.
+- **Bounds:** Refuse damaged or absent logs, logs over 64 MiB, Markdown or one
+  message over 8 MiB, and a message over 100,000 lines. The app retains drafts
+  on a failed or cancelled save. Forking,
+  edit-and-resend from a canonical boundary and a complete export remain open.
 
 ### The terminal pane is a deliberate exception to "the renderer is untrusted"
 
@@ -926,7 +1108,7 @@ must respect. Don't log routine changes here; they belong in git history and
   its draft only after deletion succeeds; failures remain retryable.
 - **Limits:** This is filesystem deletion, not secure erasure. A failure midway
   through a descendant tree may have deleted some child logs; retry completes
-  the rest. Cross-process writer exclusion remains F3.2.
+  the rest. Cross-process writer exclusion is enforced by the per-session leases.
 
 ### Turn file states use a private native Git object store
 

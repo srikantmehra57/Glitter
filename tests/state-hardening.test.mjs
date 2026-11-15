@@ -58,8 +58,9 @@ const storeReplacements = {
     export const acpConsentSet=async(consented)=>{ if (globalThis.testInvoke) return globalThis.testInvoke('acp_isolation_consent_set',{consented}); };
     export const openLogFolder=async()=>globalThis.testInvoke ? globalThis.testInvoke('open_log_folder') : '/preview/logs/app.log';
     export const providerKeysGet=async(ids)=>ids.map((id)=>({id,configured:false,keyHint:null,baseUrl:null}));
-    export const modelLibraryList=async()=>({entries:[]});
-    export const modelLibraryPut=async(entry)=>({entries:[]});
+    export const providerKeySet=async(ids,provider,change)=>globalThis.setProviderKey?.(ids,provider,change) ?? ids.map((id)=>({id,configured:false,keyHint:null,baseUrl:null}));
+    export const modelLibraryList=async(options)=>globalThis.readModelLibrary?.(options) ?? {entries:[]};
+    export const modelLibraryPut=async(entry)=>globalThis.putModelLibrary?.(entry) ?? {entries:[]};
     export const modelLibraryRemove=async(modelId)=>({entries:[]});
     export const listProviderModels=async(providerId)=>({models:[]});
     export const persistStoreDocument=async(...args)=>globalThis.persistStoreDocument?.(...args);
@@ -128,6 +129,8 @@ async function frontendStore(tauri = true, extra = {}) {
     dispatch: (name) => { for (const handler of documentListeners[name] ?? []) handler({ type: name }); },
   };
   globalThis.storeBridge = async () => ({});
+  globalThis.readModelLibrary = undefined;
+  globalThis.putModelLibrary = undefined;
   globalThis.discardCalls = [];
   const module = await bundle('apps/desktop/src/lib/store.ts', { ...storeReplacements, ...extra });
   module.bindBridgeEvents();
@@ -143,6 +146,37 @@ const git = (files) => ({ branch: 'main', dirty: files.length > 0, files: files.
 const flushMemorySave = () => new Promise((resolve) => setTimeout(resolve, 320));
 
 const workspace = (store) => store.setState({ workspaces: [{ id: 'w', path: '/repo', grantId: 'g1' }], selectedWorkspaceId: 'w', preview: false });
+
+test('a host-wide persistence warning is visible without a selected thread', async () => {
+  const store = await frontendStore();
+  store.setState({ persistNotice: 'An existing storage warning.' });
+  globalThis.storeEvent('agentNotice', { scope: 'storage', level: 'warning', message: 'The thread list was restored from its last good copy.' });
+  assert.match(store.getState().persistNotice, /existing storage warning/);
+  assert.match(store.getState().persistNotice, /thread list was restored/);
+});
+
+test('F3.3: library refresh sends defaults and frozen exclusions without promoting imports to user additions', async () => {
+  const store = await frontendStore();
+  store.setState({ defaultModel: 'openai/hidden', suggestionsModelId: 'anthropic/visible', modelLibraryMigration: { models: ['openai/hidden'], providers: ['xai'], acknowledged: true } });
+  const reads = [];
+  let puts = 0;
+  globalThis.readModelLibrary = async (options) => { reads.push(options); return { entries: [] }; };
+  globalThis.putModelLibrary = async () => { puts += 1; return { entries: [] }; };
+  await store.getState().refreshModelLibrary();
+  assert.deepEqual(reads[0], { defaults: ['openai/hidden', 'anthropic/visible'], migration: { models: ['openai/hidden'], providers: ['xai'] } });
+  assert.equal(puts, 0, 'automatic imports never use the explicit Add model verb');
+});
+
+test('F3.3: a failed migration refuses a catalog read rather than publishing unfiltered models', async () => {
+  const store = await frontendStore();
+  store.setState({ modelLibraryMigration: { models: ['openai/hidden'], providers: [], acknowledged: false } });
+  let listed = false;
+  globalThis.readModelLibrary = async () => { throw new Error('migration save failed'); };
+  globalThis.storeBridge = async (method) => { if (method === 'listModels') listed = true; return {}; };
+  await assert.rejects(store.getState().loadModelCatalog('harness'), /migration save failed/);
+  assert.equal(listed, false);
+  assert.deepEqual(store.getState().models, []);
+});
 
 const checkpoint = (state = 'ready') => ({ snapshotId: 'snap-1', sessionId: 's1', turnId: 't1', state, files: ['a.txt', 'b.txt'], reason: null, createdAt: 1 });
 async function snapshotStore() {

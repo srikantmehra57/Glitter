@@ -162,6 +162,7 @@ const BRIDGE_METHODS: &[&str] = &[
     "compactSession",
     "closeSession",
     "deleteSession",
+    "exportSession",
     "readChildSession",
     "listSkills",
     "harnessMcp",
@@ -1074,7 +1075,7 @@ fn bridge_request_impl<R: Runtime>(state: &AppState, app: &AppHandle<R>, id: Str
         let object = params.as_object_mut().ok_or("Bridge parameters must be an object")?;
         object.insert("workspaceRoot".into(), Value::String(root.to_string_lossy().into_owned()));
     }
-    if matches!(method.as_str(), "resumeSession" | "deleteSession") {
+    if matches!(method.as_str(), "resumeSession" | "deleteSession" | "exportSession") {
         let session_id = params.get("sessionId").and_then(Value::as_str).unwrap_or("");
         let grant_id = require_session(state, session_id)?;
         // Resume takes a workspace root for its cwd: always substitute the
@@ -3706,7 +3707,7 @@ async fn save_output_text(app: AppHandle, window: tauri::WebviewWindow, file_nam
             .dialog()
             .file()
             .set_parent(&window)
-            .set_title("Save tool output")
+            .set_title("Save file")
             .set_file_name(if stem.is_empty() {
                 "tool-output.txt".to_string()
             } else {
@@ -6243,6 +6244,7 @@ mod tests {
         // session.
         assert!(BRIDGE_METHODS.contains(&"closeSession"));
         assert!(BRIDGE_METHODS.contains(&"deleteSession"));
+        assert!(BRIDGE_METHODS.contains(&"exportSession"));
         let state = AppState::new();
         let id = mint_grant_id();
         state.grants.lock().unwrap().insert(id.clone(), PathBuf::from("/tmp"));
@@ -6448,6 +6450,13 @@ while :; do sleep 1; done
         // otherwise) and the response binds session -> grant via the snoop.
         call("r1", "startSession", json!({ "grantId": grant.grant_id })).unwrap();
         assert!(wait_until(|| state.sessions.lock().unwrap().get("s-1") == Some(&grant.grant_id), E2E_WAIT_MS), "session did not bind to the grant");
+
+        // Export only follows a bound session, and native code supplies its root.
+        assert!(call("export-nope", "exportSession", json!({ "sessionId": "s-nope" })).is_err());
+        assert!(call("export-root", "exportSession", json!({ "sessionId": "s-1", "workspaceRoot": "/etc" })).is_err());
+        call("export-ok", "exportSession", json!({ "sessionId": "s-1" })).unwrap();
+        assert!(wait_until(|| response_for(&lines, "export-ok").is_some(), E2E_WAIT_MS), "export response never arrived");
+        assert_eq!(response_for(&lines, "export-ok").unwrap()["result"]["workspaceRoot"], canon.to_string_lossy().to_string());
 
         // The stub's approval event binds approval -> (session, grant).
         assert!(wait_until(|| state.approvals.lock().unwrap().contains_key("a-1"), E2E_WAIT_MS), "approval never arrived");

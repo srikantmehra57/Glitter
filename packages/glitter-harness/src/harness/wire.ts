@@ -1,4 +1,5 @@
 import { modelCapabilities } from "./capabilities.js";
+import { UNKNOWN_OUTPUT_TOKENS, budgetWindow, outputReserve } from "./context.js";
 import { imageRequestProblem } from "./images.js";
 import { THINKING_BUDGET, claudeThinking, effortTiers, isCustomProvider, splitModelId, type ResolvedProvider, type Tier } from "./providers.js";
 
@@ -162,6 +163,10 @@ export type ChatRequest = {
   listedEfforts?: readonly string[];
   /** Catalog evidence that this model accepts images. Null is unknown; false rejects before the call. */
   listedImages?: boolean | null;
+  /** A completion cap the user or catalog set, in tokens. */
+  listedOutput?: number | null;
+  /** The host's fitted output reserve, used as the wire cap for this request. */
+  outputTokens?: number;
   signal?: AbortSignal;
   /** Tests shorten the watchdogs. Production uses the defaults. */
   timeouts?: StreamTimeouts;
@@ -207,6 +212,31 @@ export function interruptedOutput(call: ToolCall): string {
   return call.replaySafe ? TOOL_INTERRUPTED_READ : TOOL_OUTCOME_UNKNOWN;
 }
 const MAX_TOKENS = 32_000;
+
+/** The output cap and the reserve used for fitting must describe the same request. */
+export function requestOutputTokens(options: {
+  providerId: string;
+  model: string;
+  wire: ResolvedProvider["wire"];
+  listedOutput?: number | null;
+  window?: number | null;
+}): number {
+  const knownOutput = modelCapabilities(options).output.value;
+  const listed = options.listedOutput != null && Number.isFinite(options.listedOutput) && options.listedOutput > 0;
+  const knownWindow = options.window != null && Number.isFinite(options.window) && options.window > 1;
+  const preferred = listed
+    ? Math.trunc(options.listedOutput!)
+    : knownWindow ? Math.min(knownOutput ?? Infinity, Math.max(1, outputReserve(options.window!))) : Math.min(knownOutput ?? UNKNOWN_OUTPUT_TOKENS, UNKNOWN_OUTPUT_TOKENS);
+  // A mistaken output limit larger than the context must not crowd out all
+  // input. An unknown window uses a provisional budget, not a model claim.
+  return Math.max(1, Math.min(preferred, Math.floor(budgetWindow(knownWindow ? options.window : null) / 2)));
+}
+
+function wireOutputTokens(request: ChatRequest): number {
+  if (request.outputTokens != null && Number.isFinite(request.outputTokens) && request.outputTokens > 0) return Math.trunc(request.outputTokens);
+  const { model } = splitModelId(request.modelId);
+  return requestOutputTokens({ providerId: request.provider.id, model, wire: request.provider.wire, listedOutput: request.listedOutput });
+}
 
 export async function* streamChat(request: ChatRequest): AsyncGenerator<StreamEvent> {
   const repaired = repairHistory(request.messages);
@@ -462,14 +492,17 @@ export function anthropicMessages(messages: ChatMessage[]) {
  * replayed thinking block against its history drop a mismatched block instead
  * of failing the call, as a backstop to the append-only history.
  */
-export function anthropicReasoning(providerId: string, model: string, effort: string | undefined, listedEfforts?: readonly string[]): { fields: Record<string, unknown>; beta?: string; thinkingOff: boolean } {
+export function anthropicReasoning(providerId: string, model: string, effort: string | undefined, listedEfforts?: readonly string[], outputTokens = MAX_TOKENS): { fields: Record<string, unknown>; beta?: string; thinkingOff: boolean } {
   const thinking = claudeThinking(model);
   if (!thinking) return { fields: {}, thinkingOff: true };
   const tiers = effortTiers(providerId, model, "anthropic", undefined, listedEfforts) as string[];
   const tier = effort && tiers.includes(effort) ? effort as Tier : undefined;
   if (thinking.mode === "budget") {
     const budget = tier && tier !== "none" ? THINKING_BUDGET[tier] : undefined;
-    return budget ? { fields: { thinking: { type: "enabled", budget_tokens: Math.min(budget, MAX_TOKENS - 4_000) } }, thinkingOff: false } : { fields: {}, thinkingOff: true };
+    if (!budget) return { fields: {}, thinkingOff: true };
+    if (outputTokens <= 1_024) throw new ProviderError("This reasoning effort requires max output tokens above 1,024. Raise the model's output limit or turn reasoning off.", undefined, "MALFORMED_RESPONSE");
+    const answerRoom = Math.min(4_000, Math.floor(outputTokens / 2));
+    return { fields: { thinking: { type: "enabled", budget_tokens: Math.min(budget, MAX_TOKENS - 4_000, Math.max(1_024, outputTokens - answerRoom)) } }, thinkingOff: false };
   }
   if (tier === "none") {
     return thinking.off === "disabled" ? { fields: { thinking: { type: "disabled" } }, thinkingOff: true } : { fields: {}, thinkingOff: true };
@@ -494,8 +527,8 @@ const THINKING_BINDING_BETA = "thinking-binding-controls-2026-08-01";
 
 async function* streamAnthropic(request: ChatRequest): AsyncGenerator<StreamEvent> {
   const { model } = splitModelId(request.modelId);
-  const reasoning = anthropicReasoning(request.provider.id, model, request.effort, request.listedEfforts);
-  const outputLimit = modelCapabilities({ providerId: request.provider.id, model, wire: "anthropic" }).output.value ?? MAX_TOKENS;
+  const outputLimit = wireOutputTokens(request);
+  const reasoning = anthropicReasoning(request.provider.id, model, request.effort, request.listedEfforts, outputLimit);
   // A thinking-off request carries no thinking blocks: a model with thinking
   // disabled rejects a replayed block whose history has changed.
   const messages = reasoning.thinkingOff && claudeThinking(model)?.mode === "adaptive" ? request.messages.map(withoutThinking) : request.messages;
@@ -673,6 +706,8 @@ async function* streamOpenAi(request: ChatRequest): AsyncGenerator<StreamEvent> 
     ...(askUsage ? { stream_options: { include_usage: true } } : {}),
     ...(request.tools.length ? { tools: request.tools.map((tool) => ({ type: "function", function: { name: tool.name, description: tool.description, parameters: tool.parameters } })) } : {}),
     ...effortField(providerId, model, request.effort, request.provider.wire, request.listedReasoning, request.listedEfforts),
+    // OpenAI itself uses Responses; gateways and local Chat Completions use max_tokens.
+    max_tokens: wireOutputTokens(request),
   };
   const headers: Record<string, string> = request.provider.apiKey ? { authorization: `Bearer ${request.provider.apiKey}` } : {};
   if (providerId === "openrouter") headers["x-title"] = "Glitter";
@@ -797,6 +832,7 @@ async function* streamResponses(request: ChatRequest): AsyncGenerator<StreamEven
     store: false,
     ...(request.tools.length ? { tools: request.tools.map((tool) => ({ type: "function", name: tool.name, description: tool.description, parameters: tool.parameters, strict: false })), parallel_tool_calls: true } : {}),
     ...(reasoner ? { include: ["reasoning.encrypted_content"], reasoning: { ...(effort ? { effort } : {}), ...(NO_SUMMARY.has(summaryKey) ? {} : { summary: "auto" }) } } : {}),
+    max_output_tokens: wireOutputTokens(request),
   };
   const headers: Record<string, string> = request.provider.apiKey ? { authorization: `Bearer ${request.provider.apiKey}` } : {};
   const url = `${request.provider.root}/responses`;

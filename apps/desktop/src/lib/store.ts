@@ -1,8 +1,10 @@
 import { create } from "zustand";
+import { providerKeySet } from "./bridge";
 import { estimateTurnTokens, planAnchorFor, relativeToWorkspace, stepFromItem } from "./agent";
 import { readTokenSpeed, recordTokenSpeed } from "./tokenSpeed";
 import { LazyStore } from "@tauri-apps/plugin-store";
 import { SettingsPersistence, settingsFields } from "./settingsPersistence";
+import { modelLibraryExclusions } from "../../../../packages/glitter-harness/src/model-library-migration";
 import { effectiveProtectedPaths, normalizeHarnessRules } from "./permissionRules";
 import { normalizeHarnessLimits } from "./harnessLimits";
 import { composeLineComments, LINE_COMMENT_LIMIT, type LineComment } from "./lineComments";
@@ -13,7 +15,7 @@ import { stepZoom } from "./zoom";
 import { asLedger, compact, EMPTY_LEDGER, recordTurn, turnEntry, type UsageLedger } from "./usageLedger";
 import { persistableDrafts, rememberPrompt, NewerSessionMemoryError, SessionMemoryPersistence, SESSION_MEMORY_VERSION, type Draft, type SessionMemory, type ThreadMeta } from "./sessionMemory";
 import { bridge, catalogInstall, catalogList, catalogRemove, githubInstall, libraryCheckUpdates, libraryList, libraryRemove, librarySetEnabled, marketplaceAdd, marketplaceAvatars, marketplaceRefresh, marketplaceRemove, gitCommit, gitDiscardAll, gitDiscardFiles, gitDiscardHunk, gitGraph as readGitGraph, gitInit, gitReview, gitBranches, gitPull, gitPullRequest, gitPush, gitSnapshot, gitStage, gitSwitch, gitWorktreeCreate, gitWorktreeHandoff, gitWorktreeRemove, turnSnapshots, restoreTurnSnapshot, forgetTurnSnapshots, listWorkspaceFiles, listProviderModels, modelLibraryList, modelLibraryPut, modelLibraryRemove, MOCK_FILES, mockThreads, mockWorkspaceFile, mockWorktree, providerKeysGet, readWorkspaceFile, onBridgeEvent, onWindowCloseRequested, persistStoreDocument, preserveLegacyMuseKey, pickFolder, readDroppedPaths, removeGrant, repairStoreDocument, setInterfaceZoom, setWindowAppearance, setMenuShortcuts, setWorkspaceTrust, trustPreview, verifyGrants, type BridgeEventPayloads } from "./bridge";
-import { MOCK_AGENTS, MOCK_GIT, MOCK_GIT_GRAPH, MOCK_MODELS, mockGitReview } from "./mock";
+import { MOCK_AGENTS, MOCK_GIT, MOCK_GIT_GRAPH, mockGitReview } from "./mock";
 import { KEYED_PROVIDER_IDS, type ProviderStatus } from "./providers";
 import { clampTier, modelFor, tiersFor } from "./effort";
 import { orchestratorStart } from "./orchestrator";
@@ -96,6 +98,17 @@ let detectionInFlight: Promise<void> | null = null;
 const detectionSettled = () => detectionInFlight?.catch(() => {}) ?? Promise.resolve();
 /** A model listing already on its way for this agent/session; a second caller shares it. */
 let modelsInFlight: { key: string; promise: Promise<void> } | null = null;
+let providersVersion = 0;
+let providerWrites: Promise<unknown> = Promise.resolve();
+/** Library/key changes supersede even a listing for the same session. */
+function invalidateModelCatalog() {
+  ++modelVersion;
+  modelsInFlight = null;
+  modelCatalogs.clear();
+  const listing = (modelListings.get("harness") ?? 0) + 1;
+  modelListings.set("harness", listing);
+  modelCatalogAt.set("harness", listing);
+}
 /** The last catalog each agent listed. Switching to a thread on another agent shows it at once while the fresh listing loads. */
 const modelCatalogs = new Map<AgentId, Model[]>();
 /** Listings started per agent, and the listing that wrote the cached catalog. Two threads
@@ -105,10 +118,11 @@ const modelCatalogAt = new Map<AgentId, number>();
 /** Modes the agent offers a new session (build, plan), as its catalog reported them. */
 export type AgentModes = { modes: NonNullable<AgentSessionConfig["modes"]>; defaultMode?: string };
 async function readModelCatalog(agentId: AgentId, preview: boolean, sessionId?: string, refresh = false, modelId?: string): Promise<{ models: Model[]; modes?: AgentModes }> {
-  if (preview) return { models: MOCK_MODELS, modes: { modes: HARNESS_MODES, defaultMode: "build" } };
+  const migration = modelLibraryExclusions(useAppStore.getState().modelLibraryMigration);
+  if (migration) await modelLibraryList({ migration });
   // A draft names its picked model, so the agent reports that model's effort levels before any session exists.
   const result = await bridge<{ models: Model[]; modes?: AgentModes["modes"]; defaultMode?: string }>("listModels", { agentId, sessionId, ...(refresh ? { refresh: true } : {}), ...(modelId && !sessionId ? { modelId } : {}) });
-  return { models: result.models ?? [], ...(result.modes?.length ? { modes: { modes: result.modes, defaultMode: result.defaultMode } } : {}) };
+  return { models: result.models ?? [], ...(preview ? { modes: { modes: HARNESS_MODES, defaultMode: "build" } } : result.modes?.length ? { modes: { modes: result.modes, defaultMode: result.defaultMode } } : {}) };
 }
 let selectionVersion = 0;
 let gitVersion = 0;
@@ -274,6 +288,7 @@ type AppStore = Settings & {
   providerStatusError: string | null;
   /** Re-read the provider keychain status (connection, key hint, custom names and wires). */
   refreshProviders: () => Promise<void>;
+  changeProvider: (provider: string, change: { key?: string; baseUrl?: string; name?: string; wire?: string; clear?: boolean }) => Promise<string>;
   /** The model library: the entries the user added, as the harness persists them. */
   modelLibrary: UserModelEntry[] | null;
   /** The model library's read error; the page shows it instead of an empty list. */
@@ -1458,36 +1473,52 @@ export const useAppStore = create<AppStore>((set, get) => ({
   },
 
   refreshProviders: async () => {
+    const version = ++providersVersion;
     try {
-      set({ providerStatus: await providerKeysGet(KEYED_PROVIDER_IDS), providerStatusError: null });
+      const rows = await providerKeysGet(KEYED_PROVIDER_IDS);
+      if (version === providersVersion) {
+        const changed = JSON.stringify(rows) !== JSON.stringify(get().providerStatus);
+        set({ providerStatus: rows, providerStatusError: null });
+        if (changed) {
+          invalidateModelCatalog();
+          set({ models: get().models.filter((model) => rows.some((row) => row.id === model.providerId && row.configured)) });
+          await get().refreshModels();
+        }
+      }
     } catch (error) {
       // Pickers fall back to ids alone; the Providers page shows the error.
-      set({ providerStatusError: describeError("Could not read saved providers", error) });
+      if (version === providersVersion) set({ providerStatusError: describeError("Could not read saved providers", error) });
     }
+  },
+
+  changeProvider: (provider, change) => {
+    const run = providerWrites.then(async () => {
+      // A status read already on its way must not resurrect a removed provider.
+      ++providersVersion;
+      const previous = get().providerStatus ?? [];
+      const rows = await providerKeySet(KEYED_PROVIDER_IDS, provider, change);
+      ++providersVersion;
+      invalidateModelCatalog();
+      set({
+        providerStatus: rows, providerStatusError: null,
+        models: get().models.filter((model) => rows.some((row) => row.id === model.providerId && row.configured)),
+      });
+      await get().refreshModels(true);
+      return provider === "custom" ? rows.find((row) => row.configured && !previous.some((old) => old.id === row.id))?.id ?? provider : provider;
+    });
+    providerWrites = run.catch(() => {});
+    return run;
   },
 
   refreshModelLibrary: async () => {
     try {
-      const { entries } = await modelLibraryList();
-      set({ modelLibrary: entries, modelLibraryError: null });
-      // A saved default that predates the library keeps working: add it once, quietly.
       const state = get();
-      const split = (modelId: string | undefined) => {
-        if (!modelId || !modelId.includes("/")) return null;
-        const slash = modelId.indexOf("/");
-        return { providerId: modelId.slice(0, slash), model: modelId.slice(slash + 1) };
-      };
-      const keyOf = (entry: { providerId: string; model: string }) => `${entry.providerId}/${entry.model}`;
-      const known = new Set(entries.map(keyOf));
-      const wanted = [split(state.defaultModel), ...Object.values(state.orchestratorModels ?? {}).map((role) => split(role?.modelId)), split(state.suggestionsModelId)].filter((entry): entry is { providerId: string; model: string } => Boolean(entry));
-      for (const entry of wanted) {
-        if (known.has(keyOf(entry))) continue;
-        known.add(keyOf(entry));
-        const added = { ...entry, source: "migrated" as const, addedAt: new Date().toISOString() };
-        const saved = await modelLibraryPut(added);
-        set({ modelLibrary: saved.entries });
-      }
-      void get().refreshModels();
+      const defaults = [state.defaultModel, ...Object.values(state.orchestratorModels ?? {}).map((role) => role?.modelId), state.suggestionsModelId]
+        .filter((id): id is string => Boolean(id?.includes("/")));
+      const { entries } = await modelLibraryList({ defaults, migration: modelLibraryExclusions(state.modelLibraryMigration) });
+      invalidateModelCatalog();
+      set({ modelLibrary: entries, modelLibraryError: null });
+      await get().refreshModels(true);
     } catch (error) {
       set({ modelLibraryError: describeError("Could not load the model library", error) });
     }
@@ -1495,14 +1526,25 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
   putModelEntry: async (entry) => {
     const { entries } = await modelLibraryPut(entry);
+    invalidateModelCatalog();
     set({ modelLibrary: entries, modelLibraryError: null });
-    void get().refreshModels();
+    await get().refreshModels();
   },
 
   removeModelEntry: async (modelId) => {
     const { entries } = await modelLibraryRemove(modelId);
-    set({ modelLibrary: entries, modelLibraryError: null });
-    void get().refreshModels();
+    invalidateModelCatalog();
+    set({ modelLibrary: entries, modelLibraryError: null, models: get().models.filter((model) => model.modelId !== modelId) });
+    // Saved defaults are import sources on startup; clear references so a removed
+    // model cannot be silently imported again. Existing threads remain untouched.
+    const state = get();
+    const orchestratorModels = Object.fromEntries(Object.entries(state.orchestratorModels ?? {}).filter(([, role]) => role?.modelId !== modelId));
+    await state.commitSettings({
+      ...(state.defaultModel === modelId ? { defaultModel: "", defaultProviderId: undefined } : {}),
+      ...(state.suggestionsModelId === modelId ? { suggestionsModelId: undefined } : {}),
+      orchestratorModels,
+    });
+    await get().refreshModels();
   },
 
   fetchProviderModels: async (providerId, refresh = false) => {
@@ -1568,11 +1610,6 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
   refreshModels: async (refresh = false) => {
     const agentId: AgentId = "harness";
-    if (get().preview) {
-      const catalog = await readModelCatalog(agentId, true);
-      set({ models: catalog.models, modelsError: null, modelsLoading: false, ...(catalog.modes ? { agentModes: { ...get().agentModes, [agentId]: catalog.modes } } : {}) });
-      return;
-    }
     const thread = currentThread(get());
     const sessionId = thread?.sessionId;
     const draftModel = !thread ? activeConfig(get()).modelId : undefined;
@@ -1585,15 +1622,19 @@ export const useAppStore = create<AppStore>((set, get) => ({
     modelListings.set(agentId, listing);
     // Models already on screen stay there while the refresh runs: blanking the
     // picker to "Loading…" on every thread switch made it flicker and go
-    // unclickable for the length of a round trip.
-    const known = get().models.length ? get().models : modelCatalogs.get(agentId) ?? [];
+    // unclickable for the length of a round trip. A removed provider's models
+    // never stay, even when the fresh listing fails and the old one is kept.
+    const status = get().providerStatus;
+    const connected = (model: Model) => !model.unavailable && (!status || status.some((row) => row.id === model.providerId && row.configured));
+    const known = (get().models.length ? get().models : modelCatalogs.get(agentId) ?? []).filter(connected);
     const showing = known.length > 0;
     set({ modelsLoading: !showing, modelsError: null, ...(!get().models.length ? { models: known } : {}) });
     const run = (async () => {
       try {
         // An empty answer is meaningful now — the library holds only what the user
         // added — so an empty list is shown as-is, not re-probed.
-        const { models, modes } = await readModelCatalog(agentId, false, sessionId, refresh, draftModel);
+        const { models: listed, modes } = await readModelCatalog(agentId, get().preview, sessionId, refresh, draftModel);
+        const models = listed.filter(connected);
         if (modes) set({ agentModes: { ...get().agentModes, [agentId]: modes } });
         // Only a listing newer than whatever wrote the cache may replace it: a
         // Rescan and a thread switch can overlap, and answers arrive out of order.
@@ -3669,7 +3710,11 @@ export function bindBridgeEvents() {
     }
     if (event === "agentNotice") {
       const data = payload as BridgeEventPayloads["agentNotice"];
-      update(data.sessionId, (thread) => ({ ...thread, notice: data.message ? { level: data.level ?? "info", message: data.message } : null }));
+      if (data.sessionId) update(data.sessionId, (thread) => ({ ...thread, notice: data.message ? { level: data.level ?? "info", message: data.message } : null }));
+      else if (data.scope === "storage" && data.message && data.level === "warning") {
+        const current = useAppStore.getState().persistNotice;
+        if (!current?.includes(data.message)) useAppStore.setState({ persistNotice: current ? `${current} ${data.message}` : data.message });
+      }
     }
     if (event === "sessionTitle") {
       const data = payload as BridgeEventPayloads["sessionTitle"];

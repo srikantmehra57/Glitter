@@ -74,6 +74,53 @@ test('a previously disabled shell keeps the Terminal pane disabled', async () =>
   assert.equal((await explicit.persistence.load()).disableTerminal, false, 'the new preference takes precedence');
 });
 
+test('F3.3: retired model switches become durable import exclusions and an unacknowledged notice', async () => {
+  const { state, persistence } = persistenceFixture({
+    hiddenModels: ['harness|anthropic|anthropic/claude-hidden', 'harness|openrouter|openrouter/anthropic/claude-x', 'muse||old-model'],
+    hiddenProviders: ['harness:openai', 'opencode:'],
+    defaultModel: 'anthropic/claude-hidden',
+  });
+  const expected = {
+    models: ['anthropic/claude-hidden', 'openrouter/anthropic/claude-x'],
+    providers: ['openai'],
+    acknowledged: false,
+  };
+  assert.deepEqual((await persistence.load()).modelLibraryMigration, expected);
+  assert.deepEqual(state.saved.modelLibraryMigration, expected);
+  assert.ok(!('hiddenModels' in state.saved) && !('hiddenProviders' in state.saved));
+  await persistence.save({ ...DEFAULT_SETTINGS, modelLibraryMigration: { ...expected, acknowledged: true } });
+  assert.deepEqual((await persistence.load()).modelLibraryMigration, { ...expected, acknowledged: true });
+  assert.equal(state.saved.modelLibraryMigration.acknowledged, true);
+  assert.deepEqual((await persistenceFixture({ hiddenModels: [], hiddenProviders: [] }).persistence.load()).modelLibraryMigration, { models: [], providers: [], acknowledged: true });
+});
+
+test('F3.3: new installs need no notice, and already-upgraded settings get one honest review notice', async () => {
+  assert.equal((await persistenceFixture().persistence.load()).modelLibraryMigration.acknowledged, true);
+  const { persistence, state } = persistenceFixture({ theme: 'dark' });
+  const loaded = await persistence.load();
+  assert.deepEqual(loaded.modelLibraryMigration, { models: [], providers: [], acknowledged: false });
+  await persistence.save({ ...loaded, modelLibraryMigration: { ...loaded.modelLibraryMigration, acknowledged: true } });
+  assert.equal((await persistence.load()).modelLibraryMigration.acknowledged, true);
+  assert.equal(state.saved.modelLibraryMigration.acknowledged, true);
+});
+
+test('F3.3: a failed unrelated key migration cannot discard model exclusions on a later save', async () => {
+  const { state, persistence } = persistenceFixture({ museApiKey: 'only-copy', hiddenProviders: ['harness:openai'] });
+  state.failKey = true;
+  await assert.rejects(persistence.load(), /keychain locked/);
+  await persistence.save(DEFAULT_SETTINGS);
+  assert.deepEqual(state.saved.modelLibraryMigration, { models: [], providers: ['openai'], acknowledged: false });
+});
+
+test('F3.3: a failed migration save leaves the old preferences available for retry', async () => {
+  const { state, persistence } = persistenceFixture({ hiddenProviders: ['harness:openai'] });
+  state.failSave = true;
+  await assert.rejects(persistence.load(), /disk full/);
+  assert.deepEqual(state.saved.hiddenProviders, ['harness:openai']);
+  state.failSave = false;
+  assert.deepEqual((await persistence.load()).modelLibraryMigration, { models: [], providers: ['openai'], acknowledged: false });
+});
+
 const nativeReplacements = {
   '@tauri-apps/api/core': 'export const invoke=(...args)=>globalThis.testInvoke(...args);',
   '@tauri-apps/api/event': 'export const listen=async (_,handler)=>{globalThis.nativeEvent=handler;return ()=>{}};',
@@ -133,6 +180,7 @@ const storeReplacements = {
     export const acpConsentSet=async(consented)=>{ if (globalThis.testInvoke) return globalThis.testInvoke('acp_isolation_consent_set',{consented}); };
     export const openLogFolder=async()=>globalThis.testInvoke ? globalThis.testInvoke('open_log_folder') : '/preview/logs/app.log';
     export const providerKeysGet=async(ids)=>ids.map((id)=>({id,configured:false,keyHint:null,baseUrl:null}));
+    export const providerKeySet=async(ids)=>ids.map((id)=>({id,configured:false,keyHint:null,baseUrl:null}));
     export const modelLibraryList=async()=>({entries:[]});
     export const modelLibraryPut=async(entry)=>({entries:[]});
     export const modelLibraryRemove=async(modelId)=>({entries:[]});

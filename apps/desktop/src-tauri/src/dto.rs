@@ -338,6 +338,8 @@ struct ModelLibraryEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     context_window: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    max_output_tokens: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     efforts: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     default_effort: Option<String>,
@@ -366,7 +368,20 @@ struct ModelEntryCost {
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ModelLibraryListParams {}
+struct ModelLibraryListParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    migration: Option<ModelLibraryMigration>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    defaults: Option<Vec<String>>,
+}
+
+/// Retired visibility switches constrain automatic imports, never explicit additions.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ModelLibraryMigration {
+    models: Vec<String>,
+    providers: Vec<String>,
+}
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -966,6 +981,11 @@ fn validate_model_entry(method: &str, entry: &ModelLibraryEntry) -> Result<(), S
             return Err(format!("Invalid {method} parameters: contextWindow must be 1-{MODEL_WINDOW_MAX}."));
         }
     }
+    if let Some(cap) = entry.max_output_tokens {
+        if cap <= 0 || cap > MODEL_WINDOW_MAX {
+            return Err(format!("Invalid {method} parameters: maxOutputTokens must be 1-{MODEL_WINDOW_MAX}."));
+        }
+    }
     if let Some(efforts) = &entry.efforts {
         if efforts.len() > MODEL_EFFORTS_LIMIT {
             return Err(format!("Invalid {method} parameters: at most {MODEL_EFFORTS_LIMIT} effort levels."));
@@ -1069,6 +1089,26 @@ pub fn validate_params(method: &str, params: &Value) -> Result<Value, String> {
         }
         "modelLibraryList" => {
             let parsed: ModelLibraryListParams = parse(method, body)?;
+            if let Some(migration) = &parsed.migration {
+                for (name, values) in [("migration.models", &migration.models), ("migration.providers", &migration.providers)] {
+                    if values.len() > 2_000 {
+                        return Err(format!("{method}: {name} has too many entries."));
+                    }
+                    for value in values {
+                        required(method, name, value)?;
+                        capped(method, name, value, 600)?;
+                    }
+                }
+            }
+            if let Some(defaults) = &parsed.defaults {
+                if defaults.len() > 8 {
+                    return Err(format!("{method}: too many default models."));
+                }
+                for model in defaults {
+                    required(method, "defaults", model)?;
+                    capped(method, "defaults", model, MODEL_LIMIT)?;
+                }
+            }
             emit(method, &parsed)
         }
         "modelLibraryPut" => {
@@ -1138,6 +1178,11 @@ pub fn validate_params(method: &str, params: &Value) -> Result<Value, String> {
             emit(method, &parsed)
         }
         "deleteSession" => {
+            let parsed: CloseSessionParams = parse(method, body)?;
+            check_id(method, "sessionId", &parsed.session_id)?;
+            emit(method, &parsed)
+        }
+        "exportSession" => {
             let parsed: CloseSessionParams = parse(method, body)?;
             check_id(method, "sessionId", &parsed.session_id)?;
             emit(method, &parsed)
@@ -1398,6 +1443,23 @@ mod tests {
         }
     }
 
+    #[test]
+    fn model_library_migration_is_bounded_and_closed() {
+        let valid = json!({ "migration": { "models": ["openai/hidden"], "providers": ["anthropic"] }, "defaults": ["openai/visible"] });
+        assert_eq!(validate_params("modelLibraryList", &valid).unwrap(), valid);
+        for invalid in [
+            json!({ "migration": { "models": [], "providers": [], "acknowledged": true } }),
+            json!({ "migration": { "models": ["x".repeat(601)], "providers": [] } }),
+            json!({ "migration": { "models": [], "providers": vec!["openai"; 2_001] } }),
+            json!({ "migration": { "models": [false], "providers": [] } }),
+            json!({ "defaults": vec!["openai/model"; 9] }),
+            json!({ "defaults": ["x".repeat(MODEL_LIMIT + 1)] }),
+            json!({ "workspaceRoot": "/repo", "migration": { "models": [], "providers": [] } }),
+        ] {
+            assert!(validate_params("modelLibraryList", &invalid).is_err());
+        }
+    }
+
     /// Every allowlisted verb accepts the shape its real callers send.
     #[test]
     fn every_method_accepts_its_documented_shape() {
@@ -1416,7 +1478,7 @@ mod tests {
             ("listModels", json!({ "modelId": "anthropic/claude-sonnet-4" })),
             ("modelLibraryList", json!({})),
             ("modelLibraryPut", json!({ "entry": { "providerId": "anthropic", "model": "claude-sonnet-4-5" } })),
-            ("modelLibraryPut", json!({ "entry": { "providerId": "custom-1", "model": "glm-5.3", "displayName": "GLM", "contextWindow": 200000, "efforts": ["low", "high"], "defaultEffort": "high", "images": true, "documents": false, "video": null, "cost": { "input": "3", "output": "15", "currency": "USD" }, "effortSource": "user" } })),
+            ("modelLibraryPut", json!({ "entry": { "providerId": "custom-1", "model": "glm-5.3", "displayName": "GLM", "contextWindow": 200000, "maxOutputTokens": 32000, "efforts": ["low", "high"], "defaultEffort": "high", "images": true, "documents": false, "video": null, "cost": { "input": "3", "output": "15", "currency": "USD" }, "effortSource": "user" } })),
             ("modelLibraryRemove", json!({ "modelId": "anthropic/claude-sonnet-4-5" })),
             ("listProviderModels", json!({ "providerId": "openrouter" })),
             ("listProviderModels", json!({ "providerId": "openrouter", "refresh": true })),
@@ -1434,6 +1496,7 @@ mod tests {
             ("compactSession", json!({ "sessionId": "s-1" })),
             ("closeSession", json!({ "sessionId": "s-1" })),
             ("deleteSession", json!({ "sessionId": "s-1" })),
+            ("exportSession", json!({ "sessionId": "s-1" })),
             ("readChildSession", json!({ "sessionId": "h-1", "childSessionId": "h-2" })),
             ("readChildSession", json!({ "agentId": "harness", "sessionId": "h-1", "childSessionId": "h-2", "excludeItems": false })),
             ("browserOpen", json!({ "grantId": "wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "url": "http://localhost:3000", "width": 1100, "height": 760 })),
@@ -1492,6 +1555,7 @@ mod tests {
         // Nominated roots never reach the bridge: the native side injects them.
         assert!(validate_params("startSession", &json!({ "grantId": "g", "workspaceRoot": "/etc" })).is_err());
         assert!(validate_params("resumeSession", &json!({ "sessionId": "s", "workspaceRoot": "/etc" })).is_err());
+        assert!(validate_params("exportSession", &json!({ "sessionId": "s", "workspaceRoot": "/etc" })).is_err());
         assert!(validate_params("listSessions", &json!({ "grantId": "g", "workspaceRoot": "/etc" })).is_err());
         assert!(validate_params("suggest", &json!({ "grantId": "g", "prompt": "names", "workspaceRoot": "/etc" })).is_err());
         for (method, mut params) in [
@@ -1630,6 +1694,10 @@ mod tests {
         assert!(validate_params("modelLibraryPut", &entry(json!({ "providerId": "anthropic", "model": "m", "contextWindow": 0 }))).is_err());
         assert!(validate_params("modelLibraryPut", &entry(json!({ "providerId": "anthropic", "model": "m", "contextWindow": 100_000_001 }))).is_err());
         assert!(validate_params("modelLibraryPut", &entry(json!({ "providerId": "anthropic", "model": "m", "contextWindow": 200_000 }))).is_ok());
+        assert!(validate_params("modelLibraryPut", &entry(json!({ "providerId": "anthropic", "model": "m", "maxOutputTokens": 0 }))).is_err());
+        assert!(validate_params("modelLibraryPut", &entry(json!({ "providerId": "anthropic", "model": "m", "maxOutputTokens": 100_000_001 }))).is_err());
+        assert!(validate_params("modelLibraryPut", &entry(json!({ "providerId": "anthropic", "model": "m", "maxOutputTokens": 32_000 }))).is_ok());
+        assert!(validate_params("modelLibraryPut", &entry(json!({ "providerId": "anthropic", "model": "m", "maxOutputTokens": null }))).is_ok());
         // A default level must be one the entry lists.
         assert!(validate_params("modelLibraryPut", &entry(json!({ "providerId": "anthropic", "model": "m", "defaultEffort": "high" }))).is_err());
         assert!(validate_params("modelLibraryPut", &entry(json!({ "providerId": "anthropic", "model": "m", "efforts": ["low", "high"], "defaultEffort": "high" }))).is_ok());

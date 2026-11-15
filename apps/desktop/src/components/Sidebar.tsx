@@ -1,11 +1,11 @@
 import { memo, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { Archive, Bug, ChartColumn, ChevronRight, ChevronsUpDown, Copy, ExternalLink, FileText, Folder, FolderOpen, GitBranch, Keyboard, LoaderCircle, LogOut, Mail, MailOpen, MoreHorizontal, Palette, PanelLeft, Pencil, Pin, PinOff, Plus, RotateCcw, Search, Settings, ShieldCheck, SquarePen, Trash2, X } from "lucide-react";
+import { Archive, Bug, ChartColumn, ChevronRight, ChevronsUpDown, Copy, Download, ExternalLink, FileText, Folder, FolderOpen, GitBranch, Keyboard, LoaderCircle, LogOut, Mail, MailOpen, MoreHorizontal, Palette, PanelLeft, Pencil, Pin, PinOff, Plus, RotateCcw, Search, Settings, ShieldCheck, SquarePen, Trash2, X } from "lucide-react";
 import { formatTokens, isMacPlatform, needsAttention, relativeTime, threadMatches, worktreeRemovalNote } from "../lib/format";
 import { openPath } from "../lib/bridge";
 import { describeError } from "../lib/errors";
 import { shortcutText } from "../lib/commands";
-import { copyAppLogPath, copySessionId, copyThreadLogPath, copyThreadPath, openAppConfig, openThreadFolder, reportThreadIssue } from "../lib/threadActions";
+import { copyAppLogPath, copySessionId, copyThreadLogPath, copyThreadPath, exportThreadMarkdown, openAppConfig, openThreadFolder, reportThreadIssue } from "../lib/threadActions";
 import { activeWorkspace, currentWorkspace, readyAgents, useAppStore } from "../lib/store";
 import { threadChangeCounts } from "../lib/agent";
 import { AgentMark } from "./AgentPicker";
@@ -187,6 +187,7 @@ type ThreadActions = {
   copyTaskPath: (id: string) => void;
   copyLogPath: () => void;
   copySessionId: (id: string) => void;
+  exportMarkdown: (id: string) => void;
   openConfig: () => void;
   viewTrajectory: (id: string) => void;
   reportIssue: (id: string) => void;
@@ -320,6 +321,7 @@ function ThreadItemView({ row, active, menuOpen, renaming, dragging, dropTarget,
           {!preview ? <button type="button" role="menuitem" onClick={() => actions.copyTaskPath(row.sessionId)}><FileText size={13} />Copy task path</button> : null}
           {!preview ? <button type="button" role="menuitem" onClick={actions.copyLogPath}><FileText size={13} />Copy log path</button> : null}
           <button type="button" role="menuitem" onClick={() => actions.copySessionId(row.sessionId)}><Copy size={13} />Copy session ID</button>
+          {!preview ? <button type="button" role="menuitem" onClick={() => actions.exportMarkdown(row.sessionId)}><Download size={13} />Export Markdown</button> : null}
           {!preview ? <button type="button" role="menuitem" onClick={actions.openConfig}><Settings size={13} />Go to config</button> : null}
           <div className="menu-sep" />
           <button type="button" role="menuitem" onClick={() => actions.viewTrajectory(row.sessionId)}><ChartColumn size={13} />View model trajectory</button>
@@ -661,6 +663,7 @@ export function Sidebar({ onOpenThreads }: { onOpenThreads?: () => void } = {}) 
       copyTaskPath: (id) => { setMenu(null); void copyThreadLogPath(id); },
       copyLogPath: () => { setMenu(null); void copyAppLogPath(); },
       copySessionId: (id) => { setMenu(null); void copySessionId(id); },
+      exportMarkdown: (id) => { setMenu(null); void exportThreadMarkdown(id); },
       openConfig: () => { setMenu(null); void openAppConfig(); },
       viewTrajectory: (id) => { setMenu(null); store().openThreadTrajectory(id); },
       reportIssue: (id) => { setMenu(null); void reportThreadIssue(id); },

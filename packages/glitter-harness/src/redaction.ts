@@ -1,4 +1,4 @@
-/** Shared, browser-safe policy for diagnostics. Never apply to session content. */
+/** Shared, browser-safe diagnostic policy. Never mutate stored session content. */
 export const REDACTED = "[redacted sensitive diagnostic]";
 export const DIAGNOSTIC_LIMIT = 8192;
 
@@ -8,10 +8,14 @@ export function sensitiveField(key: string): boolean {
     || normalized === "token" || normalized === "key" || /(?:^|_)token$/i.test(key);
 }
 
-const ASSIGNMENT = /(?:["']?(?:[a-z0-9_-]*(?:api[_-]?key|token|password|passwd|secret|private[_-]?key)|authorization|cookie|set-cookie)["']?\s*[:=])/i;
+// Match the sensitive suffix directly: an unanchored greedy key prefix made a
+// long ordinary line backtrack quadratically when no assignment was present.
+const ASSIGNMENT = /(?:api[_-]?key|token|password|passwd|secret|private[_-]?key|authorization|cookie|set-cookie)["']?\s*[:=]/i;
 const CREDENTIAL = /\b(?:bearer|basic)\s+\S+|-----BEGIN[ A-Z]*PRIVATE KEY-----|\b(?:sk-[a-z0-9_-]{12,}|gh[pousr]_[a-z0-9]{16,}|github_pat_[a-z0-9_]{16,})\b/i;
 const URL_SECRET = /[?&](?:code|sig|signature|credential|x-amz-credential|x-amz-signature)=/i;
-const USERINFO = /[a-z][a-z0-9+.-]*:\/\/[^\s/]*@/i;
+// The delimiter suffices: scanning a greedy scheme prefix from every position
+// made long ordinary words quadratic. A false positive is safer here.
+const USERINFO = /:\/\/[^\s/]*@/;
 
 /**
  * Credential formats that need no label: each has a distinctive fixed prefix or
@@ -20,9 +24,34 @@ const USERINFO = /[a-z][a-z0-9+.-]*:\/\/[^\s/]*@/i;
  * Pure-hex hashes, UUIDs and fingerprints deliberately fall through: they are
  * common diagnostic content and not credentials.
  */
-const UNLABELLED = /eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}\b|\bxox[baprs]-[0-9A-Za-z-]{10,}\b|\bnpm_[A-Za-z0-9]{36}\b|\bAIza[0-9A-Za-z_-]{35}\b|\b[srp]k_live_[0-9A-Za-z]{16,}\b|\bSG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}\b|\bAGE-SECRET-KEY-1[0-9A-Za-z]{20,}\b|\bshp(?:at|ca|pa)_[0-9a-fA-F]{32}\b|\blin_api_[0-9A-Za-z]{20,}\b|\bglpat-[0-9A-Za-z_-]{20,}\b|\bpypi-[A-Za-z0-9_-]{16,}\b|\bdp\.pt\.[A-Za-z0-9]{20,}\b/;
+const UNLABELLED = /\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}\b|\bxox[baprs]-[0-9A-Za-z-]{10,}\b|\bnpm_[A-Za-z0-9]{36}\b|\bAIza[0-9A-Za-z_-]{35}\b|\b[srp]k_live_[0-9A-Za-z]{16,}\b|\bSG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}\b|\bAGE-SECRET-KEY-1[0-9A-Za-z]{20,}\b|\bshp(?:at|ca|pa)_[0-9a-fA-F]{32}\b|\blin_api_[0-9A-Za-z]{20,}\b|\bglpat-[0-9A-Za-z_-]{20,}\b|\bpypi-[A-Za-z0-9_-]{16,}\b|\bdp\.pt\.[A-Za-z0-9]{20,}\b/;
 
 const TOKEN_CHAR = /[A-Za-z0-9_-]/;
+/** Decode valid percent-encoded UTF-8 runs even when another escape is malformed. */
+export function decodeDiagnosticText(value: string): string {
+  try { return decodeURIComponent(value); }
+  catch {
+    return value.replace(/(?:%[0-9a-f]{2})+/gi, (run) => {
+      const bytes = new Uint8Array(run.length / 3);
+      for (let index = 0; index < bytes.length; index += 1) bytes[index] = parseInt(run.slice(index * 3 + 1, index * 3 + 3), 16);
+      return new TextDecoder().decode(bytes);
+    });
+  }
+}
+
+/** Check JWT segments without retrying a long token from every `eyJ` prefix. */
+function containsJwt(text: string): boolean {
+  const parts = text.split(".");
+  for (let index = 0; index + 2 < parts.length; index += 1) {
+    if (!/^[A-Za-z0-9_-]{8,}$/.test(parts[index + 1]) || !/^[A-Za-z0-9_-]{8}/.test(parts[index + 2])) continue;
+    const first = parts[index];
+    let start = first.length;
+    while (start > 0 && TOKEN_CHAR.test(first[start - 1])) start -= 1;
+    const prefix = first.indexOf("eyJ", start);
+    if (prefix >= 0 && first.length - prefix >= 11) return true;
+  }
+  return false;
+}
 /**
  * Unlabelled high-entropy runs formats above miss: 45+ token chars mixing
  * upper, lower and digit classes. Hex hashes are single-case and UUIDs are
@@ -64,13 +93,9 @@ export class DiagnosticRedactor {
     // Fail closed for oversized diagnostics instead of truncating away a label
     // and leaving an unlabelled credential fragment visible.
     if (value.length > DIAGNOSTIC_LIMIT) return "[diagnostic omitted: size limit]";
-    let decoded = value;
-    try { decoded = decodeURIComponent(value); } catch {
-      // A malformed unrelated escape must not hide an encoded credential label.
-      decoded = value.replace(/%([0-9a-f]{2})/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
-    }
-    if (ASSIGNMENT.test(decoded) || CREDENTIAL.test(decoded) || USERINFO.test(decoded) || URL_SECRET.test(decoded) || UNLABELLED.test(decoded)
-      || UNLABELLED.test(value) || unlabelledEntropy(decoded) || unlabelledEntropy(value)) return REDACTED;
+    const decoded = decodeDiagnosticText(value);
+    if (ASSIGNMENT.test(decoded) || CREDENTIAL.test(decoded) || USERINFO.test(decoded) || URL_SECRET.test(decoded) || containsJwt(decoded) || UNLABELLED.test(decoded)
+      || containsJwt(value) || UNLABELLED.test(value) || unlabelledEntropy(decoded) || unlabelledEntropy(value)) return REDACTED;
     for (const secret of this.secrets) {
       if (value.includes(secret) || decoded.includes(secret)) return REDACTED;
     }

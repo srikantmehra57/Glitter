@@ -7,6 +7,7 @@ import { mcpConfigFingerprints } from "./harness/mcp-config.js";
 import type { McpAuthorization } from "./harness/mcp.js";
 import { configuredProviders } from "./harness/providers.js";
 import { SessionStore } from "./harness/store.js";
+import { modelLibraryExclusions } from "./model-library-migration.js";
 import { diagnostics } from "./redaction.js";
 import type { UserInputRequest, UserInputResponse } from "./protocol.js";
 import { HELP, PERMISSIONS, UsageError, parseArgs, type CliArgs, type PermissionName } from "./cli/args.js";
@@ -68,6 +69,7 @@ async function main(argv: string[]): Promise<number> {
 
   try {
     // Reads the model library the app keeps beside the threads.
+    if (defaults.modelLibraryMigration) await host.modelLibraryList({ migration: modelLibraryExclusions(defaults.modelLibraryMigration) });
     await host.start();
     if (!configuredProviders(credentials).length) {
       process.stderr.write("glitter: no model provider is set up. Add an API key in Glitter → Settings → Models & providers, or set one such as ANTHROPIC_API_KEY.\n");
@@ -449,7 +451,9 @@ async function command(text: string, session: Session, workspaceRoot: string): P
         return true;
       case "new": {
         const started = await host.startSession({ workspaceRoot, modelId: session.modelId || undefined, mode: session.mode, approvalMode: session.approvalMode }) as Json;
+        const previous = session.sessionId;
         session.sessionId = String(started.sessionId);
+        if (previous) await host.closeSession({ sessionId: previous });
         out.write(`${paint.dim(`New thread ${session.sessionId}`)}\n`);
         return true;
       }
@@ -496,7 +500,9 @@ async function command(text: string, session: Session, workspaceRoot: string): P
         const meta = (await host.listSessions()).sessions.find((row) => row.sessionId === value);
         if (!meta) { out.write(`No thread ${value}.\n`); return true; }
         await host.resumeSession({ sessionId: value, workspaceRoot: meta.workspaceRoot, approvalMode: session.approvalMode });
+        const previous = session.sessionId;
         session.sessionId = value;
+        if (previous && previous !== value) await host.closeSession({ sessionId: previous });
         out.write(`${paint.dim(`Resumed ${safeText(meta.name ?? value)}`)}\n`);
         return true;
       }

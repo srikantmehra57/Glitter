@@ -1,4 +1,5 @@
 import { diagnostics } from "../../../../packages/glitter-harness/src/redaction";
+import { excludedFromModelImports, normalizeModelLibraryImport, type ModelLibraryImport } from "../../../../packages/glitter-harness/src/model-library-migration";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { isTauri } from "./format";
@@ -22,7 +23,7 @@ export interface BridgeEventPayloads {
   hostStopping: { kind?: string; exitCode?: number; error?: string };
   connectionError: { kind?: string; exitCode?: number; error?: string };
   agentExit: { agentId: AgentId; error?: string | null };
-  agentNotice: { sessionId: string; level?: "info" | "warning"; message: string | null };
+  agentNotice: { sessionId?: string; scope?: "storage"; level?: "info" | "warning"; message: string | null };
   loginError: { error?: string };
   sessionTitle: { sessionId: string; title: string };
   sessionName: { sessionId: string; name: string };
@@ -226,11 +227,28 @@ function mockBridge(method: string, params: Record<string, unknown>): unknown {
         nextCursor: null,
       };
     case "listModels":
-      return { models: MOCK_MODELS, source: "preview" };
-    case "modelLibraryList":
-      return { entries: previewLibrary() };
+      return { models: previewLibrary().filter((entry) => previewProviders.has(entry.providerId)).map((entry): Model => ({
+        ...MOCK_MODELS.find((model) => model.modelId === `${entry.providerId}/${entry.model}`),
+        modelId: `${entry.providerId}/${entry.model}`, providerId: entry.providerId,
+        displayLabel: entry.displayName ?? entry.model, contextLimit: entry.contextWindow,
+        outputLimit: entry.maxOutputTokens,
+        reasoningEfforts: entry.efforts, defaultReasoningEffort: entry.defaultEffort,
+        images: entry.images, documents: entry.documents, video: entry.video, cost: entry.cost,
+      })), source: "preview" };
+    case "modelLibraryList": {
+      const { migration, defaults } = normalizeModelLibraryImport(params);
+      const entries = previewLibrary().filter((entry) => entry.source === "user" || !excludedFromModelImports(migration, `${entry.providerId}/${entry.model}`, entry.providerId));
+      for (const id of defaults ?? []) {
+        const slash = id.indexOf("/");
+        const providerId = id.slice(0, slash);
+        if (slash < 1 || excludedFromModelImports(migration, id, providerId) || entries.some((entry) => `${entry.providerId}/${entry.model}` === id)) continue;
+        entries.push({ providerId, model: id.slice(slash + 1), source: "migrated", addedAt: new Date().toISOString() });
+      }
+      previewLibraryEntries = entries;
+      return { entries };
+    }
     case "modelLibraryPut": {
-      const entry = params.entry as UserModelEntry;
+      const entry = { ...params.entry as UserModelEntry, source: "user" as const, addedAt: new Date().toISOString() };
       const key = `${entry.providerId}/${entry.model}`;
       previewLibraryEntries = [...previewLibrary().filter((item) => `${item.providerId}/${item.model}` !== key), entry];
       return { entries: previewLibraryEntries };
@@ -291,6 +309,13 @@ function mockBridge(method: string, params: Record<string, unknown>): unknown {
       return { applied: true };
     case "deleteSession":
       return { deleted: true };
+    case "exportSession": {
+      const thread = MOCK_THREADS.find((entry) => entry.sessionId === params.sessionId);
+      if (!thread) throw new Error("This preview thread is no longer available.");
+      const messages = thread.items.filter((item) => (item.kind === "userMessage" || item.kind === "agentMessage") && item.text)
+        .map((item) => `## ${item.kind === "userMessage" ? "You" : "Assistant"}\n\n${item.text}\n\n`).join("");
+      return { markdown: `# Preview thread\n\n> This export contains saved messages only.\n\n${messages}` };
+    }
     case "testModel": {
       // A preview model answers after a short, varied wait; a "busy" one shows the failure path.
       const modelId = String(params.modelId ?? "");
@@ -650,7 +675,7 @@ export async function removeGrant(grantId: string): Promise<void> {
 type PreviewCredential = { key?: string; baseUrl?: string; name?: string; wire?: string };
 
 /** The browser preview keeps provider setup in memory, so the Providers page can be exercised without a keychain. */
-const previewProviders = new Map<string, PreviewCredential>();
+const previewProviders = new Map<string, PreviewCredential>([...new Set(MOCK_MODELS.map((model) => model.providerId).filter((id): id is string => Boolean(id)))].map((id) => [id, {}]));
 const previewStatusRow = (id: string, saved: PreviewCredential | undefined): ProviderStatus => {
   const wire = saved?.wire === "anthropic" || saved?.wire === "openai" ? saved.wire : null;
   return { id, configured: Boolean(saved), keyHint: saved?.key ? `••••${saved.key.slice(-4)}` : null, baseUrl: saved?.baseUrl ?? null, name: saved?.name ?? null, wire };
@@ -699,6 +724,7 @@ const previewEntry = (model: Model): UserModelEntry => ({
   model: model.modelId.includes("/") ? model.modelId.slice(model.modelId.indexOf("/") + 1) : model.modelId,
   displayName: model.displayLabel,
   contextWindow: model.contextLimit ?? null,
+  maxOutputTokens: model.outputLimit ?? null,
   efforts: model.reasoningEfforts,
   defaultEffort: model.defaultReasoningEffort,
   images: true,
@@ -712,8 +738,8 @@ const previewEntry = (model: Model): UserModelEntry => ({
 let previewLibraryEntries: UserModelEntry[] | null = null;
 const previewLibrary = (): UserModelEntry[] => (previewLibraryEntries ??= MOCK_MODELS.map(previewEntry));
 
-export async function modelLibraryList(): Promise<{ entries: UserModelEntry[] }> {
-  return bridge<{ entries: UserModelEntry[] }>("modelLibraryList", {});
+export async function modelLibraryList(options: ModelLibraryImport = {}): Promise<{ entries: UserModelEntry[] }> {
+  return bridge<{ entries: UserModelEntry[] }>("modelLibraryList", options);
 }
 
 /** Add or update one library entry; answers the whole library, so the page re-renders from one source. */

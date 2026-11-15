@@ -26,6 +26,19 @@ describe("settings navigation", () => {
     seedStore({ settingsOpen: true, preview: true, theme: "light" });
   });
 
+  it("acknowledges the model-library migration and keeps it dismissed after reopening Settings", () => {
+    seedStore({ settingsTab: "Models & providers", modelLibraryMigration: { models: ["openai/hidden"], providers: [], acknowledged: false } });
+    const view = render(<SettingsModal />);
+    expect(screen.getByText("Your model library replaces hide switches")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Got it" }));
+    expect(useAppStore.getState().modelLibraryMigration).toEqual({ models: ["openai/hidden"], providers: [], acknowledged: true });
+    fireEvent.click(screen.getByRole("button", { name: "Close settings" }));
+    view.unmount();
+    act(() => useAppStore.getState().setSettingsOpen(true, "Models & providers"));
+    render(<SettingsModal />);
+    expect(screen.queryByText("Your model library replaces hide switches")).not.toBeInTheDocument();
+  });
+
   it("titles the usage page Usage stats, with the app scope beside it", () => {
     seedStore({ settingsTab: "Usage" });
     render(<SettingsModal />);
@@ -163,7 +176,7 @@ describe("settings navigation", () => {
       { modelId: "anthropic/claude-opus-5", providerId: "anthropic", displayLabel: "Claude Opus 5" },
       { modelId: "anthropic/claude-sonnet-5", providerId: "anthropic", displayLabel: "Claude Sonnet 5" },
     ];
-    seedStore({ settingsTab: "Models & providers", defaultModel: "anthropic/claude-sonnet-3", models, modelsLoading: false, refreshModelLibrary: vi.fn(async () => {}) });
+    seedStore({ settingsTab: "Models & providers", defaultModel: "anthropic/claude-sonnet-3", models, modelsLoading: false, providerStatus: [], refreshModels: vi.fn(async () => {}), refreshModelLibrary: vi.fn(async () => {}) });
     render(<SettingsModal />);
     const model = screen.getByRole("button", { name: "Default model" });
     expect(model).toBeEnabled();
@@ -195,11 +208,11 @@ describe("settings navigation", () => {
   });
 
   it("shows the library's load error instead of pretending the list is empty", async () => {
-    seedStore({ settingsTab: "Models & providers", models: [], modelsLoading: false, modelsError: "Could not load models: Connection closed", refreshModelLibrary: vi.fn(async () => {}) });
+    seedStore({ settingsTab: "Models & providers", models: [], modelsLoading: false, modelsError: "Could not load models: Connection closed", providerStatus: [{ id: "anthropic", configured: true, keyHint: null, baseUrl: null }], modelLibrary: [], refreshModels: vi.fn(async () => {}), refreshModelLibrary: vi.fn(async () => {}) });
     render(<SettingsModal />);
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("Connection closed");
-    expect(screen.getByText("No models yet")).toBeInTheDocument();
+    expect(screen.getByText("No models are configured")).toBeInTheDocument();
   });
 
   it("keeps Harness provider setup errors specific", async () => {
@@ -379,6 +392,7 @@ describe("settings navigation", () => {
     const testModel = vi.fn(async () => ({ latencyMs: 820, firstTokenMs: 400, reply: "ready" }));
     seedStore({
       settingsTab: "Models & providers", models, modelsLoading: false, testModel,
+      providerStatus: [{ id: "anthropic", configured: true, keyHint: null, baseUrl: null }],
       modelLibrary: [
         { providerId: "anthropic", model: "claude-sonnet-5", displayName: "Claude Sonnet 5", contextWindow: 200000, efforts: ["high"], images: true, documents: null, video: null, source: "user", addedAt: "2026-01-01T00:00:00Z" },
         { providerId: "anthropic", model: "claude-haiku-4-5", contextWindow: null, efforts: [], images: null, documents: null, video: null, source: "migrated", addedAt: "2026-01-01T00:00:00Z" },
@@ -386,31 +400,29 @@ describe("settings navigation", () => {
       refreshModelLibrary: vi.fn(async () => {}),
     });
     render(<SettingsModal />);
-    const group = await screen.findByRole("region", { name: "Anthropic" });
-    expect(within(group).getByText("2 models")).toBeInTheDocument();
-    fireEvent.click(within(group).getByRole("button", { name: "Test Claude Sonnet 5" }));
-    expect(testModel).toHaveBeenCalledWith("harness", models[0]);
-    expect(await within(group).findByText("820 ms")).toBeInTheDocument();
+    expect(await screen.findByText("2 models in the picker")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Test Claude Sonnet 5" }));
+    expect(testModel).toHaveBeenCalledWith("harness", expect.objectContaining({ modelId: "anthropic/claude-sonnet-5" }));
+    expect(await screen.findByText("820 ms")).toBeInTheDocument();
     // The row's own entry seeds the dialog: the context the user set, not the catalog's.
-    fireEvent.click(within(group).getByRole("button", { name: "Edit Claude Haiku 4.5" }));
+    fireEvent.click(screen.getByRole("button", { name: "Edit Claude Haiku 4.5" }));
     expect(screen.getByRole("heading", { name: "Edit model" })).toBeInTheDocument();
     expect(screen.getByLabelText(/Context window/)).toHaveValue("");
   });
 
-  it("folds and reopens a provider's group in the library", async () => {
+  it("opens a provider's model list from the connected rail", async () => {
     seedStore({
       settingsTab: "Models & providers", modelsLoading: false,
+      providerStatus: [{ id: "openai", configured: true, keyHint: null, baseUrl: null }],
       models: [{ modelId: "openai/gpt-5", providerId: "openai", displayLabel: "GPT-5" }],
+      modelLibrary: [{ providerId: "openai", model: "gpt-5", displayName: "GPT-5", source: "user", addedAt: "2026-01-01T00:00:00Z" }],
+      refreshModels: vi.fn(async () => {}),
       refreshModelLibrary: vi.fn(async () => {}),
     });
     render(<SettingsModal />);
-    const group = await screen.findByRole("region", { name: "OpenAI" });
-    const toggle = within(group).getByRole("button", { name: /OpenAI/ });
-    expect(toggle).toHaveAttribute("aria-expanded", "true");
-    fireEvent.click(toggle);
-    expect(toggle).toHaveAttribute("aria-expanded", "false");
-    fireEvent.click(toggle);
-    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    const rail = screen.getByRole("navigation", { name: "Connected providers" });
+    expect(within(rail).getByRole("button", { name: /OpenAI/ })).toHaveAttribute("aria-current", "true");
+    expect(await screen.findByRole("button", { name: "Edit GPT-5" })).toBeInTheDocument();
   });
 
   it("keeps notifications on a General tab, saved on toggle", async () => {

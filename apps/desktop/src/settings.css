@@ -472,6 +472,56 @@ button.setting-row.setting-switch:focus-visible { outline-offset: -2px; }
 
 /* ───────────────────────── Model library ───────────────────────── */
 
+.provider-workspace { display: grid; grid-template-columns: 200px minmax(0, 1fr); min-height: 420px; border: 1px solid var(--border); border-radius: var(--r-sm); overflow: hidden; }
+.provider-rail { padding: 12px 8px; border-right: 1px solid var(--border); background: var(--well); }
+.provider-rail-group + .provider-rail-group { margin-top: 24px; }
+.provider-rail h4 { margin: 4px 8px 8px; color: var(--tertiary); font-size: var(--text-xs); font-weight: 500; }
+.provider-rail button { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 40px; padding: 8px; border-radius: var(--r-sm); text-align: left; font-size: var(--text-md); transition: background var(--dur-1) var(--ease); }
+.provider-rail button:hover { background: var(--hover); }
+.provider-rail button[aria-current] { background: var(--active); }
+.provider-rail button > span:not(.agent-mark) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.provider-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--warning); corner-shape: round; }
+.provider-dot.ready { background: var(--success); }
+.provider-detail { min-width: 0; padding: 16px 20px; }
+.provider-detail-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
+.provider-detail-head h4 { display: flex; align-items: center; gap: 10px; margin: 0; font-size: var(--text-lg); font-weight: 600; }
+.provider-status { display: inline-flex; align-items: center; gap: 6px; margin-left: 2px; color: var(--tertiary); font-size: var(--text-sm); font-weight: 400; }
+.provider-status.on { color: var(--secondary); }
+.provider-detail .provider-form { padding: 0 0 20px; }
+.provider-detail .provider-form .select-menu { width: 100%; }
+.provider-detail > .settings-card-heading { margin-top: 20px; }
+.provider-detail .model-library { margin-bottom: 0; }
+.provider-detail .model-library-tools { flex-wrap: wrap; }
+.provider-form input.readonly { color: var(--secondary); background: var(--fog); cursor: default; }
+.provider-form input.readonly:focus { border-color: var(--border); box-shadow: none; }
+.provider-readonly { display: flex; align-items: center; min-height: 32px; padding: 0 10px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--fog); color: var(--secondary); font-size: var(--text-md); }
+.provider-key-field { position: relative; display: flex; align-items: center; }
+.provider-key-field input { padding-right: 38px; }
+.provider-key-field .icon-btn { position: absolute; right: 4px; color: var(--tertiary); }
+.provider-key-field .icon-btn:hover { color: var(--ink); }
+.provider-gallery-group { margin-top: 16px; }
+.provider-gallery-group h5 { margin: 0 0 8px; color: var(--tertiary); font-size: var(--text-xs); font-weight: 500; }
+.provider-gallery { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.provider-gallery button { display: flex; align-items: center; gap: 12px; min-height: 64px; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--r-sm); font-size: var(--text-md); text-align: left; transition: background var(--dur-1) var(--ease), border-color var(--dur-1) var(--ease); }
+.provider-gallery button:hover { background: var(--hover); border-color: var(--border-heavy); }
+.provider-gallery button > svg:last-child { flex: none; margin-left: auto; color: var(--tertiary); }
+.provider-gallery .gallery-add { flex: none; display: grid; place-items: center; width: 32px; height: 32px; border-radius: var(--r-sm); background: var(--fog); color: var(--secondary); }
+.provider-gallery .gallery-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.provider-gallery .gallery-copy strong { color: var(--ink); font-size: var(--text-md); font-weight: 500; }
+.provider-gallery .gallery-copy span { color: var(--tertiary); font-size: var(--text-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.provider-detail .library-list li { padding: 10px; gap: 8px; flex-wrap: wrap; }
+.provider-detail .library-copy { flex-basis: 160px; }
+.provider-detail .library-test { margin-left: auto; }
+.provider-detail .library-meta { white-space: normal; }
+.library-list.flat { padding: 0; border: 1px solid var(--border); border-radius: var(--r-sm); overflow: hidden; }
+.library-list.flat li + li { border-top: 1px solid var(--border); }
+.model-library-count.standalone { margin: 0 0 8px; }
+.model-list-empty { display: flex; align-items: center; gap: 12px; padding: 16px; border: 1px dashed var(--border-heavy); border-radius: var(--r-sm); }
+.model-list-empty > div { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.model-list-empty strong { color: var(--ink); font-size: var(--text-md); font-weight: 500; }
+.model-list-empty span { color: var(--tertiary); font-size: var(--text-sm); }
+@media (max-width: 560px) { .provider-gallery { grid-template-columns: minmax(0, 1fr); } }
+
 .model-library { margin: 0 0 32px; }
 .model-library-tools { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 12px; }
 .model-library-tools .search-field { flex: 0 1 300px; margin: 0; }
@@ -534,6 +584,12 @@ button.setting-row.setting-switch:focus-visible { outline-offset: -2px; }
 /* ───────────────────────── Narrow windows ───────────────────────── */
 
 @media (max-width: 960px) {
+  .provider-workspace { grid-template-columns: minmax(0, 1fr); }
+  .provider-rail { display: flex; gap: 12px; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--border); }
+  .provider-rail-group { display: flex; align-items: center; flex: none; gap: 4px; }
+  .provider-rail-group + .provider-rail-group { margin-top: 0; }
+  .provider-rail h4 { display: none; }
+  .provider-rail button { width: auto; white-space: nowrap; }
   .settings-section-body { padding: 24px 28px 64px; }
   .setting-control .select-menu, .setting-control > input, .setting-control .input-with-action { width: 210px; }
 }

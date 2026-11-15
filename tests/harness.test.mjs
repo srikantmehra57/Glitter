@@ -26,9 +26,9 @@ export { compileProtectedPaths, DEFAULT_PROTECTED_PATHS } from ${JSON.stringify(
 export { DEFAULT_PROTECTED_PATHS as APP_PROTECTED_PATHS, protectedPathProblem as appProtectedPathProblem } from ${JSON.stringify(resolve('apps/desktop/src/lib/permissionRules.ts'))};
 export { protectedPathProblem } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/permission/protected.ts'))};
 export { catalogPrompt, discoverSkills, parseFrontmatter } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/skills.ts'))};
-export { isTruncatedStop, repairHistory, interruptedOutput, classifyProviderFailure, classifyStreamError, parseRetryAfter, anthropicReasoning, cacheHistory } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/wire.ts'))};
-export { clipRecency, contextBudget, estimateRequestTokens, fitHistory, headTail, outputReserve, skeleton } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/context.ts'))};
-export { transcriptOf } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/compaction.ts'))};
+export { isTruncatedStop, repairHistory, interruptedOutput, classifyProviderFailure, classifyStreamError, parseRetryAfter, anthropicReasoning, cacheHistory, requestOutputTokens } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/wire.ts'))};
+export { UNKNOWN_CONTEXT_WINDOW, UNKNOWN_OUTPUT_TOKENS, budgetWindow, clipRecency, contextBudget, estimateRequestTokens, fitHistory, fitRequest, headTail, outputReserve, skeleton } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/context.ts'))};
+export { transcriptOf, summaryRequest } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/compaction.ts'))};
 export { effortTiers, claudeThinking, nativeProviderCredentials, resolveProvider } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/providers.ts'))};
 export { capabilityGaps, modelCapabilities } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/capabilities.ts'))};
 export { entryKey, normalizeEntry, normalizeLibrary, seedFromSessions } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/library.ts'))};
@@ -38,7 +38,7 @@ export { diagnosticEvent } from ${JSON.stringify(resolve('packages/glitter-harne
 export { McpManager, readMcpServers, readMcpConfig, addMcpServer, removeMcpServer, mcpToolName } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/mcp.ts'))};
 `);
 await build({ entryPoints: [join(temporary, 'entry.ts')], bundle: true, platform: 'node', format: 'esm', outfile, logLevel: 'silent' });
-const { heldShells, webExtension, htmlToText, searchProvider, anthropicReasoning, cacheHistory, claudeThinking, HarnessHost, SessionStore, BUILTIN_TOOLS, editProblem, ExtensionRegistry, parseScript, isReadOnly, assessCommand, covers, scopesFor, runGuards, decide, catalogPrompt, discoverSkills, parseFrontmatter, confine, globRegex, runTool, scheduleToolCalls, encodeSegment, repairHistory, interruptedOutput, classifyStreamError, parseRetryAfter, isTruncatedStop, retryBudgetOpen, effortTiers, nativeProviderCredentials, resolveProvider, classifyProviderFailure, McpManager, diagnosticEvent, mcpConfigFingerprints, readMcpServers, readMcpConfig, addMcpServer, removeMcpServer, mcpToolName, clipRecency, contextBudget, estimateRequestTokens, fitHistory, headTail, outputReserve, skeleton, transcriptOf, compileRules, parseRule, compileProtectedPaths, DEFAULT_PROTECTED_PATHS, APP_PROTECTED_PATHS, appProtectedPathProblem, protectedPathProblem, modelCapabilities, capabilityGaps, entryKey, normalizeEntry, normalizeLibrary, seedFromSessions } = await import(pathToFileURL(outfile).href);
+const { heldShells, webExtension, htmlToText, searchProvider, anthropicReasoning, cacheHistory, claudeThinking, HarnessHost, SessionStore, BUILTIN_TOOLS, editProblem, ExtensionRegistry, parseScript, isReadOnly, assessCommand, covers, scopesFor, runGuards, decide, catalogPrompt, discoverSkills, parseFrontmatter, confine, globRegex, runTool, scheduleToolCalls, encodeSegment, repairHistory, interruptedOutput, classifyStreamError, parseRetryAfter, isTruncatedStop, retryBudgetOpen, effortTiers, nativeProviderCredentials, resolveProvider, classifyProviderFailure, McpManager, diagnosticEvent, mcpConfigFingerprints, readMcpServers, readMcpConfig, addMcpServer, removeMcpServer, mcpToolName, UNKNOWN_CONTEXT_WINDOW, UNKNOWN_OUTPUT_TOKENS, budgetWindow, clipRecency, contextBudget, estimateRequestTokens, fitHistory, fitRequest, headTail, outputReserve, requestOutputTokens, skeleton, transcriptOf, summaryRequest, compileRules, parseRule, compileProtectedPaths, DEFAULT_PROTECTED_PATHS, APP_PROTECTED_PATHS, appProtectedPathProblem, protectedPathProblem, modelCapabilities, capabilityGaps, entryKey, normalizeEntry, normalizeLibrary, seedFromSessions } = await import(pathToFileURL(outfile).href);
 
 const authorization = async (root, home) => ({ workspaceTrusted: true, ...await mcpConfigFingerprints(root, home) });
 
@@ -529,6 +529,138 @@ test('deletion waits for an active turn to settle before removing its log', asyn
   assert.deepEqual((await instance.listSessions(root)).sessions, []);
 });
 
+test('F3.2: a second host cannot resume or delete an open thread, and close hands it off', async (t) => {
+  const root = await workspace();
+  const directory = await seededStore();
+  const appStore = new SessionStore(directory);
+  const { instance: app } = host(async () => { throw new Error('no provider call expected'); }, appStore);
+  const { instance: cli, events } = host(async () => { throw new Error('no provider call expected'); }, new SessionStore(directory));
+  t.after(() => app.stop());
+  t.after(() => cli.stop());
+  const { sessionId } = await app.startSession({ workspaceRoot: root });
+  await appStore.append(sessionId, [{ type: 'checkpoint', checkpoint: { kind: 'turn', turnId: 'still-owned', state: 'open' } }]);
+  const log = join(directory, 'sessions', `${sessionId}.jsonl`);
+  const before = await readFile(log, 'utf8');
+  await assert.rejects(cli.resumeSession({ sessionId, workspaceRoot: root }), /open in another Glitter process/);
+  await assert.rejects(cli.deleteSession({ sessionId, workspaceRoot: root }), /open in another Glitter process/);
+  assert.equal(await readFile(log, 'utf8'), before, 'refusal must not reconcile or remove another writer\'s history');
+  assert.equal(cli.owns(sessionId), false);
+  assert.equal(events.length, 0);
+  await app.closeSession({ sessionId });
+  await cli.resumeSession({ sessionId, workspaceRoot: root });
+  assert.equal(cli.owns(sessionId), true);
+  assert.equal((await appStore.read(sessionId)).checkpoint.turn.state, 'interrupted');
+});
+
+for (const shutdown of ['close', 'stop']) test(`F3.2: ${shutdown} retains ownership through a blocked tool and drops queued turns`, async (t) => {
+  const root = await workspace();
+  const directory = await seededStore();
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  let inTool = false;
+  const { fetchImpl, calls } = anthropicStub([() => toolReply('held', 'write_file', { path: 'held.txt', content: 'no' })]);
+  const app = host(fetchImpl, new SessionStore(directory), { beforeTool: async () => { inTool = true; await gate; } }).instance;
+  const cli = host(fetchImpl, new SessionStore(directory)).instance;
+  t.after(async () => { release(); await app.stop(); await cli.stop(); });
+  const { sessionId } = await app.startSession({ workspaceRoot: root, approvalMode: 'guarded' });
+  await app.sendTurn({ sessionId, text: 'Write' });
+  for (let n = 0; n < 400 && !inTool; n += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(inTool, true);
+  await app.sendTurn({ sessionId, text: 'Queued', ifBusy: 'queue' });
+  let closed = false;
+  const closing = (shutdown === 'close' ? app.closeSession({ sessionId }) : app.stop()).then(() => { closed = true; });
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(closed, false);
+  await assert.rejects(cli.resumeSession({ sessionId, workspaceRoot: root }), /open in another Glitter process/);
+  await assert.rejects(app.sendTurn({ sessionId, text: 'Too late' }), /closing|stopping/);
+  release();
+  await closing;
+  await cli.resumeSession({ sessionId, workspaceRoot: root });
+  assert.equal(calls.length, 1, 'close must not pump queued work');
+  await assert.rejects(stat(join(root, 'held.txt')), { code: 'ENOENT' });
+});
+
+test('F3.2: one host cannot project a session twice while it is opening and can restart after stop', async (t) => {
+  const root = await workspace();
+  const store = new SessionStore(await seededStore());
+  const instance = host(fetch, store).instance;
+  const { sessionId } = await instance.startSession({ workspaceRoot: root });
+  await instance.closeSession({ sessionId });
+  const read = store.read.bind(store);
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  t.after(async () => { release(); await instance.stop(); });
+  let reading = false;
+  store.read = async (id) => { reading = true; await gate; return read(id); };
+  const opening = instance.resumeSession({ sessionId, workspaceRoot: root });
+  for (let n = 0; n < 400 && !reading; n += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(reading, true);
+  await assert.rejects(instance.resumeSession({ sessionId, workspaceRoot: root }), /opening/);
+  await assert.rejects(instance.sendTurn({ sessionId, text: 'Not ready' }), /opening/);
+  release();
+  await opening;
+  await instance.stop();
+  store.read = read;
+  await instance.start();
+  await instance.resumeSession({ sessionId, workspaceRoot: root });
+});
+
+test('F3.2: a failed lease release stays exclusive and shutdown can retry it', async (t) => {
+  const root = await workspace();
+  const store = new SessionStore(await seededStore());
+  const other = new SessionStore(store.root);
+  const instance = host(fetch, store).instance;
+  const release = store.release.bind(store);
+  t.after(async () => { store.release = release; await instance.stop(); });
+  const { sessionId } = await instance.startSession({ workspaceRoot: root });
+  store.release = async () => { throw new Error('lease release failed'); };
+  await assert.rejects(instance.stop(), /lease release failed/);
+  await assert.rejects(other.acquire(sessionId), /open in another Glitter process/);
+  store.release = release;
+  await instance.stop();
+  await other.acquire(sessionId);
+  await other.release(sessionId);
+});
+
+test('F3.2: failed resume releases its lease and never leaves a half-open session', async (t) => {
+  const root = await workspace();
+  const store = new SessionStore(await seededStore());
+  const meta = { sessionId: 'h-failed-resume', workspaceRoot: root, title: null, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+  await store.create(meta);
+  const { instance } = host(fetch, store);
+  const other = host(fetch, new SessionStore(store.root)).instance;
+  t.after(() => instance.stop());
+  t.after(() => other.stop());
+  const read = store.read.bind(store);
+  store.read = async () => { throw new Error('disk read failed'); };
+  await assert.rejects(instance.resumeSession({ sessionId: meta.sessionId, workspaceRoot: root }), /disk read failed/);
+  assert.equal(instance.owns(meta.sessionId), false);
+  store.read = read;
+  await other.resumeSession({ sessionId: meta.sessionId, workspaceRoot: root });
+  await other.stop();
+  await instance.resumeSession({ sessionId: meta.sessionId, workspaceRoot: root });
+});
+
+test('F3.2: deletion acquires every descendant before removing any conversation', async (t) => {
+  const root = await workspace();
+  const store = new SessionStore(await seededStore());
+  const app = host(fetch, store).instance;
+  const foreign = new SessionStore(store.root);
+  t.after(async () => { await foreign.release('h-foreign-child'); await app.stop(); });
+  const { sessionId } = await app.startSession({ workspaceRoot: root });
+  const parent = await store.meta(sessionId);
+  const child = { ...parent, sessionId: 'h-foreign-child', delegation: { parentSessionId: sessionId, depth: 1, profile: 'delegate', approvalMode: 'guarded', planMode: false } };
+  await store.create(child);
+  await foreign.acquire(child.sessionId);
+  await assert.rejects(app.deleteSession({ sessionId, workspaceRoot: root }), /open in another Glitter process/);
+  assert.ok(await stat(join(store.root, 'sessions', `${sessionId}.jsonl`)));
+  assert.ok(await stat(join(store.root, 'sessions', `${child.sessionId}.jsonl`)));
+  await foreign.release(child.sessionId);
+  await app.deleteSession({ sessionId, workspaceRoot: root });
+  await foreign.acquire(sessionId);
+  await foreign.release(sessionId);
+});
+
 test('configured turn cap stops further model calls and reports the cap', async () => {
   const root = await workspace();
   const { calls, fetchImpl } = anthropicStub([() => toolReply('tu_1', 'read_file', { path: 'hello.txt' })]);
@@ -579,6 +711,7 @@ test('a turn streams thinking and text, runs a read tool, and persists for resum
   assert.ok(events.some(({ event }) => event === 'sessionTitle'));
   assert.ok(events.some(({ event, payload }) => event === 'sessionFacts' && payload.context?.windowTokens === 200000));
   // A fresh host resumes from disk and replays the transcript without calling the model.
+  await instance.closeSession({ sessionId: started.sessionId });
   const replayed = [];
   const fresh = new HarnessHost((event, payload) => replayed.push({ event, payload }), new SessionStore(store.root), fetchImpl);
   const listed = await fresh.listSessions(root);
@@ -640,6 +773,16 @@ test('F2.2: a rejected send does not consume its restore notice', async () => {
   await instance.closeSession({ sessionId });
 });
 
+test('session index recovery emits a host-wide storage warning', async () => {
+  const root = await seededStore();
+  const store = new SessionStore(root);
+  await store.create({ sessionId: 'h-index-warning', workspaceRoot: '/workspace', title: null, createdAt: '2026-01-01', updatedAt: '2026-01-01' });
+  await writeFile(join(root, 'index.json'), '{broken');
+  const { instance, events } = host(fetch, new SessionStore(root));
+  assert.equal((await instance.listSessions()).sessions.length, 1);
+  assert.ok(events.some(({ event, payload }) => event === 'agentNotice' && payload.scope === 'storage' && /restored/.test(payload.message)));
+});
+
 test('a corrupt or missing session index never hides logs or gets overwritten', async () => {
   const root = await seededStore();
   const original = new SessionStore(root);
@@ -649,6 +792,8 @@ test('a corrupt or missing session index never hides logs or gets overwritten', 
   const indexPath = join(root, 'index.json');
   const logPath = join(root, 'sessions', `${meta.sessionId}.jsonl`);
   const log = await readFile(logPath, 'utf8');
+  // With no usable backup, refuse to guess a workspace or overwrite history.
+  await rm(`${indexPath}.bak`, { force: true });
   for (const damaged of ['{broken', '{}', '[{"sessionId":"h-test-session-1"}]']) {
     await writeFile(indexPath, damaged);
     const reopened = new SessionStore(root);
@@ -852,6 +997,7 @@ test('OpenAI-compatible providers stream text and tool calls through the same lo
   await instance.sendTurn({ sessionId, text: 'list text files' });
   await until(events, ({ event }) => event === 'turnCompleted');
   assert.equal(bodies[0].reasoning_effort, 'low');
+  assert.equal(bodies[0].max_tokens, 13_107, 'the gateway receives the reserve for its known window');
   assert.equal(bodies[0].tools[0].type, 'function');
   assert.equal(bodies[1].messages.at(-1).role, 'tool');
   assert.match(bodies[1].messages.at(-1).content, /hello\.txt/);
@@ -894,6 +1040,7 @@ test('OpenAI runs on the Responses API and carries encrypted reasoning across to
   assert.equal(requests[0].url, 'https://api.openai.com/v1/responses');
   assert.deepEqual(requests[0].body.reasoning, { effort: 'low', summary: 'auto' });
   assert.equal(requests[0].body.store, false);
+  assert.equal(requests[0].body.max_output_tokens, 32_000, 'Responses receives the same bounded reserve');
   assert.deepEqual(requests[0].body.include, ['reasoning.encrypted_content']);
   assert.ok(requests[0].body.tools.some((tool) => tool.type === 'function' && tool.name === 'list_files'));
   const input = requests[1].body.input;
@@ -1399,11 +1546,64 @@ test('an unknown context window is named without switching the model', async () 
   const notices = events.filter(({ event, payload }) => event === 'agentNotice' && /unknown context window/.test(payload.message ?? ''));
   assert.equal(notices.length, 1);
   assert.match(notices[0].payload.message, /ollama\/local-writer/);
+  assert.match(notices[0].payload.message, /provisional 32,768-token budget.*set the model's context window/i);
   assert.equal(model, 'local-writer');
   const before = events.length;
   await instance.sendTurn({ sessionId, text: 'again' });
   await until(events, () => events.filter(({ event }) => event === 'turnCompleted').length > 1, 8000);
   assert.equal(events.slice(before).filter(({ event, payload }) => event === 'agentNotice' && /unknown context window/.test(payload.message ?? '')).length, 0);
+});
+
+test('the provisional window stops oversized input and accepts it after the user sets the real window', async (t) => {
+  const root = await workspace();
+  const store = new SessionStore(await seededStore());
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    if (String(url).endsWith('/models')) return Response.json({ data: [{ id: 'local-writer' }] });
+    calls.push(JSON.parse(init.body));
+    return sse([{ choices: [{ delta: { content: 'continued' }, finish_reason: 'stop' }] }, '[DONE]']);
+  };
+  const events = [];
+  const instance = new HarnessHost((event, payload) => events.push({ event, payload }), store, fetchImpl);
+  instance.setCredentials({ ollama: {} });
+  t.after(() => instance.stop());
+  const { sessionId } = await instance.startSession({ workspaceRoot: root, modelId: 'ollama/local-writer' });
+  const original = `ORIGINAL-REQUEST ${'漢'.repeat(30_000)}`;
+  await instance.sendTurn({ sessionId, text: original });
+  const failed = await until(events, ({ event }) => event === 'turnCompleted');
+  assert.equal(failed.payload.outcome.params.terminal, 'failed');
+  assert.match(failed.payload.outcome.params.error.message, /provisional 32,768-token budget.*context window is unknown/i);
+  assert.match(failed.payload.outcome.params.error.message, /Settings → Models & providers/);
+  assert.equal(calls.length, 0, 'a request above the fallback is not sent');
+  assert.equal(events.some(({ event, payload }) => event === 'sessionFacts' && payload.context?.windowTokens === UNKNOWN_CONTEXT_WINDOW), false, 'the fallback is never presented as the provider window');
+  assert.match(JSON.stringify((await store.read(sessionId)).messages), /ORIGINAL-REQUEST/);
+
+  await instance.modelLibraryPut({ providerId: 'ollama', model: 'local-writer', contextWindow: 100_000 });
+  await instance.sendTurn({ sessionId, text: 'continue' });
+  const completed = await settled(events, 2);
+  assert.equal(completed[1].payload.outcome.params.terminal, 'completed');
+  assert.equal(calls.length, 1);
+  assert.match(JSON.stringify(calls[0].messages), /ORIGINAL-REQUEST/, 'the original request survives and reaches the model');
+  assert.equal(calls[0].max_tokens, 10_000, 'the explicit window replaces the provisional reserve');
+});
+
+test('a large output maximum is reduced and identified as provisional when the window is unknown', async (t) => {
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    if (String(url).endsWith('/models')) return Response.json({ data: [{ id: 'local-writer' }] });
+    calls.push(JSON.parse(init.body));
+    return sse([{ choices: [{ delta: { content: 'ok' }, finish_reason: 'stop' }] }, '[DONE]']);
+  };
+  const events = [];
+  const instance = new HarnessHost((event, payload) => events.push({ event, payload }), new SessionStore(await seededStore()), fetchImpl);
+  instance.setCredentials({ ollama: {} });
+  t.after(() => instance.stop());
+  await instance.modelLibraryPut({ providerId: 'ollama', model: 'local-writer', maxOutputTokens: 64_000 });
+  const { sessionId } = await instance.startSession({ workspaceRoot: await workspace(), modelId: 'ollama/local-writer' });
+  await instance.sendTurn({ sessionId, text: 'hello' });
+  assert.equal((await until(events, ({ event }) => event === 'turnCompleted')).payload.outcome.params.terminal, 'completed');
+  assert.equal(calls[0].max_tokens, 16_384);
+  assert.ok(events.some(({ event, payload }) => event === 'agentNotice' && /16,384 output tokens.*provisional context budget/.test(payload.message ?? '')));
 });
 
 test('a listed context window is not announced as unknown', async () => {
@@ -1539,6 +1739,28 @@ test('an invalid Router reply falls back to a staged Lead-guided turn and record
   assert.match(calls[2].body.system.at(-1).text, /Serving model: claude-haiku-9/, 'the Builder call names the Builder model');
 });
 
+test('an unfittable Router request is not sent and uses the existing safe fallback', async (t) => {
+  const { calls, fetchImpl } = anthropicStub([
+    () => textReply(JSON.stringify(stagedPlan)),
+    () => textReply('Builder finished.'),
+  ]);
+  const { instance, events } = host(fetchImpl, new SessionStore(await seededStore()));
+  t.after(() => instance.stop());
+  await instance.modelLibraryPut({ providerId: 'anthropic', model: 'router-small', contextWindow: 100, maxOutputTokens: 10 });
+  seedProbes(instance);
+  const models = { ...orchestratorRoles, router: { providerId: 'anthropic', modelId: 'anthropic/router-small' } };
+  const { sessionId } = await instance.startSession({ workspaceRoot: await workspace(), orchestrator: { goal: 'balanced', models } });
+  await instance.sendTurn({ sessionId, text: 'hi' });
+  const done = await until(events, ({ event }) => event === 'turnCompleted');
+  assert.equal(done.payload.outcome.params.terminal, 'completed');
+  const route = events.find(({ event }) => event === 'route').payload.route;
+  assert.equal(route.executedShape, 'lead-guided');
+  assert.ok(route.reasonCodes.includes('router-unavailable-fallback'));
+  assert.equal(calls.length, 2);
+  assert.ok(calls.every(({ body }) => body.model !== 'router-small'), 'the oversized Router request never reaches the provider');
+  assert.deepEqual(events.filter(({ event }) => event === 'modelCall').map(({ payload }) => payload.call.role), ['lead', 'builder']);
+});
+
 test('a failed Router stream bills its reported usage before falling back', async () => {
   const root = await workspace();
   const { fetchImpl } = anthropicStub([
@@ -1569,6 +1791,33 @@ test('a failed Router stream bills its reported usage before falling back', asyn
   assert.equal(usage.cacheReadTokens, 30);
   assert.equal(usage.cacheWriteTokens, 20);
   assert.equal(usage.outputTokens, 18);
+});
+
+test('a Router overflow after reported usage is billed once and never replayed', async (t) => {
+  const { calls, fetchImpl } = anthropicStub([
+    () => [
+      { type: 'message_start', message: { usage: { input_tokens: 100, cache_read_input_tokens: 30, cache_creation_input_tokens: 20 } } },
+      { type: 'error', error: { type: 'invalid_request_error', message: 'The maximum context length is 6000 tokens.' } },
+    ],
+    () => textReply(JSON.stringify(stagedPlan)),
+    () => textReply('Builder finished.'),
+    () => textReply('ready'),
+  ]);
+  const { instance, events } = host(fetchImpl, new SessionStore(await seededStore()));
+  t.after(() => instance.stop());
+  seedProbes(instance);
+  const models = { ...orchestratorRoles, router: { providerId: 'anthropic', modelId: 'anthropic/router-probe' } };
+  const { sessionId } = await instance.startSession({ workspaceRoot: await workspace(), orchestrator: { goal: 'balanced', models } });
+  await instance.sendTurn({ sessionId, text: 'hi' });
+  const done = await until(events, ({ event }) => event === 'turnCompleted');
+  assert.equal(done.payload.outcome.params.terminal, 'completed');
+  assert.equal(calls.length, 3, 'the partially accounted Router call is not repeated');
+  const routerCalls = events.filter(({ event, payload }) => event === 'modelCall' && payload.call.role === 'router');
+  assert.equal(routerCalls.length, 1);
+  assert.equal(routerCalls[0].payload.call.inputTokens, 150);
+  assert.equal(routerCalls[0].payload.call.stopReason, 'error');
+  assert.equal((await instance.testModel({ modelId: 'anthropic/router-probe' })).reply, 'ready');
+  assert.equal(calls[3].body.max_tokens, 600, 'later calls use the window learned from the failed stream');
 });
 
 test('a truncated Router reply is billed once before fallback', async () => {
@@ -2461,15 +2710,86 @@ test('compaction budgets the shortened first request and keeps the latest work',
   assert.match(transcript, /Keep this correction/);
 });
 
+test('the compaction request fits multilingual text without splitting characters', () => {
+  const messages = [
+    { role: 'user', content: [{ type: 'text', text: `FIRST-GOAL ${'漢'.repeat(20_000)}` }] },
+    { role: 'assistant', text: `old work ${'😀'.repeat(3_000)}` },
+    { role: 'user', content: [{ type: 'text', text: `correction ${'漢'.repeat(20_000)}` }] },
+    { role: 'assistant', text: `LATEST-STATE ${'😀'.repeat(3_000)}` },
+  ];
+  const before = JSON.stringify(messages);
+  const system = { stable: 'summarize carefully', volatile: 'serving model' };
+  const request = summaryRequest(messages, { system, inputBudget: 4_000 });
+  const text = request[0].content[0].text;
+  assert.ok(estimateRequestTokens({ system, messages: request, tools: [] }) <= 4_000);
+  assert.match(text, /FIRST-GOAL/);
+  assert.match(text, /LATEST-STATE/);
+  assert.match(text, /omitted/);
+  assert.doesNotMatch(text, /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u, 'truncation never leaves an unmatched surrogate');
+  assert.equal(JSON.stringify(messages), before, 'the input history is unchanged');
+});
+
+test('an unknown summary window has a bounded token estimate and tiny budgets fail clearly', () => {
+  const messages = [{ role: 'user', content: [{ type: 'text', text: `FIRST ${'漢'.repeat(450_000)} LAST` }] }];
+  const system = { stable: 'summary', volatile: '' };
+  const request = summaryRequest(messages, { system, inputBudget: null });
+  assert.ok(estimateRequestTokens({ system, messages: request, tools: [] }) <= contextBudget(UNKNOWN_CONTEXT_WINDOW, UNKNOWN_OUTPUT_TOKENS).input);
+  assert.ok(request[0].content[0].text.length < 400_000);
+  assert.match(request[0].content[0].text, /FIRST/);
+  assert.match(request[0].content[0].text, /LAST/);
+  assert.throws(() => summaryRequest(messages, { system, inputBudget: 32 }), /not enough context.*full transcript is preserved/i);
+});
+
 test('the estimator counts system, tools and history conservatively', () => {
   const system = { stable: 's'.repeat(400), volatile: 'v'.repeat(400) };
   const tools = [{ name: 'read_file', description: 'Read a file.', parameters: { type: 'object' } }];
   const messages = [{ role: 'user', content: [{ type: 'text', text: 'm'.repeat(400) }] }];
-  // 400+400 chars of system, 400 of message, ~40 of tool: 840 chars / 4, each ceil'd.
-  assert.equal(estimateRequestTokens({ system, messages: [], tools: [] }), 200);
-  assert.equal(estimateRequestTokens({ system, messages, tools: [] }), 300);
-  assert.ok(estimateRequestTokens({ system, messages, tools }) > 300, 'tool schemas count');
+  const fixed = estimateRequestTokens({ system, messages: [], tools: [] });
+  const withMessage = estimateRequestTokens({ system, messages, tools: [] });
+  assert.ok(fixed > 200, 'the request envelope counts in addition to the text');
+  assert.ok(withMessage > fixed + 100, 'message and content structure count');
+  assert.ok(estimateRequestTokens({ system, messages, tools }) > withMessage, 'tool schemas count');
   assert.ok(estimateRequestTokens({ system, messages: [{ role: 'user', content: [{ type: 'image', mediaType: 'image/png', data: 'x' }] }], tools: [] }) >= 1100, 'an image costs a flat estimate, not its bytes');
+});
+
+test('the estimator budgets multilingual text, dense code, and repaired tool results', () => {
+  const estimate = (text) => estimateRequestTokens({ system: { stable: '', volatile: '' }, messages: [{ role: 'user', content: [{ type: 'text', text }] }], tools: [] });
+  assert.ok(estimate('漢'.repeat(1_000)) >= 1_000, 'CJK is not treated as four characters per token');
+  assert.ok(estimate('😀'.repeat(500)) >= 1_000, 'supplementary characters count as two UTF-16 units');
+  assert.ok(estimate('{}();'.repeat(200)) > estimate('abcde'.repeat(200)), 'punctuation-heavy code costs more than ASCII prose');
+  const call = { role: 'assistant', text: '', toolCalls: [{ id: 'pending', name: 'bash', input: { command: 'true' } }] };
+  const missing = estimateRequestTokens({ system: { stable: '', volatile: '' }, messages: [call], tools: [] });
+  const completed = estimateRequestTokens({ system: { stable: '', volatile: '' }, messages: [call, { role: 'tool', results: [{ id: 'pending', name: 'bash', output: 'ok' }] }], tools: [] });
+  assert.ok(missing > completed, 'the filler inserted for an interrupted call is budgeted before the wire repairs it');
+});
+
+test('fitting recalculates the token savings of multilingual output', () => {
+  const messages = [
+    { role: 'assistant', text: '', toolCalls: [{ id: 'result', name: 'read_file', input: {} }] },
+    { role: 'tool', results: [{ id: 'result', name: 'read_file', output: '漢'.repeat(12_000) }] },
+  ];
+  const fitted = fitHistory({ messages, budget: 2_000 });
+  assert.equal(fitted.outcome, 'fitted');
+  assert.match(fitted.messages[1].results[0].output, /shortened to fit/);
+  const request = estimateRequestTokens({ system: { stable: '', volatile: '' }, messages: fitted.messages, tools: [] });
+  const envelope = estimateRequestTokens({ system: { stable: '', volatile: '' }, messages: [], tools: [] });
+  assert.equal(fitted.tokens, request - envelope, 'the reported fitted size matches a fresh estimate');
+  assert.equal(messages[1].results[0].output.length, 12_000, 'the saved history remains unchanged');
+});
+
+test('the shared request fitter includes fixed instructions and tool schemas', () => {
+  const system = { stable: 'policy '.repeat(100), volatile: 'identity' };
+  const tools = [{ name: 'read_file', description: 'Read a file', parameters: { type: 'object' } }];
+  const messages = [{ role: 'user', content: [{ type: 'text', text: 'inspect the project' }] }];
+  const fixed = estimateRequestTokens({ system, messages: [], tools });
+  const total = estimateRequestTokens({ system, messages, tools });
+  const fitted = fitRequest({ system, messages, tools, inputBudget: total });
+  assert.equal(fitted.outcome, 'fitted');
+  assert.equal(fitted.tokens, total);
+  assert.equal(fitRequest({ system, messages, tools, inputBudget: fixed }).outcome, 'unfittable');
+  const unknown = fitRequest({ system, messages, tools, inputBudget: null });
+  assert.equal(unknown.outcome, 'unknown_window');
+  assert.equal(unknown.messages, messages);
 });
 
 test('signed reasoning and tool-call metadata count against the context window', () => {
@@ -2481,13 +2801,28 @@ test('signed reasoning and tool-call metadata count against the context window',
   assert.ok(estimate >= 3_000, 'opaque data replayed to the provider consumes budget');
   const fitted = fitHistory({ messages, budget: 500 });
   assert.equal(fitted.outcome, 'unfittable', 'the fit cannot ignore opaque data it must preserve');
-  assert.equal(fitted.tokens, estimate, 'request estimation and fitting count the same history');
+  const envelope = estimateRequestTokens({ system: { stable: '', volatile: '' }, messages: [], tools: [] });
+  assert.equal(fitted.tokens, estimate - envelope, 'request estimation and fitting count the same history');
 });
 
 test('the budget keeps an output reserve, and a small window keeps a positive input', () => {
   assert.deepEqual(contextBudget(200_000), { input: 180_000, output: 20_000 });
   assert.deepEqual(outputReserve(200_000), 20_000);
   assert.deepEqual(contextBudget(2_000), { input: 1_800, output: 200 });
+  assert.deepEqual(contextBudget(200_000, 64_000), { input: 136_000, output: 64_000 });
+  assert.equal(budgetWindow(null), 32_768);
+  assert.equal(budgetWindow(100_000), 100_000);
+  assert.deepEqual(contextBudget(budgetWindow(null), UNKNOWN_OUTPUT_TOKENS), { input: 24_576, output: 8_192 });
+});
+
+test('output caps use model metadata, leave input room, and have a bounded unknown fallback', () => {
+  const model = { providerId: 'openai', model: 'gpt-5.4', wire: 'openai' };
+  assert.equal(requestOutputTokens({ ...model, window: 200_000, listedOutput: 64_000 }), 64_000);
+  assert.equal(requestOutputTokens({ ...model, window: 20_000, listedOutput: 64_000 }), 10_000, 'an oversized maximum leaves half the window for input');
+  assert.equal(requestOutputTokens({ ...model, window: 20_000 }), 2_000, 'a known window has a proportional reserve');
+  assert.equal(requestOutputTokens({ ...model }), 8_192, 'an unknown output limit has an explicit fallback');
+  assert.equal(requestOutputTokens({ ...model, listedOutput: 100_000 }), 16_384, 'an unlisted window bounds a larger configured output cap');
+  assert.equal(requestOutputTokens({ providerId: 'anthropic', model: 'claude-3-5-haiku', wire: 'anthropic', window: 200_000 }), 8_192, 'a smaller family maximum is respected');
 });
 
 test('fitHistory distinguishes fitted, unfittable and unknown-window outcomes', () => {
@@ -2497,7 +2832,8 @@ test('fitHistory distinguishes fitted, unfittable and unknown-window outcomes', 
     { role: 'assistant', text: '', toolCalls: [{ id: 'a', name: 'bash', input: { command: 'one' } }] },
     { role: 'tool', results: [{ id: 'a', name: 'bash', output: original }] },
   ];
-  const tokens = estimateRequestTokens({ system: { stable: '', volatile: '' }, messages, tools: [] });
+  const empty = estimateRequestTokens({ system: { stable: '', volatile: '' }, messages: [], tools: [] });
+  const tokens = estimateRequestTokens({ system: { stable: '', volatile: '' }, messages, tools: [] }) - empty;
   const exact = fitHistory({ messages, budget: tokens });
   assert.equal(exact.outcome, 'fitted');
   assert.equal(exact.tokens, tokens);
@@ -2555,6 +2891,8 @@ test('Claude reasoning follows each family: budgets through 4.5, adaptive effort
   assert.equal(claudeThinking('MiniMax-M3').mode, 'budget', 'another vendor behind an Anthropic endpoint keeps the budget shape');
   const budget = anthropicReasoning('anthropic', 'claude-haiku-4-5', 'medium');
   assert.deepEqual(budget.fields, { thinking: { type: 'enabled', budget_tokens: 8192 } });
+  assert.equal(anthropicReasoning('anthropic', 'claude-haiku-4-5', 'high', undefined, 4_000).fields.thinking.budget_tokens, 2_000, 'thinking leaves room for a response inside the output cap');
+  assert.throws(() => anthropicReasoning('anthropic', 'claude-haiku-4-5', 'high', undefined, 1_024), /max output tokens above 1,024/i);
   const opus47 = anthropicReasoning('anthropic', 'claude-opus-4-7', 'xhigh');
   assert.deepEqual(opus47.fields, { thinking: { type: 'adaptive', display: 'summarized' }, output_config: { effort: 'xhigh' } });
   assert.equal(opus47.beta, undefined, '4.7 does not bind thinking blocks');
@@ -2606,6 +2944,19 @@ test('clipRecency keeps the last 8 messages verbatim and shortens older output',
   assert.ok(clipped[1].results[0].output.length < 9_000);
   assert.equal(clipped[13].results[0].output.length, 9_000, 'a tool result inside the recency window is verbatim');
   assert.equal(clipped[19].results[0].output.length, 9_000, 'the newest tool result is verbatim');
+});
+
+test('tool-output fitting never splits supplementary Unicode characters', () => {
+  const output = `a${'😀'.repeat(7_000)}z`;
+  const messages = [
+    { role: 'tool', results: [{ id: 'old', name: 'read_file', output }] },
+    ...Array.from({ length: 16 }, () => ({ role: 'user', content: [{ type: 'text', text: 'next' }] })),
+  ];
+  const views = [headTail(output), skeleton('read_file', output), clipRecency(messages)[0].results[0].output];
+  for (const view of views) {
+    assert.doesNotMatch(view, /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u);
+  }
+  assert.equal(messages[0].results[0].output, output, 'request views never alter the original output');
 });
 
 async function runReadBigWindow(window, prompt = 'read big.txt') {
@@ -2691,7 +3042,7 @@ test('a genuinely fitted window trims the request, notices once, and keeps the f
 
 test('an unfittable tool-result view fails before the next provider call with recovery and the transcript intact', async () => {
   // Tuned to the built-in tool schemas: the first request fits and the request carrying the result cannot.
-  const { chatAttempts, events, store, sessionId, done } = await runReadBigWindow(await windowWithHistoryBudget(12));
+  const { chatAttempts, events, store, sessionId, done } = await runReadBigWindow(await windowWithHistoryBudget(24));
   assert.equal(done.payload.outcome.params.terminal, 'failed');
   assert.equal(chatAttempts, 1, 'the follow-up request known not to fit is not sent');
   const error = done.payload.outcome.params.error.message;
@@ -2703,6 +3054,29 @@ test('an unfittable tool-result view fails before the next provider call with re
   const persisted = JSON.stringify(items);
   assert.ok(persisted.includes('TAIL-MARKER-'), 'the failed request view never truncates the durable tool output');
   assert.ok(persisted.includes('line of output'), 'the durable tool output keeps its head too');
+});
+
+test('a configured output maximum and CJK input both count before sending a turn', async (t) => {
+  const store = new SessionStore(await seededStore());
+  const { calls, fetchImpl } = anthropicStub([() => textReply('This should not be sent.')]);
+  const { instance, events } = host(fetchImpl, store);
+  t.after(() => instance.stop());
+  const root = await workspace();
+  await instance.modelLibraryPut({ providerId: 'anthropic', model: 'claude-sonnet-9', contextWindow: 70_000, maxOutputTokens: 30_000 });
+  const reserved = await instance.startSession({ workspaceRoot: root, modelId: 'anthropic/claude-sonnet-9' });
+  await instance.sendTurn({ sessionId: reserved.sessionId, text: 'a'.repeat(160_000) });
+  const reservedDone = await until(events, ({ event, payload }) => event === 'turnCompleted' && payload.sessionId === reserved.sessionId);
+  assert.equal(reservedDone.payload.outcome.params.terminal, 'failed');
+  assert.match(reservedDone.payload.outcome.params.error.message, /cannot fit the model's context window/i);
+  assert.equal(calls.length, 0, 'the explicit output maximum leaves too little room for this prompt');
+
+  await instance.modelLibraryPut({ providerId: 'anthropic', model: 'claude-haiku-9', contextWindow: 70_000 });
+  const multilingual = await instance.startSession({ workspaceRoot: root, modelId: 'anthropic/claude-haiku-9' });
+  await instance.sendTurn({ sessionId: multilingual.sessionId, text: '漢'.repeat(65_000) });
+  const multilingualDone = await until(events, ({ event, payload }) => event === 'turnCompleted' && payload.sessionId === multilingual.sessionId);
+  assert.equal(multilingualDone.payload.outcome.params.terminal, 'failed');
+  assert.match(multilingualDone.payload.outcome.params.error.message, /cannot fit the model's context window/i);
+  assert.equal(calls.length, 0, 'CJK cannot be underestimated to a quarter of its size');
 });
 
 test('an overflow is recovered by a tighter trim, and a second overflow fails the turn', async () => {
@@ -2799,7 +3173,7 @@ test('an overflow teaches the harness the window, and the turn recovers', async 
       ]);
     }
     if (chatAttempts === 2) {
-      // The provider rejects the unfitted request and states the limit that enforces it.
+      // The provider rejects the request and states the limit that enforces it.
       return new Response(JSON.stringify({ error: { message: `This model's maximum context length is ${window} tokens. However, your messages resulted in ${window * 3} tokens. Please reduce the length of the messages.` } }), { status: 400 });
     }
     return sse([
@@ -2816,8 +3190,10 @@ test('an overflow teaches the harness the window, and the turn recovers', async 
   const done = await until(events, ({ event }) => event === 'turnCompleted');
   assert.equal(done.payload.outcome.params.terminal, 'completed');
   assert.equal(chatAttempts, 3, 'the tool request, the rejected request, the refit against the stated window');
-  assert.doesNotMatch(bodies[1], /chars elided/, 'the rejected request went out unfitted');
+  assert.doesNotMatch(bodies[1], /chars elided/, 'the rejected request fit the provisional budget without trimming');
   assert.match(bodies[2], /shortened to fit the context window/, 'the retry is fitted to the window the provider stated');
+  assert.equal(JSON.parse(bodies[1]).max_tokens, 8_192, 'an unknown window still has an explicit output cap');
+  assert.equal(JSON.parse(bodies[2]).max_tokens, outputReserve(window), 'the retry reserves exactly the output it requests for the learned window');
   const fact = events.find(({ event, payload }) => event === 'sessionFacts' && payload.context?.windowTokens != null);
   assert.equal(fact.payload.context.windowTokens, window, 'the learned window is reported to the UI');
   const notices = events.filter(({ event, payload }) => event === 'agentNotice' && /unknown context window/.test(String(payload.message ?? '')));
@@ -2828,6 +3204,58 @@ test('an overflow teaches the harness the window, and the turn recovers', async 
   await settled(events, 2);
   assert.match(bodies[3], /chars elided/, 'the next turn fits the learned window without another rejection');
   assert.equal(events.slice(before).filter(({ event, payload }) => event === 'agentNotice' && /unknown context window/.test(String(payload.message ?? ''))).length, 0, 'a learned window is no longer named as unknown');
+});
+
+test('a larger provider-reported window never increases the output cap on the rejected retry', async (t) => {
+  const root = await workspace();
+  await writeFile(join(root, 'big.txt'), 'out\n'.repeat(6_000));
+  const bodies = [];
+  const fetchImpl = async (url, init) => {
+    if (String(url).endsWith('/models')) return Response.json({ data: [{ id: 'local-writer' }] });
+    bodies.push(JSON.parse(init.body));
+    if (bodies.length === 1) return sse([
+      { choices: [{ delta: { tool_calls: [{ index: 0, id: 'call_1', function: { name: 'read_file', arguments: '{"path":"big.txt"}' } }] }, finish_reason: 'tool_calls' }] },
+      '[DONE]',
+    ]);
+    if (bodies.length === 2) return new Response(JSON.stringify({ error: { message: 'The maximum context length is 120000 tokens.' } }), { status: 400 });
+    return sse([{ choices: [{ delta: { content: 'done' }, finish_reason: 'stop' }] }, '[DONE]']);
+  };
+  const events = [];
+  const instance = new HarnessHost((event, payload) => events.push({ event, payload }), new SessionStore(await seededStore()), fetchImpl);
+  instance.setCredentials({ ollama: {} });
+  t.after(() => instance.stop());
+  const { sessionId } = await instance.startSession({ workspaceRoot: root, modelId: 'ollama/local-writer' });
+  await instance.sendTurn({ sessionId, text: 'read big.txt' });
+  const completed = await settled(events, 1);
+  assert.equal(completed[0].payload.outcome.params.terminal, 'completed');
+  assert.equal(bodies.length, 3);
+  assert.equal(bodies[1].max_tokens, UNKNOWN_OUTPUT_TOKENS);
+  assert.equal(bodies[2].max_tokens, UNKNOWN_OUTPUT_TOKENS, 'the retry cannot request more output than the rejected call');
+  assert.ok(JSON.stringify(bodies[2]).length < JSON.stringify(bodies[1]).length);
+  await instance.sendTurn({ sessionId, text: 'again' });
+  await settled(events, 2);
+  assert.equal(bodies[3].max_tokens, 12_000, 'the next turn can use the provider-reported window');
+});
+
+test('a provider-reported window can make an output-only retry smaller', async (t) => {
+  const bodies = [];
+  const fetchImpl = async (url, init) => {
+    if (String(url).endsWith('/models')) return Response.json({ data: [{ id: 'local-writer' }] });
+    bodies.push(JSON.parse(init.body));
+    if (bodies.length === 1) return new Response(JSON.stringify({ error: { message: 'The maximum context length is 20000 tokens.' } }), { status: 400 });
+    return sse([{ choices: [{ delta: { content: 'done' }, finish_reason: 'stop' }] }, '[DONE]']);
+  };
+  const events = [];
+  const instance = new HarnessHost((event, payload) => events.push({ event, payload }), new SessionStore(await seededStore()), fetchImpl);
+  instance.setCredentials({ ollama: {} });
+  t.after(() => instance.stop());
+  const { sessionId } = await instance.startSession({ workspaceRoot: await workspace(), modelId: 'ollama/local-writer' });
+  await instance.sendTurn({ sessionId, text: 'hello' });
+  const completed = await settled(events, 1);
+  assert.equal(completed[0].payload.outcome.params.terminal, 'completed');
+  assert.deepEqual(bodies.map((body) => body.max_tokens), [8_192, 2_000]);
+  assert.deepEqual(bodies[1].messages, bodies[0].messages, 'the unchanged input needs no tool-output trimming');
+  assert.ok(events.some(({ event, payload }) => event === 'agentNotice' && /Reducing the output limit and retrying/.test(payload.message)));
 });
 
 test('an overflow without a stated limit retries once against half the estimate, then stands', async () => {
@@ -2863,7 +3291,7 @@ test('an overflow without a stated limit retries once against half the estimate,
   assert.match(failed.payload.outcome.params.error.message, /context window/);
 });
 
-test('an unknown window changes nothing: no trim, no notice', async () => {
+test('a request well within its budget keeps tool output intact', async () => {
   const root = await workspace();
   // Under read_file's 2,000-line cap, so the whole file reaches the request verbatim.
   const big = `line\n`.repeat(1_500);
@@ -2872,7 +3300,7 @@ test('an unknown window changes nothing: no trim, no notice', async () => {
   const sent = [];
   const fetchImpl = async (url, init) => {
     if (String(url).endsWith('/models?limit=1000')) {
-      // A catalog row with no context_length, and a family the table does not know: the window is unknown.
+      // A catalog row with no context_length falls back to the known Anthropic family window.
       return Response.json({ data: [{ id: 'claude-sonnet-9' }] });
     }
     chatAttempts += 1;
@@ -2898,7 +3326,7 @@ test('an unknown window changes nothing: no trim, no notice', async () => {
   const done = await until(events, ({ event }) => event === 'turnCompleted');
   assert.equal(done.payload.outcome.params.terminal, 'completed');
   assert.equal(chatAttempts, 2);
-  assert.equal(events.some(({ event, payload }) => event === 'agentNotice' && /shortened/.test(String(payload.message))), false, 'no notice without a known window');
+  assert.equal(events.some(({ event, payload }) => event === 'agentNotice' && /shortened/.test(String(payload.message))), false, 'a request inside its budget does not need a trim notice');
   // The full output reached the provider verbatim: nothing was fitted. read_file numbers its lines.
   const numbered = sent[1].match(/line/g) ?? [];
   assert.ok(numbered.length >= 1_500, 'the raw tool result is in the request');
@@ -2982,6 +3410,104 @@ test('/compact replaces the model history with a summary, and a resumed thread s
   assert.deepEqual(await instance.compactSession({ sessionId }), { status: 'noop', reason: 'no_compactable_history' }, 'a fresh summary is not compacted again');
 });
 
+test('manual compaction fits a multilingual history to the configured output reserve', async (t) => {
+  const root = await workspace();
+  const store = new SessionStore(await seededStore());
+  const { calls, fetchImpl } = anthropicStub(Array.from({ length: 4 }, () => (body) => (/compacting a coding agent/.test(body.system[0].text) ? textReply('## Goal\nSUMMARY') : textReply('reply'))));
+  const { instance, events } = host(fetchImpl, store);
+  t.after(() => instance.stop());
+  const { sessionId } = await instance.startSession({ workspaceRoot: root });
+  for (const text of [`FIRST-GOAL ${'漢'.repeat(12_000)}`, `MIDDLE ${'漢'.repeat(12_000)}`, 'LATEST-REQUEST']) {
+    events.length = 0;
+    await instance.sendTurn({ sessionId, text });
+    await until(events, ({ event }) => event === 'turnCompleted');
+  }
+  await instance.modelLibraryPut({ providerId: 'anthropic', model: 'claude-sonnet-9', contextWindow: 6_000, maxOutputTokens: 1_000 });
+  events.length = 0;
+  await instance.compactSession({ sessionId });
+  const done = await until(events, ({ event, payload }) => event === 'item' && payload.item.kind === 'compaction' && payload.item.status !== 'inProgress');
+  assert.equal(done.payload.item.status, 'completed', done.payload.item.reason);
+  const body = calls.at(-1).body;
+  assert.equal(body.max_tokens, 1_000);
+  const summary = body.messages[0].content[0].text;
+  assert.match(summary, /FIRST-GOAL/);
+  assert.match(summary, /LATEST-REQUEST/);
+  assert.match(summary, /omitted/);
+  const system = { stable: body.system[0].text, volatile: body.system[1]?.text ?? '' };
+  const messages = [{ role: 'user', content: [{ type: 'text', text: summary }] }];
+  assert.ok(estimateRequestTokens({ system, messages, tools: [] }) + body.max_tokens <= 6_000, 'the full summary request and its output cap fit the same window');
+  const saved = await store.read(sessionId);
+  assert.match(JSON.stringify(saved.messages), /SUMMARY/);
+  assert.ok(saved.items.some((item) => item.kind === 'userMessage' && item.text?.startsWith('FIRST-GOAL')), 'the original transcript is retained');
+});
+
+test('compaction that cannot fit its instructions leaves history intact and makes no model call', async (t) => {
+  const root = await workspace();
+  const store = new SessionStore(await seededStore());
+  const { calls, fetchImpl } = anthropicStub(Array.from({ length: 3 }, () => () => textReply('reply')));
+  const { instance, events } = host(fetchImpl, store);
+  t.after(() => instance.stop());
+  const { sessionId } = await instance.startSession({ workspaceRoot: root });
+  for (const text of ['first', 'second', 'third']) {
+    events.length = 0;
+    await instance.sendTurn({ sessionId, text });
+    await until(events, ({ event }) => event === 'turnCompleted');
+  }
+  const before = (await store.read(sessionId)).messages;
+  await instance.modelLibraryPut({ providerId: 'anthropic', model: 'claude-sonnet-9', contextWindow: 100, maxOutputTokens: 10 });
+  events.length = 0;
+  await instance.compactSession({ sessionId });
+  const failed = await until(events, ({ event, payload }) => event === 'item' && payload.item.kind === 'compaction' && payload.item.status === 'failed');
+  assert.match(failed.payload.item.reason, /not enough context.*full transcript is preserved/i);
+  assert.equal(calls.length, 3);
+  assert.deepEqual((await store.read(sessionId)).messages, before);
+});
+
+for (const retrySucceeds of [true, false]) {
+  test(`compaction retries once after learning a smaller window${retrySucceeds ? '' : ' and preserves history if it is rejected again'}`, async (t) => {
+    const root = await workspace();
+    const store = new SessionStore(await seededStore());
+    const summaries = [];
+    const fetchImpl = async (url, init) => {
+      if (String(url).endsWith('/models')) return Response.json({ data: [{ id: 'local-writer' }] });
+      const body = JSON.parse(init.body);
+      const isSummary = body.messages.some((message) => message.role === 'system' && /compacting a coding agent/.test(message.content));
+      if (isSummary) {
+        summaries.push(body);
+        if (summaries.length === 1 || !retrySucceeds) return new Response(JSON.stringify({ error: { message: 'This model\'s maximum context length is 6000 tokens.' } }), { status: 400 });
+      }
+      return sse([{ choices: [{ delta: { content: isSummary ? 'COMPACTED-SUMMARY' : 'reply' }, finish_reason: 'stop' }] }, '[DONE]']);
+    };
+    const events = [];
+    const instance = new HarnessHost((event, payload) => events.push({ event, payload }), store, fetchImpl);
+    instance.setCredentials({ ollama: {} });
+    t.after(() => instance.stop());
+    const { sessionId } = await instance.startSession({ workspaceRoot: root, modelId: 'ollama/local-writer' });
+    for (const text of [`FIRST-GOAL ${'漢'.repeat(8_000)}`, `MIDDLE ${'漢'.repeat(8_000)}`, 'LATEST-REQUEST']) {
+      events.length = 0;
+      await instance.sendTurn({ sessionId, text });
+      await until(events, ({ event }) => event === 'turnCompleted');
+    }
+    const before = (await store.read(sessionId)).messages;
+    events.length = 0;
+    await instance.compactSession({ sessionId });
+    const done = await until(events, ({ event, payload }) => event === 'item' && payload.item.kind === 'compaction' && payload.item.status !== 'inProgress');
+    assert.equal(done.payload.item.status, retrySucceeds ? 'completed' : 'failed');
+    assert.equal(summaries.length, 2, 'the rejected summary is retried no more than once');
+    assert.equal(summaries[0].max_tokens, 8_192);
+    assert.equal(summaries[1].max_tokens, 600, 'the retry uses the learned window for its output reserve');
+    const firstText = summaries[0].messages.find((message) => message.role === 'user').content;
+    const retryText = summaries[1].messages.find((message) => message.role === 'user').content;
+    assert.ok(retryText.length < firstText.length);
+    assert.match(retryText, /FIRST-GOAL/);
+    assert.match(retryText, /LATEST-REQUEST/);
+    const saved = await store.read(sessionId);
+    if (retrySucceeds) assert.match(JSON.stringify(saved.messages), /COMPACTED-SUMMARY/);
+    else assert.deepEqual(saved.messages, before, 'two provider rejections never replace the history');
+    assert.ok(saved.items.some((item) => item.kind === 'userMessage' && item.text?.startsWith('FIRST-GOAL')));
+  });
+}
+
 test('failed compaction persistence leaves live and saved model history unchanged', async () => {
   const root = await workspace();
   const store = new SessionStore(await seededStore());
@@ -3054,6 +3580,120 @@ test('a thread near the window is summarized before the call instead of failing'
   assert.equal(after.length, 1);
   assert.match(JSON.stringify(after[0]), /AUTO-SUMMARY/);
   assert.match(JSON.stringify(after[0]), /3:w/, 'the latest request is carried verbatim');
+});
+
+test('an unknown window compacts against the provisional budget without inventing a model limit', async (t) => {
+  const store = new SessionStore(await seededStore());
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    if (String(url).endsWith('/models')) return Response.json({ data: [{ id: 'local-writer' }] });
+    const body = JSON.parse(init.body);
+    calls.push(body);
+    const isSummary = body.messages.some((message) => message.role === 'system' && /compacting a coding agent/.test(message.content));
+    return sse([{ choices: [{ delta: { content: isSummary ? 'AUTO-SUMMARY' : 'ok' }, finish_reason: 'stop' }] }, { usage: { prompt_tokens: 100, completion_tokens: 2 }, choices: [] }, '[DONE]']);
+  };
+  const events = [];
+  const instance = new HarnessHost((event, payload) => events.push({ event, payload }), store, fetchImpl);
+  instance.setCredentials({ ollama: {} });
+  t.after(() => instance.stop());
+  const { sessionId } = await instance.startSession({ workspaceRoot: await workspace(), modelId: 'ollama/local-writer' });
+  await instance.sendTurn({ sessionId, text: '0:seed' });
+  assert.equal((await until(events, ({ event }) => event === 'turnCompleted')).payload.outcome.params.terminal, 'completed');
+  const firstSystems = calls[0].messages.filter((message) => message.role === 'system');
+  const firstSystem = { stable: firstSystems[0].content, volatile: firstSystems[1]?.content ?? '' };
+  const tools = (calls[0].tools ?? []).map(({ function: tool }) => ({ name: tool.name, description: tool.description, parameters: tool.parameters }));
+  const fixed = estimateRequestTokens({ system: firstSystem, messages: [], tools });
+  const available = contextBudget(UNKNOWN_CONTEXT_WINDOW, UNKNOWN_OUTPUT_TOKENS).input - fixed;
+  const length = Math.floor((available - 400) / 3);
+  assert.ok(length > 1_000, 'the fixture leaves room for several turns');
+  for (let turn = 1; turn < 4; turn += 1) {
+    events.length = 0;
+    await instance.sendTurn({ sessionId, text: `${turn}:${'漢'.repeat(length)}` });
+    const done = await until(events, ({ event }) => event === 'turnCompleted');
+    assert.equal(done.payload.outcome.params.terminal, 'completed', `turn ${turn}: ${done.payload.outcome.params.error?.message ?? ''}`);
+  }
+  const summary = calls.find((body) => body.messages.some((message) => message.role === 'system' && /compacting a coding agent/.test(message.content)));
+  assert.ok(summary, 'compaction starts before the provisional budget is exhausted');
+  assert.equal(summary.max_tokens, UNKNOWN_OUTPUT_TOKENS);
+  const systems = summary.messages.filter((message) => message.role === 'system');
+  const system = { stable: systems[0].content, volatile: systems[1]?.content ?? '' };
+  const text = summary.messages.find((message) => message.role === 'user').content;
+  const messages = [{ role: 'user', content: [{ type: 'text', text }] }];
+  assert.ok(estimateRequestTokens({ system, messages, tools: [] }) + summary.max_tokens <= UNKNOWN_CONTEXT_WINDOW);
+  assert.match(JSON.stringify(calls.at(-1).messages), /AUTO-SUMMARY/);
+  assert.match(JSON.stringify(calls.at(-1).messages), /3:漢/, 'the latest request is retained');
+  assert.ok(events.some(({ event, payload }) => event === 'item' && payload.item.kind === 'compaction' && /provisional context budget/.test(payload.item.reason ?? '')));
+  assert.equal(events.some(({ event, payload }) => event === 'sessionFacts' && payload.context?.windowTokens === UNKNOWN_CONTEXT_WINDOW), false);
+  assert.ok((await store.read(sessionId)).items.some((item) => item.kind === 'userMessage' && item.text?.startsWith('0:seed')));
+});
+
+test('a window learned during automatic compaction is used by the following request', async (t) => {
+  const calls = [];
+  let summaries = 0;
+  const fetchImpl = async (url, init) => {
+    if (String(url).endsWith('/models')) return Response.json({ data: [{ id: 'local-writer' }] });
+    const body = JSON.parse(init.body);
+    calls.push(body);
+    const isSummary = body.messages.some((message) => message.role === 'system' && /compacting a coding agent/.test(message.content));
+    if (isSummary && ++summaries === 1) return new Response(JSON.stringify({ error: { message: 'The maximum context length is 28000 tokens.' } }), { status: 400 });
+    return sse([{ choices: [{ delta: { content: isSummary ? 'AUTO-SUMMARY' : 'ok' }, finish_reason: 'stop' }] }, '[DONE]']);
+  };
+  const events = [];
+  const instance = new HarnessHost((event, payload) => events.push({ event, payload }), new SessionStore(await seededStore()), fetchImpl);
+  instance.setCredentials({ ollama: {} });
+  t.after(() => instance.stop());
+  const { sessionId } = await instance.startSession({ workspaceRoot: await workspace(), modelId: 'ollama/local-writer' });
+  await instance.sendTurn({ sessionId, text: 'seed' });
+  assert.equal((await until(events, ({ event }) => event === 'turnCompleted')).payload.outcome.params.terminal, 'completed');
+  const systems = calls[0].messages.filter((message) => message.role === 'system');
+  const system = { stable: systems[0].content, volatile: systems[1]?.content ?? '' };
+  const tools = (calls[0].tools ?? []).map(({ function: tool }) => ({ name: tool.name, description: tool.description, parameters: tool.parameters }));
+  const available = contextBudget(UNKNOWN_CONTEXT_WINDOW, UNKNOWN_OUTPUT_TOKENS).input - estimateRequestTokens({ system, messages: [], tools });
+  const length = Math.floor((available - 400) / 3);
+  for (let turn = 1; turn < 4; turn += 1) {
+    events.length = 0;
+    await instance.sendTurn({ sessionId, text: `${turn}:${'漢'.repeat(length)}` });
+    assert.equal((await until(events, ({ event }) => event === 'turnCompleted')).payload.outcome.params.terminal, 'completed');
+  }
+  assert.equal(summaries, 2, 'the summary retries using the learned window');
+  assert.match(JSON.stringify(calls.at(-1).messages), /AUTO-SUMMARY/);
+  assert.equal(calls.at(-1).max_tokens, 2_800, 'the very next turn request uses the learned output reserve');
+});
+
+test('failed provisional compaction keeps the history and does not send an over-budget turn', async (t) => {
+  const store = new SessionStore(await seededStore());
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    if (String(url).endsWith('/models')) return Response.json({ data: [{ id: 'local-writer' }] });
+    const body = JSON.parse(init.body);
+    calls.push(body);
+    const isSummary = body.messages.some((message) => message.role === 'system' && /compacting a coding agent/.test(message.content));
+    return sse([{ choices: [{ delta: { content: isSummary ? 'partial' : 'ok' }, finish_reason: isSummary ? 'length' : 'stop' }] }, '[DONE]']);
+  };
+  const events = [];
+  const instance = new HarnessHost((event, payload) => events.push({ event, payload }), store, fetchImpl);
+  instance.setCredentials({ ollama: {} });
+  t.after(() => instance.stop());
+  const { sessionId } = await instance.startSession({ workspaceRoot: await workspace(), modelId: 'ollama/local-writer' });
+  await instance.sendTurn({ sessionId, text: '0:seed' });
+  assert.equal((await until(events, ({ event }) => event === 'turnCompleted')).payload.outcome.params.terminal, 'completed');
+  const systems = calls[0].messages.filter((message) => message.role === 'system');
+  const system = { stable: systems[0].content, volatile: systems[1]?.content ?? '' };
+  const tools = (calls[0].tools ?? []).map(({ function: tool }) => ({ name: tool.name, description: tool.description, parameters: tool.parameters }));
+  const available = contextBudget(UNKNOWN_CONTEXT_WINDOW, UNKNOWN_OUTPUT_TOKENS).input - estimateRequestTokens({ system, messages: [], tools });
+  const length = Math.ceil((available + 600) / 3);
+  for (let turn = 1; turn < 4; turn += 1) {
+    events.length = 0;
+    await instance.sendTurn({ sessionId, text: `${turn}:${'漢'.repeat(length)}` });
+    const done = await until(events, ({ event }) => event === 'turnCompleted');
+    assert.equal(done.payload.outcome.params.terminal, turn === 3 ? 'failed' : 'completed');
+    if (turn === 3) assert.match(done.payload.outcome.params.error.message, /provisional 32,768-token budget/i);
+  }
+  assert.equal(calls.length, 4, 'only the three fitting turns and the failed summary reach the provider');
+  const saved = await store.read(sessionId);
+  assert.equal(saved.messages.length, 7, 'the original conversation and last request remain the model history');
+  assert.match(JSON.stringify(saved.messages), /3:漢/);
+  assert.doesNotMatch(JSON.stringify(saved.messages), /partial/);
 });
 
 test('automatic compaction keeps the current image in the model request and after resume', async () => {
@@ -4335,13 +4975,24 @@ test('Stop ends the call within a fixed time even when a child holds the pipe', 
   const root = await workspace();
   const pidFile = join(root, 'escapee.pid');
   const controller = new AbortController();
-  setTimeout(() => controller.abort(), 600);
-  const started = Date.now();
-  const result = await runTool(root, 'bash', { command: escapee(pidFile) }, controller.signal);
-  assert.ok(Date.now() - started < 5000, `took ${Date.now() - started} ms`);
-  assert.match(result.output, /stopped by the user/);
-  const pid = Number(await readFile(pidFile, 'utf8'));
-  assert.ok(await until_(() => gone(pid)));
+  const running = runTool(root, 'bash', { command: escapee(pidFile) }, controller.signal);
+  try {
+    let pid = 0;
+    for (let waited = 0; waited < 10_000 && !pid; waited += 50) {
+      pid = Number(await readFile(pidFile, 'utf8').catch(() => ''));
+      if (!pid) await new Promise((done) => setTimeout(done, 50));
+    }
+    assert.ok(pid > 0, 'the detached child started before Stop');
+    const started = Date.now();
+    controller.abort();
+    const result = await running;
+    assert.ok(Date.now() - started < 5000, `took ${Date.now() - started} ms`);
+    assert.match(result.output, /stopped by the user/);
+    assert.ok(await until_(() => gone(pid)));
+  } finally {
+    controller.abort();
+    await running.catch(() => {});
+  }
 });
 
 // M23. Exited shells were kept for the life of the process.
@@ -6489,6 +7140,156 @@ test('browser approval is rechecked when the page changes origin while waiting',
 
 test.after(async () => { await rm(temporary, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); });
 
+test('suggestions and model tests use the configured output reserve and reject oversized input', async (t) => {
+  const stub = anthropicStub([() => textReply('suggestion'), () => textReply('ready')]);
+  let catalogCalls = 0;
+  const fetchImpl = (url, init) => {
+    if (String(url).includes('/models')) catalogCalls += 1;
+    return stub.fetchImpl(url, init);
+  };
+  const { calls } = stub;
+  const store = new SessionStore(await seededStore());
+  const { instance, events } = host(fetchImpl, store);
+  t.after(() => instance.stop());
+  await instance.modelLibraryPut({ providerId: 'anthropic', model: 'claude-sonnet-9', contextWindow: 20_000, maxOutputTokens: 4_000 });
+  const modelId = 'anthropic/claude-sonnet-9';
+  const root = await workspace();
+  assert.equal((await instance.suggest({ workspaceRoot: root, modelId, prompt: 'suggest a title' })).text, 'suggestion');
+  assert.equal((await instance.testModel({ modelId })).reply, 'ready');
+  assert.deepEqual(calls.map(({ body }) => body.max_tokens), [4_000, 4_000]);
+  await assert.rejects(() => instance.suggest({ workspaceRoot: root, modelId, prompt: '漢'.repeat(20_000) }), (error) => error.code === 'CONTEXT_WINDOW_EXCEEDED' && /larger context window/.test(error.message));
+  assert.equal(calls.length, 2, 'the oversized suggestion is refused before any provider request');
+  assert.equal(catalogCalls, 0, 'off-thread checks do not fetch a catalog');
+  assert.equal(events.length, 0);
+  assert.deepEqual(await store.list(), [], 'these calls remain off every transcript');
+});
+
+test('an unknown-window auxiliary request is bounded before contacting the provider', async (t) => {
+  let calls = 0;
+  const fetchImpl = async () => { calls += 1; throw new Error('should not be sent'); };
+  const instance = new HarnessHost(() => {}, new SessionStore(await seededStore()), fetchImpl);
+  instance.setCredentials({ ollama: {} });
+  t.after(() => instance.stop());
+  const root = await workspace();
+  await assert.rejects(() => instance.suggest({ workspaceRoot: root, modelId: 'ollama/local-writer', prompt: '漢'.repeat(30_000) }),
+    (error) => error.code === 'CONTEXT_WINDOW_EXCEEDED' && /provisional 32,768-token budget.*context window is unknown/i.test(error.message));
+  assert.equal(calls, 0);
+});
+
+test('an unknown-window auxiliary request trims tool output before sending', async (t) => {
+  const requests = [];
+  const fetchImpl = async (url, init) => {
+    requests.push(JSON.parse(init.body));
+    return sse([{ choices: [{ delta: { content: 'done' }, finish_reason: 'stop' }] }, '[DONE]']);
+  };
+  const instance = new HarnessHost(() => {}, new SessionStore(await seededStore()), fetchImpl);
+  instance.setCredentials({ ollama: {} });
+  t.after(() => instance.stop());
+  const output = '漢'.repeat(30_000);
+  const messages = [
+    { role: 'user', content: [{ type: 'text', text: 'inspect' }] },
+    { role: 'assistant', text: '', toolCalls: [{ id: 'read', name: 'read_file', input: { path: 'a.txt' } }] },
+    { role: 'tool', results: [{ id: 'read', name: 'read_file', output }] },
+  ];
+  const stream = instance.streamAuxiliaryChat({
+    provider: resolveProvider('ollama', { ollama: {} }), modelId: 'ollama/local-writer',
+    system: { stable: 'Inspect the output.', volatile: '' }, messages, tools: [], fetchImpl,
+  });
+  const events = [];
+  for await (const event of stream) events.push(event);
+  assert.equal(events.at(-1).message.text, 'done');
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].max_tokens, UNKNOWN_OUTPUT_TOKENS);
+  const shortened = requests[0].messages.find((message) => message.role === 'tool').content;
+  assert.match(shortened, /chars elided|shortened to fit the context window/);
+  assert.match(shortened, /not included in this request/i);
+  assert.equal(messages[2].results[0].output, output, 'the original tool result stays intact');
+});
+
+test('an auxiliary call learns an unknown window and retries with a smaller output cap', async (t) => {
+  const requests = [];
+  const fetchImpl = async (url, init) => {
+    requests.push(JSON.parse(init.body));
+    if (requests.length === 1) return new Response(JSON.stringify({ error: { message: 'The maximum context length is 6000 tokens.' } }), { status: 400 });
+    return sse([{ choices: [{ delta: { content: 'ready' }, finish_reason: 'stop' }] }, '[DONE]']);
+  };
+  const instance = new HarnessHost(() => {}, new SessionStore(await seededStore()), fetchImpl);
+  instance.setCredentials({ ollama: {} });
+  t.after(() => instance.stop());
+  const modelId = 'ollama/local-writer';
+  assert.equal((await instance.testModel({ modelId })).reply, 'ready');
+  assert.equal((await instance.testModel({ modelId })).reply, 'ready');
+  assert.deepEqual(requests.map((body) => body.max_tokens), [8_192, 600, 600], 'later checks reuse the learned window');
+});
+
+test('an auxiliary overflow after streaming is learned but never replayed', async (t) => {
+  const requests = [];
+  const fetchImpl = async (url, init) => {
+    requests.push(JSON.parse(init.body));
+    if (requests.length === 1) return sse([
+      { choices: [{ delta: { content: 'partial' } }] },
+      { error: { code: 'context_length_exceeded', message: 'The maximum context length is 6000 tokens.' } },
+    ]);
+    return sse([{ choices: [{ delta: { content: 'ready' }, finish_reason: 'stop' }] }, '[DONE]']);
+  };
+  const instance = new HarnessHost(() => {}, new SessionStore(await seededStore()), fetchImpl);
+  instance.setCredentials({ ollama: {} });
+  t.after(() => instance.stop());
+  const options = { workspaceRoot: await workspace(), modelId: 'ollama/local-writer', prompt: 'suggest a title' };
+  await assert.rejects(() => instance.suggest(options), (error) => error.code === 'CONTEXT_WINDOW_EXCEEDED');
+  assert.equal(requests.length, 1, 'a partially streamed response is not replayed');
+  assert.equal((await instance.suggest(options)).text, 'ready');
+  assert.equal(requests[1].max_tokens, 600, 'the next request uses the learned window');
+});
+
+test('an auxiliary overflow without a stated limit retries only with a smaller tool-output view', async (t) => {
+  const requests = [];
+  const fetchImpl = async (url, init) => {
+    requests.push(JSON.parse(init.body));
+    if (requests.length === 1) return new Response(JSON.stringify({ error: { message: 'The prompt is too long for the context window.' } }), { status: 400 });
+    return sse([{ choices: [{ delta: { content: 'done' }, finish_reason: 'stop' }] }, '[DONE]']);
+  };
+  const instance = new HarnessHost(() => {}, new SessionStore(await seededStore()), fetchImpl);
+  instance.setCredentials({ ollama: {} });
+  t.after(() => instance.stop());
+  const output = 'x'.repeat(12_000);
+  const messages = [
+    { role: 'user', content: [{ type: 'text', text: 'inspect' }] },
+    { role: 'assistant', text: '', toolCalls: [{ id: 'read', name: 'read_file', input: { path: 'a.txt' } }] },
+    { role: 'tool', results: [{ id: 'read', name: 'read_file', output }] },
+  ];
+  const stream = instance.streamAuxiliaryChat({
+    provider: resolveProvider('ollama', { ollama: {} }), modelId: 'ollama/local-writer',
+    system: { stable: 'Inspect the output.', volatile: '' }, messages, tools: [], fetchImpl,
+  });
+  const events = [];
+  for await (const event of stream) events.push(event);
+  assert.equal(events.at(-1).message.text, 'done');
+  assert.equal(requests.length, 2);
+  const shortened = requests[1].messages.find((message) => message.role === 'tool').content;
+  assert.match(shortened, /chars elided|shortened to fit the context window/);
+  assert.match(shortened, /not included in this request/i);
+  assert.doesNotMatch(shortened, /transcript|saved tool output/i, 'a temporary probe never claims the full output is saved');
+  assert.ok(JSON.stringify(requests[1]).length < JSON.stringify(requests[0]).length);
+  assert.equal(messages[2].results[0].output, output, 'the original tool result stays intact');
+});
+
+test('model and role checks refuse requests that cannot fit before contacting the provider', async (t) => {
+  const { calls, fetchImpl } = anthropicStub([]);
+  const { instance } = host(fetchImpl, new SessionStore(await seededStore()));
+  t.after(() => instance.stop());
+  await instance.modelLibraryPut({ providerId: 'anthropic', model: 'claude-sonnet-9', contextWindow: 25, maxOutputTokens: 10 });
+  const modelId = 'anthropic/claude-sonnet-9';
+  await assert.rejects(() => instance.testModel({ modelId }), (error) => error.code === 'CONTEXT_WINDOW_EXCEEDED');
+  const read = await instance.orchestratorReadProbe({ modelId });
+  assert.equal(read.ok, false);
+  assert.match(read.detail, /context window cannot fit/i);
+  const role = await instance.orchestratorProbe({ role: 'lead', providerId: 'anthropic', modelId });
+  assert.equal(role.status, 'failed');
+  assert.match(role.detail, /context window cannot fit/i);
+  assert.equal(calls.length, 0);
+});
+
 test('testModel times a one-word reply, keeps it off every transcript, and names a missing key', async () => {
   const { calls, fetchImpl } = anthropicStub([() => textReply('Ready, here.')]);
   const store = new SessionStore(await seededStore());
@@ -6559,6 +7360,25 @@ test('the read probe verifies actual read-tool use and caches the result', async
   const second = await instance.orchestratorReadProbe({ modelId: 'anthropic/claude-sonnet-9' });
   assert.equal(second.ok, true);
   assert.equal(calls.length, 2, 'the read check is cached per model');
+});
+
+test('a read probe refits the growing tool history before every model call', async (t) => {
+  const { calls, fetchImpl } = anthropicStub([() => {
+    const frames = toolReply('read-probe', 'read_file', { path: 'orchestrator-probe.txt' });
+    frames.splice(frames.length - 1, 0,
+      { type: 'content_block_start', index: 2, content_block: { type: 'text', text: '' } },
+      { type: 'content_block_delta', index: 2, delta: { type: 'text_delta', text: '漢'.repeat(6_000) } },
+    );
+    return frames;
+  }]);
+  const { instance } = host(fetchImpl, new SessionStore(await seededStore()));
+  t.after(() => instance.stop());
+  await instance.modelLibraryPut({ providerId: 'anthropic', model: 'claude-sonnet-9', contextWindow: 6_000, maxOutputTokens: 1_000 });
+  const result = await instance.orchestratorReadProbe({ modelId: 'anthropic/claude-sonnet-9' });
+  assert.equal(result.ok, false);
+  assert.match(result.detail, /context window cannot fit/i);
+  assert.equal(calls.length, 1, 'the overfull second request never reaches the provider');
+  assert.equal(calls[0].body.max_tokens, 1_000);
 });
 
 test('the read probe rejects a text-only model and a non-read tool call', async () => {
@@ -6902,6 +7722,60 @@ test('the model library is what listModels offers, and a first run seeds it from
   assert.ok(calls.length === 0, 'listing the library never calls a provider');
 });
 
+test('F3.3: library imports exclude hidden models and providers without removing explicit additions', async (t) => {
+  const directory = await seededStore();
+  const entries = [
+    { providerId: 'anthropic', model: 'hidden', source: 'migrated', addedAt: '2026-01-01' },
+    { providerId: 'openai', model: 'imported', source: 'migrated', addedAt: '2026-01-01' },
+    { providerId: 'openai', model: 'chosen', source: 'user', addedAt: '2026-01-01' },
+  ];
+  await writeFile(join(directory, 'models.json'), JSON.stringify(entries));
+  const instance = host(fetch, new SessionStore(directory)).instance;
+  t.after(() => instance.stop());
+  const options = {
+    migration: { models: ['anthropic/hidden'], providers: ['openai'] },
+    defaults: ['anthropic/hidden', 'openai/default-hidden', 'anthropic/visible'],
+  };
+  const result = await instance.modelLibraryList(options);
+  assert.deepEqual(result.entries.map((entry) => `${entry.providerId}/${entry.model}`), ['openai/chosen', 'anthropic/visible']);
+  assert.equal(result.entries[1].source, 'migrated');
+  assert.deepEqual(JSON.parse(await readFile(join(directory, 'models.json'), 'utf8')), result.entries);
+  await instance.modelLibraryPut({ providerId: 'anthropic', model: 'hidden' });
+  assert.ok((await instance.modelLibraryList(options)).entries.some((entry) => entry.model === 'hidden' && entry.source === 'user'), 'Add model overrides an old exclusion');
+});
+
+test('F3.3: imports and explicit additions serialize without losing the explicit choice', async (t) => {
+  const store = new SessionStore(await seededStore());
+  const instance = host(fetch, store).instance;
+  t.after(() => instance.stop());
+  await Promise.all([
+    instance.modelLibraryList({ migration: { models: ['openai/hidden'], providers: [] }, defaults: ['openai/hidden', 'openai/imported'] }),
+    instance.modelLibraryPut({ providerId: 'openai', model: 'hidden' }),
+    instance.modelLibraryPut({ providerId: 'openai', model: 'chosen' }),
+  ]);
+  const { entries } = await instance.modelLibraryList({ migration: { models: ['openai/hidden'], providers: [] } });
+  assert.ok(entries.some((entry) => entry.model === 'hidden' && entry.source === 'user'));
+  assert.ok(entries.some((entry) => entry.model === 'imported' && entry.source === 'migrated'));
+  assert.ok(entries.some((entry) => entry.model === 'chosen' && entry.source === 'user'));
+  assert.deepEqual(JSON.parse(await readFile(join(store.root, 'models.json'), 'utf8')), entries);
+});
+
+test('F3.3: a failed library migration preserves the in-memory library and can retry', async (t) => {
+  const store = new SessionStore(await seededStore());
+  const file = join(store.root, 'models.json');
+  await writeFile(file, JSON.stringify([{ providerId: 'openai', model: 'hidden', source: 'migrated', addedAt: '2026-01-01' }]));
+  const instance = host(fetch, store).instance;
+  t.after(() => instance.stop());
+  const original = (await instance.modelLibraryList()).entries;
+  await rm(file);
+  await mkdir(file);
+  await assert.rejects(instance.modelLibraryList({ migration: { models: ['openai/hidden'], providers: [] } }));
+  assert.deepEqual((await instance.modelLibraryList()).entries, original);
+  await rm(file, { recursive: true });
+  await writeFile(file, JSON.stringify(original));
+  assert.deepEqual((await instance.modelLibraryList({ migration: { models: ['openai/hidden'], providers: [] } })).entries, []);
+});
+
 test('the library round-trips through models.json beside the session store', async () => {
   const store = new SessionStore(await seededStore());
   const { instance } = host(() => { throw new Error('no network'); }, store);
@@ -6954,6 +7828,73 @@ test('the library\'s own metadata wins: context window, effort levels and image 
   // An image to a model the user marked imageless never reaches the provider.
   await assert.rejects(() => instance.sendTurn({ sessionId: started.sessionId, text: 'look', images: [{ mediaType: 'image/png', base64Data: TEST_PNG }] }), /does not accept images/);
   assert.equal(calls.length, 2, 'the rejected image sent nothing');
+});
+
+test('a user-set output cap reaches the Anthropic wire and the model row', async () => {
+  const store = new SessionStore(await seededStore());
+  const { calls, fetchImpl } = anthropicStub([() => textReply('Done.')]);
+  const { instance, events } = host(fetchImpl, store);
+  await instance.modelLibraryPut({ providerId: 'anthropic', model: 'claude-sonnet-9', maxOutputTokens: 64_000 });
+  const { models } = await instance.listModels();
+  assert.equal(models.find((model) => model.modelId === 'anthropic/claude-sonnet-9').outputLimit, 64_000, 'the row carries the cap');
+  const started = await instance.startSession({ workspaceRoot: await workspace(), modelId: 'anthropic/claude-sonnet-9' });
+  await instance.sendTurn({ sessionId: started.sessionId, text: 'hello' });
+  await until(events, ({ event }) => event === 'turnCompleted');
+  assert.equal(calls[0].body.max_tokens, 64_000, 'the user cap is requested instead of the family default');
+});
+
+test('an output maximum larger than the context allowance is reduced with one notice', async (t) => {
+  const { calls, fetchImpl } = anthropicStub([() => textReply('Done.'), () => textReply('Done again.')]);
+  const { instance, events } = host(fetchImpl, new SessionStore(await seededStore()));
+  t.after(() => instance.stop());
+  await instance.modelLibraryPut({ providerId: 'anthropic', model: 'claude-sonnet-9', contextWindow: 20_000, maxOutputTokens: 50_000 });
+  const { sessionId } = await instance.startSession({ workspaceRoot: await workspace(), modelId: 'anthropic/claude-sonnet-9' });
+  await instance.sendTurn({ sessionId, text: 'hello' });
+  await until(events, ({ event }) => event === 'turnCompleted');
+  await instance.sendTurn({ sessionId, text: 'again' });
+  await settled(events, 2);
+  assert.deepEqual(calls.map(({ body }) => body.max_tokens), [10_000, 10_000]);
+  const notices = events.filter(({ event, payload }) => event === 'agentNotice' && /10,000 output tokens/.test(payload.message ?? ''));
+  assert.equal(notices.length, 1, 'the adjusted cap is explained without repeating on each call');
+});
+
+test('a user-set output cap uses max_output_tokens on OpenAI and max_tokens on gateways', async () => {
+  const root = await workspace();
+  const bodies = [];
+  const fetchImpl = async (url, init) => {
+    const target = String(url);
+    if (target.endsWith('/models')) {
+      return Response.json({ data: target.includes('openai.com') ? [{ id: 'gpt-5.4' }] : [{ id: 'glm-5.3' }] });
+    }
+    const body = JSON.parse(init.body);
+    bodies.push({ url: target, body });
+    if (target.endsWith('/responses')) {
+      return sse([{ type: 'response.output_text.delta', delta: 'Done.' }, { type: 'response.completed', response: { usage: { input_tokens: 100, output_tokens: 5 } } }]);
+    }
+    return sse([{ choices: [{ delta: { content: 'Done.' }, finish_reason: 'stop' }] }, { choices: [], usage: { prompt_tokens: 100, completion_tokens: 5 } }, '[DONE]']);
+  };
+  const events = [];
+  const instance = new HarnessHost((event, payload) => events.push({ event, payload }), new SessionStore(await seededStore()), fetchImpl);
+  instance.setCredentials({ openai: { key: 'sk-openai-test' }, 'custom-1': { key: 'sk-gw-test', name: 'Gateway', baseUrl: 'https://gw.example/v1' } });
+  await instance.modelLibraryPut({ providerId: 'openai', model: 'gpt-5.4', maxOutputTokens: 8_000 });
+  await instance.modelLibraryPut({ providerId: 'custom-1', model: 'glm-5.3', maxOutputTokens: 4_000 });
+  const openai = await instance.startSession({ workspaceRoot: root, modelId: 'openai/gpt-5.4' });
+  await instance.sendTurn({ sessionId: openai.sessionId, text: 'hello' });
+  await until(events, ({ event, payload }) => event === 'turnCompleted' && payload.sessionId === openai.sessionId);
+  assert.equal(bodies[0].body.max_output_tokens, 8_000, 'OpenAI takes the Responses API field');
+  const gateway = await instance.startSession({ workspaceRoot: root, modelId: 'custom-1/glm-5.3' });
+  await instance.sendTurn({ sessionId: gateway.sessionId, text: 'hello' });
+  await until(events, ({ event, payload }) => event === 'turnCompleted' && payload.sessionId === gateway.sessionId);
+  assert.equal(bodies[1].body.max_tokens, 4_000, 'a gateway takes the classic Chat Completions field');
+  assert.equal(bodies[1].body.max_completion_tokens, undefined);
+});
+
+test('the library normalizes the output cap: a positive integer, null, or unset', () => {
+  assert.equal(normalizeEntry({ providerId: 'anthropic', model: 'm', source: 'user', maxOutputTokens: 32_000 }).maxOutputTokens, 32_000);
+  assert.equal(normalizeEntry({ providerId: 'anthropic', model: 'm', source: 'user', maxOutputTokens: null }).maxOutputTokens, null);
+  assert.equal(normalizeEntry({ providerId: 'anthropic', model: 'm', source: 'user', maxOutputTokens: 0 }).maxOutputTokens, undefined, 'zero is not a cap');
+  assert.equal(normalizeEntry({ providerId: 'anthropic', model: 'm', source: 'user', maxOutputTokens: 100_000_001 }).maxOutputTokens, undefined, 'past the bound drops');
+  assert.equal(normalizeEntry({ providerId: 'anthropic', model: 'm', source: 'user' }).maxOutputTokens, undefined, 'unset stays unset');
 });
 
 test('the library marks its own default, and the suggestion listing is scoped, cached and fresh on demand', async () => {

@@ -193,6 +193,7 @@ bundle a browser binary.
   with),
   `store.ts` (JSONL sessions) and `host.ts` (`HarnessHost`:
   the agent loop, approvals and the bridge events).
+  The trusted in-process tool contract is in [TOOL_AUTHORING.md](TOOL_AUTHORING.md).
 - `isolation.ts`, `redaction.ts`, `framing.ts`, `output.ts`,
   `protocol.ts`: hardening, transport and shared types.
 

@@ -18,6 +18,15 @@ export type TrimRung = "full" | "head_tail" | "skeleton";
 
 export type ContextBudget = { input: number; output: number };
 
+/** Provisional total budget, not a claim about an unlisted model's actual window. */
+export const UNKNOWN_CONTEXT_WINDOW = 32_768;
+/** Reserve this much output when neither the model nor its family reports a limit. */
+export const UNKNOWN_OUTPUT_TOKENS = 8_192;
+
+export function budgetWindow(window: number | null | undefined): number {
+  return window ?? UNKNOWN_CONTEXT_WINDOW;
+}
+
 /** How many messages keep their tool output verbatim, at least. */
 const RECENT_MESSAGES = 8;
 /**
@@ -28,6 +37,17 @@ const RECENT_MESSAGES = 8;
 const CLIP_STEP = 8;
 /** Older tool output beyond this is shortened, even in a roomy window. */
 const OLD_OUTPUT_CHARS = 4_000;
+
+/** Keep a cut from splitting a supplementary Unicode character. */
+export function safePrefixEnd(text: string, end: number): number {
+  if (end > 0 && end < text.length && text.charCodeAt(end - 1) >= 0xd800 && text.charCodeAt(end - 1) <= 0xdbff && text.charCodeAt(end) >= 0xdc00 && text.charCodeAt(end) <= 0xdfff) return end - 1;
+  return end;
+}
+
+export function safeSuffixStart(text: string, start: number): number {
+  if (start > 0 && start < text.length && text.charCodeAt(start - 1) >= 0xd800 && text.charCodeAt(start - 1) <= 0xdbff && text.charCodeAt(start) >= 0xdc00 && text.charCodeAt(start) <= 0xdfff) return start + 1;
+  return start;
+}
 
 /**
  * The recency clip: long threads keep their recent tool output in full and
@@ -41,7 +61,7 @@ export function clipRecency(messages: readonly ChatMessage[]): ChatMessage[] {
     return {
       ...message,
       results: message.results.map((result) => {
-        const shortened = result.output.length > OLD_OUTPUT_CHARS ? `${result.output.slice(0, OLD_OUTPUT_CHARS / 2)}\n… (older output shortened)` : result.output;
+        const shortened = result.output.length > OLD_OUTPUT_CHARS ? `${result.output.slice(0, safePrefixEnd(result.output, OLD_OUTPUT_CHARS / 2))}\n… (older output shortened)` : result.output;
         if (!result.images?.length) return shortened === result.output ? result : { ...result, output: shortened };
         return { ...result, output: `${shortened}\n[Older tool image omitted from this context view.]`, images: undefined };
       }),
@@ -49,36 +69,57 @@ export function clipRecency(messages: readonly ChatMessage[]): ChatMessage[] {
   });
 }
 
-/** Approximate characters per token for the replayed text. */
-const CHARS_PER_TOKEN = 4;
 /** What the providers charge for a 1568px image, as a flat estimate. */
 const IMAGE_TOKENS = 1_100;
+/** Structural costs are estimates too; actual provider tokenizers differ. */
+const REQUEST_OVERHEAD = 16;
+const MESSAGE_OVERHEAD = 8;
+const BLOCK_OVERHEAD = 4;
+const TOOL_OVERHEAD = 12;
 /** Head/tail sizes at the middle rung: the head keeps what was asked, the tail keeps errors and summaries. */
 const HEAD_CHARS = 3_000;
 const TAIL_CHARS = 1_000;
 
 /**
- * A heuristic reserve for output while fitting input. Not every provider wire
- * enforces this amount as its output limit, and actual token counts can differ
- * from the estimate. The shared output-limit contract remains Phase 2 work.
+ * A heuristic reserve when a model does not list a maximum output. Actual
+ * token counts can differ from the estimate.
  */
 export function outputReserve(window: number): number {
   return Math.min(32_000, Math.floor(window * 0.1));
 }
 
 /** Input budget = window minus the output reserve. */
-export function contextBudget(window: number): ContextBudget {
-  const output = outputReserve(window);
+export function contextBudget(window: number, requestedOutput?: number): ContextBudget {
+  const output = requestedOutput ?? outputReserve(window);
   return { input: Math.max(1, window - output), output };
 }
 
 function textTokens(text: string): number {
-  return Math.ceil(text.length / CHARS_PER_TOKEN);
+  // ASCII prose often averages about four characters per token. Punctuation
+  // and line breaks are denser in code, and many non-Latin scripts use a token
+  // per character or more. Count UTF-16 units for non-ASCII, so supplementary
+  // characters (including emoji) receive two tokens instead of disappearing
+  // into a four-character average. This remains an estimate, not a tokenizer.
+  let quarters = 0;
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text.charCodeAt(index);
+    if (char > 0x7f) quarters += 4;
+    else if ((char >= 0x21 && char <= 0x2f) || (char >= 0x3a && char <= 0x40)
+      || (char >= 0x5b && char <= 0x60) || (char >= 0x7b && char <= 0x7e) || char === 0x0a) quarters += 2;
+    else quarters += 1;
+  }
+  return Math.ceil(quarters / 4);
+}
+
+/** Opaque signatures and encrypted reasoning are often dense encoded data. */
+function opaqueTokens(text: string | undefined): number {
+  return text ? Math.ceil(text.length / 2) : 0;
 }
 
 function contentTokens(parts: readonly ContentPart[]): number {
   let tokens = 0;
   for (const part of parts) {
+    tokens += BLOCK_OVERHEAD;
     if (part.type === "text") tokens += textTokens(part.text);
     else tokens += IMAGE_TOKENS;
   }
@@ -88,18 +129,24 @@ function contentTokens(parts: readonly ContentPart[]): number {
 /** History fields that may be replayed on a provider wire, including opaque signatures. */
 function historyTokens(messages: readonly ChatMessage[]): number {
   let tokens = 0;
-  for (const message of messages) {
+  for (const [index, message] of messages.entries()) {
+    tokens += MESSAGE_OVERHEAD;
     if (message.role === "user") tokens += contentTokens(message.content);
     else if (message.role === "assistant") {
       tokens += textTokens(message.text);
       for (const block of message.thinking ?? []) {
-        tokens += textTokens(block.text) + textTokens(block.signature ?? "") + textTokens(block.redacted ?? "") + textTokens(block.id ?? "");
+        tokens += BLOCK_OVERHEAD + textTokens(block.text) + opaqueTokens(block.signature) + opaqueTokens(block.redacted) + textTokens(block.id ?? "");
       }
+      const next = messages[index + 1];
+      const answered = new Set(next?.role === "tool" ? next.results.map((result) => result.id) : []);
       for (const call of message.toolCalls ?? []) {
-        tokens += textTokens(call.id) + textTokens(call.name) + textTokens(JSON.stringify(call.input)) + textTokens(call.signature ?? "");
+        tokens += TOOL_OVERHEAD + textTokens(call.id) + textTokens(call.name) + textTokens(JSON.stringify(call.input)) + opaqueTokens(call.signature);
+        // repairHistory supplies a result for a call interrupted before its
+        // result was saved; allow for that extra provider message and text.
+        if (!answered.has(call.id)) tokens += MESSAGE_OVERHEAD + TOOL_OVERHEAD + 80;
       }
     } else {
-      for (const result of message.results) tokens += textTokens(result.id) + textTokens(result.output) + (result.images?.length ?? 0) * IMAGE_TOKENS;
+      for (const result of message.results) tokens += BLOCK_OVERHEAD + textTokens(result.id) + textTokens(result.output) + (result.images?.length ?? 0) * (BLOCK_OVERHEAD + IMAGE_TOKENS);
     }
   }
   return tokens;
@@ -111,8 +158,8 @@ export function estimateRequestTokens(options: {
   messages: readonly ChatMessage[];
   tools: readonly ToolSchema[];
 }): number {
-  let tokens = textTokens(options.system.stable) + textTokens(options.system.volatile);
-  for (const tool of options.tools) tokens += textTokens(tool.name) + textTokens(tool.description) + textTokens(JSON.stringify(tool.parameters));
+  let tokens = REQUEST_OVERHEAD + textTokens(options.system.stable) + textTokens(options.system.volatile);
+  for (const tool of options.tools) tokens += TOOL_OVERHEAD + textTokens(tool.name) + textTokens(tool.description) + textTokens(JSON.stringify(tool.parameters));
   return tokens + historyTokens(options.messages);
 }
 
@@ -122,16 +169,21 @@ export const HEADTAIL_MARKER = "chars elided";
 export const SKELETON_MARKER = "shortened to fit the context window";
 
 /** Head + tail, marked; the model sees that the middle is gone. */
-export function headTail(output: string, head = HEAD_CHARS, tail = TAIL_CHARS): string {
+export function headTail(output: string, head = HEAD_CHARS, tail = TAIL_CHARS, offTranscript = false): string {
   if (output.length <= head + tail) return output;
-  const elided = output.length - head - tail;
-  return `${output.slice(0, head)}\n… (${elided.toLocaleString("en-US")} ${HEADTAIL_MARKER} — the full text is in the transcript's earlier messages and in any saved tool output) …\n${output.slice(output.length - tail)}`;
+  const firstEnd = safePrefixEnd(output, head);
+  const lastStart = safeSuffixStart(output, output.length - tail);
+  const elided = lastStart - firstEnd;
+  const where = offTranscript ? "the omitted text is not included in this request" : "the full text is in the transcript's earlier messages and in any saved tool output";
+  return `${output.slice(0, firstEnd)}\n… (${elided.toLocaleString("en-US")} ${HEADTAIL_MARKER} — ${where}) …\n${output.slice(lastStart)}`;
 }
 
 /** The lowest rung: what the call was, its first line, and how big the *original* result was. */
-export function skeleton(name: string, output: string, originalChars = output.length): string {
-  const first = output.split("\n", 1)[0].slice(0, 200);
-  return `[Tool result ${SKELETON_MARKER}. Tool: ${name}. First line: ${first}. Size: ${originalChars.toLocaleString("en-US")} chars. The full text is in the transcript's earlier messages and in any saved tool output.]`;
+export function skeleton(name: string, output: string, originalChars = output.length, offTranscript = false): string {
+  const line = output.split("\n", 1)[0];
+  const first = line.slice(0, safePrefixEnd(line, 200));
+  const where = offTranscript ? "The omitted text is not included in this request." : "The full text is in the transcript's earlier messages and in any saved tool output.";
+  return `[Tool result ${SKELETON_MARKER}. Tool: ${name}. First line: ${first}. Size: ${originalChars.toLocaleString("en-US")} chars. ${where}]`;
 }
 
 /** Which rung a result is on, by its own marker. Our markers are deterministic; a tool result that happens to contain one is trimmed one rung deeper, which is safe. */
@@ -155,7 +207,26 @@ function rungOf(output: string): TrimRung {
 export type FitOutcome = "fitted" | "unfittable" | "unknown_window";
 export type FitHistory = { messages: ChatMessage[]; trimmed: boolean; tokens: number; outcome: FitOutcome };
 
-export function fitHistory(options: { messages: readonly ChatMessage[]; budget?: number | null; force?: boolean }): FitHistory {
+/** Fit the full request, reserving space for its fixed system and tool schemas. */
+export function fitRequest(options: {
+  system: { stable: string; volatile: string };
+  messages: readonly ChatMessage[];
+  tools: readonly ToolSchema[];
+  inputBudget?: number | null;
+  /** The host can reuse this across retries when its system and tools are unchanged. */
+  fixedTokens?: number;
+  force?: boolean;
+  /** Diagnostic and probe histories are not stored as thread transcripts. */
+  offTranscript?: boolean;
+}): FitHistory {
+  if (options.inputBudget == null) return fitHistory({ messages: options.messages, budget: null });
+  const fixed = options.fixedTokens ?? estimateRequestTokens({ system: options.system, messages: [], tools: options.tools });
+  if (fixed >= options.inputBudget) return { messages: [...options.messages], trimmed: false, tokens: fixed + historyTokens(options.messages), outcome: "unfittable" };
+  const fitted = fitHistory({ messages: options.messages, budget: options.inputBudget - fixed, force: options.force, offTranscript: options.offTranscript });
+  return { ...fitted, tokens: fixed + fitted.tokens };
+}
+
+export function fitHistory(options: { messages: readonly ChatMessage[]; budget?: number | null; force?: boolean; offTranscript?: boolean }): FitHistory {
   const budget = options.budget;
   if (budget == null) return { messages: options.messages as ChatMessage[], trimmed: false, tokens: 0, outcome: "unknown_window" };
   let tokens = historyTokens(options.messages);
@@ -174,11 +245,12 @@ export function fitHistory(options: { messages: readonly ChatMessage[]; budget?:
     if (message.role !== "tool") continue;
     for (const result of message.results) {
       if ((!options.force && tokens <= budget) || !result.images?.length) continue;
-      tokens -= result.images.length * IMAGE_TOKENS;
+      tokens -= result.images.length * (BLOCK_OVERHEAD + IMAGE_TOKENS);
       result.images = undefined;
       const note = "\n[Tool image omitted to fit the context window.]";
+      const previous = result.output;
       result.output += note;
-      tokens += textTokens(note);
+      tokens += textTokens(result.output) - textTokens(previous);
       changed = true;
     }
   }
@@ -189,12 +261,13 @@ export function fitHistory(options: { messages: readonly ChatMessage[]; budget?:
       const recorded = state.get(`${index}:${result.id}`) ?? { rung: rungOf(result.output), original: result.output.length };
       while ((options.force || tokens > budget) && recorded.rung !== "skeleton") {
         const current = result.output;
-        const next = recorded.rung === "full" ? headTail(current) : skeleton(result.name, current, recorded.original);
+        const next = recorded.rung === "full" ? headTail(current, HEAD_CHARS, TAIL_CHARS, options.offTranscript) : skeleton(result.name, current, recorded.original, options.offTranscript);
         recorded.rung = recorded.rung === "full" ? "head_tail" : "skeleton";
         state.set(`${index}:${result.id}`, recorded);
         // A no-op (already short) or a cut that does not pay for its marker leaves the result alone.
-        if (next === current || next.length >= current.length) continue;
-        tokens -= Math.ceil(current.length / CHARS_PER_TOKEN) - Math.ceil(next.length / CHARS_PER_TOKEN);
+        const saved = textTokens(current) - textTokens(next);
+        if (next === current || saved <= 0) continue;
+        tokens -= saved;
         result.output = next;
         changed = true;
       }

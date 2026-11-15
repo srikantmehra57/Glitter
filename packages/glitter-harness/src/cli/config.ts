@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { PROVIDERS, nativeProviderCredentials, type ProviderCredentials } from "../harness/providers.js";
 import type { PermissionRule } from "../harness/permission/rules.js";
 import { normalizeProtectedPaths } from "../harness/permission/protected.js";
+import { modelLibraryMigrationFromSettings, type ModelLibraryMigration } from "../model-library-migration.js";
 
 /**
  * What the CLI shares with the app: provider keys from the app's Keychain
@@ -120,6 +121,7 @@ export function providerName(id: string): string {
 }
 
 export type AppDefaults = {
+  modelLibraryMigration?: ModelLibraryMigration;
   modelId?: string;
   effort?: string;
   approvalMode?: string;
@@ -146,6 +148,7 @@ export function appDefaults(file = join(appDataDir(), "glitter.json")): AppDefau
       .map((entry) => ({ effect: entry.effect as "allow" | "deny", rule: entry.rule as string }))
     : [];
   const modelId = text(settings.defaultModel);
+  const modelLibraryMigration = "modelLibraryMigration" in settings || "hiddenModels" in settings || "hiddenProviders" in settings ? modelLibraryMigrationFromSettings(settings) : undefined;
   const limits = (() => {
     if (!settings.harnessLimits || typeof settings.harnessLimits !== "object" || Array.isArray(settings.harnessLimits)) return undefined;
     const source = settings.harnessLimits as Record<string, unknown>;
@@ -157,6 +160,7 @@ export function appDefaults(file = join(appDataDir(), "glitter.json")): AppDefau
     return Object.keys(picked).length ? picked : undefined;
   })();
   return {
+    ...(modelLibraryMigration ? { modelLibraryMigration } : {}),
     ...(Array.isArray(settings.protectedPaths) ? { protectedPaths: normalizeProtectedPaths(settings.protectedPaths) } : {}),
     ...(limits ? { limits } : {}),
     // Harness models are `provider/model`. An id saved for an earlier agent has no provider and is ignored.

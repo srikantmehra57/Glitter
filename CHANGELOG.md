@@ -15,6 +15,60 @@ superseded, including the retired Muse and ACP integrations.
 
 ### Changed
 
+- **Unknown model windows use a provisional budget.** Harness fits requests to
+  an estimated 32,768-token total until a window is configured or reported.
+  It says when that assumption is in use, compacts long threads when possible,
+  and keeps the full transcript when a request cannot fit.
+- **Stopped web calls stay stopped.** A cancelled web fetch no longer starts or
+  follows a redirect after Stop, and a cancelled search does not start.
+- **Suggestions and model checks respect context limits.** The Router, title
+  suggestions and capability checks now use the model's context and output
+  limits. Oversized requests stop before sending; an unavailable Router uses
+  its existing fallback. Provider-reported limits can be learned without
+  replaying streamed output or usage, and shortened tool output keeps Unicode
+  characters intact.
+- **Background shell output is released when no longer retained.** Expired or
+  removed shells no longer leave their output held by a cleanup timer.
+- **Compaction fits multilingual conversations.** The summary request now
+  accounts for the model's output reserve and estimates its transcript before
+  sending. It keeps the first request and recent work, marks omitted content,
+  and retries once if a provider reports a smaller window. It leaves saved
+  history intact if there is too little room to summarize.
+- **Context fitting reserves the output it requests.** Harness sends a bounded
+  reply limit to providers and accounts for it before each fitted call. Its
+  request estimate also allows more room for multilingual text, code punctuation
+  and provider message structure. A configured maximum can be reduced to leave
+  input space, with a notice; the saved transcript remains intact.
+- **Export saved thread messages as Markdown.** The thread menu saves a
+  redacted message-only projection through the native save dialog. Tool output,
+  reasoning, attachments and delegated conversations are omitted; the file
+  asks you to review it before sharing.
+- **Long threads open with less temporary memory.** Saved records are streamed
+  into the thread projection. A damaged thread list is repaired from its backup
+  on open when one is available, with a visible notice; saved conversations are
+  left untouched.
+- **Providers and models are managed together.** The panel is a connection
+  manager: a rail of connected providers with ready/needs-a-model status dots,
+  and the selected provider's connection settings and model list beside it. Add
+  provider opens a grouped, searchable gallery (model labs, gateways, local
+  servers, or a custom endpoint); each provider's form shows its Base URL, API
+  format and key with a show/hide toggle. Removed providers leave the rail and
+  picker at once, library edits supersede stale reads, and gateway model IDs
+  retain vendor paths.
+- **Models take an optional output cap.** Add model gains a Smart configuration
+  switch, a Max output tokens field beside Context window, and Reset form. A cap
+  you set is requested on the wire (Anthropic `max_tokens`, OpenAI
+  `max_output_tokens`, gateways `max_tokens`); left open, Harness selects a
+  bounded limit from the model metadata or its fallback.
+- **Upgrades explain the move to a model library.** Saved model and provider
+  hide choices now keep matching models out of automatic imports. Explicitly
+  added models and existing threads stay unchanged. A one-time notice in
+  Models & providers explains the change; if an earlier build already erased
+  the choices, it asks you to review the library instead.
+- **One process writes a thread at a time.** Opening or deleting a thread that
+  another app or CLI process owns is refused with instructions to close it there.
+  Closing waits for active work and saves before handing it off; a crashed
+  writer's lease is recovered automatically.
 - **Deleting a thread removes its saved conversations.** Its transcript and
   delegated child transcripts are permanently removed from the session store.
   Active work settles before deletion; failures keep the thread available to retry.

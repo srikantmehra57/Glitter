@@ -24,6 +24,11 @@ implementation and automated verification are complete as of 2026-11-15, with
 real compiler and packaged checks still open. F2.4's delegated approvals are
 implemented and verified, with a packaged desktop interaction still unrun;
 F2.5's reported-usage accounting is implemented and verified.
+F3.1's permanent deletion and F3.2's cross-process session leases are implemented
+and verified as of 2026-11-15; their packaged desktop checks remain unrun.
+F3.3's model-library migration and one-time notice and F3.4's streamed log
+projection and automatic index repair are implemented and verified on the same
+date. Their packaged desktop interactions remain unrun.
 Completed items are marked below, and partial work and accepted residuals are
 called out without claiming that the corresponding finding is closed.
 
@@ -174,8 +179,8 @@ Recorded so this plan reflects true state. Evidence lives in `DECISIONS.md` and
   snapshots + Undo/Reapply, review scopes, line comments, branches/push/pull/PRs,
   terminal pane, file tree + viewer, open-in-editor, slash/custom commands,
   command palette, keyboard coverage, find-in-thread, zoom, MCP management,
-  settings saving/navigation, cost visibility. (Harness fork/export parity is
-  still open — D3.4.)
+  settings saving/navigation, cost visibility. (Harness lifecycle parity,
+  including full export and fork, is still open — D3.4.)
 - **Context budget design** (former `harness-context-budget.md`): implemented in
   `harness/context.ts`; extended by D2.
 
@@ -490,8 +495,8 @@ thread, or kill the process.
       save a failed partial stream as a completed message then duplicate it on
       retry; make the session index incremental or repairable; make compaction
       item ids restart-safe; label partial streams as partial.
-      **Done 2026-11-14, except the index and the log are still read whole**
-      (F3.4 owns paging and an incremental index). Unreadable log entries are
+      **Done 2026-11-14, with the long-log read and index recovery completed by
+      F3.4.** Unreadable log entries are
       reported; a cut-off reply is marked cut off and a retry overwrites it; the
       index keeps a last-good copy and restores from it with a notice, setting the
       damaged file aside; usage is saved at most every two seconds; compaction
@@ -701,8 +706,9 @@ the user's toolchains, and delegates usefully in the default permission mode.
 
 ## Phase F3 — Thread lifecycle and data ownership (fix side)
 
-**Status:** in progress · **Depends on:** F1 · **Gate for:** trust in local data
-handling. (Conversation fork/export/edit-resend is D3.4.)
+**Status:** implementation complete; packaged desktop checks remain open ·
+**Depends on:** F1 · **Gate for:** trust in local data handling. (Conversation
+fork/export/edit-resend is D3.4.)
 
 - [x] **F3.1 Wire thread deletion (H5).** Add an authorized bridge verb that calls
       `SessionStore.remove()` (index + JSONL), with native session/grant
@@ -720,15 +726,54 @@ handling. (Conversation fork/export/edit-resend is D3.4.)
       `npm run verify` passed: 879 Node tests (one real-browser test skipped),
       502 UI tests and 233 native tests. A packaged desktop deletion pass is
       unrun (owner: repository maintainer).
-- [ ] **F3.2 Cross-process session lock.** Add a per-session writer lease so the
-      app and CLI cannot append divergent histories to one thread; a second
-      writer is refused with a clear error, not a README warning.
-- [ ] **F3.3 Settings migration notice (L4).** Tell users once that
-      `hiddenModels`/`hiddenProviders` were retired in favor of the model library;
-      do not silently re-show previously hidden models.
-- [ ] **F3.4 Long-thread read performance (L2, M13).** Page or stream the JSONL
+- [x] **F3.2 Cross-process session lock.** Add a per-session writer lease so the
+       app and CLI cannot append divergent histories to one thread; a second
+       writer is refused with a clear error, not a README warning.
+       **Done 2026-11-15.** Writable opens
+       acquire a PID-bound lease before projecting history. Every store
+       mutation respects it; reads and other sessions remain available. Close
+       and shutdown await turn admission, tools, compaction and saves before
+       releasing; failed opens and completed delegated runs release their
+       claims. Deletion acquires all descendants before removing logs. A dead
+       writer is recoverable without expiring a live or suspended process.
+       Regression coverage includes real competing processes, SIGKILL recovery,
+       abandoned-index recovery races, host lifecycle, failed-release retry and
+       an actual CLI process refused by an app-side host.
+       `npm run verify` passed: 893 Node tests (892 passed, one real-browser test
+       skipped), 502 UI tests, 233 native tests and zero audit vulnerabilities.
+       A packaged desktop handoff is unrun (owner: repository maintainer).
+- [x] **F3.3 Settings migration notice (L4).** Tell users once that
+       `hiddenModels`/`hiddenProviders` were retired in favor of the model library;
+       do not silently re-show previously hidden models.
+       **Done 2026-11-15.** A durable upgrade
+       receipt carries saved built-in-agent hide choices into automatic library
+       imports, with a one-time acknowledgement in Models & providers.
+       Acknowledgement never clears the exclusions. Explicit additions and
+       existing thread configuration stay unchanged. The CLI honors the same
+       receipt; failed migration saves refuse unfiltered catalog reads and can
+       retry. If an earlier build already erased the preferences, the notice
+       says they are unavailable and asks for review rather than inventing a
+       restoration. Tests cover persistence, native bounds, dispatch, import
+       ordering/failure, UI acknowledgement and a real CLI listing.
+       `npm run verify` passed: 905 Node tests (904 passed, one real-browser test
+       skipped), 505 UI tests, 234 native tests and zero audit vulnerabilities.
+       A packaged upgrade interaction is unrun (owner: repository maintainer).
+- [x] **F3.4 Long-thread read performance (L2, M13).** Page or stream the JSONL
       projection instead of loading the whole log; make the index incremental or
       repairable in-app.
+      **Done 2026-11-15.** The log is streamed
+      one record at a time, preserving compaction, ordering and damage reporting.
+      A constrained-heap regression opens a roughly 63 MB compacted log with a
+      32 MB heap. The index backup is atomically refreshed after each successful
+      index write and, when valid, restores a missing or damaged index on open;
+      the damaged file is kept and a host-wide storage warning reaches the app.
+      Readers wait through a writer's missing-index window. The index remains a
+      whole-file rewrite, and a missing or corrupt backup still requires manual
+      recovery; a stale backup can leave intact logs unlisted. Full transcript
+      pagination remains D3.4. Tests cover recovery, concurrent readers, failed
+      repair and backup staleness. `npm run verify` passed: 914 Node tests (one
+      real-browser test skipped), 512 UI tests and 234 native tests. A packaged
+      desktop recovery interaction is unrun (owner: repository maintainer).
 
 **Primary surfaces:** `harness/store.ts`, `harness/host.ts`, `index.ts`, `dto.rs`,
 `lib.rs`, `store.ts` (UI), `bridge.ts`, `mock.ts`, `settingsPersistence.ts`,
@@ -763,7 +808,8 @@ Stacklok enterprise harness comparison (2026-09-15).
 
 ## Phase D1 — Live evidence and quality baseline
 
-**Status:** not started (contract + CI separation done) · **Depends on:** F0–F1
+**Status:** offline runner and corpus implemented; live baselines remain open ·
+**Depends on:** F0–F1
 · **Gate for:** every quality claim, D2 tradeoffs, D4.1 parallelism, D5.4
 comparison, and the Orchestrator exit report. **Blocked on:** provider keys and
 spend; the maintainer with provider access owns model/price selection and runs.
@@ -775,20 +821,30 @@ always-on paid CI suite. (Former upgrade Phase 1 + Orchestrator baselines/3.5–
       temporary fixture workspace; select providers/models explicitly; obtain
       credentials via the keychain or a documented local-only injection; cap
       calls/cost/time; redact results; never run against the user's real repo by
-      default.
+      default. The runner and free scripted probes exist in `evals/harness/`;
+      authenticated provider runs and their evidence remain open.
 - [ ] **D1.2 Versioned coding-task corpus.** Bug repair, cross-file editing,
       test-driven change, ambiguous instruction/question, refusal of a dangerous
       action, recovery after tool failure, long tool-output task. Each has a clean
       fixture, bounded budget and executable assertions; no arbitrary repo fetch
-      at test time.
+      at test time. Seven synthetic cases and their deterministic checks are in
+      place; live measurement remains open.
 - [ ] **D1.3 Score behavior, not prose.** Tests passed, required edits, unintended
       changes, unsafe actions, turns/tool calls, tokens, elapsed, cost,
       interruptions, unrecovered errors. Keep raw evidence local; commit only
-      sanitized task definitions and aggregate baselines.
+      sanitized task definitions and aggregate baselines. The runner emits a
+      redacted report and distinguishes unobserved behavior; live results and
+      baseline comparisons remain open.
 - [ ] **D1.4 Reproducible baseline.** Fix model, effort, provider, harness
       revision, task revision and budget; repeated samples for noisy comparisons;
       a comparison harness gets the same model/workspace/permissions/budget, else
-      report no ranking.
+      report no ranking. An offline Harness report comparison now refuses
+      unmatched recorded metadata, corpus/evaluator hashes, task samples and
+      incomplete or manual results; it reports aggregate and per-task counts,
+      not a ranking. New reports
+      record the evaluator hash separately so different Harness revisions can be
+      compared without silently changing the checks. `npm run verify` passed on
+      the combined change set; live repeated baselines remain open.
 - [ ] **D1.5 Orchestrator baselines and tuning.** Record Lead-alone, Builder-alone
       and Small-alone baselines at highest supported effort; run the Balanced
       review experiment (3.6) and consult/pre-route tuning (3.5) as corpus
@@ -810,7 +866,7 @@ Subsequent phases compare against this baseline without inventing metrics.
 
 ## Phase D2 — Long-session coherence
 
-**Status:** not started (implementation exists; quality gate open) · **Depends
+**Status:** in progress (D2.1 implemented; quality gate open) · **Depends
 on:** D1 · **Gate for:** long unattended tasks.
 
 Extend request-fitting into context management that survives more than
@@ -818,13 +874,37 @@ tool-output growth. Model history stays a projection of the durable transcript;
 never destructively summarize the user's record. (Former upgrade Phase 2;
 subsumes M5, L5.)
 
-- [ ] **D2.1 One request-budget contract.** Account for system prompts, tools,
+- [x] **D2.1 One request-budget contract.** Account for system prompts, tools,
       text, reasoning/signatures, images, tool arguments/results, provider
       overhead and a model-appropriate output reserve. Estimates are estimates;
       provider usage is accounting truth. An absent output limit/window has a
       documented conservative fallback. **Send an explicit output-token cap on the
       OpenAI-compatible wire (M5).** Improve the chars÷4 estimate for CJK/dense
       code (L5).
+      **Implemented 2026-11-15:** known-window fitting and automatic compaction
+      reserve the exact cap sent on the Anthropic, OpenAI Responses and
+      OpenAI-compatible wires; unknown output limits have a bounded fallback,
+      and learning a window recalculates the cap. Message/tool structure,
+      interrupted-call fillers, opaque signatures, punctuation and non-ASCII
+      text are included in the estimate. Focused tests cover caps, thinking,
+      multilingual input, trimming, failed fits and learned-window retries.
+      The compaction transcript is now fitted against the same estimated input
+      budget, after the exact output reserve and serving-system prompt. It keeps
+      the first request and recent work, marks omissions, preserves Unicode
+      characters, and stops without a provider call if no useful excerpt fits.
+      Compaction uses a bounded fallback for unknown windows; a provider-reported
+      window can trigger one smaller summary retry, with history intact if it fails.
+      Router, suggestions, model tests and role/read probes now share the request
+      fitter and output reserve; unknown windows can be learned on overflow,
+      without replaying streamed output or usage. The Router's safe fallback
+      handles a request that cannot fit. Unknown windows use a provisional
+      32,768-token total budget until a real window is configured or reported;
+      the app explains the assumption and never presents it as a model fact.
+      Automatic compaction and safe refusal preserve the saved transcript.
+      Provider overhead and image costs remain estimates. Live quality and
+      tokenizer comparisons remain open (D1/D2.6). `npm run verify` passed:
+      974 Node tests (one real-browser test skipped), 517 UI tests and 234
+      native tests, with zero audit vulnerabilities.
 - [ ] **D2.2 Cheap deterministic trimming first.** Preserve recent evidence,
       artifact references and explicit elision markers; do not resend output
       already available via a pageable artifact; keep cache implications visible.
@@ -857,7 +937,7 @@ showing a measured improvement over the D1 baseline.
 
 ## Phase D3 — Basic parity (incomplete without these)
 
-**Status:** not started · **Depends on:** F0–F2; D1 for any quality claim ·
+**Status:** in progress (message-only Markdown export implemented) · **Depends on:** F0–F2; D1 for any quality claim ·
 **Gate for:** any "top-3" claim.
 
 - [ ] **D3.1 Signed, notarized releases + auto-updater.** Gatekeeper blocks every
@@ -890,6 +970,17 @@ showing a measured improvement over the D1 baseline.
       - Export + redaction from the canonical Harness log with size bounds;
         preserve thinking/signatures only where format/privacy permit; a redacted
         export excludes provider keys, MCP secrets and hidden child data.
+        **Markdown projection implemented 2026-11-15:** the thread menu saves
+        redacted parent messages only, with native grant/session checks, a
+        destination chosen in the save dialog, 64 MiB log / 8 MiB message and
+        output limits, and a 100,000-line per-message cap. Tool records,
+        reasoning, attachments and child sessions are
+        omitted. Redaction covers current provider and MCP values and common
+        credential formats, but unknown or retired secrets can remain, so the
+        file asks for review before sharing. Tests cover redaction, log bounds,
+        grant binding and failed/cancelled saves. Fork, canonical edit-and-resend
+        and full-fidelity export remain open. Packaged save-dialog testing is
+        unrun (owner: repository maintainer).
       - Preserve drafts and queued intent across a failed fork/compact/export.
 - [ ] **D3.5 Cross-platform strategy.** Windows and Linux builds, or a recorded
       decision to stay macOS-only with rationale. Sandbox seams exist (seatbelt vs
@@ -923,11 +1014,18 @@ parity with the leaders.
       workspace write conflicts; independent read-only exploration is the initial
       case; concurrent writers need explicit isolation. Highest-leverage parity
       item; the worktrees exist.
-- [ ] **D4.2 Narrow tool-authoring contract (6.1).** Document schema/argument
+- [x] **D4.2 Narrow tool-authoring contract (6.1).** Document schema/argument
       validation, canonical results, continuation, concurrency, permission
       subject, timeout, cancellation and replay classification. Keep registration
       in-process and trusted until a concrete third-party requirement and a
       separate trust design exist.
+      **Done 2026-11-15:** [TOOL_AUTHORING.md](TOOL_AUTHORING.md)
+      records the current in-process behavior, including shallow argument
+      freezing, the absence of automatic schema validation and a universal
+      tool deadline, and non-automatic recovery. `npm run verify` passed on the
+      combined change set: 934 Node tests passed (one real-browser test skipped),
+      517 UI tests and 234 native tests. An earlier full run timed out waiting
+      for an export response; that test passed alone and in the later full run.
 - [ ] **D4.3 MCP depth (6.2 + OAuth).** Profile discovery latency, schema tokens,
       generations, tool-result sizes and shutdown with many servers/tools;
       optimize only where measured. Add MCP OAuth, resources and prompts (today
@@ -991,10 +1089,33 @@ production-readiness backlog/verification.)
       turns/children, cancellation and relaunch. Bound heap, buffered protocol
       bytes, open processes, listeners, artifact retention and log growth; **fail**
       on unbounded growth, not merely measure it.
+      **Partial coverage:** `tests/tool-scheduler-stress.test.mjs` exercises
+      20,000 scheduled calls across repeated batches, asserts the default
+      ten-call concurrency bound and exclusive-call isolation, and cancels a
+      saturated 2,000-call batch while checking every queued result. This is
+      scheduler coverage. `tests/framing-stress.test.mjs` processes 6,000
+      fragmented frames at a reduced 64 KiB frame limit, asserts the reader's
+      retained buffer stays within that limit and is released on completion or
+      overflow, and checks that overflow closes the reader. A fake-process stress
+      regression also found that expiry timers retained pruned background-shell
+      output; timers are now cleared on pruning, explicit removal and teardown,
+      including late close events. Fake-process tests additionally check the
+      eight-running-shell limit per session, teardown, the 2 Mi-character output
+      buffer and reporting of dropped unread output. These checks do not prove
+      multi-hour sessions or bounds on total heap, OS processes, listeners or
+      retained artifacts. The remaining D5.1 coverage stays open.
 - [ ] **D5.2 Crash/fault and adversarial suites (7.2).** Provider hangs, malformed
       streams, filesystem errors, full quotas, process death, revoked grants,
       changed MCP configuration, malicious tool text, repeated stop/resume. Keep
       secrets and private source out of artifacts.
+      **Partial coverage:** `tests/web-cancellation.test.mjs` reproduces stopped
+      fetches starting or following a redirect and checks that already-stopped
+      searches never start. It also checks in-flight fetch cancellation and
+      listener cleanup over 500 stubbed fetches. The remaining fault suite and
+      live-provider behavior stay open. `npm run verify` reached the native
+      suite but failed `capture_policy_keeps_previously_visible_files_when_ignore_rules_change`
+      (snapshot state `unavailable`, expected `ready`); that test passed when
+      rerun alone. A full passing verification on this change set remains open.
 - [ ] **D5.3 Packaged release matrix (7.3).** Trusted and untrusted workspaces,
       sandbox enforcement, provider credentials, cancellation, approvals, restart
       recovery, compaction, fork/export, child inspection. Record macOS/version/

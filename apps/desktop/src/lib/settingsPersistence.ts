@@ -1,4 +1,5 @@
 import { normalizeCustomCommands } from "./composerText";
+import { modelLibraryMigrationFromSettings, normalizeModelLibraryMigration, type ModelLibraryMigration } from "../../../../packages/glitter-harness/src/model-library-migration";
 import { normalizeHarnessLimits } from "./harnessLimits";
 import { normalizeOrchestratorGoal, normalizeOrchestratorModels } from "./orchestrator";
 import { normalizeHarnessRules, normalizeProtectedPaths } from "./permissionRules";
@@ -24,11 +25,12 @@ const RETIRED_SETTINGS = new Set(["museBin", "museApiKey", "museAuthMode", "cont
 
 export function settingsFields(settings: Settings): Settings {
   const { theme, uiFont, darkIntensity, accentColor, accentSidebar, sidebarTranslucency, sidebarDensity, reduceMotion, thinkingOrb, defaultModel, defaultProviderId, defaultEffort, defaultApprovalMode, harnessRules, protectedPaths, harnessLimits, disableTerminal, notifications, editor, customCommands, suggestionsEnabled, suggestionsModelId, shortcutOverrides, orchestratorEnabled, orchestratorGoal, orchestratorModels, workspaces } = settings;
-  return { theme, uiFont: normalizeUiFont(uiFont), darkIntensity: DARK_INTENSITIES.find((level) => level === darkIntensity) ?? "mid", accentColor, accentSidebar, sidebarTranslucency: normalizeTranslucency(sidebarTranslucency), sidebarDensity: SIDEBAR_DENSITIES.find((density) => density === sidebarDensity) ?? "standard", reduceMotion: reduceMotion === true, thinkingOrb: THINKING_ORBS.find((style) => style === thinkingOrb) ?? "auto", defaultModel, defaultProviderId, defaultEffort, defaultApprovalMode, harnessRules: normalizeHarnessRules(harnessRules), protectedPaths: normalizeProtectedPaths(protectedPaths), harnessLimits: normalizeHarnessLimits(harnessLimits), disableTerminal: disableTerminal === true, notifications: notifications ?? true, editor: editor && EDITOR_CHOICES.includes(editor) ? editor : "default", customCommands: normalizeCustomCommands(customCommands), suggestionsEnabled: suggestionsEnabled === true, suggestionsModelId: typeof suggestionsModelId === "string" && suggestionsModelId.trim() ? suggestionsModelId.trim() : undefined, shortcutOverrides: normalizeShortcutOverrides(shortcutOverrides), orchestratorEnabled: orchestratorEnabled === true, orchestratorGoal: normalizeOrchestratorGoal(orchestratorGoal), orchestratorModels: normalizeOrchestratorModels(orchestratorModels), workspaces };
+  return { theme, uiFont: normalizeUiFont(uiFont), darkIntensity: DARK_INTENSITIES.find((level) => level === darkIntensity) ?? "mid", accentColor, accentSidebar, sidebarTranslucency: normalizeTranslucency(sidebarTranslucency), sidebarDensity: SIDEBAR_DENSITIES.find((density) => density === sidebarDensity) ?? "standard", reduceMotion: reduceMotion === true, thinkingOrb: THINKING_ORBS.find((style) => style === thinkingOrb) ?? "auto", defaultModel, defaultProviderId, modelLibraryMigration: normalizeModelLibraryMigration(settings.modelLibraryMigration), defaultEffort, defaultApprovalMode, harnessRules: normalizeHarnessRules(harnessRules), protectedPaths: normalizeProtectedPaths(protectedPaths), harnessLimits: normalizeHarnessLimits(harnessLimits), disableTerminal: disableTerminal === true, notifications: notifications ?? true, editor: editor && EDITOR_CHOICES.includes(editor) ? editor : "default", customCommands: normalizeCustomCommands(customCommands), suggestionsEnabled: suggestionsEnabled === true, suggestionsModelId: typeof suggestionsModelId === "string" && suggestionsModelId.trim() ? suggestionsModelId.trim() : undefined, shortcutOverrides: normalizeShortcutOverrides(shortcutOverrides), orchestratorEnabled: orchestratorEnabled === true, orchestratorGoal: normalizeOrchestratorGoal(orchestratorGoal), orchestratorModels: normalizeOrchestratorModels(orchestratorModels), workspaces };
 }
 
 export class SettingsPersistence {
   private unknownSettings: Record<string, unknown> = {};
+  private migration?: ModelLibraryMigration;
   private queue: Promise<unknown> = Promise.resolve();
   constructor(private store: SettingsStore, private preserveLegacyKey?: (key: string) => Promise<void>) {}
 
@@ -41,6 +43,7 @@ export class SettingsPersistence {
   load(): Promise<Settings> {
     return this.serialize(async () => {
       const saved = await this.store.get<Record<string, unknown>>("settings") ?? {};
+      this.migration = modelLibraryMigrationFromSettings(saved);
       this.unknownSettings = Object.fromEntries(Object.entries(saved).filter(([key]) => !(key in DEFAULT_SETTINGS) && !RETIRED_SETTINGS.has(key)));
       const legacyKey = typeof saved.museApiKey === "string" ? saved.museApiKey.trim() : "";
       if (legacyKey && legacyKey !== "••••••••") {
@@ -55,9 +58,9 @@ export class SettingsPersistence {
         }
       }
       const disableTerminal = typeof saved.disableTerminal === "boolean" ? saved.disableTerminal : saved.disableShell === true;
-      const settings = settingsFields({ ...DEFAULT_SETTINGS, ...(saved as Partial<Settings>), disableTerminal });
+      const settings = settingsFields({ ...DEFAULT_SETTINGS, ...(saved as Partial<Settings>), disableTerminal, modelLibraryMigration: this.migration });
       // Rewrite once so retired keys, a plain-text key among them, leave the file.
-      if (Object.keys(saved).some((key) => RETIRED_SETTINGS.has(key))) await this.writeSettings(settings);
+      if (Object.keys(saved).some((key) => RETIRED_SETTINGS.has(key)) || JSON.stringify(saved.modelLibraryMigration) !== JSON.stringify(settings.modelLibraryMigration)) await this.writeSettings(settings);
       return settings;
     });
   }
@@ -68,7 +71,9 @@ export class SettingsPersistence {
   }
 
   private async writeSettings(settings: Settings) {
-    await this.store.set("settings", { ...this.unknownSettings, ...settings });
+    const migration = settings.modelLibraryMigration ?? this.migration;
+    await this.store.set("settings", { ...this.unknownSettings, ...settings, modelLibraryMigration: migration });
     await this.store.save();
+    this.migration = migration;
   }
 }

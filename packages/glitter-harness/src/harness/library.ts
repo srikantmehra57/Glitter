@@ -11,8 +11,8 @@ import { harnessDir, type SessionMeta } from "./store.js";
  * family table still answer for it; a field they set wins over all of them.
  *
  * The file lives beside the session store, written 0600 like the session logs.
- * The harness host process is its only writer — the renderer edits the library
- * through bridge verbs — so writes need no cross-process lock.
+ * Hosts own its writes — the renderer edits it through bridge verbs — and
+ * serialize mutations within a host. Session writer leases do not cover this file.
  */
 
 export type UserModelEntry = {
@@ -23,6 +23,8 @@ export type UserModelEntry = {
   displayName?: string;
   /** Input window in tokens. Unset or null is unknown: learned, catalog and family still apply. */
   contextWindow?: number | null;
+  /** Maximum output tokens. Unset or null selects a cap from available model metadata. */
+  maxOutputTokens?: number | null;
   /** Effort levels the model accepts, from the app's tier vocabulary. Unset means not chosen; empty means none. */
   efforts?: string[];
   defaultEffort?: string;
@@ -105,6 +107,7 @@ export function normalizeEntry(value: unknown): UserModelEntry | null {
     model,
     ...(cleanText(row.displayName, MAX_NAME_LENGTH) ? { displayName: cleanText(row.displayName, MAX_NAME_LENGTH) } : {}),
     ...(row.contextWindow !== undefined ? { contextWindow: cleanWindow(row.contextWindow) } : {}),
+    ...(row.maxOutputTokens !== undefined ? { maxOutputTokens: cleanWindow(row.maxOutputTokens) } : {}),
     ...(efforts ? { efforts } : {}),
     ...(defaultEffort && efforts?.includes(defaultEffort) ? { defaultEffort } : {}),
     ...(row.images !== undefined ? { images: cleanFlag(row.images) } : {}),

@@ -69,9 +69,14 @@ async function hostBundle() {
 
 async function sourceIdentity() {
   const hash = createHash("sha256");
+  const evaluator = createHash("sha256");
   for (const folder of ["packages/glitter-harness/src", "evals/harness", "evals/orchestrator"]) {
     const files = (await readdir(join(ROOT, folder), { recursive: true })).filter((file) => /\.(?:ts|mjs)$/.test(file) && !String(file).startsWith("reports/")).sort();
-    for (const file of files) hash.update(`${folder}/${file}\0`).update(await readFile(join(ROOT, folder, file))).update("\0");
+    for (const file of files) {
+      const contents = await readFile(join(ROOT, folder, file));
+      hash.update(`${folder}/${file}\0`).update(contents).update("\0");
+      if (folder.startsWith("evals/")) evaluator.update(`${folder}/${file}\0`).update(contents).update("\0");
+    }
   }
   let revision = null;
   let dirty = null;
@@ -79,7 +84,7 @@ async function sourceIdentity() {
     revision = execFileSync("git", ["rev-parse", "HEAD"], { cwd: ROOT, encoding: "utf8", timeout: 10_000 }).trim();
     dirty = Boolean(execFileSync("git", ["status", "--porcelain", "--", "packages/glitter-harness/src", "evals/harness", "evals/orchestrator"], { cwd: ROOT, encoding: "utf8", timeout: 10_000 }).trim());
   } catch { /* A source archive can still be identified by its hash. */ }
-  return { revision, dirty, sourceSha256: hash.digest("hex"), corpusSha256: createHash("sha256").update(JSON.stringify(HARNESS_TASKS)).digest("hex") };
+  return { revision, dirty, sourceSha256: hash.digest("hex"), corpusSha256: createHash("sha256").update(JSON.stringify(HARNESS_TASKS)).digest("hex"), evaluatorSha256: evaluator.digest("hex") };
 }
 
 function sandboxedChecker(bundle, fixtureScratch, task) {

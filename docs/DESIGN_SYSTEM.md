@@ -351,8 +351,11 @@ Mark as unread/read and Delete stay first-class thread actions. Open in Finder
 and Copy path follow the thread's worktree when it has one. Copy task path is
 Harness-only because only Harness has a canonical per-session JSONL log; Copy
 log path is the app log, Copy session ID is exact, and Go to config opens
-Glitter's own settings document, never a renderer-supplied path. Fork and export
-are not yet available for Harness threads. View model trajectory opens Usage filtered to that thread;
+Glitter's own settings document, never a renderer-supplied path. **Export
+Markdown** saves the thread's recorded messages through the native save dialog;
+the file identifies its omissions and asks for review before sharing. It is
+hidden in preview, which has no saved thread. Fork is not yet available for
+Harness threads. View model trajectory opens Usage filtered to that thread;
 Report issue opens a pre-filled GitHub draft but never submits it. The long menu
 scrolls inside short windows.
 
@@ -528,11 +531,10 @@ and the list's header names the open provider. It lists connected providers in
 a fixed order, with no Agents section. A dot marks the provider the thread's
 model comes from. The list shows that provider's models; catalogs that mix labs
 group them under lab headings inside the list, never as a third level. Search
-spans every provider, with provider headings. Models switched off in Settings → Models leave
-the list (the thread's current model stays), and a provider switched off — or
-with every model off — leaves the rail unless the thread's model comes from it;
-the foot says how many are hidden
-and links to Manage models and Manage providers. One click on a row picks it
+spans every provider, with provider headings. The library in Settings → Models &
+providers decides which models are offered; the old hide switches are retired.
+Removing a library entry leaves existing threads unchanged. The foot links to
+managing the library. One click on a row picks it
 and closes. A built-in agent thread gets one **Orchestrator** switch row above
 the list: off, it describes routing across the role models in Settings, or says
 a Lead and Builder are needed first and leads to Settings; on, it names the
@@ -653,37 +655,73 @@ and the navigation, search and the command palette all read those names.
 | System | Diagnostics · About |
 
 - **Models & providers**: one page for where models come from and which models
-  the picker offers. **New thread defaults** first — the default model and
-  default reasoning effort, chosen from the library, with a quiet
-  **Refresh the library's details** note under the card. **Providers** next:
-  the bring-your-own-key callout, the **Model providers** card whose line
-  counts the connected ones, then the optional **Web search** card. Custom
-  endpoints are added with **Add a custom endpoint** (a full-width quiet row at
-  the foot of the card): the form asks for a name, the API type
-  (OpenAI-compatible — Chat Completions, or Anthropic — Messages), the address,
-  and a key that may stay empty when the endpoint needs none. The keychain
-  mints each endpoint's id; the app shows only the user's own name, and the
-  endpoint's mark is its name's initials on the custom tile. Any number can
-  coexist, each as its own row and its own provider in the model picker;
-  changing an endpoint's address asks for its key again, so a saved key is
-  never sent to a new server. Web search — Tavily, Brave Search and Exa, in
-  that order — reuses the provider row with a Globe mark in place of the
-  provider tile, a key form with no address, and a **Get a key at** link; its
-  heading names the provider the agent searches with once one is keyed, and
-  otherwise says the agent can still fetch pages the user or it names. The
-  first key saved is the one used. **Model library** last: only the models the
-  user added, grouped by provider, each row showing its name, context window,
-  effort range, price and modality tags, with **Edit**, **Test** (one word, the
-  reply time as a chip, or why it failed) and **Remove**, and a search field
-  over the library. **Add model** opens a dialog: choose the provider, pick a
-  suggestion from the provider's own listing or type the model id, and fill in
-  anything the provider does not report — a display name, the context window in
-  tokens, the effort levels as chips with one marked **Default**, and image,
-  document and video support that may stay **Unknown**. What the user sets is
-  what the model uses at runtime; what they leave open follows what the
-  provider reports. The dialog is 560px with the shared modal chrome: a head
-  with the title and close, a scrolling body, and a foot with the provider
-  summary, Cancel and the primary save.
+  the picker offers. An affected upgrade opens with the existing
+  `.settings-callout` treatment: **Your model library replaces hide switches**.
+  It explains that saved hide choices exclude automatic imports, while explicit
+  additions and existing threads stay unchanged. **Got it** saves the
+  acknowledgement without clearing those exclusions. When an earlier build
+  already removed the choices, the notice says they are unavailable and asks
+  the user to review the library instead of claiming to restore them. New
+   installs and unused old switches need no notice. **Providers** comes first:
+   a master-detail panel with connected providers in a 200px rail and the selected
+   provider's connection settings and model list beside it. The rail contains only
+   connected providers, split into Providers and Custom endpoints; removed providers
+   leave the rail and picker immediately. Each rail row ends in a 7px status dot —
+   success when the provider has at least one model in the picker, warning when it
+   is connected but has none — with the count or the next step on hover. **Add
+   provider** opens a searchable, two-column gallery: a **Create custom endpoint**
+   card first, then the available built-ins grouped under **Model labs**, **Gateways
+   & hosting** and **On this Mac**, each card a mark, a name, one line and a chevron.
+   Selecting a card opens that provider's connection form; saving selects it and
+   opens its model list. At compact widths the rail becomes a horizontal list above
+   the details. **New thread defaults** follows the panel — the default model and
+   reasoning effort, chosen from the connected library, with a quiet **Refresh the
+   library's details** action. A saved default that left the library stays visible
+   in the picker, labelled **Saved selection · not in the current catalog**. **Web
+   search** is a collapsed optional section after defaults.
+   The connection form is always visible in the detail, not folded behind an edit
+   toggle: a **Name** (custom endpoints only), **Base URL**, **API format** and **API
+   key**, then one primary action (**Connect**, **Enable**, **Add endpoint** or
+   **Save** once connected). A hosted provider's Base URL is read-only — the key is
+   only ever sent to that fixed address — and its API format is a read-only line;
+   custom endpoints edit both, and local servers edit the address. The key field has
+   a show/hide eye; once a key is saved the field shows only its mask and asks for a
+   new key to replace it. A connected provider's detail head carries its mark, name,
+   a **Connected** status with the same dot, and a quiet danger **Remove**. Custom
+   endpoints are minted by the keychain under their own id; the app shows only the
+   user's name, and the endpoint's mark is its initials on the custom tile. Any
+   number can coexist, each its own rail row and its own provider in the model
+   picker; changing an endpoint's address asks for its key again, so a saved key is
+   never sent to a new server. Web search — Tavily, Brave Search and Exa, in that
+   order — reuses a compact key row with a Globe mark, no address, and a **Get a key
+   at** link; its heading names the provider the agent searches with once one is
+   keyed, and otherwise says the agent can still fetch pages the user or it names.
+   The first key saved is the one used. **Model list** in each provider's details:
+   only the models the user added for that provider, as a flat bordered list, each
+   row showing its name, context window, output cap, effort range, price and modality
+   tags, with **Edit**, **Test** (the reply time as a chip, or why it failed) and
+   **Remove**; a search field appears past six models. An empty list is a dashed box
+   — **No models are configured** — with **Add model** scoped to that provider.
+   **Add model** opens a dialog with that provider selected: a **Smart configuration**
+   switch (on by default) fills what the provider reports when a suggestion is picked
+   or an exact listed id is typed; off, a pick sets only the id. **Model ID**, then
+   **Context window** and **Max output tokens** side by side, are always visible;
+   suggestions stay reachable in a bounded scrolling list with refresh. **Advanced
+   settings** starts collapsed for additions (open for edits): a display name, the
+   effort levels as chips with one marked **Default**, and image, document and video
+   support that may stay **Unknown**. The context and output fields use the
+   placeholder **Automatic**. When the context window is unknown, the harness
+   uses a provisional request budget and says so without presenting it as the
+   model's actual window. The output value is the maximum the model may use: the
+   harness may lower it to leave room in the known or provisional budget and says
+   when it does. With no value it uses the model listing or a bounded fallback.
+   The cap reaches the wire as Anthropic's
+   `max_tokens`, OpenAI's `max_output_tokens`, or a gateway's `max_tokens`.
+   Model ids retain all vendor/path segments after the
+   hosting provider's prefix. Provider and model id are fixed during edits, so editing
+   metadata cannot silently create a second entry. The dialog is 560px with the shared
+   modal chrome: a head with the title and close, a scrolling body, and a foot with
+   **Reset form**, the provider summary, Cancel and the primary save.
 - **Orchestrator**: **Use Orchestrator for new threads** (off by default; the
   help names the default agent when it is not the built-in one), then **Goal** —
   Optimize for cost, Balanced or Optimize for output, each with a one-line
@@ -1026,6 +1064,7 @@ Centered, 420px, search field + command rows with shortcut glyphs. Arrow keys + 
 | Running | Timeline + plan + Stop |
 | Waiting | Approval / question card, focus moved, `alertdialog` |
 | Failed | Banner + retry/settings |
+| Storage recovery | Dismissible warning banner above the thread, including host-wide thread-index recovery; preserve any existing storage warning |
 | Interrupted | Receipt on the run + Continue. Harness also offers Leave stopped, which sends nothing. File undo stays the snapshot control. |
 | Offline | Top banner, composer disabled |
 | Preview | Badge on sidebar; no live host commands |

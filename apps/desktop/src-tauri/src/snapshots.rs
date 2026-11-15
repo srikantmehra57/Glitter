@@ -1426,7 +1426,7 @@ mod tests {
         f.write(".gitignore", b"user.txt\n");
         f.write("user.txt", b"agent\n");
         let info = f.end("s1", "t1");
-        assert_eq!(info.state, "ready");
+        assert_eq!(info.state, "ready", "{:?}", info.reason);
         assert_eq!(info.files, [".gitignore", "user.txt"]);
         assert!(f.restore(&info, false).conflicts.is_empty());
         assert_eq!(std::fs::read(f.root.join("user.txt")).unwrap(), b"before\n");

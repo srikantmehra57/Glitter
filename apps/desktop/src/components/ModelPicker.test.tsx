@@ -169,16 +169,15 @@ it("lists a fast variant as its own row, tagged Fast, and marks it on the trigge
   expect(screen.getByLabelText("Fast")).toBeInTheDocument();
 });
 
-it("keeps a model whose provider lost its key in the rail, marked unavailable", () => {
+it("does not offer a model or provider whose key was removed", () => {
   const models: Model[] = [
     { modelId: "anthropic/claude-sonnet", providerId: "anthropic", displayLabel: "Claude Sonnet" },
     { modelId: "kilo/auto", providerId: "kilo", displayLabel: "Auto", unavailable: true },
   ];
   render(<ModelPicker models={models} value={modelKey(models[0])} loading={false} disabled={false} onChange={vi.fn()} onRescan={async () => {}} />);
   fireEvent.click(screen.getByRole("button", { name: "Model" }));
-  expect(screen.getAllByRole("tab").map((tab) => tab.getAttribute("aria-label"))).toEqual(["Anthropic", "Kilo API"]);
-  fireEvent.click(screen.getByRole("tab", { name: "Kilo API" }));
-  expect(screen.getByRole("option", { name: /Auto/ })).toHaveTextContent("Unavailable");
+  expect(screen.getAllByRole("tab").map((tab) => tab.getAttribute("aria-label"))).toEqual(["Anthropic"]);
+  expect(screen.queryByRole("option", { name: /Auto/ })).not.toBeInTheDocument();
 });
 
 const ORCHESTRATOR = { goal: "balanced" as const, models: { lead: { modelId: "anthropic/claude-opus" }, builder: { modelId: "anthropic/claude-haiku" } } };

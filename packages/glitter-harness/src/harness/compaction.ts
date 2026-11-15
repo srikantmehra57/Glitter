@@ -1,4 +1,5 @@
-import type { ChatMessage, ContentPart } from "./wire.js";
+import { UNKNOWN_CONTEXT_WINDOW, UNKNOWN_OUTPUT_TOKENS, contextBudget, estimateRequestTokens, safePrefixEnd, safeSuffixStart } from "./context.js";
+import type { ChatMessage, ContentPart, SystemPrompt } from "./wire.js";
 
 /**
  * Summarizing compaction. When a thread's history nears the model's window
@@ -19,9 +20,15 @@ export const COMPACT_AT = 0.8;
 export const COMPACT_MIN_MESSAGES = 6;
 /** A summary must not hold a thread open indefinitely. */
 export const COMPACTION_TIMEOUT_MS = 120_000;
-/** The transcript the summarizer reads is capped at this share of the window. */
+/** Use only this share of the remaining input space for the transcript. */
 const TRANSCRIPT_SHARE = 0.6;
-const CHARS_PER_TOKEN = 4;
+/** Keep request construction bounded even for a model with an enormous window. */
+const MAX_TRANSCRIPT_CHARS = 2_000_000;
+/** Unknown windows still need a bounded request, although this is not a model limit. */
+const UNKNOWN_TRANSCRIPT_CHARS = 400_000;
+const UNKNOWN_SUMMARY_TOKENS = contextBudget(UNKNOWN_CONTEXT_WINDOW, UNKNOWN_OUTPUT_TOKENS).input;
+/** Do not replace a thread with a summary made from an effectively empty excerpt. */
+const MIN_EXCERPT_CHARS = 512;
 /** Each tool result and each assistant reply is shortened to this in the transcript. */
 const RESULT_CHARS = 2_000;
 const REPLY_CHARS = 4_000;
@@ -43,12 +50,13 @@ function partText(parts: readonly ContentPart[]): string {
 }
 
 function shorten(text: string, limit: number): string {
+  if (limit <= 0) return "";
   if (text.length <= limit) return text;
   const marker = `\n… [at least ${text.length - limit} characters omitted] …\n`;
-  if (marker.length >= limit) return text.slice(0, limit);
+  if (marker.length >= limit) return limit >= 3 ? "[…]" : "";
   const available = limit - marker.length;
   const head = Math.floor(available * 0.7);
-  return `${text.slice(0, head)}${marker}${text.slice(text.length - (available - head))}`;
+  return `${text.slice(0, safePrefixEnd(text, head))}${marker}${text.slice(safeSuffixStart(text, text.length - (available - head)))}`;
 }
 
 /** Keep the latest request's original parts, including image attachments. */
@@ -66,20 +74,24 @@ export function lastUserContent(messages: readonly ChatMessage[]): readonly Cont
  * oldest middle is dropped and marked, keeping the first request and the
  * latest work.
  */
-export function transcriptOf(messages: readonly ChatMessage[], maxChars: number): string {
-  maxChars = Math.max(0, Math.floor(maxChars));
-  if (!maxChars) return "";
-  const entries: string[] = messages.map((message) => {
+function transcriptEntries(messages: readonly ChatMessage[]): string[] {
+  return messages.map((message) => {
     if (message.role === "user") return `USER:\n${partText(message.content)}`;
     if (message.role === "tool") return message.results.map((result) => `TOOL RESULT (${result.name}${result.isError ? ", failed" : ""}):\n${shorten(result.output, RESULT_CHARS)}`).join("\n\n");
     const calls = (message.toolCalls ?? []).map((call) => `TOOL CALL ${call.name} ${shorten(JSON.stringify(call.input), RESULT_CHARS)}`);
     return [message.text ? `ASSISTANT:\n${shorten(message.text, REPLY_CHARS)}` : "", ...calls].filter(Boolean).join("\n");
   }).filter(Boolean);
+}
+
+function projectTranscript(entries: readonly string[], maxChars: number): string {
+  maxChars = Math.max(0, Math.floor(maxChars));
+  if (!maxChars || !entries.length) return "";
   let total = entries.reduce((sum, entry) => sum + entry.length + 2, 0);
   if (total <= maxChars) return entries.join("\n\n");
+  if (entries.length === 1) return shorten(entries[0], maxChars);
+  if (maxChars < 160) return shorten(`${shorten(entries[0], maxChars)}\n[… earlier entries omitted …]\n${shorten(entries[entries.length - 1], maxChars)}`, maxChars);
   // Keep the first entry (the original request) and as much of the end as fits.
-  const first = shorten(entries[0], Math.min(maxChars, Math.max(1_000, Math.floor(maxChars / 4))));
-  if (entries.length === 1) return first;
+  const first = shorten(entries[0], Math.max(1, Math.floor((maxChars - 80) / 4)));
   const tail: string[] = [];
   total = first.length + 80;
   for (let index = entries.length - 1; index > 0; index -= 1) {
@@ -94,14 +106,44 @@ export function transcriptOf(messages: readonly ChatMessage[], maxChars: number)
     total += size;
   }
   const dropped = entries.length - 1 - tail.length;
-  return [first, `[… ${dropped} earlier entries omitted …]`, ...tail].join("\n\n").slice(0, maxChars);
+  return [first, ...(dropped ? [`[… ${dropped} earlier entries omitted …]`] : []), ...tail].join("\n\n");
 }
 
-/** The single request the summarizer gets. */
-export function summaryRequest(messages: readonly ChatMessage[], windowTokens: number | null, instructions?: string): ChatMessage[] {
-  const maxChars = windowTokens ? Math.max(8_000, Math.floor(windowTokens * TRANSCRIPT_SHARE * CHARS_PER_TOKEN)) : 400_000;
-  const extra = instructions?.trim() ? `\n\nThe user asked the summary to focus on: ${instructions.trim()}` : "";
-  return [{ role: "user", content: [{ type: "text", text: `Summarize this conversation for the agent to continue from.${extra}\n\n<transcript>\n${transcriptOf(messages, maxChars)}\n</transcript>` }] }];
+/** The bounded text view used by the summarizer; the stored transcript is untouched. */
+export function transcriptOf(messages: readonly ChatMessage[], maxChars: number): string {
+  return projectTranscript(transcriptEntries(messages), maxChars);
+}
+
+/** The single summarizer request, fitted with the same estimator as the model call. */
+export function summaryRequest(messages: readonly ChatMessage[], options: { system: SystemPrompt; inputBudget: number | null; instructions?: string; provisional?: boolean }): ChatMessage[] {
+  const extra = options.instructions?.trim() ? `\n\nThe user asked the summary to focus on: ${options.instructions.trim()}` : "";
+  const request = (transcript: string): ChatMessage[] => [{ role: "user", content: [{ type: "text", text: `Summarize this conversation for the agent to continue from.${extra}\n\n<transcript>\n${transcript}\n</transcript>` }] }];
+  const estimate = (transcript: string) => estimateRequestTokens({ system: options.system, messages: request(transcript), tools: [] });
+  const emptyTokens = estimate("");
+  const inputBudget = options.inputBudget ?? UNKNOWN_SUMMARY_TOKENS;
+  const target = emptyTokens + Math.floor((inputBudget - emptyTokens) * TRANSCRIPT_SHARE);
+  if (target <= emptyTokens) throw new Error("There is not enough context to summarize this thread. The full transcript is preserved; choose a model with a larger context window.");
+
+  // Format entries once. A bounded binary search finds a character limit whose
+  // actual estimated token cost fits; this handles CJK and code without
+  // assuming a fixed number of characters per token.
+  const entries = transcriptEntries(messages);
+  if (!entries.length) throw new Error("There is no usable conversation to summarize. The full transcript is preserved.");
+  const size = entries.reduce((sum, entry) => sum + entry.length + 2, 0);
+  const maxChars = Math.min(size, options.inputBudget == null || options.provisional ? UNKNOWN_TRANSCRIPT_CHARS : MAX_TRANSCRIPT_CHARS);
+  const full = projectTranscript(entries, maxChars);
+  if (estimate(full) <= target) return request(full);
+  let low = Math.min(MIN_EXCERPT_CHARS, maxChars);
+  let high = maxChars - 1;
+  let best: string | undefined;
+  while (low <= high) {
+    const middle = Math.floor((low + high) / 2);
+    const candidate = projectTranscript(entries, middle);
+    if (estimate(candidate) <= target) { best = candidate; low = middle + 1; }
+    else high = middle - 1;
+  }
+  if (!best) throw new Error("There is not enough context to summarize this thread. The full transcript is preserved; choose a model with a larger context window.");
+  return request(best);
 }
 
 /** Keep the summary separate so another compaction can find the original request. */

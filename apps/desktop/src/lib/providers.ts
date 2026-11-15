@@ -28,20 +28,25 @@ export type ProviderEntry = {
 };
 
 export const PROVIDERS: ProviderEntry[] = [
-  { id: "anthropic", name: "Anthropic", detail: "Claude models, with extended thinking for effort levels.", placeholder: "sk-ant-…", keyUrl: "https://platform.claude.com/settings/keys" },
-  { id: "openai", name: "OpenAI", detail: "GPT and reasoning models.", placeholder: "sk-…", keyUrl: "https://platform.openai.com/api-keys" },
-  { id: "google", name: "Google Gemini", detail: "Gemini models, with a key from Google AI Studio.", placeholder: "AIza…", keyUrl: "https://aistudio.google.com/apikey" },
-  { id: "openrouter", name: "OpenRouter", detail: "Hundreds of models from many labs behind one key.", placeholder: "sk-or-…", keyUrl: "https://openrouter.ai/settings/keys" },
-  { id: "cline", name: "Cline API", detail: "Anthropic, OpenAI, Google and more behind one Cline key.", placeholder: "sk-…", keyUrl: "https://app.cline.bot/dashboard/account" },
-  { id: "kilo", name: "Kilo API", detail: "Anthropic, OpenAI, Google and more behind one Kilo key.", placeholder: "eyJ…", keyUrl: "https://app.kilo.ai/profile" },
-  { id: "xai", name: "xAI", detail: "Grok models through the xAI API.", placeholder: "xai-…", keyUrl: "https://console.x.ai/" },
-  { id: "deepseek", name: "DeepSeek", detail: "DeepSeek chat and reasoner models.", placeholder: "sk-…", keyUrl: "https://platform.deepseek.com/api_keys" },
-  { id: "groq", name: "Groq", detail: "Open models on fast inference hardware.", placeholder: "gsk_…", keyUrl: "https://console.groq.com/keys" },
-  { id: "mistral", name: "Mistral", detail: "Mistral and Codestral models.", keyUrl: "https://console.mistral.ai/api-keys" },
-  { id: "nvidia", name: "NVIDIA NIM", detail: "Open models such as Kimi, GLM and Nemotron, hosted by NVIDIA.", placeholder: "nvapi-…", keyUrl: "https://build.nvidia.com/settings/api-keys" },
+  { id: "anthropic", name: "Anthropic", detail: "Claude models, with extended thinking for effort levels.", placeholder: "sk-ant-…", keyUrl: "https://platform.claude.com/settings/keys", defaultUrl: "https://api.anthropic.com/v1" },
+  { id: "openai", name: "OpenAI", detail: "GPT and reasoning models.", placeholder: "sk-…", keyUrl: "https://platform.openai.com/api-keys", defaultUrl: "https://api.openai.com/v1" },
+  { id: "google", name: "Google Gemini", detail: "Gemini models, with a key from Google AI Studio.", placeholder: "AIza…", keyUrl: "https://aistudio.google.com/apikey", defaultUrl: "https://generativelanguage.googleapis.com/v1beta/openai" },
+  { id: "openrouter", name: "OpenRouter", detail: "Hundreds of models from many labs behind one key.", placeholder: "sk-or-…", keyUrl: "https://openrouter.ai/settings/keys", defaultUrl: "https://openrouter.ai/api/v1" },
+  { id: "cline", name: "Cline API", detail: "Anthropic, OpenAI, Google and more behind one Cline key.", placeholder: "sk-…", keyUrl: "https://app.cline.bot/dashboard/account", defaultUrl: "https://api.cline.bot/api/v1" },
+  { id: "kilo", name: "Kilo API", detail: "Anthropic, OpenAI, Google and more behind one Kilo key.", placeholder: "eyJ…", keyUrl: "https://app.kilo.ai/profile", defaultUrl: "https://ai-gateway.kilo.ai/api/v1" },
+  { id: "xai", name: "xAI", detail: "Grok models through the xAI API.", placeholder: "xai-…", keyUrl: "https://console.x.ai/", defaultUrl: "https://api.x.ai/v1" },
+  { id: "deepseek", name: "DeepSeek", detail: "DeepSeek chat and reasoner models.", placeholder: "sk-…", keyUrl: "https://platform.deepseek.com/api_keys", defaultUrl: "https://api.deepseek.com/v1" },
+  { id: "groq", name: "Groq", detail: "Open models on fast inference hardware.", placeholder: "gsk_…", keyUrl: "https://console.groq.com/keys", defaultUrl: "https://api.groq.com/openai/v1" },
+  { id: "mistral", name: "Mistral", detail: "Mistral and Codestral models.", keyUrl: "https://console.mistral.ai/api-keys", defaultUrl: "https://api.mistral.ai/v1" },
+  { id: "nvidia", name: "NVIDIA NIM", detail: "Open models such as Kimi, GLM and Nemotron, hosted by NVIDIA.", placeholder: "nvapi-…", keyUrl: "https://build.nvidia.com/settings/api-keys", defaultUrl: "https://integrate.api.nvidia.com/v1" },
   { id: "ollama", name: "Ollama", detail: "Models running on this Mac. No key needed.", local: true, defaultUrl: "http://localhost:11434/v1" },
   { id: "lmstudio", name: "LM Studio", detail: "Models served by LM Studio on this Mac. No key needed.", local: true, defaultUrl: "http://localhost:1234/v1" },
 ];
+
+/** The wire a built-in provider speaks; custom endpoints carry their own. */
+export function providerFixedWire(id: string): ProviderWire {
+  return id === "anthropic" ? "anthropic" : "openai";
+}
 
 export const PROVIDER_IDS = PROVIDERS.map((provider) => provider.id);
 

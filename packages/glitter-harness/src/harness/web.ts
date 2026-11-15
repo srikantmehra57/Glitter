@@ -167,6 +167,7 @@ type Fetched = { url: string; status: number; contentType: string; bytes: Uint8A
  * origin is reported instead, so the new origin meets its own approval.
  */
 async function getPage(url: URL, fetchImpl: typeof fetch, signal?: AbortSignal): Promise<Fetched> {
+  if (signal?.aborted) throw new ToolError("The fetch was stopped.");
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
   const abort = () => controller.abort();
@@ -174,6 +175,7 @@ async function getPage(url: URL, fetchImpl: typeof fetch, signal?: AbortSignal):
   try {
     let current = url;
     for (let hop = 0; ; hop += 1) {
+      if (signal?.aborted) throw new ToolError("The fetch was stopped.");
       let response: Response;
       try {
         response = await fetchImpl(current.href, { method: "GET", redirect: "manual", signal: controller.signal, headers: { "user-agent": USER_AGENT, accept: "text/html,application/xhtml+xml,text/plain,application/json;q=0.9,*/*;q=0.5" } });
@@ -181,6 +183,10 @@ async function getPage(url: URL, fetchImpl: typeof fetch, signal?: AbortSignal):
         if (signal?.aborted) throw new ToolError("The fetch was stopped.");
         if (controller.signal.aborted) throw new ToolError(`${current.host} did not answer within ${FETCH_TIMEOUT_MS / 1000}s.`);
         throw new ToolError(`Could not reach ${current.host}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      if (signal?.aborted) {
+        void response.body?.cancel().catch(() => {});
+        throw new ToolError("The fetch was stopped.");
       }
       const location = response.headers.get("location");
       if (response.status >= 300 && response.status < 400 && location) {
@@ -197,15 +203,25 @@ async function getPage(url: URL, fetchImpl: typeof fetch, signal?: AbortSignal):
       const chunks: Uint8Array[] = [];
       let size = 0;
       if (reader) {
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          size += value.byteLength;
-          if (size > FETCH_MAX_BYTES) {
-            await reader.cancel().catch(() => {});
-            throw new ToolError(`The page is larger than ${FETCH_MAX_BYTES / 1024 / 1024} MB.`);
+        try {
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (signal?.aborted) throw new ToolError("The fetch was stopped.");
+            if (done) break;
+            size += value.byteLength;
+            if (size > FETCH_MAX_BYTES) {
+              await reader.cancel().catch(() => {});
+              throw new ToolError(`The page is larger than ${FETCH_MAX_BYTES / 1024 / 1024} MB.`);
+            }
+            chunks.push(value);
           }
-          chunks.push(value);
+        } catch (error) {
+          if (signal?.aborted) throw new ToolError("The fetch was stopped.");
+          if (controller.signal.aborted) throw new ToolError(`${current.host} did not answer within ${FETCH_TIMEOUT_MS / 1000}s.`);
+          throw error;
+        } finally {
+          if (controller.signal.aborted) void reader.cancel().catch(() => {});
+          reader.releaseLock();
         }
       }
       const bytes = new Uint8Array(size);
@@ -260,6 +276,7 @@ async function searchJson(name: string, response: Promise<Response>): Promise<Re
 }
 
 export async function search(provider: { id: SearchProviderId; name: string; key: string }, query: string, count: number, fetchImpl: typeof fetch, signal?: AbortSignal): Promise<SearchResult[]> {
+  if (signal?.aborted) throw new ToolError("The search was stopped.");
   const text = (value: unknown) => (typeof value === "string" ? value : "");
   if (provider.id === "tavily") {
     const body = await searchJson(provider.name, fetchImpl("https://api.tavily.com/search", { method: "POST", signal, headers: { "content-type": "application/json", authorization: `Bearer ${provider.key}` }, body: JSON.stringify({ query, max_results: count, search_depth: "basic" }) }));

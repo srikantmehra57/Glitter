@@ -104,12 +104,13 @@ export function ModelPicker({ models, customProviders: customs = [], value, load
   const orchestratorOn = Boolean(orchestrator);
 
   const sources: Source[] = useMemo(() => {
-    const catalog: Catalog = { models, loading };
-    const providers = providerIds(models);
+     const available = models.filter((model) => !model.unavailable);
+     const catalog: Catalog = { models: available, loading };
+     const providers = providerIds(available);
     // With no key yet, the agent still gets a row that leads to Models & providers.
     if (!providers.length) return [{ id: "harness:", name: loading ? "Your providers" : "Add a provider", mark: <span className="rail-key"><KeyRound size={12} aria-hidden="true" /></span>, catalog, models: [], hidden: 0 }];
     return providers.map((providerId) => {
-      const own = models.filter((model) => model.providerId === providerId);
+      const own = available.filter((model) => model.providerId === providerId);
       const providerLabel = providerName(providerId, customs);
       return { id: `harness:${providerId}`, providerId, name: providerLabel, mark: <ProviderMark id={providerId} size={18} name={providerLabel} />, count: own.length, catalog, models: own, hidden: 0, unavailable: own.length > 0 && own.every((model) => model.unavailable), live: selected?.providerId === providerId };
     });
@@ -201,7 +202,7 @@ export function ModelPicker({ models, customProviders: customs = [], value, load
 
   const close = () => { setOpen(false); trigger.current?.focus(); };
   const choose = (row: { model: Model; source: Source }) => {
-    if (selectionLocked || row.source.disabled) return;
+    if (selectionLocked || row.source.disabled || row.model.unavailable) return;
     if (orchestratorOn || modelKey(row.model) !== value) onChange(row.model);
     close();
   };

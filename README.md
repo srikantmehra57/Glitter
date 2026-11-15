@@ -54,7 +54,9 @@ are no Windows or Linux versions. No signed build has been published yet; see [K
 - **Workspaces and threads.** Open local folders through the native picker. The
   sidebar groups threads under their workspace, flags the ones that are running
   or need you, and searches across every workspace at once. Pin, rename,
-  archive or delete a thread, or give it its own git worktree.
+  archive or delete a thread, export its saved messages as Markdown, or give it
+  its own git worktree. Export redaction is best effort; review a file before
+  sharing it.
 - **A turn that reads as one story.** The agent's mark and name once per turn,
   its notes folded away as it moves on, and its work hung on a quiet rail — one
   line when collapsed, a list of steps with their outcome, duration and path or
@@ -93,6 +95,10 @@ are no Windows or Linux versions. No signed build has been published yet; see [K
   how it was before the turn and Reapply puts the work back.
 - **Context that fits.** Before a call, Harness estimates the request against the
   model's window and summarizes long histories as they approach the input limit.
+  It reserves the output limit it requests, with a bounded fallback when the
+  model does not provide one. An unknown window uses a provisional 32,768-token
+  budget; set the model's window in Settings → Models & providers if you know it.
+  The estimates are not provider token counts.
   You can also use `/compact` or **Compact now** in the context card. The latest
   request, including its images, stays in context and the full transcript stays
   on disk. If summarization fails, Harness can still shorten old tool output to
@@ -197,6 +203,9 @@ The CLI shares the app's provider keys (read from the Keychain entry Settings �
 Providers writes; macOS may ask once whether `security` may read it), its model
 library, default model, permission mode and permission rules, and its thread
 store: a thread started in the terminal opens in the app, and the reverse.
+Only one process can have a thread open for writing. Close it in the other
+app or CLI (or quit that process) before reopening it; listing threads still
+works. CLI `/new` and `/resume` release the previous thread.
 Environment variables such as `ANTHROPIC_API_KEY` override saved keys, and
 `ANTHROPIC_BASE_URL` / `OPENAI_BASE_URL` point a provider at a proxy (https, or
 http on this machine). Permission modes are `read-only`, `ask` (default),
@@ -273,8 +282,11 @@ Coding agents should start with [AGENTS.md](AGENTS.md).
   available in the thread.
 - **Harness threads are local.** They live in this Mac's app data folder, with no
   sync. The `glitter` CLI uses the same store, so both list the same threads.
-  Do not continue one thread in the app and the terminal at the same time.
-- **Thread lifecycle.** Harness threads do not yet support fork or export.
+  A thread open for writing in one process must be closed there before another
+  app or CLI process can continue it.
+- **Thread lifecycle.** Harness threads do not yet support forking or a full
+  conversation export. Markdown export contains saved messages only; tools,
+  reasoning, attachments and delegated conversations are omitted.
 - **Coverage gaps.** Native dialogs (folder picker, save panel) and a live,
   authenticated end-to-end session aren't covered by automated tests. The
   opt-in [Harness evaluation](evals/harness/README.md) exercises real providers.

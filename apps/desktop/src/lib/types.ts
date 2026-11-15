@@ -24,6 +24,7 @@ import type { BrowserControlInput, BrowserControlResult, BrowserFrame, BrowserSt
 export type { BrowserControlInput, BrowserControlResult, BrowserFrame, BrowserState, BrowserStateEvent, BrowserViewport };
 
 import type { ShortcutOverrides } from "./shortcuts";
+import type { ModelLibraryMigration } from "../../../../packages/glitter-harness/src/model-library-migration";
 
 /** One predicted starter prompt on the new-thread empty state, drafted by the user's chosen agent. */
 export type Suggestion = { title: string; prompt: string };
@@ -376,7 +377,7 @@ export type OrchestratorRoute = {
   references: { plan?: string; contextPack?: string; buildReport?: string; reviewNotes?: string };
 };
 
-export type Model = { modelId: string; displayLabel?: string; providerId?: string; isActive?: boolean; isDefault?: boolean; unavailable?: boolean; /** Named by a thread or the saved default, but absent from the agent's catalog. */ unlisted?: boolean; description?: string | null; contextLimit?: number | null; releaseDate?: string | null; cost?: { input?: string; output?: string; cached?: string; cacheWrite?: string; currency?: string | null } | null; reasoningEfforts?: ReasoningEffort[]; defaultReasoningEffort?: ReasoningEffort; effortSource?: "host" | "vocabulary"; /** Image support as the catalog or the library reports it; only images gate a request today. */ images?: boolean | null; documents?: boolean | null; video?: boolean | null; /** Cline's current free promotion. Absent for other agents. */ free?: boolean };
+export type Model = { modelId: string; displayLabel?: string; providerId?: string; isActive?: boolean; isDefault?: boolean; unavailable?: boolean; /** Named by a thread or the saved default, but absent from the agent's catalog. */ unlisted?: boolean; description?: string | null; contextLimit?: number | null; /** The completion cap the wire requests, when the user or catalog set one. */ outputLimit?: number | null; releaseDate?: string | null; cost?: { input?: string; output?: string; cached?: string; cacheWrite?: string; currency?: string | null } | null; reasoningEfforts?: ReasoningEffort[]; defaultReasoningEffort?: ReasoningEffort; effortSource?: "host" | "vocabulary"; /** Image support as the catalog or the library reports it; only images gate a request today. */ images?: boolean | null; documents?: boolean | null; video?: boolean | null; /** Cline's current free promotion. Absent for other agents. */ free?: boolean };
 
 /**
  * One model library entry, as Settings adds and edits it and as the harness
@@ -390,6 +391,8 @@ export type UserModelEntry = {
   model: string;
   displayName?: string;
   contextWindow?: number | null;
+  /** Maximum output tokens. Unset or null selects a cap from available model metadata. */
+  maxOutputTokens?: number | null;
   efforts?: ReasoningEffort[];
   defaultEffort?: ReasoningEffort;
   images?: boolean | null;
@@ -732,6 +735,8 @@ export type Settings = {
   thinkingOrb?: ThinkingOrbStyle;
   defaultModel: string;
   defaultProviderId?: string;
+  /** Upgrade receipt: automatic imports honor old hide choices; acknowledgement only dismisses the notice. */
+  modelLibraryMigration?: ModelLibraryMigration;
   defaultEffort: ReasoningEffort | undefined;
   defaultApprovalMode: ApprovalMode | undefined;
   /** Persistent allow and deny rules for every built-in agent thread. Syntax is checked by the harness. */
@@ -804,6 +809,7 @@ export const DEFAULT_SETTINGS: Settings = {
   thinkingOrb: "auto",
   defaultModel: "",
   defaultProviderId: undefined,
+  modelLibraryMigration: undefined,
   defaultEffort: undefined,
   defaultApprovalMode: "onRequest",
   harnessRules: [],

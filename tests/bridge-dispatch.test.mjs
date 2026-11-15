@@ -27,6 +27,7 @@ export class HarnessHost {
   async stop() {}
   listSessions() { return { sessions: [...this.sessions].map((sessionId) => ({ sessionId })) }; }
   listModels() { return process.env.GLITTER_TEST_HANG_MODELS ? new Promise(() => {}) : { models: Object.keys(this.credentials ?? {}).sort() }; }
+  modelLibraryList(options) { return { options }; }
   orchestratorProbe(options) { return { probe: options, providers: Object.keys(this.credentials ?? {}).sort() }; }
   async startSession(options) { this.sessions.add('h-owned'); return { sessionId: 'h-owned', options }; }
   async resumeSession(options) { this.sessions.add(options.sessionId); return { sessionId: options.sessionId, resumed: true }; }
@@ -36,6 +37,7 @@ export class HarnessHost {
     return { closed: true };
   }
   async deleteSession(options) { this.sessions.delete(options.sessionId); return { deleted: true, workspaceRoot: options.workspaceRoot }; }
+  async exportSession(options) { return { markdown: 'preview', options }; }
   async sendTurn(options) {
     if (options.text === 'wait-checkpoint') await this.limits.snapshotBarrier(options.sessionId, 'turn-1', new AbortController().signal);
     if (process.env.GLITTER_TEST_HANG_SUBMIT) return new Promise(() => {});
@@ -120,6 +122,18 @@ function link(child) {
     stderr,
   };
 }
+
+test('model-library migration reaches the host without the UI acknowledgement or unknown fields', async () => {
+  await withBridge(async (bridge) => {
+    const response = await bridge.request('modelLibraryList', {
+      migration: { models: ['openai/hidden'], providers: ['anthropic'], acknowledged: true },
+      defaults: ['openai/visible'],
+      ignored: 'not forwarded',
+    });
+    assert.equal(response.ok, true);
+    assert.deepEqual(response.result.options, { migration: { models: ['openai/hidden'], providers: ['anthropic'] }, defaults: ['openai/visible'] });
+  });
+});
 
 test('native checkpoint acknowledgement bypasses the waiting session queue', async () => {
   await withBridge(async (bridge) => {
@@ -376,6 +390,13 @@ test('deletion forwards the authorized workspace to the Harness', async () => {
   await withBridge(async (bridge) => {
     const result = await bridge.request('deleteSession', { sessionId: 'h-owned', workspaceRoot: '/repo' });
     assert.deepEqual(result.result, { deleted: true, workspaceRoot: '/repo' });
+  });
+});
+
+test('export forwards the native workspace and session to the Harness', async () => {
+  await withBridge(async (bridge) => {
+    const result = await bridge.request('exportSession', { sessionId: 'h-owned', workspaceRoot: '/repo' });
+    assert.deepEqual(result.result, { markdown: 'preview', options: { sessionId: 'h-owned', workspaceRoot: '/repo' } });
   });
 });
 

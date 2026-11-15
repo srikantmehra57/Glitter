@@ -1,5 +1,5 @@
 import { APP_VERSION } from "./version";
-import { openConfigFile, openPath, openUrl, supportPaths } from "./bridge";
+import { bridge, openConfigFile, openPath, openUrl, saveOutputText, supportPaths } from "./bridge";
 import { describeError } from "./errors";
 import { inWorktree, useAppStore } from "./store";
 import { AGENT_LABELS, type Thread } from "./types";
@@ -47,6 +47,15 @@ export function copyThreadPath(sessionId: string): Promise<void> {
 
 export function copySessionId(sessionId: string): Promise<void> {
   return perform("Could not copy the session ID", async () => copyText(sessionId));
+}
+
+export function exportThreadMarkdown(sessionId: string): Promise<void> {
+  return perform("Could not export the thread", async () => {
+    if (useAppStore.getState().preview) throw new Error("Export is unavailable in preview.");
+    actionThread(sessionId);
+    const result = await bridge<{ markdown: string }>("exportSession", { agentId: "harness", sessionId });
+    await saveOutputText("thread.md", result.markdown, false);
+  });
 }
 
 export function copyThreadLogPath(sessionId: string): Promise<void> {

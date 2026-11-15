@@ -5,6 +5,7 @@ import { HARNESS_ID, HARNESS_NAME, HarnessHost } from "./harness/host.js";
 import type { McpAuthorization, McpScope, McpServerInput } from "./harness/mcp.js";
 import type { WorkspaceRestore } from "./harness/store.js";
 import { nativeProviderCredentials } from "./harness/providers.js";
+import { normalizeModelLibraryImport } from "./model-library-migration.js";
 import type { BrowserControlInput, BrowserManager } from "./browser.js";
 import type { BridgeRequest, UserInputResponse } from "./protocol.js";
 import { CREATE_CACHE_TTL_MS, HOST_QUEUE_LIMIT } from "./isolation.js";
@@ -92,6 +93,7 @@ function modelEntryParam(value: unknown) {
     model: typeof row.model === "string" ? row.model : "",
     displayName: typeof row.displayName === "string" ? row.displayName : null,
     contextWindow: typeof row.contextWindow === "number" && Number.isFinite(row.contextWindow) ? Math.trunc(row.contextWindow) : null,
+    maxOutputTokens: typeof row.maxOutputTokens === "number" && Number.isFinite(row.maxOutputTokens) ? Math.trunc(row.maxOutputTokens) : null,
     ...(efforts ? { efforts } : {}),
     defaultEffort: typeof row.defaultEffort === "string" ? row.defaultEffort : undefined,
     images: typeof row.images === "boolean" ? row.images : null,
@@ -358,7 +360,7 @@ async function dispatchHarness(method: string, params: Record<string, unknown>) 
     case "listModels":
       return harness.listModels(sessionId || undefined, params.refresh === true);
     case "modelLibraryList":
-      return harness.modelLibraryList();
+      return harness.modelLibraryList(normalizeModelLibraryImport(params));
     case "modelLibraryPut":
       return harness.modelLibraryPut(modelEntryParam(params.entry));
     case "modelLibraryRemove":
@@ -486,6 +488,8 @@ async function dispatchHarness(method: string, params: Record<string, unknown>) 
       harnessAuthorizations.delete(sessionId);
       return deleted;
     }
+    case "exportSession":
+      return harness.exportSession({ sessionId, workspaceRoot });
     case "readChildSession":
       return harness.readChildSession({
         sessionId,

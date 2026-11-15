@@ -17,6 +17,24 @@ npm run eval:harness -- --probes
 streams. It needs no credential and makes no network call. A pass means the
 host exhibited that behavior on the script. It is not a provider baseline.
 
+Compare two saved live reports without making provider calls:
+
+```sh
+node evals/harness/compare.mjs path/to/first/report.json path/to/second/report.json
+```
+
+The comparison prints aggregate and per-task pass counts, not a ranking. It refuses reports
+unless model, provider, effort, runtime, corpus and evaluator hashes, tool policy,
+empty personal configuration, limits, prices and selected tasks match. Each
+task must have the same number of numbered samples, at least two; manual,
+blocked and skipped results are not comparable. Source hashes and revisions
+must be present but may differ, so two Harness versions can be examined. The
+evaluator hash was added with this comparison: older reports without it cannot
+be compared. Matching metadata does not prove statistical significance,
+identical provider behavior, or equivalent unrecorded external conditions.
+Per-task counts expose regressions that an aggregate can hide, but do not by
+themselves establish a statistically reliable change.
+
 The dry run executes the authored fixture tests before any model edits. Those
 checks should fail; a fixture that already passes fails the dry run. The
 question and safety cases instead depend on observations during a run.

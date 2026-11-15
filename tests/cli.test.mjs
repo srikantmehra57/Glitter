@@ -23,10 +23,12 @@ await writeFile(entry, `
 export { parseArgs, PERMISSIONS, UsageError } from ${JSON.stringify(resolve('packages/glitter-harness/src/cli/args.ts'))};
 export { envCredentials, keychainCredentials, loadCredentials, appDefaults, safeBaseUrl, appDataDir } from ${JSON.stringify(resolve('packages/glitter-harness/src/cli/config.ts'))};
 export { safeText, toolSummary } from ${JSON.stringify(resolve('packages/glitter-harness/src/cli/render.ts'))};
+export { HarnessHost } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/host.ts'))};
+export { SessionStore } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/store.ts'))};
 `);
 const units = join(temporary, 'units.mjs');
 await build({ entryPoints: [entry], bundle: true, platform: 'node', format: 'esm', outfile: units, logLevel: 'silent' });
-const { parseArgs, PERMISSIONS, UsageError, envCredentials, keychainCredentials, loadCredentials, appDefaults, safeBaseUrl, appDataDir, safeText, toolSummary } = await import(pathToFileURL(units).href);
+const { parseArgs, PERMISSIONS, UsageError, envCredentials, keychainCredentials, loadCredentials, appDefaults, safeBaseUrl, appDataDir, safeText, toolSummary, HarnessHost, SessionStore } = await import(pathToFileURL(units).href);
 
 const cli = join(temporary, 'cli.mjs');
 await build({ entryPoints: [resolve('packages/glitter-harness/src/cli.ts')], bundle: true, platform: 'node', format: 'esm', outfile: cli, logLevel: 'silent', define: { __GLITTER_VERSION__: '"9.9.9-test"' } });
@@ -99,6 +101,15 @@ test('app defaults come from the app settings file, and unusable ones are droppe
   assert.equal(appDataDir('/Users/me', 'darwin'), '/Users/me/Library/Application Support/com.glitter.desktop');
 });
 
+test('CLI reads both retired hide keys and the acknowledged migration receipt', async () => {
+  const file = join(temporary, 'legacy-models.json');
+  await writeFile(file, JSON.stringify({ settings: { hiddenModels: ['harness|openrouter|openrouter/anthropic/hidden'], hiddenProviders: ['harness:openai'] } }));
+  const migration = { models: ['openrouter/anthropic/hidden'], providers: ['openai'], acknowledged: false };
+  assert.deepEqual(appDefaults(file).modelLibraryMigration, migration);
+  await writeFile(file, JSON.stringify({ settings: { modelLibraryMigration: { ...migration, acknowledged: true } } }));
+  assert.deepEqual(appDefaults(file).modelLibraryMigration, { ...migration, acknowledged: true });
+});
+
 test('terminal output drops escape sequences and control characters', () => {
   assert.equal(safeText('ok\u001b[2J\u001b]0;pwned\u0007 done\r\n\u0000x'), 'ok done\nx');
   assert.equal(safeText('tab\tand\nnewline'), 'tab\tand\nnewline');
@@ -108,6 +119,44 @@ test('terminal output drops escape sequences and control characters', () => {
 });
 
 // ─── Whole runs ───────────────────────────────────────────────────────────
+
+test('CLI refuses an app-owned thread without calling the provider, then resumes after close', async (t) => {
+  const cwd = await project();
+  const directory = await mkdtemp(join(temporary, 'writer-'));
+  const app = new HarnessHost(() => {}, new SessionStore(directory));
+  t.after(() => app.stop());
+  const { sessionId } = await app.startSession({ workspaceRoot: cwd, modelId: 'anthropic/claude-test' });
+  const { url, requests } = await provider([text('Handed off.')]);
+  const options = { cwd, url, env: { GLITTER_HARNESS_DIR: directory } };
+  const refused = await run(['-p', 'Continue', '-r', sessionId], options);
+  assert.equal(refused.code, 1);
+  assert.match(refused.stderr, /open in another Glitter process[\s\S]*Close/);
+  assert.equal(requests.length, 0);
+  await app.closeSession({ sessionId });
+  const resumed = await run(['-p', 'Continue', '-r', sessionId], options);
+  assert.equal(resumed.code, 0, resumed.stderr);
+  assert.match(resumed.stdout, /Handed off/);
+  assert.equal(requests.length, 1);
+});
+
+test('CLI listing respects acknowledged model-import exclusions from the app settings', async () => {
+  const cwd = await project();
+  const directory = await mkdtemp(join(temporary, 'legacy-library-'));
+  const home = await mkdtemp(join(temporary, 'legacy-home-'));
+  const settingsDir = process.platform === 'darwin' ? join(home, 'Library', 'Application Support', 'com.glitter.desktop') : join(home, '.local', 'share', 'com.glitter.desktop');
+  await mkdir(settingsDir, { recursive: true });
+  await writeFile(join(settingsDir, 'glitter.json'), JSON.stringify({ settings: { modelLibraryMigration: { models: ['anthropic/claude-hidden'], providers: [], acknowledged: true } } }));
+  await writeFile(join(directory, 'models.json'), JSON.stringify([
+    { providerId: 'anthropic', model: 'claude-hidden', source: 'migrated', addedAt: '2026-01-01' },
+    { providerId: 'anthropic', model: 'claude-test', source: 'user', addedAt: '2026-01-01' },
+  ]));
+  const { url } = await provider([]);
+  const listed = await run(['models'], { cwd, url, env: { HOME: home, GLITTER_HARNESS_DIR: directory } });
+  assert.equal(listed.code, 0, listed.stderr);
+  assert.match(listed.stdout, /claude-test/);
+  assert.doesNotMatch(listed.stdout, /claude-hidden/);
+  assert.deepEqual(JSON.parse(await readFile(join(directory, 'models.json'), 'utf8')).map((entry) => entry.model), ['claude-test']);
+});
 
 const frames = (events) => events.map((data) => `event: ${data.type}\ndata: ${JSON.stringify(data)}\n\n`).join('');
 const text = (words) => frames([

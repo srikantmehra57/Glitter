@@ -1,6 +1,7 @@
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { build } from 'esbuild';
+import { spawnSync } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -20,7 +21,7 @@ after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 5
 test('diagnostics suppress quoted JSON, auth headers, URL credentials, private keys and provider formats', () => {
   const redactor = new DiagnosticRedactor();
   const samples = [
-    '{"token":"CANARY-JSON"}', "{'apiKey': 'CANARY-API'}", 'Authorization: Bearer CANARY-BEARER',
+    '{"token":"CANARY-JSON"}', "{'apiKey': 'CANARY-API'}", '{"CUSTOM_ACCESS_TOKEN":"CANARY-CUSTOM"}', 'Authorization: Bearer CANARY-BEARER',
     'Basic Q0FOQVJZLVNFQ1JFVA==', 'https://user:CANARY-USERINFO@example.invalid/path',
     'https://example.invalid/?access%5Ftoken=CANARY-QUERY', 'https://example.invalid/?code=CANARY-CODE',
     '-----BEGIN RSA PRIVATE KEY-----\nCANARY-PEM\n-----END RSA PRIVATE KEY-----',
@@ -40,8 +41,10 @@ test('structured logs redact nested fields without confusing token usage with cr
 test('known credentials are suppressed even when a child omits the label', () => {
   const redactor = new DiagnosticRedactor();
   redactor.remember({ META_API_KEY: 'CANARY-STORED-KEY', GITHUB_TOKEN: 'CANARY-GITHUB', PATH: '/usr/bin' });
+  redactor.rememberValues(['clé 🔑']);
   assert.equal(redactor.text('rejected CANARY-STORED-KEY'), REDACTED);
   assert.equal(redactor.text('rejected CANARY-GITHUB'), REDACTED);
+  assert.equal(redactor.text('rejected ' + encodeURIComponent('clé 🔑') + '%ZZ'), REDACTED);
   assert.equal(redactor.text('/usr/bin'), '/usr/bin');
 });
 
@@ -49,6 +52,7 @@ test('unlabelled credential formats are suppressed without a label', () => {
   const redactor = new DiagnosticRedactor();
   const samples = [
     'header eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJVadQssw5c tail',
+    'prefixeyJaaaaaaaa.bbbbbbbb.cccccccc suffix',
     'aws AKIAIOSFODNN7EXAMPLE in log',
     'temp ASIAIOSFODNN7EXAMPLE here',
     'slack xoxb-1234567890-CANARYTOKENabcd',
@@ -64,6 +68,17 @@ test('unlabelled credential formats are suppressed without a label', () => {
     'doppler dp.pt.CANARYabcdefghijklmnopqrstuvwx',
   ];
   for (const sample of samples) assert.equal(redactor.text(sample), REDACTED, sample);
+});
+
+test('redacting long ordinary lines and repeated JWT prefixes stays bounded', () => {
+  const program = `
+    import { DiagnosticRedactor } from ${JSON.stringify(pathToFileURL(join(dir, 'redaction.mjs')).href)};
+    const redactor = new DiagnosticRedactor();
+    const lines = ['a'.repeat(8000), 'eyJ'.repeat(2600) + '!', 'a'.repeat(7800) + '://host'];
+    for (let i = 0; i < 40; i += 1) for (const line of lines) if (redactor.text(line) !== line) process.exit(2);
+  `;
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', program], { timeout: 4000, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.error?.message ?? result.stderr);
 });
 
 test('bare high-entropy tokens redact while hashes, ids and prose stay visible', () => {

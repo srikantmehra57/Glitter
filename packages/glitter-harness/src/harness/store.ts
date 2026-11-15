@@ -1,5 +1,6 @@
-import { existsSync } from "node:fs";
-import { appendFile, copyFile, mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { createReadStream, existsSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { appendFile, copyFile, link, mkdir, open, readFile, readdir, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { PendingQuestion } from "./questions.js";
@@ -108,9 +109,15 @@ export function harnessDir(): string {
   return process.env.GLITTER_HARNESS_DIR || join(homedir(), ".glitter", "harness");
 }
 
-/** How long a writer waits for another process's index lock, and when a lock is treated as abandoned. */
+/** How long a writer waits, and the minimum age before checking for a dead index-lock owner. */
 const LOCK_WAIT_MS = 5_000;
 const LOCK_STALE_MS = 15_000;
+
+/** A stopped or suspended writer still owns its history. Only ESRCH proves it died. */
+function processAlive(pid: number): boolean {
+  try { process.kill(pid, 0); return true; }
+  catch (error) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; }
+}
 
 /** Fill `into` from an index file's text, or throw when any entry is not a valid thread. */
 function parseIndex(contents: string, into: Map<string, SessionMeta>): Map<string, SessionMeta> {
@@ -135,9 +142,9 @@ export class SessionStore {
   private index: Map<string, SessionMeta> | null = null;
   /** The index file's identity when this process last read or wrote it. */
   private indexStamp = "";
-  /** True while this process holds the index lock. */
-  private holdingLock = false;
   private writes: Promise<unknown> = Promise.resolve();
+  private readonly writers = new Set<string>();
+  private readonly writerToken = randomUUID();
   /** True while the index in memory came from the backup because the file on disk was unreadable; the next write replaces the file. */
   private restored = false;
   /** Told when the index had to be restored, so the person sees it instead of finding threads missing. */
@@ -177,10 +184,10 @@ export class SessionStore {
   }
 
   /** The parsed index, re-read when another process has replaced the file since. */
-  private async load(): Promise<Map<string, SessionMeta>> {
+  private async load(underLock = false): Promise<Map<string, SessionMeta>> {
     if (this.index) {
       const stamp = await this.stampOf();
-      if (stamp === this.indexStamp || stamp === "missing") return this.index;
+      if (stamp === this.indexStamp && (stamp !== "missing" || (underLock && this.restored))) return this.index;
     }
     const stamp = await this.stampOf();
     const index = new Map<string, SessionMeta>();
@@ -195,14 +202,17 @@ export class SessionStore {
         if ((directoryError as NodeJS.ErrnoException).code !== "ENOENT") throw new Error(`Cannot inspect session logs at ${this.sessionsDir}; the session index has not been changed.`, { cause: directoryError });
         files = [];
       }
-      // A writer in another process may be between the first log and the first index.
-      if (files.some((file) => file.endsWith(".jsonl")) && (this.holdingLock || !existsSync(this.lockFile))) {
+      if (files.some((file) => file.endsWith(".jsonl"))) {
+        // A writer may be between the first log and index, or setting a damaged
+        // index aside. Wait for it instead of returning an empty thread list.
+        if (!underLock && existsSync(this.lockFile)) return this.locked(() => this.load(true));
         const recovered = await this.recover(`The session index is missing at ${this.indexFile}`);
         if (recovered) { this.indexStamp = stamp; return recovered; }
         throw new Error(`The session index is missing at ${this.indexFile}, but session logs still exist at ${this.sessionsDir}. Restore the index before creating threads.`);
       }
       this.index = index;
       this.indexStamp = "missing";
+      this.restored = false;
       return index;
     }
     try {
@@ -220,9 +230,9 @@ export class SessionStore {
 
   /**
    * The last good copy of the index, kept beside it on every write. Used when the
-   * index file cannot be read, so a damaged file costs the threads created since
-   * that copy, not the whole list. The unreadable file is set aside on the next
-   * write, never deleted, and the logs are not touched.
+   * index file cannot be read. A stale backup may lack newer threads; their logs
+   * are left in place and named in the notice. The damaged file is set aside,
+   * never deleted, when the recovered list is saved.
    */
   private async recover(why: string): Promise<Map<string, SessionMeta> | null> {
     let backup: Map<string, SessionMeta>;
@@ -235,67 +245,182 @@ export class SessionStore {
     return backup;
   }
 
-  /** Hold the cross-process index lock for `work`. An abandoned lock is broken after `LOCK_STALE_MS`. */
+  /** Hold the cross-process index lock for `work`. Never age out a live writer. */
   private async locked<T>(work: () => Promise<T>): Promise<T> {
     await mkdir(this.root, { recursive: true, mode: 0o700 });
-    const started = Date.now();
-    for (;;) {
-      try {
-        const handle = await open(this.lockFile, "wx", 0o600);
-        await handle.writeFile(String(process.pid));
-        await handle.close();
-        break;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-        const age = await stat(this.lockFile).then((info) => Date.now() - info.mtimeMs, () => 0);
-        if (age > LOCK_STALE_MS) {
-          await rm(this.lockFile, { force: true });
-          continue;
-        }
-        if (Date.now() - started > LOCK_WAIT_MS) throw new Error(`Another Glitter process is holding the session index (${this.lockFile}). Try again.`);
-        await new Promise((resolve) => setTimeout(resolve, 15));
-      }
-    }
-    this.holdingLock = true;
+    const candidate = `${this.lockFile}.${randomUUID()}.tmp`;
+    await writeFile(candidate, String(process.pid), { mode: 0o600, flag: "wx" });
     try {
-      return await work();
-    } finally {
-      this.holdingLock = false;
-      await rm(this.lockFile, { force: true });
-    }
+      const started = Date.now();
+      for (;;) {
+        try {
+          // Publish an already complete PID; a crash must not leave an empty owner.
+          await link(candidate, this.lockFile);
+          break;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+          await this.recoverIndexLock();
+          if (Date.now() - started > LOCK_WAIT_MS) throw new Error(`Another Glitter process may be holding the session index (${this.lockFile}). Try again. If this persists after quitting every Glitter app and CLI, inspect that lock and its .recovering guard before repairing them.`);
+          await new Promise((resolve) => setTimeout(resolve, 15));
+        }
+      }
+      try {
+        return await work();
+      } finally {
+        await rm(this.lockFile, { force: true });
+      }
+    } finally { await rm(candidate, { force: true }); }
+  }
+
+  /**
+   * Recovery needs exclusion too: two stale-lock readers must not unlink a
+   * replacement live lock using an earlier observation of the dead owner.
+   * A crash during recovery leaves this guard behind and fails closed; it is
+   * never aged out or guessed dead from an incomplete owner record.
+   */
+  private async recoverIndexLock(): Promise<void> {
+    const age = await stat(this.lockFile).then((info) => Date.now() - info.mtimeMs, () => 0);
+    if (age <= LOCK_STALE_MS) return;
+    const guard = `${this.lockFile}.recovering`;
+    try { await mkdir(guard, { mode: 0o700 }); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === "EEXIST") return; throw error; }
+    try {
+      const currentAge = await stat(this.lockFile).then((info) => Date.now() - info.mtimeMs, () => 0);
+      const pid = Number(await readFile(this.lockFile, "utf8").catch(() => ""));
+      if (currentAge > LOCK_STALE_MS && Number.isSafeInteger(pid) && pid > 0 && !processAlive(pid)) {
+        await rm(this.lockFile, { force: true });
+      }
+    } finally { await rmdir(guard); }
+  }
+
+  /** Replace the backup atomically so an interrupted copy cannot damage it. */
+  private async replaceBackup(source: string): Promise<void> {
+    const temporary = `${this.backupFile}.${randomUUID()}.tmp`;
+    try {
+      await copyFile(source, temporary);
+      await rename(temporary, this.backupFile);
+    } finally { await rm(temporary, { force: true }); }
   }
 
   /** Re-read under the lock, apply one change, and write the result. */
   private changeIndex(change: (index: Map<string, SessionMeta>) => void | Promise<void>, scrubBackup = false): Promise<void> {
     return this.locked(async () => {
-      const index = await this.load();
+      const index = new Map(await this.load(true));
       await change(index);
       // The file on disk is only a trusted copy when it was what this process read. A restored index
       // means it was not: keep it aside for inspection and do not let it replace the good backup.
-      if (this.restored) await rename(this.indexFile, `${this.indexFile}.corrupt-${Date.now()}`).catch(() => undefined);
-      else await copyFile(this.indexFile, this.backupFile).catch(() => undefined);
+      if (this.restored) {
+        try { await rename(this.indexFile, `${this.indexFile}.corrupt-${Date.now()}-${randomUUID()}`); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+      } else if (!existsSync(this.backupFile)) {
+        // Seed a backup for an older install before its first new-style write.
+        await this.replaceBackup(this.indexFile).catch(() => undefined);
+      }
       const temporary = `${this.indexFile}.${process.pid}.tmp`;
       await writeFile(temporary, JSON.stringify([...index.values()]), { mode: 0o600 });
-      if (scrubBackup) await copyFile(temporary, this.backupFile);
+      if (scrubBackup) await this.replaceBackup(temporary);
       await rename(temporary, this.indexFile);
+      this.index = index;
       this.restored = false;
       this.indexStamp = await this.stampOf();
+      // Keep the backup current after the index is committed. If this fails,
+      // the prior complete backup remains available and the user is told.
+      await this.replaceBackup(this.indexFile).catch(() => this.onRepair?.("The thread list was saved, but its backup could not be updated. Check disk space and permissions."));
     });
   }
 
-  async list(workspaceRoot?: string): Promise<SessionMeta[]> {
+  /** Restore under the writer lock as soon as the list is opened, not only after a later change. */
+  private async readableIndex(): Promise<Map<string, SessionMeta>> {
     const index = await this.load();
+    if (!this.restored) return index;
+    await this.changeIndex(() => {});
+    return this.load();
+  }
+
+  async list(workspaceRoot?: string): Promise<SessionMeta[]> {
+    const index = await this.readableIndex();
     return [...index.values()]
       .filter((meta) => !workspaceRoot || meta.workspaceRoot === workspaceRoot)
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
 
   async meta(sessionId: string): Promise<SessionMeta | undefined> {
-    return (await this.load()).get(sessionId);
+    return (await this.readableIndex()).get(sessionId);
+  }
+
+  private writerFile(sessionId: string) { return `${this.file(sessionId)}.writer`; }
+
+  /**
+   * Acquire before projecting a session, not just before appending: two hosts
+   * must never form different model histories from the same starting point.
+   * The index lock serializes claim/recovery/release, including dead-owner races.
+   */
+  acquire(sessionId: string): Promise<boolean> {
+    return this.serial(() => this.claimWriter(sessionId));
+  }
+
+  private async claimWriter(sessionId: string): Promise<boolean> {
+    const path = this.writerFile(sessionId);
+    if (this.writers.has(sessionId)) return false;
+    return this.locked(async () => {
+      let contents: string | undefined;
+      try { contents = await readFile(path, "utf8"); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+      if (contents !== undefined) {
+        let owner: unknown;
+        try { owner = JSON.parse(contents); } catch { /* refuse an unidentifiable owner */ }
+        if (!owner || typeof owner !== "object" || !("pid" in owner) || typeof owner.pid !== "number"
+          || !Number.isSafeInteger(owner.pid) || owner.pid <= 0) {
+          throw new Error(`This thread's writer lease is unreadable (${path}). Close Glitter and its CLI before repairing it; its history has not been changed.`);
+        }
+        if (processAlive(owner.pid)) throw new Error("This thread is open in another Glitter process. Close it there (or quit that app or CLI), then reopen it here.");
+      }
+      await mkdir(this.sessionsDir, { recursive: true, mode: 0o700 });
+      const temporary = `${path}.${this.writerToken}.tmp`;
+      try {
+        // Publish complete ownership atomically, so a crash cannot leave an empty lease.
+        await writeFile(temporary, JSON.stringify({ pid: process.pid, token: this.writerToken }), { mode: 0o600 });
+        await rename(temporary, path);
+      } finally { await rm(temporary, { force: true }); }
+      this.writers.add(sessionId);
+      return true;
+    });
+  }
+
+  /** Queued behind all prior writes; a foreign store's release is a no-op. */
+  release(sessionId: string): Promise<void> {
+    return this.serial(() => this.releaseWriter(sessionId));
+  }
+
+  /** Shutdown also retries claims left by an earlier failed close or open. */
+  releaseAll(): Promise<void> {
+    return this.serial(async () => {
+      for (const sessionId of [...this.writers]) await this.releaseWriter(sessionId);
+    });
+  }
+
+  private async releaseWriter(sessionId: string): Promise<void> {
+    const path = this.writerFile(sessionId);
+    if (!this.writers.has(sessionId)) return;
+    await this.locked(async () => {
+      const owner: unknown = JSON.parse(await readFile(path, "utf8"));
+      if (!owner || typeof owner !== "object" || !("token" in owner) || owner.token !== this.writerToken) {
+        throw new Error("This thread's writer lease changed unexpectedly. Its history has not been changed.");
+      }
+      await rm(path);
+      this.writers.delete(sessionId);
+    });
+  }
+
+  /** Standalone store mutations also respect an open host's long-lived lease. */
+  private async withWriter<T>(sessionId: string, work: () => Promise<T>): Promise<T> {
+    const acquired = await this.claimWriter(sessionId);
+    try { return await work(); }
+    finally { if (acquired) await this.releaseWriter(sessionId); }
   }
 
   create(meta: SessionMeta): Promise<void> {
-    return this.serial(async () => {
+    return this.serial(() => this.withWriter(meta.sessionId, async () => {
       // The log is created under the lock, after the index is read, so no
       // reader sees a log that its index does not name yet.
       await this.changeIndex(async (index) => {
@@ -303,17 +428,17 @@ export class SessionStore {
         await writeFile(this.file(meta.sessionId), "", { mode: 0o600, flag: "a" });
         index.set(meta.sessionId, meta);
       });
-    });
+    }));
   }
 
   update(sessionId: string, patch: Partial<Omit<SessionMeta, "sessionId" | "workspaceRoot" | "createdAt">>): Promise<void> {
-    return this.serial(async () => {
+    return this.serial(() => this.withWriter(sessionId, async () => {
       if (!(await this.load()).has(sessionId)) return;
       await this.changeIndex((index) => {
         const meta = index.get(sessionId);
         if (meta) index.set(sessionId, { ...meta, ...patch, updatedAt: new Date().toISOString() });
       });
-    });
+    }));
   }
 
   /**
@@ -358,10 +483,10 @@ export class SessionStore {
         },
       };
     });
-    return this.serial(async () => {
+    return this.serial(() => this.withWriter(sessionId, async () => {
       await mkdir(this.sessionsDir, { recursive: true, mode: 0o700 });
       await this.appendLines(sessionId, durable.map((record) => `${JSON.stringify(record)}\n`).join(""));
-    });
+    }));
   }
 
   /**
@@ -372,7 +497,7 @@ export class SessionStore {
    */
   async appendInterruptedResults(sessionId: string, results: Array<{ id: string; name: string; output: string; isError?: boolean }>): Promise<boolean> {
     if (!results.length) return false;
-    return this.serial(async () => {
+    return this.serial(() => this.withWriter(sessionId, async () => {
       const { messages } = await this.read(sessionId);
       const last = messages.at(-1);
       const ids = new Set(results.map((result) => result.id));
@@ -380,7 +505,7 @@ export class SessionStore {
       const message: ChatMessage = { role: "tool", results };
       await this.appendLines(sessionId, `${JSON.stringify({ type: "message", message })}\n`);
       return true;
-    });
+    }));
   }
 
   private steerMessage(steer: PendingSteer): ChatMessage {
@@ -391,9 +516,12 @@ export class SessionStore {
   }
 
   /** Messages for the model and items for the transcript. A torn last line (a crash mid-write) is skipped. */
-  async read(sessionId: string): Promise<{ messages: ChatMessage[]; items: Array<Record<string, unknown>>; workspaceRestoreIds?: string[]; steering?: PendingSteer[]; question?: PendingQuestion; delegation?: DelegationPolicy; routes?: Array<{ turnId: string; route: RouteRecord }>; leadMessages?: ChatMessage[]; builder?: BuilderSessionRecord; damaged?: { lines: number; tornTail: boolean }; checkpoint: { turn?: TurnCheckpoint; approvals: ApprovalCheckpoint[] } }> {
+  async read(sessionId: string, options?: { maxBytes?: number; requirePresent?: boolean }): Promise<{ messages: ChatMessage[]; items: Array<Record<string, unknown>>; workspaceRestoreIds?: string[]; steering?: PendingSteer[]; question?: PendingQuestion; delegation?: DelegationPolicy; routes?: Array<{ turnId: string; route: RouteRecord }>; leadMessages?: ChatMessage[]; builder?: BuilderSessionRecord; damaged?: { lines: number; tornTail: boolean }; checkpoint: { turn?: TurnCheckpoint; approvals: ApprovalCheckpoint[] } }> {
     const path = this.file(sessionId);
-    if (!existsSync(path)) return { messages: [], items: [], checkpoint: { approvals: [] } };
+    if (!existsSync(path)) {
+      if (options?.requirePresent) throw new Error("This thread's saved conversation is unavailable.");
+      return { messages: [], items: [], checkpoint: { approvals: [] } };
+    }
     let question: PendingQuestion | undefined;
     let delegation: DelegationPolicy | undefined;
     const messages: ChatMessage[] = [];
@@ -407,16 +535,16 @@ export class SessionStore {
     const safeReplay = new Set<string>();
     let turn: TurnCheckpoint | undefined;
     const approvals = new Map<string, ApprovalCheckpoint>();
-    const lines = (await readFile(path, "utf8")).split("\n");
-    // The last entry may be torn by a crash mid-write, which is expected; any other unreadable line is damage the person should hear about.
-    let last = lines.length - 1;
-    while (last >= 0 && !lines[last].trim()) last -= 1;
+    // Keep at most one unparsed record in memory, not the entire JSONL file.
+    // Delay classifying a bad line until a later nonblank line proves that it
+    // was not the final (possibly torn) record.
     let unreadable = 0;
-    let tornTail = false;
-    for (const [at, line] of lines.entries()) {
-      if (!line.trim()) continue;
+    let badLast = false;
+    const project = (line: string) => {
+      if (!line.trim()) return;
+      if (badLast) { unreadable += 1; badLast = false; }
       let record: Record_;
-      try { record = JSON.parse(line) as Record_; } catch { if (at === last) tornTail = true; else unreadable += 1; continue; }
+      try { record = JSON.parse(line) as Record_; } catch { badLast = true; return; }
       if (record.type === "message") messages.push(record.message);
       else if (record.type === "workspaceRestores" && Array.isArray(record.ids)) {
         for (const id of record.ids) if (typeof id === "string") workspaceRestoreIds.add(id);
@@ -450,7 +578,28 @@ export class SessionStore {
         if (checkpoint?.kind === "turn" && typeof checkpoint.turnId === "string" && TURN_STATES.has(checkpoint.state)) turn = checkpoint;
         else if (checkpoint?.kind === "approval" && typeof checkpoint.turnId === "string" && typeof checkpoint.callId === "string" && APPROVAL_STATES.has(checkpoint.state)) approvals.set(checkpoint.callId, checkpoint);
       }
+    };
+    let fragments: string[] = [];
+    let bytes = 0;
+    for await (const value of createReadStream(path, { encoding: "utf8" })) {
+      const chunk = String(value);
+      if (options?.maxBytes !== undefined) {
+        bytes += Buffer.byteLength(chunk);
+        if (bytes > options.maxBytes) throw new Error(`This thread is too large to read (over ${Math.floor(options.maxBytes / (1024 * 1024))} MiB of saved records).`);
+      }
+      let from = 0;
+      for (;;) {
+        const end = chunk.indexOf("\n", from);
+        if (end < 0) break;
+        const last = chunk.slice(from, end);
+        project(fragments.length ? [...fragments, last].join("") : last);
+        fragments = [];
+        from = end + 1;
+      }
+      if (from < chunk.length) fragments.push(chunk.slice(from));
     }
+    if (fragments.length) project(fragments.join(""));
+    const tornTail = badLast;
     // A crash mid-tool leaves an assistant message without a result. The marker
     // says the call had started, in every history the thread keeps — the thread's
     // own, the Lead's and the Builder's — so none is told a started call never ran.
@@ -477,11 +626,11 @@ export class SessionStore {
 
   remove(sessionId: string): Promise<void> {
     this.file(sessionId); // Validate before touching the index.
-    return this.serial(async () => {
+    return this.serial(() => this.withWriter(sessionId, async () => {
       await this.changeIndex(async (index) => {
         await rm(this.file(sessionId), { force: true });
         index.delete(sessionId);
       }, true);
-    });
+    }));
   }
 }

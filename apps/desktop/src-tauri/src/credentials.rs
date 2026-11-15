@@ -503,6 +503,10 @@ pub fn carry_over_legacy_entries() -> Result<(), String> {
 mod tests {
     use super::*;
 
+    // These tests intentionally race updates inside one fixture; separate
+    // fixtures must not reset the shared fake keychain while another runs.
+    static PROVIDER_FIXTURE_LOCK: Mutex<()> = Mutex::new(());
+
     #[test]
     fn provider_keys_bind_to_their_address_and_never_leave_as_text() {
         let mut keys = std::collections::BTreeMap::new();
@@ -572,6 +576,7 @@ mod tests {
     }
 
     fn reset_provider_test_store() {
+        let _guard = CREDENTIAL_LOCK.lock().unwrap();
         *PROVIDER_KEYS.lock().unwrap() = None;
         *TEST_PROVIDER_STORE.lock().unwrap() = None;
         *PROVIDER_UPDATE_DELAY.lock().unwrap() = None;
@@ -579,6 +584,7 @@ mod tests {
 
     #[tokio::test]
     async fn concurrent_provider_updates_do_not_lose_keys() {
+        let _fixture = PROVIDER_FIXTURE_LOCK.lock().unwrap();
         reset_provider_test_store();
         *PROVIDER_UPDATE_DELAY.lock().unwrap() = Some(std::time::Duration::from_millis(50));
         let first = tokio::spawn(provider_key_set("anthropic".into(), Some("sk-ant".into()), None, None, None, None));
@@ -594,6 +600,7 @@ mod tests {
 
     #[tokio::test]
     async fn concurrent_custom_creations_mint_distinct_ids() {
+        let _fixture = PROVIDER_FIXTURE_LOCK.lock().unwrap();
         reset_provider_test_store();
         *PROVIDER_UPDATE_DELAY.lock().unwrap() = Some(std::time::Duration::from_millis(50));
         let first = tokio::spawn(provider_key_set("custom".into(), None, Some("https://one.example/v1".into()), Some("One".into()), Some("openai".into()), None));

@@ -4,19 +4,21 @@ import { existsSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { homedir, platform, tmpdir } from "node:os";
 import { approvalAlive, approvalExpiry, approvalExpiryMono, APPROVAL_TTL_MS, describeIsolation, osSandboxAvailable, type IsolationReport } from "../isolation.js";
-import { clipRecency, contextBudget, estimateRequestTokens, fitHistory } from "./context.js";
+import { UNKNOWN_CONTEXT_WINDOW, budgetWindow, clipRecency, contextBudget, estimateRequestTokens, fitHistory, fitRequest } from "./context.js";
 import type { Grant, Subject } from "./permission/grants.js";
 import { runGuards } from "./permission/guards.js";
 import { decide, type ApprovalMode, type Verdict } from "./permission/policy.js";
 import { SENDS_NONE, TIERS, configuredProviders, defaultEffortTier, effortTiers, isCustomProvider, providerSpec, resolveProvider, splitModelId, type ProviderCredentials, type ResolvedProvider, type Tier } from "./providers.js";
-import { entryKey, libraryFile, loadLibrary, normalizeEntry, saveLibrary, seedFromSessions, type UserModelEntry } from "./library.js";
+import { entryKey, libraryFile, loadLibrary, MAX_LIBRARY_MODELS, normalizeEntry, saveLibrary, seedFromSessions, type UserModelEntry } from "./library.js";
 import { ExtensionRegistry, type HookEvents, type HookFailure, type HookName, type TurnContext, type TurnContributions } from "./registry.js";
 import type { UserInputResponse } from "../protocol.js";
-import { McpManager, addMcpServer as writeMcpServer, mcpExtension, readMcpConfig, removeMcpServer as eraseMcpServer, type McpAuthorization, type McpScope, type McpServerInput } from "./mcp.js";
+import { McpManager, addMcpServer as writeMcpServer, mcpExtension, readMcpConfig, readMcpServers, removeMcpServer as eraseMcpServer, type McpAuthorization, type McpScope, type McpServerInput } from "./mcp.js";
 import { DELEGATE_LEAF_PROFILE, DELEGATE_PROFILE, MAX_DELEGATED_STEPS, MAX_DELEGATION_DEPTH, delegationExtension, type DelegationRequest, type DelegationResult } from "./delegation.js";
 import { ASK_USER_TOOL, EXIT_PLAN_TOOL, planReviewQuestion, questionRequest, settlement, type Asked, type PendingQuestion } from "./questions.js";
 import { discoverSkills, expandInvocation, skillIcon, skillsExtension } from "./skills.js";
 import { SessionStore, type BuilderSessionRecord, type DelegationPolicy, type PendingSteer, type SessionMeta, type WorkspaceRestore } from "./store.js";
+import { EXPORT_LOG_LIMIT, exportSecretValues, renderThreadMarkdown } from "./export.js";
+import { excludedFromModelImports, normalizeModelLibraryImport, type ModelLibraryImport } from "../model-library-migration.js";
 import { BUILTIN_EXTENSION, BUILTIN_TOOLS, canonicalize, confine, executeTool, executionMode, prepareTool, repeatReminder, scheduleToolCalls, type PresentationMeta, type ToolDefinition, type ToolKind } from "./tools.js";
 import { stopAllShells, stopSessionShells } from "./shells.js";
 import { webExtension } from "./web.js";
@@ -25,7 +27,7 @@ import { compileRules, type CompiledRules, type PermissionRule } from "./permiss
 import { compileProtectedPaths, DEFAULT_PROTECTED_PATHS, type ProtectedPaths } from "./permission/protected.js";
 import { capabilityGaps, modelCapabilities } from "./capabilities.js";
 import { imageRequestProblem } from "./images.js";
-import { CONTEXT_WINDOW, ProviderError, interruptedOutput, isTransientProviderError, isTruncatedStop, parseContextLimit, streamChat, truncatedToolResult, type AssistantMessage, type ChatMessage, type ContentPart, type ImagePart, type SystemPrompt, type ToolCall, type ToolSchema } from "./wire.js";
+import { CONTEXT_WINDOW, ProviderError, interruptedOutput, isTransientProviderError, isTruncatedStop, parseContextLimit, requestOutputTokens, streamChat, truncatedToolResult, type AssistantMessage, type ChatMessage, type ChatRequest, type ContentPart, type ImagePart, type StreamEvent, type SystemPrompt, type ToolCall, type ToolSchema } from "./wire.js";
 import { PROBE_CONTENT, PROBE_DONE, PROBE_FILE, PROBE_VERSION, createProbeStore, findProbe, isProbeRole, probeNeeded, recordProbe, roleCapabilitiesFromProbes, runProbe, type ProbeRequest, type ProbeResponse, type ProbeResult, type ProbeRole, type ProbeStore } from "./orchestrator/probes.js";
 import { parseRouterAssessment } from "./orchestrator/assessment.js";
 import { catalogCapabilities } from "./orchestrator/capabilities.js";
@@ -78,6 +80,8 @@ export type HarnessModel = {
   providerId: string;
   description?: string | null;
   contextLimit?: number | null;
+  /** The completion cap the wire requests, when the user or the catalog set one. */
+  outputLimit?: number | null;
   cost?: { input?: string; output?: string; currency?: string | null } | null;
   reasoningEfforts?: string[];
   defaultReasoningEffort?: string;
@@ -91,7 +95,7 @@ export type HarnessModel = {
   unavailable?: boolean;
 };
 
-type CatalogModel = HarnessModel & { listedReasoning?: boolean; listedImages?: boolean | null };
+type CatalogModel = HarnessModel & { listedReasoning?: boolean; listedImages?: boolean | null; listedOutput?: number | null };
 
 const MODES = [
   { value: "build", name: "Build", description: "Reads, edits files and runs commands, within the permission mode." },
@@ -167,9 +171,11 @@ function messageWeight(message: ChatMessage): number {
 }
 const ORCHESTRATOR_ROLE_NAME: Record<OrchestratorRole, string> = { lead: "Lead", builder: "Builder", small: "Small-task" };
 
-function unfittableContextError(): ProviderError {
+function unfittableContextError(provisional = false): ProviderError {
   return new ProviderError(
-    "The request cannot fit the model's context window, even after all available history trimming. The full transcript is preserved. Start a new thread or choose a model with a larger context window.",
+    provisional
+      ? `The request exceeds the provisional ${UNKNOWN_CONTEXT_WINDOW.toLocaleString("en-US")}-token budget used while this model's context window is unknown. The full transcript is preserved. Set the model's context window in Settings → Models & providers if known, lower its max output tokens, start a new thread, or choose another model.`
+      : "The request cannot fit the model's context window, even after all available history trimming. The full transcript is preserved. Start a new thread or choose a model with a larger context window.",
     undefined,
     "CONTEXT_WINDOW_EXCEEDED",
   );
@@ -334,6 +340,7 @@ type Live = {
   question?: PendingQuestion;
   /** The context-shortening notice has been shown for this session; say it once. */
   contextNotified?: boolean;
+  outputCapsNoted?: Map<string, number>;
   mcpAuthorization: McpAuthorization;
   /** Set by a routed turn so a delegated child defaults to the model actually running. */
   activeModelId?: string;
@@ -402,6 +409,10 @@ export class HarnessHost {
   /** Files an edit asks about in every mode and the shell cannot write (Settings → Permissions). */
   private protected: ProtectedPaths = compileProtectedPaths(DEFAULT_PROTECTED_PATHS);
   private sessions = new Map<string, Live>();
+  private opening = new Set<string>();
+  private closing = new Set<string>();
+  private stopping = false;
+  private stopWork?: Promise<void>;
   private deleting = new Set<string>();
   private approvals = new Map<string, Approval>();
   private catalog: { key: string; at: number; models: CatalogModel[] } | null = null;
@@ -410,6 +421,7 @@ export class HarnessHost {
   /** The model library, read once and rewritten on each change. */
   private libraryCache: UserModelEntry[] | null = null;
   private libraryLoading: Promise<UserModelEntry[]> | null = null;
+  private libraryWrites: Promise<unknown> = Promise.resolve();
   /** The add-model dialog's scoped listings, keyed by provider; dropped when the credential set changes. */
   private suggestions: { key: string; at: number; models: Map<string, CatalogModel[]> } | null = null;
   /** Windows the providers themselves stated in overflow rejections, keyed `providerId/model`. Host-lifetime memory, like the probes: a restart re-learns at the cost of one retry. */
@@ -429,7 +441,7 @@ export class HarnessHost {
 
   constructor(emit: Emit, private readonly store = new SessionStore(), private readonly fetchImpl: typeof fetch = fetch, private limits: HostLimits = {}, private readonly authorization: (sessionId: string) => McpAuthorization | undefined = () => undefined) {
     this.emit = emit;
-    store.onRepair = (message) => this.emit("agentNotice", { level: "warning", message });
+    store.onRepair = (message) => this.emit("agentNotice", { scope: "storage", level: "warning", message });
     this.tuning = resolveOrchestratorTuning(this.limits.tuning);
     this.registry.register(BUILTIN_EXTENSION);
     this.registry.register(delegationExtension(this));
@@ -469,20 +481,33 @@ export class HarnessHost {
   }
 
   async start() {
+    if (this.stopping) await this.stop();
+    this.stopWork = undefined;
+    this.stopping = false;
     // The library is read (and seeded from past threads, once) before anything can ask for a model.
     await this.library();
   }
 
-  async stop() {
+  stop(): Promise<void> {
+    return this.stopWork ??= this.stopHost().catch((error: unknown) => {
+      this.stopWork = undefined;
+      throw error;
+    });
+  }
+
+  private async stopHost() {
+    this.stopping = true;
     for (const approval of this.approvals.values()) approval.resolve({ kind: "cancelled" });
     this.approvals.clear();
     for (const live of this.sessions.values()) {
+      live.queue.length = 0;
       live.controller?.abort();
       live.compactionController?.abort();
-      if (live.usageTimer) this.flushUsage(live);
     }
-    await this.store.settled();
-    this.sessions.clear();
+    // An opening can still be between its lease and its first projection.
+    while (this.opening.size || this.closing.size || this.deleting.size) await new Promise((resolve) => setTimeout(resolve, 10));
+    for (const sessionId of [...this.sessions.keys()]) await this.closeSession({ sessionId });
+    await this.store.releaseAll();
     await stopAllShells();
     await this.mcp.close();
   }
@@ -576,7 +601,7 @@ export class HarnessHost {
         ...(tiers.length ? { defaultReasoningEffort: listedDefault ?? defaultEffortTier(raw, tiers) } : {}),
         effortSource: "host",
         ...(listedReasoning !== undefined ? { listedReasoning } : {}),
-        ...(listedImages !== undefined ? { listedImages } : {}),
+        ...(listedImages !== undefined ? { listedImages, images: listedImages } : {}),
       };
     }).filter((model): model is CatalogModel => Boolean(model));
   }
@@ -654,18 +679,21 @@ export class HarnessHost {
       : (row?.reasoningEfforts ?? []).filter((tier): tier is Tier => (TIERS as readonly string[]).includes(tier));
     const fallbackDefault = row?.defaultReasoningEffort && (efforts as string[]).includes(row.defaultReasoningEffort) ? row.defaultReasoningEffort : undefined;
     const images = entry.images ?? row?.listedImages ?? undefined;
+    const outputLimit = entry.maxOutputTokens ?? row?.listedOutput ?? null;
     return {
       modelId,
       displayLabel: entry.displayName ?? row?.displayLabel ?? model,
       providerId,
       description: row?.description ?? providerSpec(providerId)?.name ?? providerId,
       contextLimit: entry.contextWindow ?? row?.contextLimit ?? null,
+      outputLimit,
       cost: row?.cost ?? entry.cost ?? null,
       reasoningEfforts: efforts,
       ...(efforts.length ? { defaultReasoningEffort: entry.defaultEffort ?? fallbackDefault ?? defaultEffortTier(model, efforts) } : {}),
       effortSource: "host",
       ...(row?.listedReasoning !== undefined ? { listedReasoning: row.listedReasoning } : {}),
-      ...(images !== undefined ? { listedImages: images } : {}),
+      ...(outputLimit != null ? { listedOutput: outputLimit } : {}),
+      ...(images !== undefined ? { listedImages: images, images } : {}),
     };
   }
 
@@ -675,30 +703,59 @@ export class HarnessHost {
     return this.withLibrary(rows, modelId);
   }
 
+  /** The user or catalog maximum; requestOutputTokens also accounts for the context window. */
+  private outputLimitFor(modelId: string): number | null | undefined {
+    const entry = this.libraryCache?.find((item) => entryKey(item) === modelId);
+    if (entry?.maxOutputTokens != null) return entry.maxOutputTokens;
+    return this.catalog?.models.find((row) => row.modelId === modelId)?.listedOutput ?? undefined;
+  }
+
   /** The picker's rows: the library, with fresh catalog metadata where the user left a field open. */
   private async libraryModels(refresh = false): Promise<HarnessModel[]> {
     const library = await this.library();
     const rows = await this.loadCatalog(refresh).catch(() => [] as CatalogModel[]);
-    const models = library.map((entry) => {
+    const models = library.filter((entry) => resolveProvider(entry.providerId, this.credentials)).map((entry) => {
       const row = this.withLibrary(rows, entryKey(entry))!;
       return {
         ...row,
         documents: entry.documents ?? null,
         video: entry.video ?? null,
-        unavailable: !resolveProvider(entry.providerId, this.credentials) || undefined,
       };
     });
     return this.markDefault(models);
   }
 
   async listModels(sessionId?: string, refresh = false): Promise<{ models: HarnessModel[]; source: string; modes: typeof MODES; defaultMode: string }> {
+    await this.libraryWrites;
     const models = await this.libraryModels(refresh);
     const active = sessionId ? this.sessions.get(sessionId)?.meta.modelId : undefined;
     return { models: active ? models.map((model) => ({ ...model, isActive: model.modelId === active })) : models, source: sessionId ? "session" : "library", modes: MODES, defaultMode: "build" };
   }
 
-  async modelLibraryList(): Promise<{ entries: UserModelEntry[] }> {
-    return { entries: await this.library() };
+  private changeLibrary<T>(work: (entries: UserModelEntry[]) => Promise<T>): Promise<T> {
+    const run = this.libraryWrites.then(async () => work(await this.library()));
+    this.libraryWrites = run.catch(() => {});
+    return run;
+  }
+
+  modelLibraryList(options: ModelLibraryImport = {}): Promise<{ entries: UserModelEntry[] }> {
+    const { migration, defaults } = normalizeModelLibraryImport(options);
+    return this.changeLibrary(async (library) => {
+      const updated = library.filter((entry) => entry.source === "user" || !excludedFromModelImports(migration, entryKey(entry), entry.providerId));
+      const known = new Set(updated.map(entryKey));
+      for (const id of defaults ?? []) {
+        const { providerId, model } = splitModelId(id);
+        if (!providerId || known.has(id) || excludedFromModelImports(migration, id, providerId)) continue;
+        if (!providerSpec(providerId) && !isCustomProvider(providerId)) continue;
+        const entry = normalizeEntry({ providerId, model, source: "migrated", addedAt: new Date().toISOString() });
+        if (entry && entryKey(entry) === id && updated.length < MAX_LIBRARY_MODELS) { updated.push(entry); known.add(id); }
+      }
+      if (JSON.stringify(updated) !== JSON.stringify(library)) {
+        await saveLibrary(updated, this.store.root);
+        this.libraryCache = updated;
+      }
+      return { entries: updated };
+    });
   }
 
   /** Add or update one library entry. Editing keeps the entry's place and added date. */
@@ -707,6 +764,7 @@ export class HarnessHost {
     model: string;
     displayName?: string | null;
     contextWindow?: number | null;
+    maxOutputTokens?: number | null;
     efforts?: string[];
     defaultEffort?: string;
     images?: boolean | null;
@@ -715,26 +773,28 @@ export class HarnessHost {
     cost?: HarnessModel["cost"];
     effortSource?: "fetched" | "user";
   }): Promise<{ entries: UserModelEntry[] }> {
-    const existing = (await this.library()).find((item) => entryKey(item) === `${entry.providerId.trim()}/${entry.model.trim()}`);
-    const normalized = normalizeEntry({ ...entry, source: "user", addedAt: existing?.addedAt ?? new Date().toISOString() });
-    if (!normalized) throw new Error("The model entry is invalid.");
-    if (!providerSpec(normalized.providerId) && !isCustomProvider(normalized.providerId)) throw new Error(`${normalized.providerId} is not a model provider.`);
-    const library = this.libraryCache!;
-    const updated = library.some((item) => entryKey(item) === entryKey(normalized))
-      ? library.map((item) => entryKey(item) === entryKey(normalized) ? normalized : item)
-      : [...library, normalized];
-    await saveLibrary(updated, this.store.root);
-    this.libraryCache = updated;
-    return this.modelLibraryList();
+    return this.changeLibrary(async (library) => {
+      const existing = library.find((item) => entryKey(item) === `${entry.providerId.trim()}/${entry.model.trim()}`);
+      const normalized = normalizeEntry({ ...entry, source: "user", addedAt: existing?.addedAt ?? new Date().toISOString() });
+      if (!normalized) throw new Error("The model entry is invalid.");
+      if (!providerSpec(normalized.providerId) && !isCustomProvider(normalized.providerId)) throw new Error(`${normalized.providerId} is not a model provider.`);
+      const updated = library.some((item) => entryKey(item) === entryKey(normalized))
+        ? library.map((item) => entryKey(item) === entryKey(normalized) ? normalized : item)
+        : [...library, normalized];
+      await saveLibrary(updated, this.store.root);
+      this.libraryCache = updated;
+      return { entries: updated };
+    });
   }
 
   async modelLibraryRemove(modelId: string): Promise<{ entries: UserModelEntry[] }> {
-    const library = await this.library();
-    const updated = library.filter((item) => entryKey(item) !== modelId);
-    if (updated.length === library.length) throw new Error(`${modelId} is not in the model library.`);
-    await saveLibrary(updated, this.store.root);
-    this.libraryCache = updated;
-    return this.modelLibraryList();
+    return this.changeLibrary(async (library) => {
+      const updated = library.filter((item) => entryKey(item) !== modelId);
+      if (updated.length === library.length) throw new Error(`${modelId} is not in the model library.`);
+      await saveLibrary(updated, this.store.root);
+      this.libraryCache = updated;
+      return { entries: updated };
+    });
   }
 
   /**
@@ -748,8 +808,10 @@ export class HarnessHost {
     const key = this.credentialKey();
     if (!this.suggestions || this.suggestions.key !== key || Date.now() - this.suggestions.at >= CATALOG_TTL_MS) this.suggestions = { key, at: Date.now(), models: new Map() };
     if (refresh || !this.suggestions.models.has(id)) {
+      const cache = this.suggestions;
       const models = await this.providerModels(provider);
-      this.suggestions.models.set(id, models);
+      // A response for an old address/key must never populate the new cache.
+      if (this.suggestions === cache && this.credentialKey() === key) cache.models.set(id, models);
       return { models };
     }
     return { models: this.suggestions.models.get(id)! };
@@ -782,7 +844,29 @@ export class HarnessHost {
     return { sessions: rows.map((meta) => ({ sessionId: meta.sessionId, name: meta.title, workspaceRoot: meta.workspaceRoot, updatedAt: meta.updatedAt, status: this.sessions.get(meta.sessionId)?.prompting ? "running" : "idle" })) };
   }
 
+  /** Export only the saved parent thread bound to the native workspace grant. */
+  async exportSession(options: { sessionId: string; workspaceRoot: string }) {
+    const meta = await this.store.meta(options.sessionId);
+    if (!meta) throw new Error("This thread's history is no longer on this device.");
+    if (meta.workspaceRoot !== options.workspaceRoot) throw new Error("That thread belongs to another workspace.");
+    if (meta.delegation) throw new Error("Delegated child conversations cannot be exported separately.");
+    await this.store.settled();
+    const saved = await this.store.read(options.sessionId, { maxBytes: EXPORT_LOG_LIMIT, requirePresent: true });
+    if (saved.delegation) throw new Error("Delegated child conversations cannot be exported separately.");
+    if (saved.damaged) throw new Error("This thread's saved conversation is damaged or unreadable; its log has not been changed.");
+    const [effective, home] = await Promise.all([
+      readMcpServers(meta.workspaceRoot, this.homeDir),
+      readMcpServers(this.homeDir, this.homeDir, false),
+    ]);
+    const current = await this.store.meta(options.sessionId);
+    if (!current || current.workspaceRoot !== options.workspaceRoot || current.createdAt !== meta.createdAt || current.delegation) {
+      throw new Error("This thread changed while the export was prepared. Try again.");
+    }
+    return { markdown: renderThreadMarkdown(current.title, saved.items, exportSecretValues(this.credentials, [...effective.servers, ...home.servers])) };
+  }
+
   async startSession(options: { workspaceRoot: string; modelId?: string; effort?: string; mode?: string; approvalMode?: string; mcpAuthorization?: McpAuthorization; orchestrator?: unknown }) {
+    if (this.stopping) throw new Error("Harness is stopping.");
     if (!options.workspaceRoot) throw new Error("A workspace is required.");
     const normalized = options.orchestrator === undefined ? undefined : normalizeOrchestratorSettings(options.orchestrator);
     if (normalized && !normalized.ok) throw new Error(normalized.errors.join(" "));
@@ -790,6 +874,7 @@ export class HarnessHost {
     // A routed thread's Lead is its session model: the composer shows one model,
     // and every role call selects its own from the stored settings.
     const modelId = orchestrator ? orchestrator.roles.lead.modelId : options.modelId && splitModelId(options.modelId).providerId ? options.modelId : await this.defaultModel();
+    if (this.stopping) throw new Error("Harness is stopping.");
     const now = new Date().toISOString();
     const meta: SessionMeta = {
       sessionId: `h-${randomUUID()}`,
@@ -802,10 +887,19 @@ export class HarnessHost {
       mode: options.mode === "plan" ? "plan" : "build",
       ...(orchestrator ? { orchestrator } : {}),
     };
-    await this.store.create(meta);
-    const live = this.track(meta, [], options.approvalMode);
-    live.mcpAuthorization = options.mcpAuthorization ?? this.authorization(live.meta.sessionId) ?? { workspaceTrusted: false };
-    return { sessionId: meta.sessionId, opening: { result: { session: { sessionId: meta.sessionId, workspaceRoot: meta.workspaceRoot, modelId: modelId ?? null, providerId: modelId ? splitModelId(modelId).providerId : null } } }, agentConfig: this.config(live) };
+    this.opening.add(meta.sessionId);
+    try {
+      await this.store.acquire(meta.sessionId);
+      await this.store.create(meta);
+      if (this.stopping) throw new Error("Harness is stopping.");
+      const live = this.track(meta, [], options.approvalMode);
+      live.mcpAuthorization = options.mcpAuthorization ?? this.authorization(live.meta.sessionId) ?? { workspaceTrusted: false };
+      return { sessionId: meta.sessionId, opening: { result: { session: { sessionId: meta.sessionId, workspaceRoot: meta.workspaceRoot, modelId: modelId ?? null, providerId: modelId ? splitModelId(modelId).providerId : null } } }, agentConfig: this.config(live) };
+    } catch (error) {
+      this.sessions.delete(meta.sessionId);
+      await this.store.release(meta.sessionId);
+      throw error;
+    } finally { this.opening.delete(meta.sessionId); }
   }
 
   private track(meta: SessionMeta, messages: ChatMessage[], approvalMode?: string): Live {
@@ -815,12 +909,34 @@ export class HarnessHost {
   }
 
   async resumeSession(options: { sessionId: string; workspaceRoot: string; approvalMode?: string }) {
+    if (this.stopping) throw new Error("Harness is stopping.");
     if (this.deleting.has(options.sessionId)) throw new Error("This thread is being deleted.");
+    if (this.closing.has(options.sessionId)) throw new Error("This thread is closing. Try again when it has closed.");
+    if (this.opening.has(options.sessionId)) throw new Error("This thread is opening. Try again when it has opened.");
     const open = this.sessions.get(options.sessionId);
     if (open) return { sessionId: options.sessionId, alreadyOpen: true, agentConfig: this.config(open), userInputs: this.openQuestions(open) };
-    const meta = await this.store.meta(options.sessionId);
-    if (!meta) throw new Error("This thread's history is no longer on this device.");
-    if (meta.workspaceRoot !== options.workspaceRoot) throw new Error("That thread belongs to another workspace.");
+    this.opening.add(options.sessionId);
+    let acquired = false;
+    try {
+      const meta = await this.store.meta(options.sessionId);
+      if (!meta) throw new Error("This thread's history is no longer on this device.");
+      if (meta.workspaceRoot !== options.workspaceRoot) throw new Error("That thread belongs to another workspace.");
+      acquired = await this.store.acquire(options.sessionId);
+      if (this.stopping) throw new Error("Harness is stopping.");
+      // A previous writer may have finished or deleted the thread while we
+      // were acquiring it. Project the metadata and log under the same lease.
+      const current = await this.store.meta(options.sessionId);
+      if (!current) throw new Error("This thread's history is no longer on this device.");
+      if (current.workspaceRoot !== options.workspaceRoot) throw new Error("That thread belongs to another workspace.");
+      return await this.restoreSession(options, current);
+    } catch (error) {
+      this.sessions.delete(options.sessionId);
+      if (acquired) await this.store.release(options.sessionId);
+      throw error;
+    } finally { this.opening.delete(options.sessionId); }
+  }
+
+  private async restoreSession(options: { sessionId: string; workspaceRoot: string; approvalMode?: string }, meta: SessionMeta) {
     const { messages, items, workspaceRestoreIds, steering, question, delegation, routes, leadMessages, builder, checkpoint, damaged } = await this.store.read(options.sessionId);
     const openedTurn = checkpoint.turn?.state === "open" ? checkpoint.turn : undefined;
     // A crash can leave the last assistant's tool calls without results. Settle
@@ -915,31 +1031,56 @@ export class HarnessHost {
   }
 
   async closeSession(options: { sessionId: string }) {
-    const live = this.sessions.get(options.sessionId);
-    live?.controller?.abort();
-    live?.compactionController?.abort();
-    if (live?.usageTimer) this.flushUsage(live);
-    this.sessions.delete(options.sessionId);
+    if (this.opening.has(options.sessionId)) throw new Error("This thread is opening. Try again when it has opened.");
+    if (this.closing.has(options.sessionId) || this.deleting.has(options.sessionId)) throw new Error("This thread is closing or being deleted.");
+    this.closing.add(options.sessionId);
+    try {
+      await this.closeLive(options.sessionId);
+      await this.store.release(options.sessionId);
+      return { closed: true };
+    } finally { this.closing.delete(options.sessionId); }
+  }
+
+  /** Settle every producer before relinquishing the session's writer lease. */
+  private async settleLive(live: Live) {
+    live.queue.length = 0;
+    this.stopInFlight(live);
+    live.compactionController?.abort();
+    // `prompting` includes admission before `work` or a controller exists.
+    while (live.prompting) {
+      this.stopInFlight(live);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    await Promise.all([live.work, live.compacting]);
+    if (live.usageTimer) this.flushUsage(live);
+  }
+
+  private async closeLive(sessionId: string) {
+    const live = this.sessions.get(sessionId);
+    if (live) await this.settleLive(live);
+    await this.store.settled();
     // A thread's dev servers and watchers stop with it.
-    await stopSessionShells(options.sessionId);
-    await this.mcp.closeSession(options.sessionId);
-    return { closed: true };
+    await stopSessionShells(sessionId);
+    await this.mcp.closeSession(sessionId);
+    this.sessions.delete(sessionId);
   }
 
   /** Permanent deletion is scoped to the native-authorized workspace. */
   async deleteSession(options: { sessionId: string; workspaceRoot: string }) {
+    if (this.stopping) throw new Error("Harness is stopping.");
     const meta = await this.store.meta(options.sessionId);
     if (!meta) return { deleted: true };
     if (meta.workspaceRoot !== options.workspaceRoot || meta.delegation) throw new Error("That thread does not belong to this workspace.");
     if (this.deleting.has(options.sessionId)) throw new Error("This thread is being deleted.");
+    if (this.opening.has(options.sessionId) || this.closing.has(options.sessionId)) throw new Error("This thread is opening or closing. Try again.");
     this.deleting.add(options.sessionId);
+    const acquired: string[] = [];
+    const owned = new Set<string>();
     try {
+      if (await this.store.acquire(options.sessionId)) acquired.push(options.sessionId);
+      owned.add(options.sessionId);
       const live = this.sessions.get(options.sessionId);
-      if (live) {
-        this.stopInFlight(live);
-        live.compactionController?.abort();
-        await Promise.all([live.work, live.compacting]);
-      }
+      if (live) await this.settleLive(live);
       // The parent turn has fully settled, so it cannot create another child or
       // enqueue a late transcript write after the logs have been removed.
       const rows = await this.store.list();
@@ -952,19 +1093,28 @@ export class HarnessHost {
           changed = true;
         }
       }
+      // Refuse the whole deletion before removing any logs if a descendant has
+      // another writer. Holding the parent prevents a new delegated child.
+      for (const sessionId of ids) {
+        if (sessionId !== options.sessionId && (this.opening.has(sessionId) || this.closing.has(sessionId) || this.deleting.has(sessionId))) throw new Error("A delegated thread is opening or closing. Try again.");
+        if (await this.store.acquire(sessionId)) acquired.push(sessionId);
+        owned.add(sessionId);
+        this.deleting.add(sessionId);
+      }
       for (const sessionId of [...ids].reverse()) {
-        const child = this.sessions.get(sessionId);
-        if (child) {
-          this.stopInFlight(child);
-          child.compactionController?.abort();
-          await Promise.all([child.work, child.compacting]);
-        }
-        await this.closeSession({ sessionId });
+        await this.closeLive(sessionId);
         await this.store.settled();
         await this.store.remove(sessionId);
       }
       return { deleted: true };
-    } finally { this.deleting.delete(options.sessionId); }
+    } finally {
+      try {
+        for (const sessionId of owned) if (acquired.includes(sessionId) || !this.sessions.has(sessionId)) await this.store.release(sessionId);
+      } finally {
+        for (const sessionId of owned) this.deleting.delete(sessionId);
+        this.deleting.delete(options.sessionId);
+      }
+    }
   }
 
   /**
@@ -1030,11 +1180,11 @@ export class HarnessHost {
    * compaction item says what happened, and the session log records the new
    * history so a resumed thread starts from the same place.
    */
-  private async compactLive(live: Live, trigger: "auto" | "manual", signal?: AbortSignal): Promise<void> {
+  private async compactLive(live: Live, trigger: "auto" | "manual", signal?: AbortSignal, provisional = false): Promise<void> {
     const compactSignal = AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(COMPACTION_TIMEOUT_MS)]);
     const count = live.messages.length;
     const itemId = this.itemId(live, "compaction");
-    const reason = trigger === "auto" ? `Summarizing ${count} earlier messages to fit the context window` : `Summarizing ${count} earlier messages`;
+    const reason = trigger === "auto" ? `Summarizing ${count} earlier messages to fit ${provisional ? "the provisional context budget" : "the context window"}` : `Summarizing ${count} earlier messages`;
     // Durable before the summary call, so a crash during compaction is visible and is not mistaken for a finished summary.
     this.emitItem(live, { itemId, kind: "compaction", status: "inProgress", turnId: live.turnId, reason }, true);
     try {
@@ -1046,7 +1196,34 @@ export class HarnessHost {
       const listed = await this.listedFor(modelId);
       const window = this.windowFor(provider.id, model, listed?.contextLimit);
       compactSignal.throwIfAborted();
-      const { message, stopReason } = await this.callModel(live, provider, modelId, model, { stable: SUMMARY_SYSTEM, volatile: "" }, [], compactSignal, window, listed?.listedReasoning, listed?.reasoningEfforts, listed?.listedImages, undefined, { messages: summaryRequest(live.messages, window), emitText: false, emitContext: false });
+      const system = { stable: SUMMARY_SYSTEM, volatile: "" };
+      const serving = this.servingSystem(system, model, provider);
+      const summaryFor = (limit: number | null) => {
+        const output = requestOutputTokens({ providerId, model, wire: provider.wire, listedOutput: this.outputLimitFor(modelId), window: limit });
+        const inputBudget = contextBudget(budgetWindow(limit), output).input;
+        return { output, messages: summaryRequest(live.messages, { system: serving, inputBudget, provisional: limit == null }) };
+      };
+      const initial = summaryFor(window);
+      const summarize = (limit: number | null, messages: ChatMessage[]) => this.callModel(live, provider, modelId, model, system, [], compactSignal, limit, listed?.listedReasoning, listed?.reasoningEfforts, listed?.listedImages, undefined, { messages, emitText: false, emitContext: false });
+      let result: Awaited<ReturnType<typeof summarize>>;
+      try {
+        result = await summarize(window, initial.messages);
+      } catch (error) {
+        // A summary is one user message, so the ordinary tool-result fitter
+        // cannot shrink it after an overflow. Rebuild its excerpt once if the
+        // provider gave us a new window; never repeat an unchanged request.
+        const detail = error instanceof Error ? error.message : String(error);
+        const overflow = error instanceof ProviderError && (error.code === "CONTEXT_WINDOW_EXCEEDED" || (error.status === 400 && CONTEXT_WINDOW.test(detail)));
+        const learned = this.windowFor(provider.id, model, listed?.contextLimit);
+        if (!overflow || !learned || learned === window) throw error;
+        compactSignal.throwIfAborted();
+        const retry = summaryFor(learned);
+        const size = (candidate: typeof initial) => estimateRequestTokens({ system: serving, messages: candidate.messages, tools: [] }) + candidate.output;
+        if (size(retry) >= size(initial)) throw error;
+        if (!live.muted) this.emit("agentNotice", { sessionId: live.meta.sessionId, level: "info", message: "The provider reported a different context window. Resizing the summary request and retrying once." });
+        result = await summarize(learned, retry.messages);
+      }
+      const { message, stopReason } = result;
       if (isTruncatedStop(stopReason)) throw new Error("the model's summary was cut off by a provider limit");
       const summary = message.text.trim();
       if (!summary) throw new Error("the model returned an empty summary");
@@ -1057,7 +1234,7 @@ export class HarnessHost {
       live.contextNotified = false;
       this.resetRepeat(live);
       if (!live.muted) this.emit("sessionFacts", { sessionId: live.meta.sessionId, context: null });
-      this.emitItem(live, { itemId, kind: "compaction", status: "completed", turnId: live.turnId, reason: `${trigger === "auto" ? "Compacted to fit the context window" : "Compacted"}: ${count} messages became a summary. The full transcript is kept.`, text: summary }, true);
+      this.emitItem(live, { itemId, kind: "compaction", status: "completed", turnId: live.turnId, reason: `${trigger === "auto" ? `Compacted to fit ${provisional ? "the provisional context budget" : "the context window"}` : "Compacted"}: ${count} messages became a summary. The full transcript is kept.`, text: summary }, true);
     } catch (error) {
       this.emitItem(live, { itemId, kind: "compaction", status: "failed", turnId: live.turnId, reason: `Compaction failed: ${error instanceof Error ? error.message : String(error)}` }, true);
       throw error;
@@ -1065,6 +1242,9 @@ export class HarnessHost {
   }
 
   private requireLive(sessionId: string) {
+    if (this.stopping) throw new Error("Harness is stopping.");
+    if (this.opening.has(sessionId)) throw new Error("This thread is opening.");
+    if (this.closing.has(sessionId)) throw new Error("This thread is closing.");
     if (this.deleting.has(sessionId)) throw new Error("This thread is being deleted.");
     const live = this.sessions.get(sessionId);
     if (!live) throw new Error("Session is not open. Reopen the thread.");
@@ -1187,49 +1367,52 @@ export class HarnessHost {
       mode: planMode ? "plan" : "build",
       delegation,
     };
-    await this.store.create(meta);
-    await this.store.append(childSessionId, [{ type: "delegation", delegation }]);
-    const child = this.track(meta, [], delegation.approvalMode);
-    child.muted = true;
-    const turnId = this.mintTurnId();
-    const itemId = this.itemId(parent, "subagent");
-    const started = Date.now();
-    // The durable catalog lives in the parent's log: a child is discoverable
-    // here without opening or waking it.
-    this.emitItem(parent, { itemId, kind: "subagent", status: "inProgress", role: "delegate", objective: request.description, childSessionId, readOnly: true, controlStatus: "running", turnId: parent.turnId }, true);
-    const user: ChatMessage = { role: "user", content: this.userContent(request.prompt) };
-    child.messages.push(user);
-    child.turnId = turnId;
-    await this.store.append(childSessionId, [{ type: "message", message: user }, { type: "checkpoint", checkpoint: { kind: "turn", turnId, state: "open" } }]);
-    this.emitItem(child, { itemId: `${childSessionId}:${turnId}:user`, kind: "userMessage", status: "completed", text: request.prompt, turnId }, true);
-    child.prompting = true;
-    let run: { outcome: Json; text: string; capped: boolean };
+    await this.store.acquire(childSessionId);
     try {
-      run = await this.runTurn(child, turnId, { stepCap: this.limits.maxSubagentSteps ?? MAX_DELEGATED_STEPS, profileId: profile, signal });
+      await this.store.create(meta);
+      await this.store.append(childSessionId, [{ type: "delegation", delegation }]);
+      const child = this.track(meta, [], delegation.approvalMode);
+      child.muted = true;
+      const turnId = this.mintTurnId();
+      const itemId = this.itemId(parent, "subagent");
+      const started = Date.now();
+      // The durable catalog lives in the parent's log: a child is discoverable
+      // here without opening or waking it.
+      this.emitItem(parent, { itemId, kind: "subagent", status: "inProgress", role: "delegate", objective: request.description, childSessionId, readOnly: true, controlStatus: "running", turnId: parent.turnId }, true);
+      const user: ChatMessage = { role: "user", content: this.userContent(request.prompt) };
+      child.messages.push(user);
+      child.turnId = turnId;
+      await this.store.append(childSessionId, [{ type: "message", message: user }, { type: "checkpoint", checkpoint: { kind: "turn", turnId, state: "open" } }]);
+      this.emitItem(child, { itemId: `${childSessionId}:${turnId}:user`, kind: "userMessage", status: "completed", text: request.prompt, turnId }, true);
+      child.prompting = true;
+      const work = this.runTurn(child, turnId, { stepCap: this.limits.maxSubagentSteps ?? MAX_DELEGATED_STEPS, profileId: profile, signal });
+      child.work = work;
+      const run = await work;
+      const params = run.outcome.params as { terminal?: string; error?: { message?: string } } | undefined;
+      const failed = run.outcome.kind === "failed";
+      const stopped = !failed && params?.terminal === "cancelled";
+      const error = params?.error?.message ?? "The delegated task failed.";
+      const text = failed || stopped ? [run.text, stopped ? "The user stopped this turn." : error].filter(Boolean).join("\n\n") : run.text;
+      this.emitItem(parent, {
+        itemId,
+        kind: "subagent",
+        status: stopped ? "cancelled" : failed ? "failed" : "completed",
+        role: "delegate",
+        objective: request.description,
+        childSessionId,
+        readOnly: true,
+        controlStatus: failed || stopped ? "failed" : "resultReady",
+        turnId: parent.turnId,
+        durationMs: Date.now() - started,
+        ...(failed || stopped
+          ? { failureReason: stopped ? "The user stopped this turn." : error }
+          : { result: { summary: request.description, text: run.text, artifactRefs: [], evidenceRefs: [] } }),
+      }, true);
+      return { childSessionId, text, failed: failed || stopped, capped: run.capped };
     } finally {
       this.sessions.delete(childSessionId);
+      await this.store.release(childSessionId);
     }
-    const params = run.outcome.params as { terminal?: string; error?: { message?: string } } | undefined;
-    const failed = run.outcome.kind === "failed";
-    const stopped = !failed && params?.terminal === "cancelled";
-    const error = params?.error?.message ?? "The delegated task failed.";
-    const text = failed || stopped ? [run.text, stopped ? "The user stopped this turn." : error].filter(Boolean).join("\n\n") : run.text;
-    this.emitItem(parent, {
-      itemId,
-      kind: "subagent",
-      status: stopped ? "cancelled" : failed ? "failed" : "completed",
-      role: "delegate",
-      objective: request.description,
-      childSessionId,
-      readOnly: true,
-      controlStatus: failed || stopped ? "failed" : "resultReady",
-      turnId: parent.turnId,
-      durationMs: Date.now() - started,
-      ...(failed || stopped
-        ? { failureReason: stopped ? "The user stopped this turn." : error }
-        : { result: { summary: request.description, text: run.text, artifactRefs: [], evidenceRefs: [] } }),
-    }, true);
-    return { childSessionId, text, failed: failed || stopped, capped: run.capped };
   }
 
   /**
@@ -1569,7 +1752,7 @@ export class HarnessHost {
 
   /** Start the next queued follow-up, if the session is still open and idle. */
   private pump(live: Live) {
-    if (live.prompting || !this.sessions.has(live.meta.sessionId)) return;
+    if (live.prompting || this.stopping || this.closing.has(live.meta.sessionId) || this.deleting.has(live.meta.sessionId) || !this.sessions.has(live.meta.sessionId)) return;
     const next = live.queue.shift();
     if (!next) return;
     // A start that fails before its message is saved has no caller to tell: say so, and move on to the next one.
@@ -1883,7 +2066,7 @@ export class HarnessHost {
         ...(openTask ? { openTask: openTask.shape } : {}),
       });
       const listed = await this.listedFor(router.modelId);
-      for await (const event of streamChat({
+      for await (const event of this.streamAuxiliaryChat({
         provider,
         modelId: router.modelId,
         system: { stable: ROUTER_SYSTEM, volatile: "" },
@@ -1893,6 +2076,7 @@ export class HarnessHost {
         listedReasoning: listed?.listedReasoning,
         listedEfforts: listed?.reasoningEfforts,
         listedImages: listed?.listedImages,
+        listedOutput: listed?.listedOutput,
         signal: controller.signal,
         timeouts: { idleMs: this.limits.idleMs, firstEventMs: this.limits.firstEventMs, headersMs: this.limits.headersMs },
         fetchImpl: this.fetchImpl,
@@ -2097,6 +2281,7 @@ export class HarnessHost {
 
   private async runTurn(live: Live, turnId: string, options: { stepCap?: number; profileId?: string; signal?: AbortSignal; prompt?: string; openTask?: OpenTask; forcedShape?: OrchestratorShape } = {}): Promise<{ outcome: Json; text: string; capped: boolean }> {
     const controller = new AbortController();
+    if (this.stopping || this.closing.has(live.meta.sessionId) || this.deleting.has(live.meta.sessionId)) controller.abort();
     const parentSignal = options.signal;
     const linkAbort = () => controller.abort();
     if (parentSignal) {
@@ -2278,18 +2463,23 @@ export class HarnessHost {
       if (!provider) throw new ProviderError(`${providerSpec(providerId)?.name ?? providerId} has no key. Add it in Settings → Models & providers, or pick another model.`, undefined, "MISSING_CREDENTIAL");
       // A learned window beats the library's own choice, which beats the catalog row, which beats the family default.
       const listed = await this.listedFor(modelId);
-      const window = this.windowFor(provider.id, model, listed?.contextLimit);
+      let window = this.windowFor(provider.id, model, listed?.contextLimit);
       const route = input.stage ? { routeId: input.stage.routeId, role: input.stage.role, stage: input.stage.stage, ...(input.stage.effort ? { effort: input.stage.effort } : {}) } : undefined;
       const schemas = input.toolSchemas?.() ?? input.offered();
       // Near the window, the thread's own history is summarized before the call rather than trimmed.
-      if (!input.history && !live.question && !live.pendingPlan && !live.approvedPlan && !live.builder && window && compactable(live.messages)) {
-        const estimate = estimateRequestTokens({ system: input.system, messages: this.history(live, provider), tools: schemas });
-        if (estimate > COMPACT_AT * contextBudget(window).input) {
-          try { await this.compactLive(live, "auto", input.signal); }
+      if (!input.history && !live.question && !live.pendingPlan && !live.approvedPlan && !live.builder && compactable(live.messages)) {
+        const estimate = estimateRequestTokens({ system: this.servingSystem(input.system, model, provider), messages: this.history(live, provider), tools: schemas });
+        const output = requestOutputTokens({ providerId, model, wire: provider.wire, listedOutput: this.outputLimitFor(modelId), window });
+        if (estimate > COMPACT_AT * contextBudget(budgetWindow(window), output).input) {
+          if (window == null) this.noteCapabilities(live, modelId, model, provider.id, window, listed?.listedReasoning, listed?.reasoningEfforts, listed?.listedImages);
+          try { await this.compactLive(live, "auto", input.signal, window == null); }
           catch (error) {
             if (input.signal.aborted) return { text, capped, asked, cancelled: true, steps };
             if (!live.muted) this.emit("agentNotice", { sessionId, level: "warning", message: `Could not summarize the thread (${error instanceof Error ? error.message : String(error)}); shortening older output instead.` });
           }
+          // Compaction may have learned a provider limit, including on failure.
+          // Use that evidence on the immediately following turn request.
+          window = this.windowFor(provider.id, model, listed?.contextLimit);
         }
       }
       const isolated = input.history ? (provider.wire === "anthropic" ? [...history.messages] : clipRecency(history.messages)) : undefined;
@@ -3263,6 +3453,57 @@ export class HarnessHost {
     return [`Review: ${notes.outcome}`, ...(notes.fixes.length ? [`Fixes: ${notes.fixes.join("; ")}`] : [])].join("\n");
   }
 
+  /** Fit off-thread calls without starting a session or fetching a model catalog. */
+  private async *streamAuxiliaryChat(request: ChatRequest): AsyncGenerator<StreamEvent> {
+    request.signal?.throwIfAborted();
+    await this.library();
+    request.signal?.throwIfAborted();
+    const { model } = splitModelId(request.modelId);
+    const listed = this.withLibrary(this.catalog?.models ?? [], request.modelId);
+    const window = this.windowFor(request.provider.id, model, listed?.contextLimit);
+    const listedOutput = this.outputLimitFor(request.modelId) ?? request.listedOutput;
+    const requestedOutput = request.outputTokens == null ? listedOutput : Math.min(request.outputTokens, listedOutput ?? Infinity);
+    const outputTokens = requestOutputTokens({ providerId: request.provider.id, model, wire: request.provider.wire, listedOutput: requestedOutput, window });
+    const fitted = fitRequest({ system: request.system, messages: request.messages, tools: request.tools, inputBudget: contextBudget(budgetWindow(window), outputTokens).input, offTranscript: true });
+    if (fitted.outcome === "unfittable") throw new ProviderError(window == null
+      ? `The request exceeds the provisional ${UNKNOWN_CONTEXT_WINDOW.toLocaleString("en-US")}-token budget used while this model's context window is unknown. Set its context window in Settings → Models & providers if known, lower its max output tokens, or choose another model.`
+      : "The model's context window cannot fit this request and its output allowance. Choose a model with a larger context window or lower its max output tokens.", undefined, "CONTEXT_WINDOW_EXCEEDED");
+    let observed = false;
+    try {
+      for await (const event of streamChat({ ...request, messages: fitted.messages, listedOutput, outputTokens })) {
+        observed = true;
+        yield event;
+      }
+    } catch (error) {
+      if (request.signal?.aborted) throw error;
+      const detail = error instanceof Error ? error.message : String(error);
+      const overflow = error instanceof ProviderError && (error.code === "CONTEXT_WINDOW_EXCEEDED" || (error.status === 400 && CONTEXT_WINDOW.test(detail)));
+      if (!overflow) throw error;
+      const stated = parseContextLimit(detail);
+      if (stated != null) this.learnedWindows.set(`${request.provider.id}/${model}`, stated);
+      // A streamed event may already have been shown or accounted for; never
+      // replay it. A rejected request gets only one genuinely smaller retry.
+      if (observed) throw error;
+      const fixed = estimateRequestTokens({ system: request.system, messages: [], tools: request.tools });
+      const nextOutput = stated != null ? Math.min(outputTokens, requestOutputTokens({ providerId: request.provider.id, model, wire: request.provider.wire, listedOutput: requestedOutput, window: stated })) : outputTokens;
+      let nextBudget: number;
+      if (stated != null && window == null) nextBudget = contextBudget(stated, nextOutput).input;
+      else if (window != null) {
+        nextBudget = fixed + Math.floor((contextBudget(window, outputTokens).input - fixed) / 2);
+        if (stated != null) nextBudget = Math.min(nextBudget, contextBudget(stated, nextOutput).input);
+      } else {
+        const current = estimateRequestTokens({ system: request.system, messages: fitted.messages, tools: request.tools });
+        nextBudget = fixed + Math.floor(Math.max(0, current - fixed) / 2);
+      }
+      const retry = fitRequest({ system: request.system, messages: fitted.messages, tools: request.tools, inputBudget: nextBudget, fixedTokens: fixed, force: true, offTranscript: true });
+      if (retry.outcome !== "fitted") throw error;
+      const previousSize = estimateRequestTokens({ system: request.system, messages: fitted.messages, tools: request.tools }) + outputTokens;
+      if (retry.tokens + nextOutput >= previousSize) throw error;
+      request.signal?.throwIfAborted();
+      yield* streamChat({ ...request, messages: retry.messages, listedOutput, outputTokens: nextOutput });
+    }
+  }
+
   /** One model call, streamed into reasoning and message items, with retries for transient failures. */
   private async callModel(live: Live, provider: ResolvedProvider, modelId: string, model: string, system: SystemPrompt, tools: readonly ToolSchema[], signal: AbortSignal, window: number | null, listedReasoning?: boolean, listedEfforts?: readonly string[], listedImages?: boolean | null, route?: CallRoute, options: CallOptions = {}): Promise<{ message: AssistantMessage; stopReason: string; effort?: string }> {
     const partials: PartialStreams = { kept: {}, parked: new Map() };
@@ -3310,13 +3551,16 @@ export class HarnessHost {
     }
     const startedAt = Date.now();
     const cap = this.limits.retryElapsedMs ?? RETRY_ELAPSED_MS;
-    // The window is known for catalog and family-known models, and learned when a provider
-    // states its limit in an overflow. An unknown window sends the request unfitted once.
-    let budget = window ? contextBudget(window) : null;
+    // A missing window uses a provisional budget without claiming it is the
+    // provider's actual limit. A reported limit replaces it on the next call.
+    const listedOutput = this.outputLimitFor(modelId);
+    let outputTokens = requestOutputTokens({ providerId: provider.id, model, wire: provider.wire, listedOutput, window });
+    let provisional = window == null;
+    this.noteOutputCap(live, modelId, listedOutput, outputTokens, provisional);
+    let budget = contextBudget(budgetWindow(window), outputTokens);
     // System prompt and tool schemas never change within a call, so their cost is measured once.
-    let fixedTokens = budget ? estimateRequestTokens({ system: serving, messages: [], tools }) : 0;
-    if (budget && fixedTokens >= budget.input) throw unfittableContextError();
-    let providerOverflow = false;
+    const fixedTokens = estimateRequestTokens({ system: serving, messages: [], tools });
+    if (fixedTokens >= budget.input) throw unfittableContextError(provisional);
     // One tighter refit after a reported overflow. A second rejection stands.
     let overflowRetried = false;
     // The request view, re-fitted per attempt: a retry after an overflow fits the already-trimmed
@@ -3341,20 +3585,19 @@ export class HarnessHost {
       // Thinking blocks carry the signature of the model that produced them, so
       // a routed turn strips any that came from another model before sending.
       view ??= sanitizeHistory(options.messages ?? this.history(live, provider), modelId, live.meta.modelId);
-      const fitted = fitHistory({ messages: view, budget: budget ? Math.max(1, budget.input - fixedTokens) : null, force: budget ? providerOverflow : false });
-      if (fitted.outcome === "unfittable") throw unfittableContextError();
-      providerOverflow = false;
+      const fitted = fitRequest({ system: serving, messages: view, tools, inputBudget: budget.input, fixedTokens });
+      if (fitted.outcome === "unfittable") throw unfittableContextError(provisional);
       view = fitted.messages;
       if (fitted.trimmed && !live.muted && !live.contextNotified) {
         live.contextNotified = true;
         this.emit("agentNotice", {
           sessionId: live.meta.sessionId,
           level: "info",
-          message: "The thread's history was shortened to fit the model's context window; the full transcript keeps everything.",
+          message: `The thread's history was shortened to fit ${provisional ? "the provisional context budget" : "the model's context window"}; the full transcript keeps everything.`,
         });
       }
       try {
-        for await (const event of streamChat({ provider, modelId, system: serving, messages: fitted.messages, tools, effort, listedReasoning, listedEfforts, listedImages, signal, timeouts: { idleMs: this.limits.idleMs, firstEventMs: this.limits.firstEventMs, headersMs: this.limits.headersMs }, fetchImpl: this.fetchImpl })) {
+        for await (const event of streamChat({ provider, modelId, system: serving, messages: fitted.messages, tools, effort, listedReasoning, listedEfforts, listedImages, listedOutput, outputTokens, signal, timeouts: { idleMs: this.limits.idleMs, firstEventMs: this.limits.firstEventMs, headersMs: this.limits.headersMs }, fetchImpl: this.fetchImpl })) {
           if (event.type === "text" || event.type === "reasoning") {
             if (options.emitText === false) continue;
             const kind = event.type;
@@ -3464,42 +3707,48 @@ export class HarnessHost {
           if (!live.muted) this.emit("agentNotice", { sessionId: live.meta.sessionId, level: "info", message: `${model} does not accept that effort level; continuing without it.` });
           continue;
         }
-        // An input overflow cannot be retried as-is. One retry refits the original history
+        // An input overflow cannot be retried as-is. One retry refits the rejected view
         // and forces the next trim rung; a second rejection stands. The provider's own stated
         // limit is adopted as the window — it is what actually enforces — and a rejection that
         // states nothing is met with half the estimated messages.
         const overflow = error instanceof ProviderError && (error.code === "CONTEXT_WINDOW_EXCEEDED" || (error.status === 400 && CONTEXT_WINDOW.test(message)));
         if (overflow) {
           if (!overflowRetried) {
-            const original = sanitizeHistory(options.messages ?? this.history(live, provider), modelId, live.meta.modelId);
-            // Message room for the retry. A window the provider just states is trusted whole,
-            // because the rejected request was never fitted; a budget the provider already
-            // rejected is halved; a window still unknown leaves half of the estimated messages.
+            // Refit the rejected view, never the larger original, and do not
+            // increase the requested output after a provider rejects it.
             const stated = parseContextLimit(message);
-            if (stated != null) this.learnedWindows.set(`${provider.id}/${model}`, stated);
-            let room: number;
-            if (stated != null && !budget) {
-              budget = contextBudget(stated);
-              fixedTokens = estimateRequestTokens({ system: serving, messages: [], tools });
-              room = budget.input - fixedTokens;
-            } else if (budget) {
-              room = Math.floor((budget.input - fixedTokens) / 2);
-            } else {
-              fixedTokens = estimateRequestTokens({ system: serving, messages: [], tools });
-              const estimate = estimateRequestTokens({ system: serving, messages: options.messages ?? this.history(live, provider), tools });
-              room = Math.floor(Math.max(1, estimate - fixedTokens) / 2);
-              budget = { input: fixedTokens + room, output: 0 };
+            if (stated != null) {
+              this.learnedWindows.set(`${provider.id}/${model}`, stated);
+              provisional = false;
             }
-            if (room < 1) throw unfittableContextError();
-            const tighter = fitHistory({ messages: original, budget: room, force: true });
+            const previousOutput = outputTokens;
+            let room: number;
+            if (stated != null && window == null) {
+              outputTokens = Math.min(outputTokens, requestOutputTokens({ providerId: provider.id, model, wire: provider.wire, listedOutput, window: stated }));
+              budget = contextBudget(stated, outputTokens);
+              room = budget.input - fixedTokens;
+            } else {
+              room = Math.floor((budget.input - fixedTokens) / 2);
+              if (stated != null) {
+                outputTokens = Math.min(outputTokens, requestOutputTokens({ providerId: provider.id, model, wire: provider.wire, listedOutput, window: stated }));
+                room = Math.min(room, contextBudget(stated, outputTokens).input - fixedTokens);
+              } else if (provisional) {
+                const current = estimateRequestTokens({ system: serving, messages: view, tools }) - fixedTokens;
+                room = Math.min(room, Math.floor(Math.max(1, current) / 2));
+              }
+            }
+            if (room < 1) throw unfittableContextError(provisional);
+            this.noteOutputCap(live, modelId, listedOutput, outputTokens, provisional);
+            const tighter = fitHistory({ messages: view, budget: room, force: true });
             // A second provider call is useful only when the smaller request actually fits.
-            if (!tighter.trimmed) throw error;
-            if (tighter.outcome === "unfittable") throw unfittableContextError();
+            if (tighter.outcome === "unfittable") throw unfittableContextError(provisional);
+            const before = estimateRequestTokens({ system: serving, messages: view, tools }) + previousOutput;
+            const after = estimateRequestTokens({ system: serving, messages: tighter.messages, tools }) + outputTokens;
+            if (after >= before) throw error;
             overflowRetried = true;
-            view = original;
-            budget = { input: fixedTokens + room, output: budget.output };
-            providerOverflow = true;
-            if (!live.muted) this.emit("agentNotice", { sessionId: live.meta.sessionId, level: "warning", message: `${message} Shortening the thread's history further and retrying.` });
+            view = tighter.messages;
+            budget = { input: fixedTokens + room, output: outputTokens };
+            if (!live.muted) this.emit("agentNotice", { sessionId: live.meta.sessionId, level: "warning", message: `${message} ${tighter.trimmed ? "Shortening the thread's history further" : "Reducing the output limit"} and retrying.` });
             continue;
           }
           throw error;
@@ -3522,13 +3771,20 @@ export class HarnessHost {
     }
   }
 
+  private noteOutputCap(live: Live, modelId: string, listedOutput: number | null | undefined, outputTokens: number, provisional: boolean) {
+    if (live.muted || listedOutput == null || outputTokens >= listedOutput || live.outputCapsNoted?.get(modelId) === outputTokens) return;
+    (live.outputCapsNoted ??= new Map()).set(modelId, outputTokens);
+    this.emit("agentNotice", { sessionId: live.meta.sessionId, level: "info", message: `${modelId} is limited to ${outputTokens.toLocaleString("en-US")} output tokens per call to leave room in ${provisional ? "the provisional context budget" : "its context window"}.` });
+  }
+
   /** Say once what this model cannot do. The model id does not change. */
   private noteCapabilities(live: Live, modelId: string, model: string, providerId: string, window: number | null, listedReasoning?: boolean, listedEfforts?: readonly string[], listedImages?: boolean | null) {
     if (live.muted || live.capabilityNoted?.has(modelId)) return;
     (live.capabilityNoted ??= new Set()).add(modelId);
     const gaps = capabilityGaps(modelCapabilities({ providerId, model, listedContext: window, ...(listedReasoning !== undefined ? { listedReasoning } : {}), ...(listedEfforts ? { listedEfforts } : {}), ...(listedImages != null ? { listedImages } : {}) }));
     if (!gaps.length) return;
-    this.emit("agentNotice", { sessionId: live.meta.sessionId, level: "info", message: `${model} has ${gaps.join(", ")}. This turn still uses ${modelId}.` });
+    const fallback = window == null ? ` A provisional ${UNKNOWN_CONTEXT_WINDOW.toLocaleString("en-US")}-token budget is used. Set the model's context window in Settings → Models & providers if known.` : "";
+    this.emit("agentNotice", { sessionId: live.meta.sessionId, level: "info", message: `${model} has ${gaps.join(", ")}. This turn still uses ${modelId}.${fallback}` });
   }
 
   private async runToolCall(live: Live, turn: TurnContributions, call: ToolCall, signal: AbortSignal, reminder?: string): Promise<CallResult> {
@@ -3823,7 +4079,7 @@ export class HarnessHost {
     timer.unref?.();
     let text = "";
     try {
-      for await (const event of streamChat({ provider, modelId, system: { stable: "Answer exactly in the format requested. Do not use tools.", volatile: "" }, messages: [{ role: "user", content: [{ type: "text", text: options.prompt }] }], tools: [], signal: controller.signal, fetchImpl: this.fetchImpl })) {
+      for await (const event of this.streamAuxiliaryChat({ provider, modelId, system: { stable: "Answer exactly in the format requested. Do not use tools.", volatile: "" }, messages: [{ role: "user", content: [{ type: "text", text: options.prompt }] }], tools: [], signal: controller.signal, fetchImpl: this.fetchImpl })) {
         if (event.type === "text") text += event.delta;
         else if (event.type === "done" && isTruncatedStop(event.stopReason)) throw new Error("The suggestion was cut off by a provider limit.");
       }
@@ -3850,7 +4106,7 @@ export class HarnessHost {
     let firstTokenMs: number | null = null;
     let text = "";
     try {
-      for await (const event of streamChat({ provider, modelId: options.modelId, system: { stable: "Reply with one word.", volatile: "" }, messages: [{ role: "user", content: [{ type: "text", text: "Reply with the word: ready" }] }], tools: [], signal: controller.signal, fetchImpl: this.fetchImpl })) {
+      for await (const event of this.streamAuxiliaryChat({ provider, modelId: options.modelId, system: { stable: "Reply with one word.", volatile: "" }, messages: [{ role: "user", content: [{ type: "text", text: "Reply with the word: ready" }] }], tools: [], signal: controller.signal, fetchImpl: this.fetchImpl })) {
         if ((event.type === "text" || event.type === "reasoning") && firstTokenMs === null) firstTokenMs = Date.now() - started;
         if (event.type === "text") text += event.delta;
         else if (event.type === "done" && isTruncatedStop(event.stopReason)) throw new Error("The test reply was cut off by a provider limit.");
@@ -3933,7 +4189,7 @@ export class HarnessHost {
       for (let step = 0; step < 3; step += 1) {
         if (controller.signal.aborted) return { ok: false, detail: "The read probe was interrupted." };
         let reply: AssistantMessage | undefined;
-        for await (const event of streamChat({
+        for await (const event of this.streamAuxiliaryChat({
           provider,
           modelId,
           system: { stable: "You are running a fixed read-only capability check. Follow the instructions exactly, do not ask questions, and do not call tools that were not provided.", volatile: "" },
@@ -4028,7 +4284,7 @@ export class HarnessHost {
     for (let step = 0; step < 4; step += 1) {
       if (signal.aborted) throw new ProviderError("The probe was interrupted.", undefined, "TIMEOUT");
       let reply: AssistantMessage | undefined;
-      for await (const event of streamChat({
+      for await (const event of this.streamAuxiliaryChat({
         provider,
         modelId,
         system: { stable: "You are running a fixed capability check. Follow the instructions exactly, do not ask questions, and do not call tools that were not provided.", volatile: "" },
