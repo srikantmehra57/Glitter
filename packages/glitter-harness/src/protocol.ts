@@ -6,6 +6,11 @@ export type BridgeRequest = {
   deadlineInMs?: number;
 };
 
+/** Newest transcript items a thread opens with; older pages are requested on demand. */
+export const TRANSCRIPT_PAGE_SIZE = 100;
+/** The most items one history page returns, whatever a caller asks for. */
+export const TRANSCRIPT_PAGE_MAX = 250;
+
 /** `guarded` is Auto. */
 export type ApprovalMode = "allowAll" | "promptUnmatched" | "onRequest" | "denyUnmatched" | "guarded";
 export type ReasoningEffort = "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra";

@@ -321,6 +321,15 @@ function mockBridge(method: string, params: Record<string, unknown>): unknown {
       if (params.format === "json") return { json: JSON.stringify({ format: "glitter-thread", version: 1, title: thread.title, items: thread.items }, null, 2) };
       return { markdown: `# Preview thread\n\n> This export contains saved messages only.\n\n${messages}` };
     }
+    case "sessionHistory": {
+      const thread = MOCK_THREADS.find((entry) => entry.sessionId === params.sessionId);
+      if (!thread) return { items: [], exhausted: true };
+      const at = typeof params.before === "string" ? thread.items.findIndex((item) => item.itemId === params.before) : thread.items.length;
+      const end = at < 0 ? thread.items.length : at;
+      const limit = typeof params.limit === "number" && Number.isFinite(params.limit) ? Math.max(1, Math.floor(params.limit)) : 100;
+      const start = Math.max(0, end - limit);
+      return { items: thread.items.slice(start, end), exhausted: start === 0 };
+    }
     case "testModel": {
       // A preview model answers after a short, varied wait; a "busy" one shows the failure path.
       const modelId = String(params.modelId ?? "");

@@ -45,6 +45,8 @@ const ANSWERS_LIMIT: usize = 32;
 const ANSWERS_BYTES_LIMIT: usize = 65_536;
 /// `session/list` page size (mirrors the host clamp, schema max 200).
 const LIST_LIMIT_MAX: u32 = 200;
+/// `sessionHistory` / `resumeSession.historyLimit` page size (host clamp 250).
+const HISTORY_LIMIT_MAX: u32 = 250;
 /// Grant ids are validated for authority by `grant_root`; the DTO caps the string.
 const GRANT_ID_LIMIT: usize = 64;
 /// Suggestion briefs are names and titles only. Large enough for the file list,
@@ -229,6 +231,9 @@ struct ResumeSessionParams {
     session_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cursor: Option<String>,
+    /// Newest transcript items to replay; absent replays the whole transcript.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    history_limit: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     client_request_id: Option<String>,
 }
@@ -258,6 +263,9 @@ struct ForkSessionParams {
     session_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cut_turn_id: Option<String>,
+    /// A delegated child to promote through its parent's authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    child_session_id: Option<String>,
 }
 
 /// A thread export: message-only Markdown (default) or full-fidelity JSON.
@@ -269,6 +277,19 @@ struct ExportSessionParams {
     session_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     format: Option<String>,
+}
+
+/// One page of a saved thread's transcript, newest first when `before` is absent.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SessionHistoryParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agent_id: Option<AgentId>,
+    session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    before: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    limit: Option<u32>,
 }
 
 /// A delegated child's transcript, read through the parent session's binding.
@@ -742,6 +763,9 @@ enum BrowserAction {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct BrowserOpenParams {
     grant_id: String,
+    /// The thread whose page to use; absent is the workspace draft's page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -754,6 +778,9 @@ struct BrowserOpenParams {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct BrowserControlParams {
     grant_id: String,
+    /// The thread whose page to control; absent is the workspace draft's page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    session_id: Option<String>,
     action: BrowserAction,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     url: Option<String>,
@@ -787,6 +814,9 @@ struct BrowserControlParams {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct BrowserCloseParams {
     grant_id: String,
+    /// The thread whose page to close; absent is the workspace draft's page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    session_id: Option<String>,
 }
 
 fn capped(method: &str, field: &str, value: &str, limit: usize) -> Result<(), String> {
@@ -1200,10 +1230,13 @@ pub fn validate_params(method: &str, params: &Value) -> Result<Value, String> {
             emit(method, &parsed)
         }
         "resumeSession" => {
-            let parsed: ResumeSessionParams = parse(method, body)?;
+            let mut parsed: ResumeSessionParams = parse(method, body)?;
             check_id(method, "sessionId", &parsed.session_id)?;
             if let Some(cursor) = parsed.cursor.as_deref() {
                 capped(method, "cursor", cursor, CURSOR_LIMIT)?;
+            }
+            if let Some(limit) = parsed.history_limit {
+                parsed.history_limit = Some(limit.clamp(1, HISTORY_LIMIT_MAX));
             }
             if let Some(id) = parsed.client_request_id.as_deref() {
                 capped(method, "clientRequestId", id, ID_LIMIT)?;
@@ -1235,10 +1268,24 @@ pub fn validate_params(method: &str, params: &Value) -> Result<Value, String> {
             }
             emit(method, &parsed)
         }
+        "sessionHistory" => {
+            let mut parsed: SessionHistoryParams = parse(method, body)?;
+            check_id(method, "sessionId", &parsed.session_id)?;
+            if let Some(before) = parsed.before.as_deref() {
+                check_id(method, "before", before)?;
+            }
+            if let Some(limit) = parsed.limit {
+                parsed.limit = Some(limit.clamp(1, HISTORY_LIMIT_MAX));
+            }
+            emit(method, &parsed)
+        }
         "forkSession" => {
             let parsed: ForkSessionParams = parse(method, body)?;
             check_id(method, "sessionId", &parsed.session_id)?;
             check_maybe_id(method, "cutTurnId", parsed.cut_turn_id.as_deref())?;
+            if let Some(child) = parsed.child_session_id.as_deref() {
+                check_id(method, "childSessionId", child)?;
+            }
             emit(method, &parsed)
         }
         "readChildSession" => {
@@ -1349,6 +1396,9 @@ pub fn validate_params(method: &str, params: &Value) -> Result<Value, String> {
         "browserOpen" => {
             let parsed: BrowserOpenParams = parse(method, body)?;
             capped(method, "grantId", &parsed.grant_id, GRANT_ID_LIMIT)?;
+            if let Some(session) = parsed.session_id.as_deref() {
+                check_id(method, "sessionId", session)?;
+            }
             if let Some(url) = parsed.url.as_deref() {
                 check_browser_url(method, url)?;
             }
@@ -1358,12 +1408,18 @@ pub fn validate_params(method: &str, params: &Value) -> Result<Value, String> {
         }
         "browserControl" => {
             let parsed: BrowserControlParams = parse(method, body)?;
+            if let Some(session) = parsed.session_id.as_deref() {
+                check_id(method, "sessionId", session)?;
+            }
             check_browser_control(method, &parsed)?;
             emit(method, &parsed)
         }
         "browserClose" => {
             let parsed: BrowserCloseParams = parse(method, body)?;
             capped(method, "grantId", &parsed.grant_id, GRANT_ID_LIMIT)?;
+            if let Some(session) = parsed.session_id.as_deref() {
+                check_id(method, "sessionId", session)?;
+            }
             emit(method, &parsed)
         }
         "sendTurn" => {
@@ -1566,6 +1622,9 @@ mod tests {
             ("resumeSession", json!({ "sessionId": "s-1" })),
             ("resumeSession", json!({ "sessionId": "s-1", "clientRequestId": "resume-1" })),
             ("resumeSession", json!({ "agentId": "harness", "sessionId": "s-1", "cursor": null })),
+            ("resumeSession", json!({ "sessionId": "s-1", "historyLimit": 100 })),
+            ("sessionHistory", json!({ "sessionId": "s-1" })),
+            ("sessionHistory", json!({ "agentId": "harness", "sessionId": "h-1", "before": "i-1", "limit": 50 })),
             ("compactSession", json!({ "sessionId": "s-1" })),
             ("closeSession", json!({ "sessionId": "s-1" })),
             ("deleteSession", json!({ "sessionId": "s-1" })),
@@ -1575,12 +1634,16 @@ mod tests {
             ("forkSession", json!({ "sessionId": "s-1" })),
             ("forkSession", json!({ "agentId": "harness", "sessionId": "h-1" })),
             ("forkSession", json!({ "sessionId": "h-1", "cutTurnId": "turn-abc123" })),
+            ("forkSession", json!({ "sessionId": "h-1", "childSessionId": "h-2" })),
             ("readChildSession", json!({ "sessionId": "h-1", "childSessionId": "h-2" })),
             ("readChildSession", json!({ "agentId": "harness", "sessionId": "h-1", "childSessionId": "h-2", "excludeItems": false })),
             ("browserOpen", json!({ "grantId": "wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "url": "http://localhost:3000", "width": 1100, "height": 760 })),
+            ("browserOpen", json!({ "grantId": "wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "sessionId": "h-1", "url": "http://localhost:3000" })),
             ("browserControl", json!({ "grantId": "wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "action": "click", "ref": "e2" })),
+            ("browserControl", json!({ "grantId": "wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "sessionId": "h-1", "action": "state" })),
             ("browserControl", json!({ "grantId": "wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "action": "setStreaming", "stream": true })),
             ("browserClose", json!({ "grantId": "wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" })),
+            ("browserClose", json!({ "grantId": "wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "sessionId": "h-1" })),
             ("sendTurn", json!({ "sessionId": "s-1", "text": "hi", "reasoningEffort": "none", "images": [{ "mediaType": "image/png", "base64Data": "aGk=" }], "clientTurnId": "t-1" })),
             ("sendTurn", json!({ "agentId": "harness", "sessionId": "s-1", "text": "", "images": [] })),
             ("sendTurn", json!({ "sessionId": "s-1", "text": "later", "ifBusy": "queue" })),
@@ -1639,6 +1702,19 @@ mod tests {
         assert!(validate_params("exportSession", &json!({ "sessionId": "s", "workspaceRoot": "/etc" })).is_err());
         assert!(validate_params("exportSession", &json!({ "sessionId": "s", "format": "pdf" })).is_err());
         assert!(validate_params("forkSession", &json!({ "sessionId": "s", "workspaceRoot": "/etc" })).is_err());
+        assert!(validate_params("forkSession", &json!({ "sessionId": "s", "childSessionId": "" })).is_err());
+        assert!(validate_params("forkSession", &json!({ "sessionId": "s", "childSessionId": 7 })).is_err());
+        assert!(validate_params("forkSession", &json!({ "sessionId": "s", "childSessionId": "x".repeat(ID_LIMIT + 1) })).is_err());
+        assert!(validate_params("browserOpen", &json!({ "grantId": "g", "sessionId": "" })).is_err());
+        assert!(validate_params("browserControl", &json!({ "grantId": "g", "sessionId": 7, "action": "state" })).is_err());
+        assert!(validate_params("browserClose", &json!({ "grantId": "g", "sessionId": "" })).is_err());
+        assert!(validate_params("sessionHistory", &json!({ "sessionId": "s", "workspaceRoot": "/etc" })).is_err());
+        assert!(validate_params("sessionHistory", &json!({ "sessionId": "" })).is_err());
+        assert!(validate_params("sessionHistory", &json!({ "sessionId": "s", "before": "" })).is_err());
+        assert!(validate_params("sessionHistory", &json!({ "sessionId": "s", "before": 7 })).is_err());
+        assert!(validate_params("sessionHistory", &json!({ "sessionId": "s", "limit": 1.5 })).is_err());
+        assert!(validate_params("sessionHistory", &json!({ "sessionId": "s", "after": "i-1" })).is_err());
+        assert!(validate_params("resumeSession", &json!({ "sessionId": "s", "historyLimit": "100" })).is_err());
         assert!(validate_params("listSessions", &json!({ "grantId": "g", "workspaceRoot": "/etc" })).is_err());
         assert!(validate_params("suggest", &json!({ "grantId": "g", "prompt": "names", "workspaceRoot": "/etc" })).is_err());
         for (method, mut params) in [
@@ -1850,6 +1926,13 @@ mod tests {
         // Page size clamps to the host's 1..=200 range instead of failing.
         let out = validate_params("listSessions", &json!({ "limit": 999_999 })).expect("clamp");
         assert_eq!(out.get("limit"), Some(&json!(200)));
+        // Transcript page sizes clamp to the host's 1..=250 range.
+        let out = validate_params("sessionHistory", &json!({ "sessionId": "s", "limit": 999_999 })).expect("clamp");
+        assert_eq!(out.get("limit"), Some(&json!(250)));
+        let out = validate_params("sessionHistory", &json!({ "sessionId": "s", "limit": 0 })).expect("clamp");
+        assert_eq!(out.get("limit"), Some(&json!(1)));
+        let out = validate_params("resumeSession", &json!({ "sessionId": "s", "historyLimit": 0 })).expect("clamp");
+        assert_eq!(out.get("historyLimit"), Some(&json!(1)));
         let out = validate_params("listSessions", &json!({ "limit": 0 })).expect("clamp");
         assert_eq!(out.get("limit"), Some(&json!(1)));
         // Native-only fields survive validation for the binding checks, then go.

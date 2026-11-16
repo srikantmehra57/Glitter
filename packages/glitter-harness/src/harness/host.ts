@@ -18,9 +18,11 @@ import { DELEGATE_LEAF_PROFILE, DELEGATE_PROFILE, MAX_DELEGATED_STEPS, MAX_DELEG
 import { ASK_USER_TOOL, EXIT_PLAN_TOOL, planReviewQuestion, questionRequest, settlement, type Asked, type PendingQuestion } from "./questions.js";
 import { discoverSkills, expandInvocation, skillIcon, skillsExtension } from "./skills.js";
 import { SessionStore, COMPACTION_RECORD_VERSION, type BuilderSessionRecord, type DelegationPolicy, type PendingSteer, type SessionMeta, type WorkspaceRestore } from "./store.js";
+import { TRANSCRIPT_PAGE_MAX, TRANSCRIPT_PAGE_SIZE } from "../protocol.js";
 import { EXPORT_LOG_LIMIT, exportSecretValues, renderThreadJson, renderThreadMarkdown } from "./export.js";
 import { excludedFromModelImports, normalizeModelLibraryImport, type ModelLibraryImport } from "../model-library-migration.js";
 import { BUILTIN_EXTENSION, BUILTIN_TOOLS, canonicalize, confine, executeTool, executionMode, prepareTool, repeatReminder, scheduleToolCalls, spawnShell, type PresentationMeta, type ToolDefinition, type ToolKind } from "./tools.js";
+import { builtInPrice, mergeModelCost, type ModelPrice } from "./pricing.js";
 import { stopAllShells, stopSessionShells } from "./shells.js";
 import { webExtension } from "./web.js";
 import { COMPACT_AT, COMPACTION_TIMEOUT_MS, SUMMARY_SYSTEM, compactable, compactedHistory, lastUserContent, summaryCharLimit, summaryRequest } from "./compaction.js";
@@ -83,7 +85,8 @@ export type HarnessModel = {
   contextLimit?: number | null;
   /** The completion cap the wire requests, when the user or the catalog set one. */
   outputLimit?: number | null;
-  cost?: { input?: string; output?: string; currency?: string | null } | null;
+  /** Per-million token prices; a user entry, a live listing or the built-in family table, in that order. */
+  cost?: ModelPrice | null;
   reasoningEfforts?: string[];
   defaultReasoningEffort?: string;
   effortSource?: "host";
@@ -595,6 +598,7 @@ export class HarnessHost {
       };
       const inputPrice = perMillion(pricing?.prompt);
       const outputPrice = perMillion(pricing?.completion);
+      const listedCost = inputPrice != null || outputPrice != null ? { ...(inputPrice != null ? { input: inputPrice } : {}), ...(outputPrice != null ? { output: outputPrice } : {}), currency: "USD" } : null;
       const tiers = effortTiers(provider.id, raw, provider.wire, listedReasoning, listedEfforts);
       const listedDefault = typeof reasoning?.default_effort === "string" && (tiers as string[]).includes(reasoning.default_effort) ? reasoning.default_effort : undefined;
       const positiveLimit = (value: unknown): number | null => typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
@@ -607,7 +611,7 @@ export class HarnessHost {
         providerId: provider.id,
         description: provider.name,
         contextLimit: contextWindow(provider.id, raw, listedWindow),
-        cost: inputPrice != null || outputPrice != null ? { ...(inputPrice != null ? { input: inputPrice } : {}), ...(outputPrice != null ? { output: outputPrice } : {}), currency: "USD" } : null,
+        cost: listedCost ?? builtInPrice(provider.id, raw),
         reasoningEfforts: TIERS.filter((tier) => (tiers as string[]).includes(tier)),
         ...(tiers.length ? { defaultReasoningEffort: listedDefault ?? defaultEffortTier(raw, tiers) } : {}),
         effortSource: "host",
@@ -698,7 +702,7 @@ export class HarnessHost {
       description: row?.description ?? providerSpec(providerId)?.name ?? providerId,
       contextLimit: entry.contextWindow ?? row?.contextLimit ?? null,
       outputLimit,
-      cost: row?.cost ?? entry.cost ?? null,
+      cost: mergeModelCost(entry.cost, row?.cost ?? builtInPrice(providerId, model)),
       reasoningEfforts: efforts,
       ...(efforts.length ? { defaultReasoningEffort: entry.defaultEffort ?? fallbackDefault ?? defaultEffortTier(model, efforts) } : {}),
       effortSource: "host",
@@ -921,13 +925,20 @@ export class HarnessHost {
     return live;
   }
 
-  async resumeSession(options: { sessionId: string; workspaceRoot: string; approvalMode?: string }) {
+  async resumeSession(options: { sessionId: string; workspaceRoot: string; approvalMode?: string; historyLimit?: number }) {
     if (this.stopping) throw new Error("Harness is stopping.");
     if (this.deleting.has(options.sessionId)) throw new Error("This thread is being deleted.");
     if (this.closing.has(options.sessionId)) throw new Error("This thread is closing. Try again when it has closed.");
     if (this.opening.has(options.sessionId)) throw new Error("This thread is opening. Try again when it has opened.");
     const open = this.sessions.get(options.sessionId);
-    if (open) return { sessionId: options.sessionId, alreadyOpen: true, agentConfig: this.config(open), userInputs: this.openQuestions(open) };
+    if (open) {
+      // An explicit history limit is a reconnecting renderer asking to rebuild
+      // its transcript; re-emitting is idempotent (items merge by id).
+      const history = options.historyLimit === undefined
+        ? undefined
+        : await this.replayHistoryPage(options.sessionId, options.historyLimit);
+      return { sessionId: options.sessionId, alreadyOpen: true, agentConfig: this.config(open), userInputs: this.openQuestions(open), ...(history ? { history } : {}) };
+    }
     this.opening.add(options.sessionId);
     let acquired = false;
     try {
@@ -949,7 +960,7 @@ export class HarnessHost {
     } finally { this.opening.delete(options.sessionId); }
   }
 
-  private async restoreSession(options: { sessionId: string; workspaceRoot: string; approvalMode?: string }, meta: SessionMeta) {
+  private async restoreSession(options: { sessionId: string; workspaceRoot: string; approvalMode?: string; historyLimit?: number }, meta: SessionMeta) {
     const { messages, items, workspaceRestoreIds, steering, question, delegation, routes, leadMessages, builder, checkpoint, damaged } = await this.store.read(options.sessionId);
     const openedTurn = checkpoint.turn?.state === "open" ? checkpoint.turn : undefined;
     // A crash can leave the last assistant's tool calls without results. Settle
@@ -1019,7 +1030,7 @@ export class HarnessHost {
     if (openedTurn && !question) await this.store.append(options.sessionId, [{ type: "checkpoint", checkpoint: { kind: "turn", turnId: openedTurn.turnId, state: "interrupted" } }]);
     else if (openedTurn && question) await this.store.append(options.sessionId, [{ type: "checkpoint", checkpoint: { kind: "turn", turnId: openedTurn.turnId, state: "completed" } }]);
     // The call a pending question belongs to is still open: it completes when the question is answered.
-    for (const item of items) this.emit("item", { sessionId: options.sessionId, item });
+    const history = this.emitTranscriptPage(options.sessionId, items, options.historyLimit);
     if (settledInterrupted) {
       this.emit("agentNotice", {
         sessionId: options.sessionId,
@@ -1040,7 +1051,32 @@ export class HarnessHost {
       this.emit("agentNotice", { sessionId: options.sessionId, level: "info", message: "The last saved entry of this thread was cut off, probably because the app stopped while writing it, and was skipped." });
     }
     this.emitUsage(live);
-    return { sessionId: options.sessionId, alreadyOpen: false, opening: { result: { session: { sessionId: options.sessionId, workspaceRoot: meta.workspaceRoot, modelId: meta.modelId ?? null } } }, agentConfig: this.config(live), userInputs: this.openQuestions(live) };
+    return { sessionId: options.sessionId, alreadyOpen: false, history, opening: { result: { session: { sessionId: options.sessionId, workspaceRoot: meta.workspaceRoot, modelId: meta.modelId ?? null } } }, agentConfig: this.config(live), userInputs: this.openQuestions(live) };
+  }
+
+  /**
+   * Emit the newest transcript page, oldest-first, and describe the backward
+   * cursor. With no limit the whole transcript is emitted, as before paging.
+   */
+  private emitTranscriptPage(sessionId: string, items: Array<Record<string, unknown>>, limit?: number): { cursor: string | null; exhausted: boolean } {
+    const size = limit === undefined ? items.length : Math.min(TRANSCRIPT_PAGE_MAX, Math.max(1, Math.floor(Number.isFinite(limit) ? limit : 1)));
+    const start = Math.max(0, items.length - size);
+    for (const item of items.slice(start)) this.emit("item", { sessionId, item });
+    return { cursor: start > 0 ? String(items[start].itemId) : null, exhausted: start === 0 };
+  }
+
+  private async replayHistoryPage(sessionId: string, limit: number) {
+    const page = await this.store.historyPage(sessionId, { limit });
+    for (const item of page.items) this.emit("item", { sessionId, item });
+    return { cursor: page.items.length && !page.exhausted ? String(page.items[0].itemId) : null, exhausted: page.exhausted };
+  }
+
+  /** One page of a saved thread, read-only. The native side binds the session to its grant. */
+  async sessionHistory(options: { sessionId: string; before?: string; limit?: number }) {
+    if (this.deleting.has(options.sessionId)) throw new Error("This thread is being deleted.");
+    const meta = await this.store.meta(options.sessionId);
+    if (!meta) throw new Error("This thread's history is no longer on this device.");
+    return this.store.historyPage(options.sessionId, { before: options.before, limit: options.limit });
   }
 
   async closeSession(options: { sessionId: string }) {
@@ -1133,21 +1169,29 @@ export class HarnessHost {
   /**
    * Fork a settled thread into a new saved thread in the same workspace. The
    * source is never changed; the clone keeps the model history and transcript,
-   * not running state, delegations or role sessions. The new thread is left on
-   * disk for the caller to open like any other (resume loads its transcript),
-   * so no live session or writer lease is held here. A fork shares its source's
-   * worktree (the app carries that over) and restores no files: it is a
-   * conversation operation, not a file operation.
+   * including an Orchestrator thread's settings and Lead/Builder sessions, but
+   * not running state or delegations. A delegated child is forked through its
+   * parent (`childSessionId`): the parent grants the authority, the relation is
+   * verified, and the clone becomes a visible manual thread without the
+   * delegation record. The new thread is left on disk for the caller to open
+   * like any other (resume loads its transcript), so no live session or writer
+   * lease is held here. A fork shares its source's worktree (the app carries
+   * that over) and restores no files: it is a conversation operation, not a file
+   * operation.
    */
-  async forkSession(options: { sessionId: string; workspaceRoot: string; cutTurnId?: string }) {
+  async forkSession(options: { sessionId: string; workspaceRoot: string; cutTurnId?: string; childSessionId?: string }) {
     if (this.stopping) throw new Error("Harness is stopping.");
-    const meta = await this.store.meta(options.sessionId);
+    const sourceId = options.childSessionId ?? options.sessionId;
+    const meta = await this.store.meta(sourceId);
     if (!meta) throw new Error("This thread's history is no longer on this device.");
     if (meta.workspaceRoot !== options.workspaceRoot) throw new Error("That thread belongs to another workspace.");
-    if (meta.delegation) throw new Error("A delegated child conversation cannot be forked.");
-    if (meta.orchestrator) throw new Error("Orchestrator threads cannot be forked yet.");
-    if (this.opening.has(options.sessionId) || this.closing.has(options.sessionId) || this.deleting.has(options.sessionId)) throw new Error("This thread is opening, closing or being deleted. Try again.");
-    const source = this.sessions.get(options.sessionId);
+    if (options.childSessionId) {
+      if (!meta.delegation || meta.delegation.parentSessionId !== options.sessionId) throw new Error("That session is not a delegated child of this thread.");
+    } else if (meta.delegation) {
+      throw new Error("A delegated child conversation is forked through its parent, not on its own.");
+    }
+    if ([options.sessionId, sourceId].some((id) => this.opening.has(id) || this.closing.has(id) || this.deleting.has(id))) throw new Error("This thread is opening, closing or being deleted. Try again.");
+    const source = this.sessions.get(sourceId);
     if (source && (source.prompting || source.compacting || source.question || source.pendingPlan || source.approvedPlan || source.builder)) throw new Error("Wait for the thread to finish its turn or pending question before forking.");
     await this.store.settled();
     const now = new Date().toISOString();
@@ -1160,8 +1204,9 @@ export class HarnessHost {
       ...(meta.modelId ? { modelId: meta.modelId } : {}),
       ...(meta.effort ? { effort: meta.effort } : {}),
       mode: meta.mode === "plan" ? "plan" : "build",
+      ...(!options.childSessionId && meta.orchestrator ? { orchestrator: meta.orchestrator } : {}),
     };
-    await this.store.fork(options.sessionId, forkMeta, options.cutTurnId);
+    await this.store.fork(sourceId, forkMeta, options.cutTurnId);
     return { sessionId: forkMeta.sessionId };
   }
 

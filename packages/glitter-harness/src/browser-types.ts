@@ -26,7 +26,7 @@ export type BrowserState = {
   viewport: BrowserViewport;
   error?: string;
 };
-export type BrowserStateEvent = BrowserState & { workspaceRoot: string; reveal?: boolean };
-export type BrowserFrame = { workspaceRoot: string; mediaType: "image/jpeg"; data: string; url: string; sequence: number };
+export type BrowserStateEvent = BrowserState & { workspaceRoot: string; sessionId?: string; reveal?: boolean };
+export type BrowserFrame = { workspaceRoot: string; sessionId?: string; mediaType: "image/jpeg"; data: string; url: string; sequence: number };
 export type BrowserControlResult = { state: BrowserState; text: string; image?: BrowserImage };
 export type BrowserEvent = "browserState" | "browserFrame";

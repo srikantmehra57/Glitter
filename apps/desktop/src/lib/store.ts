@@ -5,6 +5,7 @@ import { readTokenSpeed, recordTokenSpeed } from "./tokenSpeed";
 import { LazyStore } from "@tauri-apps/plugin-store";
 import { SettingsPersistence, settingsFields } from "./settingsPersistence";
 import { modelLibraryExclusions } from "../../../../packages/glitter-harness/src/model-library-migration";
+import { TRANSCRIPT_PAGE_SIZE } from "../../../../packages/glitter-harness/src/protocol";
 import { effectiveProtectedPaths, normalizeHarnessRules } from "./permissionRules";
 import { normalizeHarnessLimits } from "./harnessLimits";
 import { normalizeHarnessHooks } from "./harnessHooks";
@@ -496,14 +497,18 @@ type AppStore = Settings & {
   deleteThread: (sessionId: string) => Promise<void>;
   forkThread: (sessionId: string, options?: { cutTurnId?: string; firstMessage?: boolean }) => Promise<string | null>;
   editAndResend: (sessionId: string, turnId: string, value: string, images?: TranscriptItem["images"], refs?: TranscriptItem["refs"]) => Promise<void>;
-  /** Rewind the conversation to before a message by forking there; the message text is placed in the composer. Files are not changed. */
-  rewindToMessage: (sessionId: string, itemId: string) => Promise<void>;
+  /** Rewind the conversation to before a message by forking there; the message text is placed in the composer. With `restoreFiles`, the turn's saved file state is restored first when the native conflict check allows it. */
+  rewindToMessage: (sessionId: string, itemId: string, options?: { restoreFiles?: boolean }) => Promise<void>;
   /** Rewind to the most recent user message boundary. */
   rewindLast: () => Promise<void>;
   compactThread: () => Promise<void>;
+  /** Load the transcript page immediately older than the loaded window (`sessionHistory`). */
+  loadEarlierHistory: (sessionId: string) => Promise<void>;
   /** Child drill-down: a delegated child's result and transcript (`readChildSession`). */
-  childSession: { sessionId: string; itemId: string; title: string; loading: boolean; error: string | null; result: SubagentResult | null; items: TranscriptItem[] } | null;
+  childSession: { sessionId: string; childSessionId: string; itemId: string; title: string; loading: boolean; error: string | null; result: SubagentResult | null; items: TranscriptItem[] } | null;
   openChild: (sessionId: string, itemId: string) => Promise<void>;
+  /** Promote the open delegated child's transcript into its own visible thread. */
+  forkChildThread: () => Promise<string | null>;
   closeChild: () => void;
   setThreadSearch: (value: string) => void;
   /** Show or hide the sidebar's search field; opening also expands a collapsed sidebar. Closing clears the query. */
@@ -669,7 +674,9 @@ function applyItem(thread: Thread, incoming: TranscriptItem): Thread {
   const items = index >= 0
     ? thread.items.map((item, i) => (i === index ? { ...item, ...incoming } : item))
     : [...thread.items, incoming];
-  const user = items.find((item) => item.kind === "userMessage" && item.text);
+  // A later user message in a partial window is not the thread's first, so only
+  // a complete window may name the thread from its transcript.
+  const user = thread.historyExhausted === false ? undefined : items.find((item) => item.kind === "userMessage" && item.text);
   // The first generated chunk arrives on the item itself; later chunks are deltas.
   // Completed items are history or a closing snapshot, never new generated text.
   const startsStream = index < 0 && thread.status === "running" && countsForTokenSpeed(incoming) && (incoming.status === "inProgress" || incoming.status === "running");
@@ -1898,6 +1905,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
         unread: false,
         items: preview ? cutItems() : [],
         opened: preview,
+        historyExhausted: preview,
         config: { ...source.config },
         modes: source.modes,
         forkedFrom: { sessionId: source.sessionId, title: source.title || "Untitled thread", ...(cutTurnId ? { cutTurnId } : {}), ...(options?.firstMessage ? { firstMessage: true } : {}) },
@@ -1917,14 +1925,15 @@ export const useAppStore = create<AppStore>((set, get) => ({
     if (!source || !turnId) return;
     // Editing branches the conversation: fork before the edited turn, then send
     // the revision in the fork, so the original thread keeps its history.
-    const firstMessage = source.items.find((item) => item.kind === "userMessage")?.turnId === turnId;
+    // Only a complete window can prove the edited message is the thread's first.
+    const firstMessage = source.historyExhausted !== false && source.items.find((item) => item.kind === "userMessage")?.turnId === turnId;
     const forkedId = await get().forkThread(sessionId, { cutTurnId: turnId, firstMessage });
     if (!forkedId) return;
     set({ composer: value, images: images ?? [], contextRefs: refs ?? [] });
     await get().sendPrompt({ resetTaskState: true });
   },
 
-  rewindToMessage: async (sessionId, itemId) => {
+  rewindToMessage: async (sessionId, itemId, options) => {
     const state = get();
     const thread = state.threads.find((item) => item.sessionId === sessionId);
     if (!thread || thread.status === "running" || state.submitting || thread.rewindPending) return;
@@ -1932,14 +1941,40 @@ export const useAppStore = create<AppStore>((set, get) => ({
     if (!item || item.kind !== "userMessage") return;
     const boundary = messageRewindBoundary(thread, itemId);
     if ("error" in boundary) { set({ error: boundary.error }); return; }
-    const text = item.text ?? "";
-    const images = item.images ?? [];
-    const refs = item.refs ?? [];
-    // Conversation rewind only: fork before the message's turn and hand its text
-    // back to the composer. Restoring files to an earlier step is separate work.
-    const forkedId = await get().forkThread(sessionId, { cutTurnId: boundary.turnId });
-    if (!forkedId) return;
-    set({ composer: text, images, contextRefs: refs });
+    const restoreFiles = Boolean(options?.restoreFiles);
+    const snapshot = thread.snapshots?.[boundary.turnId];
+    if (restoreFiles && (!snapshot || snapshot.state !== "ready" || !snapshot.files.length)) {
+      set({ error: "This turn has no saved file state to restore." });
+      return;
+    }
+    if (restoreFiles) {
+      const confirmed = await state.confirm({
+        title: "Rewind and restore files?",
+        body: "The conversation forks before this message, and the files this turn changed return to their state before it. Every affected file must still match the saved state; otherwise nothing is restored and only the conversation is rewound.",
+        confirmLabel: "Rewind and restore",
+      });
+      if (!confirmed) return;
+    }
+    const update = (patch: Partial<Thread>) => set({ threads: get().threads.map((entry) => entry.sessionId === sessionId ? { ...entry, ...patch } : entry) });
+    update({ rewindPending: itemId });
+    try {
+      // The file restore runs first, while the source is the selected thread:
+      // the fork then opens the new conversation on the restored files.
+      let restored = false;
+      if (restoreFiles) restored = await get().restoreSnapshot(sessionId, boundary.turnId, { confirmed: true });
+      const forkedId = await get().forkThread(sessionId, { cutTurnId: boundary.turnId });
+      if (!forkedId) {
+        if (restored) set({ error: "Files were restored to before this turn, but the conversation could not be forked." });
+        return;
+      }
+      set({ composer: item.text ?? "", images: item.images ?? [], contextRefs: item.refs ?? [] });
+      if (restoreFiles && !restored) {
+        const reason = get().threads.find((entry) => entry.sessionId === sessionId)?.snapshotError?.message;
+        set({ error: `The conversation was rewound, but files were not restored${reason ? `: ${reason}` : "."}` });
+      }
+    } finally {
+      update({ rewindPending: undefined });
+    }
   },
 
   rewindLast: async () => {
@@ -1966,6 +2001,36 @@ export const useAppStore = create<AppStore>((set, get) => ({
     }
   },
 
+  loadEarlierHistory: async (sessionId) => {
+    const thread = get().threads.find((item) => item.sessionId === sessionId);
+    if (!thread || thread.historyLoading || get().preview) return;
+    const before = thread.historyCursor;
+    if (!before) return;
+    const update = (patch: Partial<Thread>) => set({ threads: get().threads.map((item) => item.sessionId === sessionId ? { ...item, ...patch } : item) });
+    update({ historyLoading: true, historyFailed: false });
+    try {
+      const page = await bridge<{ items: TranscriptItem[]; exhausted: boolean }>("sessionHistory", { agentId: "harness", sessionId, before, limit: TRANSCRIPT_PAGE_SIZE });
+      const live = get().threads.find((item) => item.sessionId === sessionId);
+      if (!live) return;
+      const known = new Set(live.items.map((item) => item.itemId));
+      const older = page.items.filter((item) => !known.has(item.itemId));
+      update({
+        items: older.length ? [...older, ...live.items] : live.items,
+        historyLoading: false,
+        historyFailed: false,
+        historyExhausted: page.exhausted,
+        historyCursor: page.exhausted ? null : older[0]?.itemId ?? live.historyCursor,
+        ...(live.notice?.key === "history" ? { notice: null } : {}),
+      });
+    } catch (error) {
+      update({
+        historyLoading: false,
+        historyFailed: true,
+        notice: { level: "warning", message: describeError("Could not load earlier messages", error), key: "history" },
+      });
+    }
+  },
+
   childSession: null,
 
   openChild: async (sessionId, itemId) => {
@@ -1973,14 +2038,51 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const item = thread?.items.find((entry) => entry.itemId === itemId);
     if (!thread || !item || item.kind !== "subagent" || !item.childSessionId) return;
     const title = item.objective || "Subagent";
-    set({ childSession: { sessionId, itemId, title, loading: true, error: null, result: item.result ?? null, items: [] } });
+    set({ childSession: { sessionId, childSessionId: item.childSessionId, itemId, title, loading: true, error: null, result: item.result ?? null, items: [] } });
     try {
       const snapshot = await bridge<SessionPreview>("readChildSession", { agentId: "harness", sessionId, childSessionId: item.childSessionId, excludeItems: false });
       if (get().childSession?.itemId !== itemId) return;
-      set({ childSession: { sessionId, itemId, title, loading: false, error: null, result: item.result ?? null, items: snapshot?.history?.items ?? [] } });
+      set({ childSession: { sessionId, childSessionId: item.childSessionId, itemId, title, loading: false, error: null, result: item.result ?? null, items: snapshot?.history?.items ?? [] } });
     } catch (error) {
       if (get().childSession?.itemId !== itemId) return;
-      set({ childSession: { sessionId, itemId, title, loading: false, error: describeError("Could not read the child transcript", error), result: item.result ?? null, items: [] } });
+      set({ childSession: { sessionId, childSessionId: item.childSessionId, itemId, title, loading: false, error: describeError("Could not read the child transcript", error), result: item.result ?? null, items: [] } });
+    }
+  },
+
+  forkChildThread: async () => {
+    const child = get().childSession;
+    if (!child || child.loading) return null;
+    const parent = get().threads.find((item) => item.sessionId === child.sessionId);
+    if (!parent) { set({ error: "The thread that ran this delegated task is no longer available." }); return null; }
+    const preview = get().preview;
+    try {
+      const opened = preview
+        ? { sessionId: `preview-${uid()}` }
+        : await bridge<{ sessionId: string }>("forkSession", { agentId: "harness", sessionId: parent.sessionId, childSessionId: child.childSessionId });
+      const fork: Thread = {
+        sessionId: opened.sessionId,
+        agentId: "harness",
+        workspacePath: parent.workspacePath,
+        worktree: parent.worktree,
+        title: `${child.title} (fork)`,
+        order: Date.now(),
+        updatedAt: new Date().toISOString(),
+        status: "idle",
+        unread: false,
+        items: preview ? [...child.items] : [],
+        opened: preview,
+        historyExhausted: preview,
+        config: { ...parent.config, orchestrator: null },
+        modes: parent.modes,
+        forkedFrom: { sessionId: child.childSessionId, title: child.title },
+      };
+      set({ threads: [fork, ...get().threads], childSession: null });
+      scheduleMemory(get);
+      await get().selectThread(opened.sessionId);
+      return opened.sessionId;
+    } catch (error) {
+      set({ error: describeError("Could not fork the delegated task", error) });
+      return null;
     }
   },
 
@@ -2398,16 +2500,17 @@ export const useAppStore = create<AppStore>((set, get) => ({
   setBrowserOpen: (open) => set({ browserOpen: open, ...(open ? { dockOpen: false, dockExpanded: false, terminalOpen: false } : {}) }),
   openBrowser: async (url, viewport) => {
     const scope = activeWorkspace(get());
+    const sessionId = get().selectedSessionId ?? undefined;
     get().setBrowserOpen(true);
     if (!scope?.grantId) {
       set({ browserError: "Open a workspace to use Browser." });
       return;
     }
     const root = scope.path;
-    const current = () => activeWorkspace(get())?.path === root;
+    const current = () => activeWorkspace(get())?.path === root && (get().selectedSessionId ?? undefined) === sessionId;
     set({ browserBusy: true, browserError: null });
     try {
-      const result = await bridge<BrowserControlResult>("browserOpen", { grantId: scope.grantId, ...(url ? { url } : {}), ...(viewport ?? {}) });
+      const result = await bridge<BrowserControlResult>("browserOpen", { grantId: scope.grantId, ...(sessionId ? { sessionId } : {}), ...(url ? { url } : {}), ...(viewport ?? {}) });
       if (current()) set({ browserState: result.state, browserError: null });
     } catch (error) {
       if (current()) set({ browserError: describeError("Could not open Browser", error) });
@@ -2417,20 +2520,21 @@ export const useAppStore = create<AppStore>((set, get) => ({
   },
   controlBrowser: async (input) => {
     const scope = activeWorkspace(get());
+    const sessionId = get().selectedSessionId ?? undefined;
     if (!scope?.grantId) {
       set({ browserError: "Open a workspace to use Browser." });
       return null;
     }
     const root = scope.path;
-    const current = () => activeWorkspace(get())?.path === root;
+    const current = () => activeWorkspace(get())?.path === root && (get().selectedSessionId ?? undefined) === sessionId;
     const busy = ["navigate", "back", "forward", "reload"].includes(input.action);
     if (busy) set({ browserBusy: true });
     try {
-      const result = await bridge<BrowserControlResult>("browserControl", { ...input, grantId: scope.grantId });
+      const result = await bridge<BrowserControlResult>("browserControl", { ...input, grantId: scope.grantId, ...(sessionId ? { sessionId } : {}) });
       if (current()) set({
         browserState: result.state,
         browserError: null,
-        ...(result.image ? { browserFrame: { workspaceRoot: root, mediaType: result.image.mediaType, data: result.image.data, url: result.state.url, sequence: (get().browserFrame?.sequence ?? 0) + 1 } } : {}),
+        ...(result.image ? { browserFrame: { workspaceRoot: root, ...(sessionId ? { sessionId } : {}), mediaType: result.image.mediaType, data: result.image.data, url: result.state.url, sequence: (get().browserFrame?.sequence ?? 0) + 1 } } : {}),
       });
       return result;
     } catch (error) {
@@ -2443,17 +2547,18 @@ export const useAppStore = create<AppStore>((set, get) => ({
   closeBrowser: async () => {
     const scope = activeWorkspace(get());
     const root = scope?.path;
+    const sessionId = get().selectedSessionId ?? undefined;
     if (!scope?.grantId || !root) {
       get().setBrowserOpen(false);
       set({ browserState: null, browserFrame: null });
       return;
     }
     try {
-      await bridge<BrowserControlResult>("browserClose", { grantId: scope.grantId });
-      if (activeWorkspace(get())?.path === root) set({ browserState: null, browserFrame: null, browserError: null, browserBusy: false });
+      await bridge<BrowserControlResult>("browserClose", { grantId: scope.grantId, ...(sessionId ? { sessionId } : {}) });
+      if (activeWorkspace(get())?.path === root && (get().selectedSessionId ?? undefined) === sessionId) set({ browserState: null, browserFrame: null, browserError: null, browserBusy: false });
       get().setBrowserOpen(false);
     } catch (error) {
-      if (activeWorkspace(get())?.path === root) set({ browserError: describeError("Could not close Browser", error) });
+      if (activeWorkspace(get())?.path === root && (get().selectedSessionId ?? undefined) === sessionId) set({ browserError: describeError("Could not close Browser", error) });
     }
   },
   findOpen: false,
@@ -2503,10 +2608,11 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const workspace = get().workspaces.find((item) => item.path === thread.workspacePath);
     if (!workspace) return;
     const workspaceChanged = get().selectedWorkspaceId !== workspace.id;
+    const viewChanged = get().selectedSessionId !== sessionId;
     const scope = activeWorkspace(get())?.grantId;
     ++selectionVersion;
     ++reviewVersion;
-    set({ ...switchDraft(get(), workspace.id, sessionId), error: null, review: null, reviewError: null, reviewLoading: null, ...(workspaceChanged || get().reviewScope === "lastTurn" ? { diffTabs: null, diffActive: null } : {}), ...(workspaceChanged ? { git: null, gitError: null, gitGraph: null, gitGraphLoading: null, gitGraphError: null, reviewBase: "" } : {}), threads: get().threads.map((item) => item.sessionId === sessionId ? { ...item, unread: false } : item) });
+    set({ ...switchDraft(get(), workspace.id, sessionId), error: null, review: null, reviewError: null, reviewLoading: null, ...(viewChanged ? { browserState: null, browserFrame: null, browserBusy: false, browserError: null } : {}), ...(workspaceChanged || get().reviewScope === "lastTurn" ? { diffTabs: null, diffActive: null } : {}), ...(workspaceChanged ? { git: null, gitError: null, gitGraph: null, gitGraphLoading: null, gitGraphError: null, reviewBase: "" } : {}), threads: get().threads.map((item) => item.sessionId === sessionId ? { ...item, unread: false } : item) });
     scheduleMemory(get);
     if (workspaceChanged) void get().refreshGit();
     else rescope(get, set, scope);
@@ -2524,17 +2630,19 @@ export const useAppStore = create<AppStore>((set, get) => ({
       return;
     }
     const update = (patch: Partial<Thread>) => set({ threads: get().threads.map((item) => item.sessionId === sessionId ? { ...item, ...patch } : item) });
-    update({ opening: true, error: null });
+    update({ opening: true, error: null, ...(thread.items.length ? {} : { historyExhausted: false }) });
     try {
       await get().applyHarnessRules();
       await get().applyHarnessLimits();
       await get().applyHarnessHooks();
-      const opened = await bridge<{ agentConfig?: AgentSessionConfig; alreadyOpen?: boolean }>("resumeSession", { agentId: "harness", sessionId });
+      const opened = await bridge<{ agentConfig?: AgentSessionConfig; alreadyOpen?: boolean; history?: { cursor: string | null; exhausted: boolean } }>("resumeSession", { agentId: "harness", sessionId, historyLimit: TRANSCRIPT_PAGE_SIZE });
       // A reopened thread keeps the app's permission mode.
       const approvalMode = approvalModeForAgent("harness", thread.config?.approvalMode);
       if (approvalMode) await bridge("setApprovalMode", { agentId: "harness", sessionId, mode: approvalMode }).catch(() => {});
       void get().refreshTurnSnapshots(sessionId);
-      update({ opened: true, config: { ...thread.config, ...agentConfigPatch(opened.agentConfig), agentId: "harness", ...(approvalMode ? { approvalMode } : {}) }, modes: opened.agentConfig?.modes ?? thread.modes });
+      // A reconnect keeps the window the user already expanded; the page cursor
+      // from this resume describes only the newest page.
+      update({ opened: true, config: { ...thread.config, ...agentConfigPatch(opened.agentConfig), agentId: "harness", ...(approvalMode ? { approvalMode } : {}) }, modes: opened.agentConfig?.modes ?? thread.modes, ...(opened.history && !thread.items.length ? { historyCursor: opened.history.cursor, historyExhausted: opened.history.exhausted, historyFailed: false, historyLoading: false } : {}) });
       // The picker keeps showing the last catalog meanwhile; opening does not wait on it.
       if (get().selectedSessionId === sessionId) void get().refreshModels();
     } catch (error) {
@@ -2558,7 +2666,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       const next = switchDraft(get(), workspace.id, null);
       // Like a fresh session, the draft starts from the defaults rather than
       // whatever agent or model an earlier draft left behind.
-      set({ ...next, drafts: { ...next.drafts, [projectKey]: { ...next.drafts[projectKey], text: next.composer, images: next.images, config: undefined } }, error: null });
+      set({ ...next, drafts: { ...next.drafts, [projectKey]: { ...next.drafts[projectKey], text: next.composer, images: next.images, config: undefined } }, browserState: null, browserFrame: null, browserBusy: false, browserError: null, error: null });
       scheduleMemory(get);
       if (!get().models.length) void get().refreshModels();
       rescope(get, set, scope);
@@ -2608,7 +2716,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       const worktree: ThreadWorktree | undefined = made && { grantId: made.grantId, path: made.path, branch: made.branch, base: made.base, workspaceId: workspace.id };
       const notice = made?.warning ? { notice: { level: "warning" as const, message: made.warning } } : {};
       if (get().preview) {
-        thread = { sessionId: `preview-${uid()}`, agentId, workspacePath: workspace.path, worktree, title, order: Date.now(), updatedAt: new Date().toISOString(), status: "idle", unread: false, items: [], opened: true, config: { ...config, agentId, mode: "build" }, modes: HARNESS_MODES, ...notice };
+        thread = { sessionId: `preview-${uid()}`, agentId, workspacePath: workspace.path, worktree, title, order: Date.now(), updatedAt: new Date().toISOString(), status: "idle", unread: false, items: [], opened: true, historyExhausted: true, config: { ...config, agentId, mode: "build" }, modes: HARNESS_MODES, ...notice };
       } else {
         // Only hand over a model the catalog listed.
         const ownModel = get().models.some((model) => model.modelId === config.modelId);
@@ -2626,7 +2734,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
           if (worktree) await gitWorktreeRemove(worktree.grantId).catch(() => {});
           throw error;
         }
-        thread = { sessionId: opened.sessionId, agentId, workspacePath: workspace.path, worktree, title, order: Date.now(), updatedAt: new Date().toISOString(), status: "idle", unread: false, items: [], opened: true, config: { ...config, ...agentConfigPatch(opened.agentConfig), ...(approvalMode ? { approvalMode } : {}), agentId }, modes: opened.agentConfig?.modes, ...notice };
+        thread = { sessionId: opened.sessionId, agentId, workspacePath: workspace.path, worktree, title, order: Date.now(), updatedAt: new Date().toISOString(), status: "idle", unread: false, items: [], opened: true, historyExhausted: true, config: { ...config, ...agentConfigPatch(opened.agentConfig), ...(approvalMode ? { approvalMode } : {}), agentId }, modes: opened.agentConfig?.modes, ...notice };
       }
       const opened = { sessionId: thread.sessionId };
       set({ threads: [thread, ...get().threads] });
@@ -4036,6 +4144,9 @@ export function bindBridgeEvents() {
     if (event === "browserState") {
       const data = payload as BrowserStateEvent;
       if (activeWorkspace(store)?.path !== data.workspaceRoot) return;
+      // Each thread has its own page; another thread's events never replace the
+      // selected thread's view.
+      if ((data.sessionId ?? null) !== (store.selectedSessionId ?? null)) return;
       useAppStore.setState({
         browserState: data,
         browserError: data.error ?? null,
@@ -4046,6 +4157,7 @@ export function bindBridgeEvents() {
     if (event === "browserFrame") {
       const data = payload as BrowserFrame;
       if (activeWorkspace(store)?.path !== data.workspaceRoot) return;
+      if ((data.sessionId ?? null) !== (store.selectedSessionId ?? null)) return;
       if (store.browserFrame && data.sequence <= store.browserFrame.sequence) return;
       useAppStore.setState({ browserFrame: data });
     }

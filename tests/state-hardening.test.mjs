@@ -293,6 +293,69 @@ test('fork creates a provenance-tagged thread sharing the source worktree, and r
   assert.match(store.getState().error, /turn to finish/);
 });
 
+test('a delegated child forks into a visible thread sharing the parent workspace and worktree', async () => {
+  const store = await frontendStore();
+  workspace(store);
+  const worktree = { grantId: 'g1', path: '/repo-wt', branch: 'feature', base: 'main', workspaceId: 'w' };
+  const childItems = [
+    { itemId: 'cu-1', kind: 'userMessage', status: 'completed', text: 'Investigate', turnId: 'ct1' },
+    { itemId: 'ca-1', kind: 'agentMessage', status: 'completed', text: 'Found it.', turnId: 'ct1' },
+  ];
+  const calls = [];
+  globalThis.listSnapshots = async () => [];
+  globalThis.readGit = () => git([]);
+  globalThis.storeBridge = async (method, params) => {
+    calls.push({ method, params });
+    if (method === 'forkSession') return { sessionId: 'h-child-fork' };
+    if (method === 'resumeSession') return { alreadyOpen: false, agentConfig: { modes: [] }, history: { cursor: null, exhausted: true } };
+    if (method === 'listModels') return { models: [] };
+    return {};
+  };
+  store.setState({
+    selectedSessionId: 's1',
+    threads: [{ sessionId: 's1', workspacePath: '/repo', worktree, title: 'Parent', status: 'idle', opened: true, historyExhausted: true, items: [], config: { modelId: 'anthropic/claude-sonnet-9', providerId: 'anthropic', approvalMode: 'ask', effort: 'medium', orchestrator: { goal: 'balanced', models: {} } } }],
+    childSession: { sessionId: 's1', childSessionId: 'h-child', itemId: 'sub-1', title: 'Investigate', loading: false, error: null, result: null, items: childItems },
+  });
+  const id = await store.getState().forkChildThread();
+  assert.equal(id, 'h-child-fork');
+  assert.equal(store.getState().childSession, null, 'the child view closes');
+  const fork = store.getState().threads.find((thread) => thread.sessionId === 'h-child-fork');
+  assert.ok(fork, 'the fork is added to the sidebar');
+  assert.equal(fork.workspacePath, '/repo');
+  assert.equal(fork.worktree, worktree, 'the fork shares the parent worktree');
+  assert.equal(fork.title, 'Investigate (fork)');
+  assert.equal(fork.config.orchestrator, null, 'a promoted child is a manual thread');
+  assert.deepEqual(fork.forkedFrom, { sessionId: 'h-child', title: 'Investigate' });
+  assert.equal(fork.opened, true);
+  assert.equal(fork.historyExhausted, true);
+  assert.deepEqual(calls[0], { method: 'forkSession', params: { agentId: 'harness', sessionId: 's1', childSessionId: 'h-child' } });
+  assert.ok(calls.some((call) => call.method === 'resumeSession' && call.params.sessionId === 'h-child-fork'));
+});
+
+test('a failed fork or compact keeps the draft and queued intent', async () => {
+  const store = await frontendStore();
+  workspace(store);
+  store.setState({
+    selectedSessionId: 's1',
+    composer: 'Keep me',
+    queuedTurns: [{ turnId: 'q1', text: 'queued' }],
+    threads: [{ sessionId: 's1', workspacePath: '/repo', title: 'T', status: 'idle', opened: true, historyExhausted: true, items: [], unread: false }],
+  });
+  globalThis.storeBridge = async (method) => {
+    if (method === 'forkSession') throw new Error('disk full');
+    if (method === 'compactSession') throw new Error('provider failed');
+    return {};
+  };
+  await store.getState().forkThread('s1');
+  assert.match(store.getState().error, /Could not fork the thread/);
+  assert.equal(store.getState().composer, 'Keep me');
+  assert.deepEqual(store.getState().queuedTurns, [{ turnId: 'q1', text: 'queued' }]);
+  await store.getState().compactThread();
+  assert.match(store.getState().threads[0].error, /Could not compact the thread/);
+  assert.equal(store.getState().composer, 'Keep me', 'compaction failure keeps the draft');
+  assert.deepEqual(store.getState().queuedTurns, [{ turnId: 'q1', text: 'queued' }], 'compaction failure keeps queued intent');
+});
+
 test('edit-and-resend forks before the edited turn then sends the revision in the fork', async () => {
   const store = await frontendStore();
   workspace(store);
@@ -313,6 +376,10 @@ test('edit-and-resend forks before the edited turn then sends the revision in th
   calls.length = 0;
   await store.getState().editAndResend('s1', 't1', 'revised first', [], []);
   assert.deepEqual(calls[0].options, { cutTurnId: 't1', firstMessage: true }, 'editing the first message is labelled separately');
+  calls.length = 0;
+  store.setState({ threads: store.getState().threads.map((item) => ({ ...item, historyExhausted: false })) });
+  await store.getState().editAndResend('s1', 't1', 'revised in a window', [], []);
+  assert.equal(calls[0].options.firstMessage, false, 'a partial window cannot prove the edited message is the first');
 });
 
 test('rewind forks before a message and hands its text back to the composer', async () => {
@@ -334,6 +401,162 @@ test('rewind forks before a message and hands its text back to the composer', as
   calls.length = 0;
   await store.getState().rewindLast();
   assert.deepEqual(calls[0].options, { cutTurnId: 't2' }, '/rewind targets the most recent user message');
+});
+
+test('selectThread adopts the newest transcript page and its older-page cursor', async () => {
+  const store = await frontendStore();
+  workspace(store);
+  globalThis.listSnapshots = async () => [];
+  globalThis.readGit = () => git([]);
+  globalThis.storeBridge = async (method) => {
+    if (method === 'resumeSession') return { alreadyOpen: false, agentConfig: { modes: [] }, history: { cursor: 'i-old', exhausted: false } };
+    if (method === 'listModels') return { models: [] };
+    return {};
+  };
+  store.setState({ threads: [{ sessionId: 's1', workspacePath: '/repo', title: 'Long', status: 'idle', opened: false, items: [], unread: false }], selectedSessionId: null });
+  await store.getState().selectThread('s1');
+  const thread = store.getState().threads.find((item) => item.sessionId === 's1');
+  assert.equal(thread.opened, true);
+  assert.equal(thread.historyCursor, 'i-old');
+  assert.equal(thread.historyExhausted, false);
+  assert.equal(thread.historyFailed, false);
+  // A later prompt in a page that has older history must not rename the thread.
+  globalThis.storeEvent('item', { sessionId: 's1', item: { itemId: 'u-later', kind: 'userMessage', status: 'completed', text: 'A later prompt', turnId: 't9' } });
+  assert.equal(store.getState().threads.find((item) => item.sessionId === 's1').title, 'Long');
+});
+
+test('reconnecting keeps an already expanded transcript window', async () => {
+  const store = await frontendStore();
+  workspace(store);
+  globalThis.listSnapshots = async () => [];
+  globalThis.readGit = () => git([]);
+  globalThis.storeBridge = async (method) => {
+    if (method === 'resumeSession') return { alreadyOpen: false, agentConfig: { modes: [] }, history: { cursor: 'i-2', exhausted: false } };
+    if (method === 'listModels') return { models: [] };
+    return {};
+  };
+  store.setState({
+    selectedSessionId: 's1',
+    threads: [{ sessionId: 's1', workspacePath: '/repo', title: 'Long', status: 'idle', opened: false, historyCursor: 'i-0', historyExhausted: true, items: [
+      { itemId: 'a-1', kind: 'agentMessage', status: 'completed', text: 'older reply', turnId: 't0' },
+    ] }],
+  });
+  await store.getState().selectThread('s1');
+  const thread = store.getState().threads.find((item) => item.sessionId === 's1');
+  assert.equal(thread.opened, true);
+  assert.equal(thread.historyCursor, 'i-0', 'the expanded window survives a reconnect');
+  assert.equal(thread.historyExhausted, true);
+});
+
+test('an earlier transcript page stays retryable and never touches the draft or queued intent', async () => {
+  const store = await frontendStore();
+  workspace(store);
+  const item = (id, text) => ({ itemId: id, kind: 'agentMessage', status: 'completed', text, turnId: 't1' });
+  store.setState({
+    selectedSessionId: 's1',
+    composer: 'Keep my draft',
+    queuedTurns: [{ turnId: 't2', text: 'queued' }],
+    threads: [{ sessionId: 's1', workspacePath: '/repo', title: 'Long', status: 'idle', opened: true, historyCursor: 'i-2', historyExhausted: false, items: [item('i-2', 'two'), item('i-3', 'three')] }],
+  });
+  const calls = [];
+  let attempt = 0;
+  globalThis.storeBridge = async (method, params) => {
+    calls.push({ method, params });
+    attempt += 1;
+    if (attempt === 1) throw new Error('disk read failed');
+    if (attempt === 2) return { items: [item('i-0', 'zero'), item('i-1', 'one')], exhausted: false };
+    return { items: [], exhausted: true };
+  };
+
+  await store.getState().loadEarlierHistory('s1');
+  let live = store.getState().threads[0];
+  assert.equal(live.historyFailed, true, 'a failed page is marked for retry');
+  assert.equal(live.historyLoading, false);
+  assert.deepEqual(live.items.map((entry) => entry.itemId), ['i-2', 'i-3'], 'a failed page changes nothing');
+  assert.match(live.notice.message, /Could not load earlier messages/);
+  assert.equal(calls[0].params.before, 'i-2', 'the retry reuses the window cursor');
+
+  await store.getState().loadEarlierHistory('s1');
+  live = store.getState().threads[0];
+  assert.deepEqual(live.items.map((entry) => entry.itemId), ['i-0', 'i-1', 'i-2', 'i-3'], 'older items prepend in order');
+  assert.equal(live.historyCursor, 'i-0', 'the cursor advances to the oldest new item');
+  assert.equal(live.historyExhausted, false);
+  assert.equal(live.historyFailed, false);
+  assert.equal(calls[1].params.before, 'i-2');
+
+  await store.getState().loadEarlierHistory('s1');
+  live = store.getState().threads[0];
+  assert.equal(calls[2].params.before, 'i-0');
+  assert.equal(live.historyCursor, null, 'an exhausted page hides the control');
+  assert.equal(live.historyExhausted, true);
+  assert.equal(store.getState().composer, 'Keep my draft', 'paging never touches the draft');
+  assert.deepEqual(store.getState().queuedTurns, [{ turnId: 't2', text: 'queued' }], 'queued intent is unchanged');
+  await store.getState().loadEarlierHistory('s1');
+  assert.equal(calls.length, 3, 'nothing loads once the window is complete');
+});
+
+test('rewind can restore the target turn’s files before forking', async () => {
+  const { store, calls, snapshot } = await rewindStore();
+  const restored = [];
+  globalThis.restoreSnapshot = async (grant, sessionId, snapshotId, reapply) => {
+    restored.push({ grant, sessionId, snapshotId, reapply });
+    return { conflicts: [], snapshot: { ...snapshot, state: 'undone' } };
+  };
+  store.setState({ confirm: async () => true });
+  await store.getState().rewindToMessage('s1', 'u2', { restoreFiles: true });
+  assert.deepEqual(restored, [{ grant: 'g1', sessionId: 's1', snapshotId: 'snap-1', reapply: false }], 'the turn is undone once');
+  assert.ok(calls.some((call) => call.method === 'forkSession' && call.params.cutTurnId === 't2'), 'the conversation forks at the same boundary');
+  assert.equal(store.getState().composer, 'Second prompt');
+  const source = store.getState().threads.find((thread) => thread.sessionId === 's1');
+  assert.equal(source.snapshots.t2.state, 'undone', 'the source turn is marked undone');
+  assert.equal(source.rewindPending, undefined, 'the rewind lock is released');
+});
+
+test('a file conflict still rewinds the conversation and says files were not restored', async () => {
+  const { store, calls } = await rewindStore();
+  globalThis.restoreSnapshot = async () => ({ conflicts: ['a.txt'], snapshot: null });
+  store.setState({ confirm: async () => true });
+  await store.getState().rewindToMessage('s1', 'u2', { restoreFiles: true });
+  assert.ok(calls.some((call) => call.method === 'forkSession'), 'the conversation rewind still happens');
+  assert.equal(store.getState().composer, 'Second prompt');
+  assert.match(store.getState().error, /conversation was rewound, but files were not restored/);
+  assert.match(store.getState().error, /a\.txt/);
+});
+
+test('declining the file restore leaves the conversation and files untouched', async () => {
+  const { store, calls } = await rewindStore();
+  let restored = 0;
+  globalThis.restoreSnapshot = async () => { restored += 1; return { conflicts: [], snapshot: null }; };
+  store.setState({ confirm: async () => false });
+  await store.getState().rewindToMessage('s1', 'u2', { restoreFiles: true });
+  assert.equal(restored, 0, 'nothing is restored');
+  assert.equal(calls.filter((call) => call.method === 'forkSession').length, 0, 'no fork is created');
+  assert.equal(store.getState().composer, 'Keep my draft');
+});
+
+test('browser pages are per thread: calls carry the session and foreign events are ignored', async () => {
+  const store = await frontendStore();
+  workspace(store);
+  store.setState({
+    selectedSessionId: 's1',
+    threads: [{ sessionId: 's1', workspacePath: '/repo', title: 'Thread', status: 'idle', opened: true, unread: false, items: [] }],
+  });
+  const calls = [];
+  globalThis.storeBridge = async (method, params) => {
+    calls.push({ method, params });
+    return { state: { status: 'ready', url: 'http://localhost:3000/', title: 'Mine', viewport: { width: 800, height: 600 } }, text: '' };
+  };
+  await store.getState().controlBrowser({ action: 'state' });
+  assert.equal(calls[0].params.sessionId, 's1', 'the selected thread names its page');
+  assert.equal(store.getState().browserState.title, 'Mine');
+  globalThis.storeEvent('browserState', { status: 'ready', url: 'http://localhost:3000/', title: 'Mine', viewport: { width: 800, height: 600 }, workspaceRoot: '/repo', sessionId: 's1' });
+  assert.equal(store.getState().browserState.title, 'Mine');
+  globalThis.storeEvent('browserState', { status: 'ready', url: 'http://other:4000/', title: 'Other thread', viewport: { width: 800, height: 600 }, workspaceRoot: '/repo', sessionId: 's2' });
+  assert.equal(store.getState().browserState.title, 'Mine', 'another thread never replaces the selected view');
+  globalThis.storeEvent('browserFrame', { workspaceRoot: '/repo', sessionId: 's2', mediaType: 'image/jpeg', data: 'eA==', url: 'http://other:4000/', sequence: 9 });
+  assert.equal(store.getState().browserFrame, null, 'another thread’s frames are ignored');
+  globalThis.storeEvent('browserFrame', { workspaceRoot: '/repo', sessionId: 's1', mediaType: 'image/jpeg', data: 'eA==', url: 'http://localhost:3000/', sequence: 2 });
+  assert.equal(store.getState().browserFrame.sequence, 2);
 });
 
 async function rewindStore(patch = {}) {

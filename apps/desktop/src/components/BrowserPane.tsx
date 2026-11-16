@@ -6,7 +6,7 @@ import { browserPoint, normalizeBrowserAddress } from "../lib/browser";
 import { describeError } from "../lib/errors";
 import { isTauri } from "../lib/format";
 import { usePresence } from "../lib/presence";
-import { activeWorkspace, useAppStore } from "../lib/store";
+import { activeWorkspace, currentThread, useAppStore } from "../lib/store";
 
 const SPECIAL_KEYS = new Set(["Enter", "Backspace", "Delete", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", "Escape"]);
 
@@ -14,6 +14,9 @@ const SPECIAL_KEYS = new Set(["Enter", "Backspace", "Delete", "ArrowLeft", "Arro
 export function BrowserPane() {
   const open = useAppStore((state) => state.browserOpen);
   const workspace = useAppStore(activeWorkspace);
+  const sessionId = useAppStore((state) => state.selectedSessionId);
+  // A thread's page is reachable only after its session is bound natively.
+  const viewReady = useAppStore((state) => !state.selectedSessionId || currentThread(state)?.opened === true);
   const preview = useAppStore((state) => state.preview);
   const { state, frame, busy, error, openBrowser, controlBrowser, closeBrowser } = useAppStore(useShallow((store) => ({
     state: store.browserState,
@@ -42,24 +45,21 @@ export function BrowserPane() {
   }, [state?.url, addressFocused]);
 
   useEffect(() => {
-    if (!open || blocked || !grantId || !root) return;
+    if (!open || blocked || !grantId || !root || !viewReady) return;
     let cancelled = false;
-    const size = viewportRef.current?.getBoundingClientRect();
-    const viewport = size && size.width > 0 && size.height > 0
-      ? { width: Math.max(320, Math.floor(size.width)), height: Math.max(240, Math.floor(size.height)) }
-      : undefined;
     void (async () => {
-      await openBrowser(undefined, viewport);
-      if (cancelled) return;
+      // Show this thread's page without launching a blank one on every switch.
+      const result = await controlBrowser({ action: "state" });
+      if (cancelled || result?.state.status !== "ready") return;
       await controlBrowser({ action: "setStreaming", stream: true });
     })();
     return () => {
       cancelled = true;
-      // Cleanup uses the captured grant: a workspace switch must stop the old
-      // root's stream, not accidentally subscribe the newly selected root.
-      void bridge("browserControl", { action: "setStreaming", stream: false, grantId }).catch(() => {});
+      // Cleanup uses the captured grant and session: a switch must stop the old
+      // page's stream, not accidentally subscribe the newly selected view.
+      void bridge("browserControl", { action: "setStreaming", stream: false, grantId, ...(sessionId ? { sessionId } : {}) }).catch(() => {});
     };
-  }, [open, blocked, grantId, root, openBrowser, controlBrowser]);
+  }, [open, blocked, grantId, root, sessionId, viewReady, controlBrowser]);
 
   useEffect(() => {
     if (!open || !ready || !viewportRef.current) return;
@@ -117,7 +117,7 @@ export function BrowserPane() {
     <header className="terminal-head browser-head">
       <Globe2 size={14} aria-hidden="true" />
       <span className="terminal-title">Browser</span>
-      <span className="terminal-folder" title={state?.url || root}>{state?.title || (root ? workspace?.name : "Shared browser")}</span>
+      <span className="terminal-folder" title={state?.url || root}>{state?.title || (root ? workspace?.name : "Browser")}</span>
       {busy ? <LoaderCircle size={13} className="spin" aria-label="Browser is working" /> : null}
       <button type="button" className="icon-btn small" aria-label="Close browser" data-tooltip-align="end" data-tooltip="Close browser" onClick={() => void closeBrowser()}><X size={14} /></button>
     </header>
@@ -148,7 +148,7 @@ export function BrowserPane() {
         {frame && ready ? <img src={`data:${frame.mediaType};base64,${frame.data}`} alt={state.title ? `Current browser page: ${state.title}` : "Current browser page"} draggable={false} /> : (
           <div className="browser-empty">
             {busy ? <LoaderCircle size={22} className="spin" aria-hidden="true" /> : <Globe2 size={22} aria-hidden="true" />}
-            <strong>{state?.status === "closed" ? "Browser is closed" : busy ? "Starting Chromium…" : "Open a page in this workspace"}</strong>
+            <strong>{state?.status === "closed" ? "Browser is closed" : busy ? "Starting Chromium…" : sessionId ? "Open a page in this thread" : "Open a page in this workspace"}</strong>
             <p>Enter a local server or web address above. This fresh browser is separate from your normal browser profile.</p>
             {state?.status === "closed" ? <button type="button" className="secondary" onClick={() => void openBrowser()}>Open Browser</button> : null}
           </div>
@@ -156,7 +156,7 @@ export function BrowserPane() {
         <textarea
           ref={keyboardRef}
           className="browser-keyboard"
-          aria-label="Type into the shared browser"
+          aria-label="Type into this thread's browser"
           value=""
           disabled={!ready}
           onKeyDown={key}

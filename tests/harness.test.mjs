@@ -26,7 +26,7 @@ export { compileProtectedPaths, DEFAULT_PROTECTED_PATHS } from ${JSON.stringify(
 export { DEFAULT_PROTECTED_PATHS as APP_PROTECTED_PATHS, protectedPathProblem as appProtectedPathProblem } from ${JSON.stringify(resolve('apps/desktop/src/lib/permissionRules.ts'))};
 export { protectedPathProblem } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/permission/protected.ts'))};
 export { catalogPrompt, discoverSkills, parseFrontmatter } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/skills.ts'))};
-export { isTruncatedStop, repairHistory, interruptedOutput, classifyProviderFailure, classifyStreamError, parseRetryAfter, anthropicReasoning, cacheHistory, requestOutputTokens } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/wire.ts'))};
+export { isTruncatedStop, repairHistory, interruptedOutput, classifyProviderFailure, classifyStreamError, parseRetryAfter, anthropicReasoning, cacheHistory, requestOutputTokens, safeToolIds, anthropicMessages, openAiMessages, responsesInput } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/wire.ts'))};
 export { UNKNOWN_CONTEXT_WINDOW, UNKNOWN_OUTPUT_TOKENS, budgetWindow, clipRecency, contextBudget, estimateRequestTokens, fitHistory, fitRequest, headTail, outputReserve, skeleton } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/context.ts'))};
 export { transcriptOf, summaryRequest, SUMMARY_SYSTEM, summaryCharLimit } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/compaction.ts'))};
 export { effortTiers, claudeThinking, nativeProviderCredentials, resolveProvider } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/providers.ts'))};
@@ -36,9 +36,10 @@ export { webExtension, htmlToText, searchProvider } from ${JSON.stringify(resolv
 export { mcpConfigFingerprints } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/mcp-config.ts'))};
 export { diagnosticEvent } from ${JSON.stringify(resolve('packages/glitter-harness/src/redaction.ts'))};
 export { McpManager, readMcpServers, readMcpConfig, addMcpServer, removeMcpServer, mcpToolName } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/mcp.ts'))};
+export { builtInPrice, mergeModelCost } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/pricing.ts'))};
 `);
 await build({ entryPoints: [join(temporary, 'entry.ts')], bundle: true, platform: 'node', format: 'esm', outfile, logLevel: 'silent' });
-const { heldShells, webExtension, htmlToText, searchProvider, anthropicReasoning, cacheHistory, claudeThinking, HarnessHost, SessionStore, BUILTIN_TOOLS, editProblem, ExtensionRegistry, parseScript, isReadOnly, assessCommand, covers, scopesFor, runGuards, decide, catalogPrompt, discoverSkills, parseFrontmatter, confine, globRegex, runTool, scheduleToolCalls, encodeSegment, repairHistory, interruptedOutput, classifyStreamError, parseRetryAfter, isTruncatedStop, retryBudgetOpen, effortTiers, nativeProviderCredentials, resolveProvider, classifyProviderFailure, McpManager, diagnosticEvent, mcpConfigFingerprints, readMcpServers, readMcpConfig, addMcpServer, removeMcpServer, mcpToolName, UNKNOWN_CONTEXT_WINDOW, UNKNOWN_OUTPUT_TOKENS, budgetWindow, clipRecency, contextBudget, estimateRequestTokens, fitHistory, fitRequest, headTail, outputReserve, requestOutputTokens, skeleton, transcriptOf, summaryRequest, SUMMARY_SYSTEM, summaryCharLimit, COMPACTION_RECORD_VERSION, compileRules, parseRule, compileProtectedPaths, DEFAULT_PROTECTED_PATHS, APP_PROTECTED_PATHS, appProtectedPathProblem, protectedPathProblem, modelCapabilities, capabilityGaps, entryKey, normalizeEntry, normalizeLibrary, seedFromSessions } = await import(pathToFileURL(outfile).href);
+const { heldShells, webExtension, htmlToText, searchProvider, anthropicReasoning, cacheHistory, claudeThinking, HarnessHost, SessionStore, BUILTIN_TOOLS, editProblem, ExtensionRegistry, parseScript, isReadOnly, assessCommand, covers, scopesFor, runGuards, decide, catalogPrompt, discoverSkills, parseFrontmatter, confine, globRegex, runTool, scheduleToolCalls, encodeSegment, repairHistory, interruptedOutput, classifyStreamError, parseRetryAfter, isTruncatedStop, retryBudgetOpen, effortTiers, nativeProviderCredentials, resolveProvider, classifyProviderFailure, McpManager, diagnosticEvent, mcpConfigFingerprints, readMcpServers, readMcpConfig, addMcpServer, removeMcpServer, mcpToolName, builtInPrice, mergeModelCost, safeToolIds, anthropicMessages, openAiMessages, responsesInput, UNKNOWN_CONTEXT_WINDOW, UNKNOWN_OUTPUT_TOKENS, budgetWindow, clipRecency, contextBudget, estimateRequestTokens, fitHistory, fitRequest, headTail, outputReserve, requestOutputTokens, skeleton, transcriptOf, summaryRequest, SUMMARY_SYSTEM, summaryCharLimit, COMPACTION_RECORD_VERSION, compileRules, parseRule, compileProtectedPaths, DEFAULT_PROTECTED_PATHS, APP_PROTECTED_PATHS, appProtectedPathProblem, protectedPathProblem, modelCapabilities, capabilityGaps, entryKey, normalizeEntry, normalizeLibrary, seedFromSessions } = await import(pathToFileURL(outfile).href);
 
 const authorization = async (root, home) => ({ workspaceTrusted: true, ...await mcpConfigFingerprints(root, home) });
 
@@ -249,6 +250,97 @@ test('catalog preserves a listed input limit and unknown prices', async () => {
   assert.deepEqual(find('claude-haiku-5').cost, { input: '0', output: '0', currency: 'USD' });
   assert.deepEqual(find('claude-opus-5').cost, { output: '15', currency: 'USD' });
   assert.deepEqual(find('claude-tiny-5').cost, { input: '0.0001', output: '0', currency: 'USD' }, 'a very small nonzero price stays nonzero');
+});
+
+test('D4.15: built-in first-party prices cover known families and leave gateways unknown', () => {
+  assert.deepEqual(builtInPrice('anthropic', 'claude-sonnet-4-5-20250929'), { input: '3', output: '15', cached: '0.30', cacheWrite: '3.75', currency: 'USD' });
+  assert.equal(builtInPrice('anthropic', 'claude-sonnet-9').output, '15', 'a newer family member inherits the family rate');
+  assert.equal(builtInPrice('anthropic', 'claude-opus-9').input, '15');
+  assert.equal(builtInPrice('anthropic', 'claude-haiku-9').input, '1');
+  assert.equal(builtInPrice('openai', 'gpt-5.5-pro').output, '120');
+  assert.equal(builtInPrice('openai', 'gpt-5.6').input, '1.25');
+  assert.equal(builtInPrice('openai', 'gpt-5.5-mini').input, '0.25');
+  assert.equal(builtInPrice('google', 'gemini-3-pro').input, '1.25');
+  assert.equal(builtInPrice('google', 'gemini-3-flash').input, '0.30');
+  assert.equal(builtInPrice('anthropic', 'claude-test'), null, 'an unknown family is not priced');
+  assert.equal(builtInPrice('openrouter', 'anthropic/claude-sonnet-4'), null, 'a gateway supplies its own listing');
+  assert.equal(builtInPrice('custom-1', 'gpt-5'), null);
+});
+
+test('D4.15: a user price wins over a catalog row, and cached legs still come from the catalog', () => {
+  assert.deepEqual(mergeModelCost({ input: '1', output: '2', currency: 'USD' }, { input: '3', output: '15', cached: '0.30', cacheWrite: '3.75', currency: 'USD' }), { input: '1', output: '2', cached: '0.30', cacheWrite: '3.75', currency: 'USD' });
+  assert.deepEqual(mergeModelCost(null, { input: '3', output: '15', currency: 'USD' }), { input: '3', output: '15', currency: 'USD' });
+  assert.equal(mergeModelCost(null, null), null);
+});
+
+test('D4.15: direct provider models get built-in prices and a user price wins', async (t) => {
+  const directory = await seededStore();
+  const fetchImpl = async (url) => {
+    const value = String(url);
+    if (value.includes('api.anthropic.com') && value.includes('/models')) {
+      return Response.json({ data: [
+        { id: 'claude-sonnet-9' },
+        { id: 'claude-haiku-9', pricing: { prompt: '0.0000005', completion: '0.0000025' } },
+      ] });
+    }
+    if (value.includes('api.openai.com') && value.includes('/models')) return Response.json({ data: [{ id: 'gpt-5.5' }] });
+    throw new Error(`Unexpected request: ${value}`);
+  };
+  const instance = new HarnessHost(() => {}, new SessionStore(directory), fetchImpl);
+  t.after(() => instance.stop());
+  instance.setCredentials({ anthropic: { key: 'sk-ant-test-key' }, openai: { key: 'sk-openai-test-key' } });
+  await instance.modelLibraryPut({ providerId: 'anthropic', model: 'claude-sonnet-9' });
+  await instance.modelLibraryPut({ providerId: 'anthropic', model: 'claude-haiku-9' });
+  await instance.modelLibraryPut({ providerId: 'openai', model: 'gpt-5.5' });
+  let { models } = await instance.listModels();
+  const find = (id) => models.find((model) => model.modelId === id);
+  assert.deepEqual(find('anthropic/claude-sonnet-9').cost, { input: '3', output: '15', cached: '0.30', cacheWrite: '3.75', currency: 'USD' }, 'the built-in family price fills an unpriced first-party listing');
+  assert.deepEqual(find('anthropic/claude-haiku-9').cost, { input: '0.5', output: '2.5', currency: 'USD' }, 'a live listing wins over the built-in');
+  assert.deepEqual(find('openai/gpt-5.5').cost, { input: '1.25', output: '10', cached: '0.125', currency: 'USD' });
+  await instance.modelLibraryPut({ providerId: 'anthropic', model: 'claude-sonnet-9', cost: { input: '1', output: '2', currency: 'USD' } });
+  ({ models } = await instance.listModels(true));
+  assert.deepEqual(find('anthropic/claude-sonnet-9').cost, { input: '1', output: '2', cached: '0.30', cacheWrite: '3.75', currency: 'USD' }, 'the user price wins and keeps cached rates');
+});
+
+test('D4.16: foreign tool-call ids are normalized at the wire boundary and stay paired', () => {
+  const messages = [
+    { role: 'user', content: [{ type: 'text', text: 'go' }] },
+    { role: 'assistant', text: '', toolCalls: [
+      { id: 'toolu_01ABC', name: 'read_file', input: { path: 'a' } },
+      { id: 'call:foreign/1', name: 'bash', input: { command: 'ls' } },
+    ] },
+    { role: 'tool', results: [
+      { id: 'toolu_01ABC', name: 'read_file', output: 'a' },
+      { id: 'call:foreign/1', name: 'bash', output: 'b' },
+    ] },
+  ];
+  const safe = safeToolIds(messages);
+  assert.equal(safe[1].toolCalls[0].id, 'toolu_01ABC', 'a provider-safe id is unchanged');
+  assert.equal(safe[1].toolCalls[1].id, 'glitter_tool_1');
+  assert.equal(safe[2].results[1].id, 'glitter_tool_1', 'the result follows its call');
+  assert.equal(messages[1].toolCalls[1].id, 'call:foreign/1', 'the saved history is not mutated');
+  const unchanged = [{ role: 'user', content: [{ type: 'text', text: 'go' }] }];
+  assert.equal(safeToolIds(unchanged), unchanged, 'a safe history keeps its identity for the cache prefix');
+  // A replacement never collides with an id already in the history.
+  const collision = safeToolIds([
+    { role: 'assistant', text: '', toolCalls: [{ id: 'glitter_tool_1', name: 'a', input: {} }, { id: 'bad id', name: 'b', input: {} }] },
+    { role: 'tool', results: [{ id: 'glitter_tool_1', name: 'a', output: 'x' }, { id: 'bad id', name: 'b', output: 'y' }] },
+  ]);
+  assert.equal(collision[0].toolCalls[1].id, 'glitter_tool_2');
+  // Every wire builder carries the same normalized pairing.
+  const anthropic = anthropicMessages(messages);
+  const anthropicCall = anthropic[1].content.find((block) => block.type === 'tool_use' && block.name === 'bash');
+  const anthropicResult = anthropic[2].content.find((block) => block.type === 'tool_result' && block.tool_use_id === anthropicCall.id);
+  assert.ok(anthropicResult, 'Anthropic keeps call/result pairing');
+  const openai = openAiMessages({ stable: 's', volatile: '' }, messages);
+  const openaiCall = openai.find((message) => message.tool_calls)?.tool_calls.find((entry) => entry.function.name === 'bash');
+  assert.ok(openai.some((message) => message.role === 'tool' && message.tool_call_id === openaiCall.id), 'OpenAI keeps call/result pairing');
+  const responses = responsesInput(messages);
+  const functionCall = responses.find((entry) => entry.type === 'function_call' && entry.name === 'bash');
+  assert.ok(responses.some((entry) => entry.type === 'function_call_output' && entry.call_id === functionCall.call_id), 'Responses keeps call/result pairing');
+  assert.match(JSON.stringify(anthropic), /glitter_tool_1/);
+  assert.doesNotMatch(JSON.stringify(openai), /call:foreign/);
+  assert.doesNotMatch(JSON.stringify(responses), /call:foreign/);
 });
 
 test('paths stay inside the workspace, symlinks included', async () => {
@@ -563,7 +655,7 @@ test('fork clones the settled history into a new idle thread without mutating th
   await instance.stop();
 });
 
-test('fork refuses a foreign workspace, a delegated child and an orchestrator thread', async () => {
+test('fork refuses a foreign workspace, a missing thread and a delegated child', async () => {
   const root = await workspace();
   const store = new SessionStore(await seededStore());
   const { instance } = host(async () => sse(textReply('ok')), store);
@@ -574,8 +666,65 @@ test('fork refuses a foreign workspace, a delegated child and an orchestrator th
   const childId = 'h-fork-child';
   await store.create({ ...parent, sessionId: childId, delegation: { parentSessionId: sessionId, depth: 1, profile: 'delegate', approvalMode: 'guarded', planMode: false } });
   await assert.rejects(instance.forkSession({ sessionId: childId, workspaceRoot: root }), /delegated child/);
-  await store.update(sessionId, { orchestrator: { roles: orchestratorRoles } });
-  await assert.rejects(instance.forkSession({ sessionId, workspaceRoot: root }), /Orchestrator threads/);
+  await instance.stop();
+});
+
+test('D3.4: an Orchestrator thread forks with its settings and role sessions', async () => {
+  const root = await workspace();
+  const store = new SessionStore(await seededStore());
+  const { instance } = host(async () => sse(textReply('ok')), store);
+  const { sessionId } = await instance.startSession({ workspaceRoot: root, orchestrator: { goal: 'balanced', models: orchestratorRoles } });
+  await store.update(sessionId, { title: 'Routed' });
+  await store.append(sessionId, [
+    { type: 'leadMessage', message: { role: 'user', content: [{ type: 'text', text: 'Plan it.' }] } },
+    { type: 'leadMessage', message: { role: 'assistant', content: [{ type: 'text', text: 'Plan ready.' }] } },
+    { type: 'builderStart', planId: 'plan-1', plan: stagedPlan },
+    { type: 'builderMessage', planId: 'plan-1', message: { role: 'user', content: [{ type: 'text', text: 'Build it.' }] } },
+    { type: 'builderEnd', planId: 'plan-1' },
+    { type: 'item', item: { itemId: 'i-1', kind: 'agentMessage', status: 'completed', text: 'Done.', turnId: 't1' } },
+  ]);
+  const forked = await instance.forkSession({ sessionId, workspaceRoot: root });
+  const sourceMeta = await store.meta(sessionId);
+  const forkMeta = await store.meta(forked.sessionId);
+  assert.deepEqual(forkMeta.orchestrator, sourceMeta.orchestrator, 'role models and the goal carry over');
+  assert.equal(forkMeta.title, 'Routed (fork)');
+  const forkedRead = await store.read(forked.sessionId);
+  assert.deepEqual(forkedRead.leadMessages.map((message) => message.content[0].text), ['Plan it.', 'Plan ready.'], 'the Lead session is cloned');
+  assert.equal(forkedRead.builder, undefined, 'a finished Builder session is not left open');
+  assert.deepEqual(forkedRead.items.map((item) => item.itemId), ['i-1']);
+  // The fork resumes as an Orchestrator thread; its lead session comes back.
+  await instance.closeSession({ sessionId });
+  const fresh = host(async () => sse(textReply('ok')), new SessionStore(store.root));
+  await fresh.instance.resumeSession({ sessionId: forked.sessionId, workspaceRoot: root });
+  assert.equal((await store.read(forked.sessionId)).leadMessages.length, 2);
+  await fresh.instance.stop();
+});
+
+test('D3.4: a delegated child forks into its own visible thread through its parent', async () => {
+  const root = await workspace();
+  const store = new SessionStore(await seededStore());
+  const { instance } = host(anthropicStub([() => textReply('child done')]).fetchImpl, store);
+  const { sessionId } = await instance.startSession({ workspaceRoot: root, modelId: 'anthropic/claude-sonnet-9' });
+  const child = await instance.delegate(
+    { sessionId, turnId: 'manual', workspaceRoot: root, mode: 'build', delegationDepth: 0 },
+    { description: 'Investigate', prompt: 'Investigate the workspace.' },
+  );
+  const forked = await instance.forkSession({ sessionId, workspaceRoot: root, childSessionId: child.childSessionId });
+  const forkMeta = await store.meta(forked.sessionId);
+  assert.ok(!forkMeta.delegation, 'the fork is a visible manual thread');
+  assert.equal(forkMeta.title, 'Investigate (fork)');
+  const forkRead = await store.read(forked.sessionId);
+  assert.equal(forkRead.delegation, undefined, 'the delegation record is not cloned');
+  assert.deepEqual(forkRead.messages.map((message) => message.role), ['user', 'assistant'], 'the child conversation is cloned');
+  assert.equal((await store.meta(child.childSessionId)).delegation.parentSessionId, sessionId, 'the child is unchanged');
+  assert.deepEqual(
+    (await instance.listSessions(root)).sessions.map((row) => row.sessionId).sort(),
+    [sessionId, forked.sessionId].sort(),
+    'the child stays hidden and the fork is listed',
+  );
+  await instance.resumeSession({ sessionId: forked.sessionId, workspaceRoot: root });
+  await assert.rejects(instance.forkSession({ sessionId: 'h-someone-else', workspaceRoot: root, childSessionId: child.childSessionId }), /not a delegated child/);
+  await assert.rejects(instance.forkSession({ sessionId, workspaceRoot: root, childSessionId: sessionId }), /not a delegated child/);
   await instance.stop();
 });
 
@@ -906,6 +1055,41 @@ test('a turn streams thinking and text, runs a read tool, and persists for resum
   assert.ok(replayed.some(({ payload }) => payload.item?.text === 'It says one, two, three.'));
   const other = new HarnessHost(() => {}, new SessionStore(store.root), fetchImpl);
   await assert.rejects(other.resumeSession({ sessionId: started.sessionId, workspaceRoot: '/elsewhere' }), /another workspace/);
+});
+
+test('resume opens the newest transcript page and sessionHistory walks older pages', async () => {
+  const root = await workspace();
+  const storeRoot = await seededStore();
+  const store = new SessionStore(storeRoot);
+  const { instance } = host(() => {}, store);
+  const { sessionId } = await instance.startSession({ workspaceRoot: root, modelId: 'anthropic/claude-sonnet-9' });
+  const items = Array.from({ length: 5 }, (_, at) => ({ itemId: `i-${at}`, kind: 'agentMessage', status: 'completed', text: `reply ${at}`, turnId: 't1' }));
+  await store.append(sessionId, items.map((item) => ({ type: 'item', item })));
+  await instance.closeSession({ sessionId });
+
+  const fresh = host(() => {}, new SessionStore(storeRoot));
+  const resumed = await fresh.instance.resumeSession({ sessionId, workspaceRoot: root, historyLimit: 2 });
+  assert.deepEqual(fresh.events.filter(({ event }) => event === 'item').map(({ payload }) => payload.item.itemId), ['i-3', 'i-4'], 'only the newest page is replayed');
+  assert.deepEqual(resumed.history, { cursor: 'i-3', exhausted: false });
+
+  const older = await fresh.instance.sessionHistory({ sessionId, before: 'i-3', limit: 2 });
+  assert.deepEqual(older.items.map((item) => item.itemId), ['i-1', 'i-2']);
+  assert.equal(older.exhausted, false);
+  const oldest = await fresh.instance.sessionHistory({ sessionId, before: 'i-1', limit: 2 });
+  assert.deepEqual(oldest.items.map((item) => item.itemId), ['i-0']);
+  assert.equal(oldest.exhausted, true);
+  await assert.rejects(fresh.instance.sessionHistory({ sessionId, before: 'i-gone' }), /unavailable/);
+
+  // A reconnecting renderer asks again: re-emitting the page is idempotent.
+  const again = await fresh.instance.resumeSession({ sessionId, workspaceRoot: root, historyLimit: 2 });
+  assert.equal(again.alreadyOpen, true);
+  assert.deepEqual(again.history, { cursor: 'i-3', exhausted: false });
+  // Without a limit a fresh resume replays the whole transcript, as before paging existed.
+  await fresh.instance.closeSession({ sessionId });
+  const whole = host(() => {}, new SessionStore(storeRoot));
+  const full = await whole.instance.resumeSession({ sessionId, workspaceRoot: root });
+  assert.equal(whole.events.filter(({ event }) => event === 'item').length, 5);
+  assert.deepEqual(full.history, { cursor: null, exhausted: true });
 });
 
 test('F2.2: restore notices reach the next model request once and survive resume and compaction', async () => {

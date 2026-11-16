@@ -41,7 +41,7 @@ export type ToolValue =
   | { kind: "mcp"; server: string; tool: string; text: string; isError?: boolean }
   /** A delegated child agent's final reply. */
   | { kind: "task"; childSessionId: string; summary: string; text: string; failed?: boolean }
-  /** The shared browser's current page and a receipt for the requested action. */
+  /** The browser's current page and a receipt for the requested action. */
   | { kind: "browser"; path: string; text: string }
   /** A fetched page or a search, as text the model reads. */
   | { kind: "web"; url: string; status: number; text: string }

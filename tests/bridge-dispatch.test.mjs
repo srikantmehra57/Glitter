@@ -30,7 +30,7 @@ export class HarnessHost {
   modelLibraryList(options) { return { options }; }
   orchestratorProbe(options) { return { probe: options, providers: Object.keys(this.credentials ?? {}).sort() }; }
   async startSession(options) { this.sessions.add('h-owned'); return { sessionId: 'h-owned', options }; }
-  async resumeSession(options) { this.sessions.add(options.sessionId); return { sessionId: options.sessionId, resumed: true }; }
+  async resumeSession(options) { this.sessions.add(options.sessionId); return { sessionId: options.sessionId, resumed: true, options }; }
   async closeSession(options) {
     if (options.sessionId && !this.sessions.has(options.sessionId) && options.sessionId !== 'never-opened') throw new Error('Unknown session');
     this.sessions.delete(options.sessionId);
@@ -38,6 +38,7 @@ export class HarnessHost {
   }
   async deleteSession(options) { this.sessions.delete(options.sessionId); return { deleted: true, workspaceRoot: options.workspaceRoot }; }
   async exportSession(options) { return { markdown: 'preview', options }; }
+  async sessionHistory(options) { return { items: [{ itemId: 'i-1' }], exhausted: false, options }; }
   async forkSession(options) { return { sessionId: 'h-fork', options }; }
   async sendTurn(options) {
     if (options.text === 'wait-checkpoint') await this.limits.snapshotBarrier(options.sessionId, 'turn-1', new AbortController().signal);
@@ -404,12 +405,28 @@ test('export forwards the native workspace and session to the Harness', async ()
   });
 });
 
+test('history paging forwards the session, cursor and limit to the Harness', async () => {
+  await withBridge(async (bridge) => {
+    const result = await bridge.request('sessionHistory', { sessionId: 'h-owned', before: 'i-2', limit: 50 });
+    assert.equal(result.result.options.sessionId, 'h-owned');
+    assert.equal(result.result.options.before, 'i-2');
+    assert.equal(result.result.options.limit, 50);
+    assert.deepEqual(result.result.items, [{ itemId: 'i-1' }]);
+    const newest = await bridge.request('sessionHistory', { sessionId: 'h-owned' });
+    assert.equal(newest.result.options.before, undefined, 'no cursor asks for the newest page');
+    const resumed = await bridge.request('resumeSession', { sessionId: 'h-owned', workspaceRoot: '/repo', historyLimit: 80 });
+    assert.equal(resumed.result.options.historyLimit, 80, 'the resume window reaches the Harness');
+  });
+});
+
 test('fork forwards the native workspace and source session to the Harness', async () => {
   await withBridge(async (bridge) => {
     const result = await bridge.request('forkSession', { sessionId: 'h-owned', workspaceRoot: '/repo' });
     assert.deepEqual(result.result, { sessionId: 'h-fork', options: { sessionId: 'h-owned', workspaceRoot: '/repo' } });
     const cut = await bridge.request('forkSession', { sessionId: 'h-owned', workspaceRoot: '/repo', cutTurnId: 'turn-1' });
     assert.equal(cut.result.options.cutTurnId, 'turn-1', 'the cut turn reaches the Harness');
+    const child = await bridge.request('forkSession', { sessionId: 'h-owned', workspaceRoot: '/repo', childSessionId: 'h-child' });
+    assert.equal(child.result.options.childSessionId, 'h-child', 'the delegated child reaches the Harness through its parent');
   });
 });
 

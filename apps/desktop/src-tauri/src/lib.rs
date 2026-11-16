@@ -163,6 +163,7 @@ const BRIDGE_METHODS: &[&str] = &[
     "closeSession",
     "deleteSession",
     "exportSession",
+    "sessionHistory",
     "forkSession",
     "readChildSession",
     "listSkills",
@@ -1073,6 +1074,14 @@ fn bridge_request_impl<R: Runtime>(state: &AppState, app: &AppHandle<R>, id: Str
         if grant_id.is_empty() {
             return Err("A workspace grant is required for browser control.".into());
         }
+        // A thread's page is reachable only through that thread's own binding,
+        // and only while it belongs to the grant the panel names.
+        if let Some(session_id) = params.get("sessionId").and_then(Value::as_str).filter(|value| !value.is_empty()) {
+            let bound = require_session(state, session_id)?;
+            if bound != grant_id {
+                return Err("That thread belongs to another workspace.".into());
+            }
+        }
         let root = grant_root(state, &grant_id)?;
         let object = params.as_object_mut().ok_or("Bridge parameters must be an object")?;
         object.insert("workspaceRoot".into(), Value::String(root.to_string_lossy().into_owned()));
@@ -1132,7 +1141,7 @@ fn bridge_request_impl<R: Runtime>(state: &AppState, app: &AppHandle<R>, id: Str
     }
     if matches!(
         method.as_str(),
-        "compactSession" | "closeSession" | "readChildSession" | "listSkills" | "harnessMcp" | "harnessMcpConfig" | "harnessMcpAddServer" | "harnessMcpRemoveServer" | "sendTurn" | "steerTurn" | "unqueueTurn" | "cancelTurn" | "respondUserInput" | "setApprovalMode" | "setModel" | "setOrchestrator" | "setSessionOption"
+        "compactSession" | "closeSession" | "sessionHistory" | "readChildSession" | "listSkills" | "harnessMcp" | "harnessMcpConfig" | "harnessMcpAddServer" | "harnessMcpRemoveServer" | "sendTurn" | "steerTurn" | "unqueueTurn" | "cancelTurn" | "respondUserInput" | "setApprovalMode" | "setModel" | "setOrchestrator" | "setSessionOption"
     ) {
         let session_id = params.get("sessionId").and_then(Value::as_str).unwrap_or("");
         require_session(state, session_id)?;
@@ -6247,6 +6256,7 @@ mod tests {
         assert!(BRIDGE_METHODS.contains(&"closeSession"));
         assert!(BRIDGE_METHODS.contains(&"deleteSession"));
         assert!(BRIDGE_METHODS.contains(&"exportSession"));
+        assert!(BRIDGE_METHODS.contains(&"sessionHistory"));
         assert!(BRIDGE_METHODS.contains(&"forkSession"));
         let state = AppState::new();
         let id = mint_grant_id();

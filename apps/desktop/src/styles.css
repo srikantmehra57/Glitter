@@ -1890,6 +1890,7 @@ html[data-theme="dark"] .ember-tiles-grid > span { background: rgba(255, 255, 25
 /* ───────────────────────── Timeline ───────────────────────── */
 
 .timeline, .run { display: flex; flex-direction: column; gap: 14px; }
+.timeline-history { display: flex; justify-content: center; }
 .run { content-visibility: auto; contain-intrinsic-size: auto 140px; }
 .run + .run { margin-top: 18px; }
 .run-placeholder { display: block; min-height: 80px; pointer-events: none; contain: layout paint size; }

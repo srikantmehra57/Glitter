@@ -680,11 +680,13 @@ export type Thread = {
   viewGap?: { after: string; next: string; state: "filling" | "failed"; reason?: string } | null;
   /** Live view health (`session/viewHealthChanged`); absent means healthy. */
   viewHealth?: { health: string; noneReason?: string } | null;
-  /** Backward-history cursor for on-demand older pages; null with `historyExhausted` means complete. */
+  /** Backward-history cursor: the oldest loaded transcript item; null with `historyExhausted` means complete. */
   historyCursor?: string | null;
+  /** True when the loaded window starts at the thread's first transcript item. */
   historyExhausted?: boolean;
+  /** An older transcript page is loading (`sessionHistory`). */
   historyLoading?: boolean;
-  /** The initial history load failed and nothing may have arrived; retry rebuilds it. */
+  /** The last earlier-page load failed; the cursor is still valid to retry. */
   historyFailed?: boolean;
   /** Last observed view cursor: resubscribe position for the next resume. */
   resumeCursor?: string | null;

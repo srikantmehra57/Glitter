@@ -18,8 +18,10 @@ superseded, including the retired Muse and ACP integrations.
 - **Fork a thread.** The thread menu can fork a conversation into a new thread
   that keeps the model history and transcript, shares the source's worktree, and
   is labelled "Fork of …". The source is unchanged and no files are restored.
-  Forking is refused while a turn is running or a question is pending; delegated
-  children and Orchestrator threads are not forkable yet.
+  Forking is refused while a turn is running or a question is pending. An
+  Orchestrator thread keeps its role settings and Lead/Builder sessions, and a
+  delegated child can be promoted from its drill-down into its own visible
+  thread.
 - **Full-fidelity JSON export.** The thread menu can export the saved parent
   thread as JSON — model history and transcript, including tool calls and
   reasoning text — alongside the message-only Markdown export. Thinking
@@ -33,10 +35,28 @@ superseded, including the retired Muse and ACP integrations.
 - **Rewind the conversation.** A "Rewind to here" action on a message and a
   `/rewind` command fork the thread before that message and hand its text back
   to the composer, so you can continue differently from an earlier point. This
-  rewinds the conversation only; workspace files are not changed.
+  rewinds the conversation only; workspace files are not changed. A second
+  message action, "Rewind and restore files", also restores the target turn's
+  saved file state when every affected file still matches it; otherwise files
+  are left untouched and the outcome is reported.
+- **Long threads open on their newest messages.** A thread now loads its latest
+  transcript page first, with "Load earlier messages" above the timeline for
+  older history. An earlier page that fails stays retryable without disturbing
+  the draft or queued messages, and the control disappears at the beginning of
+  the thread.
+- **Cost estimates for direct provider keys.** First-party models now carry
+  built-in list prices (input, output and cached tokens where known), so usage,
+  receipts and the model picker show an estimate without an OpenRouter-style
+  price listing. A price you set yourself still wins; an unknown model family
+  stays unpriced rather than guessed.
 
 ### Changed
 
+- **Browser pages are per thread.** Each thread gets its own in-app Chromium
+  page, so one thread's browsing no longer takes over another's. Switching
+  threads shows that thread's page, agent browser tools and approvals target the
+  selected thread's page, and opening the panel no longer launches a blank page
+  by itself.
 - **Edit and resend branches the conversation.** Editing a message (or resending
   it) now forks the thread before that message and sends the revision in the
   fork, labelled "Edited from …" for a first message or "Fork of …" otherwise.
@@ -188,6 +208,11 @@ superseded, including the retired Muse and ACP integrations.
 
 ### Fixed
 
+- **Switching providers mid-thread.** Tool-call ids from another provider that
+  fall outside a conservative safe shape are rewritten at the wire boundary,
+  with each result following its call, so a strict provider no longer rejects
+  history minted elsewhere. Already-safe ids are untouched, keeping prompt-cache
+  prefixes stable.
 - **Binary and non-UTF-8 files are no longer damaged by edits.** The agent
   refuses to read, edit or overwrite a file that is not valid UTF-8, is binary,
   or is over 8 MB, and says how to proceed. Files with Windows line endings take

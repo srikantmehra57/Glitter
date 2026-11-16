@@ -59,15 +59,25 @@ describe("BrowserPane", () => {
     viewport.getBoundingClientRect = () => ({ left: 100, top: 50, width: 400, height: 300, right: 500, bottom: 350, x: 100, y: 50, toJSON: () => ({}) }) as DOMRect;
     fireEvent.click(viewport, { clientX: 300, clientY: 200 });
     await waitFor(() => expect(mockedBridge).toHaveBeenCalledWith("browserControl", { action: "click", x: 400, y: 300, grantId: "g" }));
-    const keyboard = screen.getByRole("textbox", { name: "Type into the shared browser" });
+    const keyboard = screen.getByRole("textbox", { name: "Type into this thread's browser" });
     fireEvent.change(keyboard, { target: { value: "Hi" } });
     await waitFor(() => expect(mockedBridge).toHaveBeenCalledWith("browserControl", { action: "type", text: "Hi", grantId: "g" }));
     fireEvent.keyDown(keyboard, { key: "Enter" });
     await waitFor(() => expect(mockedBridge).toHaveBeenCalledWith("browserControl", { action: "key", key: "Enter", grantId: "g" }));
   });
 
-  it("closes the shared browser from its header", async () => {
+  it("uses the selected thread's page without launching one on a switch", async () => {
+    seedStore({
+      selectedSessionId: "s1",
+      threads: [{ sessionId: "s1", workspacePath: "/repo", title: "Thread", updatedAt: new Date().toISOString(), status: "idle", unread: false, items: [], opened: true }],
+    });
     render(<BrowserPane />);
+    await waitFor(() => expect(mockedBridge).toHaveBeenCalledWith("browserControl", { action: "state", grantId: "g", sessionId: "s1" }));
+    expect(mockedBridge.mock.calls.some(([method, params]) => method === "browserOpen" && params?.sessionId === "s1")).toBe(false);
+    await waitFor(() => expect(mockedBridge).toHaveBeenCalledWith("browserControl", { action: "setStreaming", stream: true, grantId: "g", sessionId: "s1" }));
+  });
+
+  it("closes this thread's browser from its header", async () => {    render(<BrowserPane />);
     fireEvent.click(screen.getByRole("button", { name: "Close browser" }));
     await waitFor(() => expect(useAppStore.getState().browserOpen).toBe(false));
     expect(mockedBridge).toHaveBeenCalledWith("browserClose", { grantId: "g" });

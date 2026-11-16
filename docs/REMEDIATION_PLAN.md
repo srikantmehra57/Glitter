@@ -28,7 +28,13 @@ F3.1's permanent deletion and F3.2's cross-process session leases are implemente
 and verified as of 2026-11-15; their packaged desktop checks remain unrun.
 F3.3's model-library migration and one-time notice and F3.4's streamed log
 projection and automatic index repair are implemented and verified on the same
-date. Their packaged desktop interactions remain unrun.
+date. Their packaged desktop interactions remain unrun. D3.4 is implemented
+2026-11-16 (transcript pagination, Orchestrator forks and delegated-child
+forks), and D3.3 gained a file-aware rewind at turn boundaries; packaged
+desktop interactions are unrun. D4.15's built-in first-party price table is
+implemented 2026-11-16 as an item independent of the D1 baseline. D4.16's
+cross-provider tool-id normalization and per-thread browser pages are
+implemented the same day.
 Completed items are marked below, and partial work and accepted residuals are
 called out without claiming that the corresponding finding is closed.
 
@@ -770,10 +776,11 @@ fork/export/edit-resend is D3.4.)
       Readers wait through a writer's missing-index window. The index remains a
       whole-file rewrite, and a missing or corrupt backup still requires manual
       recovery; a stale backup can leave intact logs unlisted. Full transcript
-      pagination remains D3.4. Tests cover recovery, concurrent readers, failed
-      repair and backup staleness. `npm run verify` passed: 914 Node tests (one
-      real-browser test skipped), 512 UI tests and 234 native tests. A packaged
-      desktop recovery interaction is unrun (owner: repository maintainer).
+      pagination is D3.4 (implemented 2026-11-16). Tests cover recovery,
+      concurrent readers, failed repair and backup staleness. `npm run verify`
+      passed: 914 Node tests (one real-browser test skipped), 512 UI tests and
+      234 native tests. A packaged desktop recovery interaction is unrun
+      (owner: repository maintainer).
 
 **Primary surfaces:** `harness/store.ts`, `harness/host.ts`, `index.ts`, `dto.rs`,
 `lib.rs`, `store.ts` (UI), `bridge.ts`, `mock.ts`, `settingsPersistence.ts`,
@@ -798,7 +805,7 @@ Feature and evidence work, priority-ordered. Benchmark: Oct–Nov 2026 landscape
 (Claude Code, Codex, Cursor, OpenCode) — subagents, hooks, skills, MCP, parallel
 worktree runs, checkpoints, goal mode and OS sandboxing are shared table stakes.
 Glitter's differentiators to protect: native GUI approvals with scoped grants,
-conflict-safe per-turn Undo, per-thread worktrees, the shared Playwright browser
+conflict-safe per-turn Undo, per-thread worktrees, the per-thread Playwright browser
 for UI verification, the multi-role Orchestrator, and a real cost-capped eval
 harness.
 
@@ -1004,7 +1011,7 @@ showing a measured improvement over the D1 baseline.
 
 ## Phase D3 — Basic parity (incomplete without these)
 
-**Status:** in progress (Markdown and full-fidelity JSON export, whole-thread fork and canonical edit-and-resend implemented) · **Depends on:** F0–F2; D1 for any quality claim ·
+**Status:** in progress (Markdown and full-fidelity JSON export, whole-thread, Orchestrator and delegated-child forks, canonical edit-and-resend, transcript pagination and file-aware rewind implemented) · **Depends on:** F0–F2; D1 for any quality claim ·
 **Gate for:** any "top-3" claim.
 
 - [ ] **D3.1 Signed, notarized releases + auto-updater.** Gatekeeper blocks every
@@ -1047,13 +1054,33 @@ showing a measured improvement over the D1 baseline.
       `tests/state-hardening.test.mjs` (rewind cuts before the turn, hands back
       the text, `/rewind` targets the last message) and an AgentTimeline test.
       Gates: `npm run typecheck`, `npm test` (1000: 999 passed, one live-browser
-      skip) and `npm run test:ui` (528). **Still open:** per-tool-call file
-      checkpoints and restoring files to an earlier step (native snapshot work
-      beyond per-turn Undo/Reapply). A packaged desktop rewind interaction is
-      unrun (owner: repository maintainer).
-- [ ] **D3.4 Thread lifecycle parity (fork, export, edit-and-resend).** Former
+      skip) and `npm run test:ui` (528).
+      **File-aware rewind implemented 2026-11-16.** The message actions gained
+      "Rewind and restore files": after a confirmation, `rewindToMessage` with
+      `restoreFiles` restores the target turn's ready per-turn snapshot through
+      the existing native Undo path (before the fork, while the source is
+      selected), then forks at the same boundary and hands the text back. The
+      native conflict check still requires every affected file to match the
+      turn's saved end state; a conflict leaves files untouched, still rewinds
+      the conversation, and reports the partial outcome. A `rewindPending` lock
+      prevents a second gesture, and the action only appears for a ready
+      snapshot with files. Evidence: `tests/state-hardening.test.mjs`
+      (restore-then-fork, conflict partial outcome, declined confirmation) and
+      `AgentTimeline.test.tsx` (availability). Gates: `npm run typecheck`,
+      `npm test` (1013: 1012 passed, one real-browser skip), `npm run test:ui`
+      (535), `npm run build:ui` with the chunk check, `npm run check:a11y` and
+      `npm run check:contrast`.
+      **Still open:** per-tool-call file checkpoints inside a turn (restoring
+      files to a step short of the whole turn). A packaged desktop rewind
+      interaction is unrun (owner: repository maintainer).
+- [x] **D3.4 Thread lifecycle parity (fork, export, edit-and-resend).** Former
       upgrade Phase 5; redo Harness export (the old Markdown export rode the
       retired Muse CLI).
+      **Done 2026-11-16**, with packaged desktop interactions unrun below:
+      whole-thread, Orchestrator and delegated-child forks; boundary fork and
+      edit-and-resend; Markdown and full-fidelity JSON export; transcript
+      pagination; and failure preservation for drafts and queued intent. Each
+      piece records its own evidence and residual.
       - Fork at an explicit conversation boundary: clone canonical records +
         metadata into a new session without mutating the source; preserve valid
         tool pairing, delegated-parent exclusions, permissions and worktree
@@ -1072,17 +1099,55 @@ showing a measured improvement over the D1 baseline.
         group (`require_session`, canonical root injected) and binds the new
         session to the source grant; the verb is allowlisted with a strict DTO
         and a preview mock. The Sidebar thread menu offers Fork (not the command
-        palette). Delegated children and Orchestrator threads refuse with an
-        accurate reason. Evidence: `tests/harness.test.mjs` (clone independence,
-        refusals, item cancellation, unsettled/damaged refusal),
+        palette). A delegated child is forked through its parent with
+        `childSessionId`; the clone drops its delegation record and becomes a
+        visible manual thread. Evidence: `tests/harness.test.mjs` (clone
+        independence, refusals, item cancellation, unsettled/damaged refusal),
         `tests/bridge-dispatch.test.mjs`, `tests/state-hardening.test.mjs`
         (provenance, shared worktree, running refusal), a Sidebar menu test, and
         native DTO/allowlist/grant-binding tests. Gates: `npm run typecheck`,
         `npm test` (989: 988 passed, one live-browser skip), `npm run test:ui`
         (518) and `cargo test` (234). Forking at an earlier message boundary,
-        Orchestrator/child forks, edit-and-resend and full-fidelity export remain
-        open. A packaged desktop fork interaction is unrun (owner: repository
-        maintainer).
+        edit-and-resend and full-fidelity export are recorded below; Orchestrator
+        forks are recorded next; delegated-child forks remain open. A packaged
+        desktop fork interaction is unrun (owner: repository maintainer).
+        **Orchestrator forks implemented 2026-11-16.** `forkSession` no longer
+        refuses a thread whose metadata carries Orchestrator settings: the fork
+        metadata copies them, and `SessionStore.fork` keeps the thread's
+        `leadMessage`/`leadReset`/`builderStart`/`builderMessage`/`builderEnd`
+        records (stripping the same transient call flags as other cloned
+        messages), so a resumed fork restores its Lead and Builder sessions and
+        continues routed. A finished Builder is not left open. Delegated child
+        conversations still refuse and are never copied. Evidence:
+        `tests/harness.test.mjs` (settings and Lead records cloned, a finished
+        Builder cleared, the fork resumes as an Orchestrator thread) plus the
+        existing Orchestrator resume coverage. Gates: `npm run typecheck` and
+        `npm test` (1007: 1006 passed, one real-browser skip). A packaged desktop
+        Orchestrator fork is unrun (owner: repository maintainer).
+        **Delegated-child forks implemented 2026-11-16.** A child is forked
+        through its parent: the renderer sends the parent as `sessionId` and the
+        child as `childSessionId`, the native side authorizes the parent and
+        binds the new thread to its grant, and the harness verifies the child's
+        delegation names that parent. `SessionStore.fork` keeps the child's
+        conversation, cancels in-progress items and never copies the delegation
+        record, so the clone is a visible manual thread. The SubagentModal offers
+        "Fork to a new thread" (`forkChildThread`), which shares the parent's
+        workspace and worktree, drops the parent's Orchestrator config, and
+        selects the promoted thread. Evidence: `tests/harness.test.mjs` (settings
+        dropped, conversation cloned, child unchanged and still hidden, the fork
+        listed and resumed, wrong-parent refusals),
+        `tests/bridge-dispatch.test.mjs` (`childSessionId` forwarded),
+        native DTO tests, `tests/state-hardening.test.mjs` (thread ownership,
+        provenance, manual config, selection) and `SubagentModal.test.tsx` (fork
+        action and its busy state). Gates: `npm run typecheck`, `npm test`
+        (1010: 1009 passed, one real-browser skip), `npm run test:ui` (533),
+        `npm run build:ui` with the chunk check, `npm run check:a11y`,
+        `npm run check:contrast` and `npm run test:native` (234). A packaged
+        desktop child-fork interaction is unrun (owner: repository maintainer).
+        **Failure preservation verified 2026-11-16.** A failed fork or compact
+        leaves the draft and queued turns untouched
+        (`tests/state-hardening.test.mjs`), and a failed export read or save
+        never changes the draft (`threadActions.test.ts`).
         **Boundary fork and canonical edit-and-resend implemented 2026-11-16**
         (decision: "Edit-and-resend forks before the edited turn" in DECISIONS.md).
         `SessionStore.fork` now clones canonical records (message, item,
@@ -1102,12 +1167,39 @@ showing a measured improvement over the D1 baseline.
         first-message labelling), an AgentTimeline fork-path test, and dispatch
         and native DTO tests. Gates: `npm run typecheck`, `npm test` (992: 991
         passed, one live-browser skip), `npm run test:ui` (519) and `cargo test`
-        (234). Orchestrator/child forks and full-fidelity export remain open; a
+        (234). Orchestrator forks and full-fidelity export are recorded
+        separately above and below; delegated-child forks remain open. A
         packaged desktop edit-and-resend interaction is unrun (owner: repository
         maintainer).
       - Wire fork/history-paging/compact through the shared store, slash commands,
         timeline and native DTO/session checks; unsupported operations stay
         hidden/disabled with an accurate reason, never fall through to Muse.
+        **Transcript pagination implemented 2026-11-16** (decision: "A thread
+        opens on its newest transcript page" in DECISIONS.md). `SessionStore`
+        gained `historyPage` (the newest page, then each page immediately older
+        than an item-id cursor; an item's last record wins and keeps its first
+        position). `resumeSession` accepts a bounded `historyLimit`, replays that
+        newest page, and reports the backward cursor plus whether the window
+        starts at the first item; a fresh resume without a limit still replays
+        everything, so the CLI is unchanged. The allowlisted, DTO-bounded,
+        grant-bound `sessionHistory` verb reads older pages without taking a
+        lease. The app opens 100 items, keeps `historyCursor`/`historyExhausted`/
+        `historyFailed` on the thread, and shows "Load earlier messages" (retry
+        after a failure) at the top of the timeline with scroll anchoring; a
+        failed page leaves the draft and queued turns untouched, and an
+        exhausted window enables edit/rewind truthfully. Evidence:
+        `tests/session-store.test.mjs` (page order, final item state, cursor,
+        unknown cursor), `tests/harness.test.mjs` (resume window, older pages,
+        exhausted window, reconnecting re-emit, full replay without a limit),
+        `tests/bridge-dispatch.test.mjs` (cursor/limit/historyLimit forwarding),
+        `tests/state-hardening.test.mjs` (resume metadata, prepend order,
+        retryable failure, draft/queue preservation), `AgentTimeline.test.tsx`,
+        and native DTO/allowlist tests. Gates: `npm run typecheck`, `npm test`
+        (1006: 1005 passed, one real-browser skip), `npm run test:ui` (531) and
+        `npm run test:native` (234). A packaged desktop paging interaction is
+        unrun (owner: repository maintainer). With Orchestrator and
+        delegated-child forks recorded above, every D3.4 item is implemented;
+        packaged desktop interactions remain unrun.
       - Keep file changes separate from conversation operations: forking does not
         restore files; optional reset uses the native snapshot flow with conflict
         detection and clear confirmation.
@@ -1159,7 +1251,7 @@ trust a published task-success baseline.
 
 ## Phase D4 — Competitive parity (good to have)
 
-**Status:** not started · **Depends on:** D1–D3 · **Gate for:** feature-count
+**Status:** in progress (D4.2, D4.15 and D4.16 done; D4.15 is independent of the D1 baseline) · **Depends on:** D1–D3 · **Gate for:** feature-count
 parity with the leaders.
 
 - [ ] **D4.1 Parallel subagents on existing worktrees.** Former upgrade Phase
@@ -1216,12 +1308,62 @@ parity with the leaders.
       tuning contract in Settings only after D1 supports the defaults.
 - [ ] **D4.13 Side chat.** A temporary question that uses the thread's context
       without adding to it; build on fork with discard-on-close.
-- [ ] **D4.15 Built-in price table (L11).** Ship prices (including cached rates)
+- [x] **D4.15 Built-in price table (L11).** Ship prices (including cached rates)
       for first-party providers so cost shows without an OpenRouter-style
       listing; keep the user override.
-- [ ] **D4.16 Browser per thread and cross-provider history (L10, L13).** Give
+      **Done 2026-11-16** (decision: "First-party prices are built in,
+      approximate and overridable" in DECISIONS.md). `harness/pricing.ts` maps
+      Anthropic (`opus`/`sonnet`/`haiku`), OpenAI (`gpt-5` pro/mini/nano/base,
+      `gpt-4.1`, `gpt-4o`, `o3`/`o4-mini`) and Google (`pro`/`flash`/`flash-lite`)
+      families to approximate USD list prices per 1M tokens, with cached read
+      and cache-write legs where the provider charges them. `providerModels`
+      fills an unpriced first-party listing, and `withLibrary` orders a user
+      entry first, then the live row, then the table, merging per leg so a user
+      input/output price keeps the catalog's cached rates. The Settings model
+      list merges an entry's price over the live row too. Gateways and custom
+      endpoints are never table-priced; an unknown family stays unpriced.
+      Evidence: `tests/harness.test.mjs` (family matching including newer
+      releases, gateway/custom refusal, user-over-listing precedence with
+      cached legs, and a host listing test with unpriced and listed first-party
+      rows). Gates: `npm run typecheck`, `npm test` (1016: 1015 passed, one
+      real-browser skip), `npm run test:ui` (535), `npm run build:ui` with the
+      chunk check, `npm run check:a11y` and `npm run check:contrast`. Residuals:
+      the table is a dated family snapshot, not a price feed; estimates are not
+      billed amounts; live quality/cost effects are unmeasured (D1).
+- [x] **D4.16 Browser per thread and cross-provider history (L10, L13).** Give
       each thread its own page, or lock the shared one; normalize tool-call ids
       when a thread switches provider.
+      **Cross-provider history done 2026-11-16** (decision: "Tool-call ids are
+      normalized at the wire boundary" in DECISIONS.md). `safeToolIds` rewrites
+      ids outside `[A-Za-z0-9_-]{1,64}` before a request is built, using one map
+      for assistant calls and tool results so pairing survives; replacements
+      never collide with an existing id, and already-safe ids are untouched so a
+      provider's own cache prefix stays stable. All three wire builders apply
+      it (Anthropic, OpenAI Chat Completions, OpenAI Responses). Evidence:
+      `tests/harness.test.mjs` (safe/unsafe ids, collision avoidance, saved
+      history unchanged, all three builders keep call/result pairing). Gates:
+      `npm run typecheck`, `npm test` (1017: 1016 passed, one real-browser skip)
+      and `npm run build:bridge`.
+      **Per-thread browser pages done 2026-11-16** (decision: "Each thread has
+      its own browser page" in DECISIONS.md). `BrowserManager` keys pages by
+      workspace root plus an optional session (`browserViewKey`); the browser
+      tool is built per turn with that turn's session, and its subject/origin
+      check targets that page. The panel sends the selected thread's session on
+      `browserOpen`/`browserControl`/`browserClose`; events carry the session and
+      the app ignores another thread's state/frames. Opening the panel queries
+      state without launching a blank page, and native authorization requires the
+      session to be bound to the grant the panel names. Evidence:
+      `tests/browser.test.mjs` (view keys, per-turn tool definitions),
+      `tests/state-hardening.test.mjs` (session on bridge calls, foreign events
+      ignored, matching frames accepted), `BrowserPane.test.tsx` (state query
+      without launching, session-scoped streaming and cleanup), and native DTO
+      tests. Gates: `npm run typecheck`, `npm test` (1019: 1018 passed, one
+      real-browser skip), `npm run test:ui` (536), `npm run build:ui` with the
+      chunk check, `npm run check:a11y`, `npm run check:contrast`,
+      `npm run test:native` (234) and `npm run build:bridge`. Residuals: a
+      deleted thread's page is not closed explicitly and closes with the app;
+      the live Chromium isolation test remains opt-in; the packaged desktop
+      thread-switch interaction is unrun (owner: repository maintainer).
 - [ ] **D4.14 Codemode — defer (6.5).** A model-authored program needs a separate
       execution sandbox, nested permission inheritance, deterministic result
       limits and replay rules. Tool-output savings alone are not sufficient

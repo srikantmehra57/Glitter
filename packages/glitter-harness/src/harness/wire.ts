@@ -440,7 +440,55 @@ export function cacheHistory(messages: Array<{ role: string; content: unknown[] 
   });
 }
 
+/**
+ * Tool ids minted by another provider can carry characters or lengths a strict
+ * provider rejects. Keep every already-safe id exactly as it is — a provider's
+ * own history keeps its prompt-cache prefix — and map only unsafe ids through
+ * one map shared by calls and results, so pairing survives. Returns the input
+ * array unchanged when every id is safe.
+ */
+const SAFE_TOOL_ID = /^[A-Za-z0-9_-]{1,64}$/;
+export function safeToolIds(messages: ChatMessage[]): ChatMessage[] {
+  let unsafe = false;
+  const used = new Set<string>();
+  for (const message of messages) {
+    if (message.role === "assistant") {
+      for (const call of message.toolCalls ?? []) {
+        used.add(call.id);
+        if (!SAFE_TOOL_ID.test(call.id)) unsafe = true;
+      }
+    } else if (message.role === "tool") {
+      for (const result of message.results) {
+        used.add(result.id);
+        if (!SAFE_TOOL_ID.test(result.id)) unsafe = true;
+      }
+    }
+  }
+  if (!unsafe) return messages;
+  const mapped = new Map<string, string>();
+  let next = 0;
+  const replacement = (id: string): string => {
+    const known = mapped.get(id);
+    if (known) return known;
+    let candidate: string;
+    do { candidate = `glitter_tool_${++next}`; } while (used.has(candidate));
+    used.add(candidate);
+    mapped.set(id, candidate);
+    return candidate;
+  };
+  return messages.map((message) => {
+    if (message.role === "assistant" && message.toolCalls?.length) {
+      return { ...message, toolCalls: message.toolCalls.map((call) => SAFE_TOOL_ID.test(call.id) ? call : { ...call, id: replacement(call.id) }) };
+    }
+    if (message.role === "tool") {
+      return { ...message, results: message.results.map((result) => SAFE_TOOL_ID.test(result.id) ? result : { ...result, id: replacement(result.id) }) };
+    }
+    return message;
+  });
+}
+
 export function anthropicMessages(messages: ChatMessage[]) {
+  messages = safeToolIds(messages);
   const out: Array<{ role: string; content: unknown[] }> = [];
   for (const message of messages) {
     let next: { role: string; content: unknown[] };
@@ -623,6 +671,7 @@ export function sendsReasoningBack(providerId: string, model: string): boolean {
 }
 
 export function openAiMessages(system: SystemPrompt, messages: ChatMessage[], providerId = "", model = "") {
+  messages = safeToolIds(messages);
   const out: unknown[] = [{ role: "system", content: system.stable }];
   if (system.volatile.trim()) out.push({ role: "system", content: system.volatile });
   const reasoningBack = sendsReasoningBack(providerId, model);
@@ -790,6 +839,7 @@ const NO_SUMMARY = new Set<string>();
  * chain of thought across tool calls.
  */
 export function responsesInput(messages: ChatMessage[]): unknown[] {
+  messages = safeToolIds(messages);
   const out: unknown[] = [];
   for (const message of messages) {
     if (message.role === "user") {

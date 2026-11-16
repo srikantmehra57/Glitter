@@ -652,23 +652,30 @@ must respect. Don't log routine changes here; they belong in git history and
 
 - **Date:** 2026-11-16
 - **Decision:** `forkSession` creates a new saved thread from a settled source:
-  the model history (compaction already applied) and the transcript items are
-  cloned into a new append-only log; the source is never changed. Running state
+  the model history (compaction already applied), the transcript items and an
+  Orchestrator thread's Lead/Builder session records are cloned into a new
+  append-only log; the source is never changed. Running state
   is not copied — an open turn or a pending question refuses the fork,
   in-progress items become cancelled, and the transient reconciliation flags a
   read stamps on tool calls are stripped (thinking signatures are kept). The new
-  thread inherits the source's model, effort and mode, carries `forkedFrom`
+  thread inherits the source's model, effort, mode and Orchestrator role
+  settings, carries `forkedFrom`
   provenance, and shares the source's worktree; it restores no files. The clone
   is left on disk and opened through the normal resume path, so the fork verb
-  holds no live session or writer lease of its own.
+  holds no live session or writer lease of its own. A delegated child is forked
+  through its parent (`childSessionId`); the clone keeps the child's
+  conversation, drops the delegation record, and becomes a visible manual
+  thread.
 - **Trust boundary:** The native side authorizes the source session like
   resume/delete/export (`require_session`, canonical root injected) and binds the
-  new session id to the same grant when the result returns. The renderer never
-  nominates a workspace root.
-- **Scope (first increment):** Whole-thread fork of a manual thread. Delegated
-  children and Orchestrator threads refuse with an accurate reason; forking at
-  an earlier message boundary, edit-and-resend and full-fidelity export remain
-  open (D3.4). Whether a fork improves task outcomes is unmeasured (D1).
+  new session id to the same grant when the result returns. A child fork names
+  its parent as `sessionId` and the child in `childSessionId`; the parent's
+  binding grants the authority and the harness verifies that the child's
+  delegation names that parent. The renderer never nominates a workspace root.
+- **Scope:** Whole-thread fork of a manual, Orchestrator or delegated-child
+  conversation. Edit-and-resend and full-fidelity export are recorded below; an
+  Orchestrator thread forks with its role settings and Lead/Builder records, so
+  the clone continues routed.
 
 ### Edit-and-resend forks before the edited turn
 
@@ -687,8 +694,8 @@ must respect. Don't log routine changes here; they belong in git history and
   is never copied. A source with an open turn or pending question, a damaged
   log, or an unknown cut turn refuses the fork.
 - **Scope:** A message with no recorded turn falls back to sending a new turn in
-  place. Orchestrator threads and delegated children are not forkable. The
-  benefit to task outcomes is unmeasured (D1).
+  place. A delegated child has no message actions until it is promoted with
+  Fork. The benefit to task outcomes is unmeasured (D1).
 
 ### A full-fidelity export is JSON, redacted and parent-only
 
@@ -730,6 +737,27 @@ must respect. Don't log routine changes here; they belong in git history and
   and Claude Code-style hook compatibility remain open. Whether hooks improve
   task outcomes is unmeasured (D1).
 
+### A thread opens on its newest transcript page
+
+- **Date:** 2026-11-16
+- **Decision:** `resumeSession` accepts an optional `historyLimit`; the app asks
+  for the newest `TRANSCRIPT_PAGE_SIZE` (100) items and uses the oldest loaded
+  item id as a backward cursor. `sessionHistory` returns the page immediately
+  older than that cursor and whether the window now starts at the first item.
+  A fresh resume without a limit replays the whole transcript, as before, so the
+  CLI is unchanged. Emitted items are idempotent merges by item id, so a
+  reconnecting renderer can ask for its page again.
+- **Truthfulness:** pages come from the normal log projection, so an item
+  updated after its first record carries its final state and a page is never a
+  stale snapshot that ignores later updates. An item's position is its first
+  appearance.
+- **Trust boundary:** `sessionHistory` is allowlisted and DTO-bounded like
+  export, requires the native session-to-grant binding, and reads the log only;
+  it takes no lease and the renderer never names a workspace root.
+- **Scope:** Paging serves the app transcript and the saved-thread read API; the
+  CLI keeps full replay. Each page re-projects the log — correct, but a very long
+  thread pays the scan again; a byte-offset item index is future work.
+
 ### Rewind forks the conversation; file-state checkpoints are separate
 
 - **Date:** 2026-11-16
@@ -738,12 +766,76 @@ must respect. Don't log routine changes here; they belong in git history and
   and place the message's text, images and refs back in the composer, so the
   user can continue differently from an earlier point. The boundary is validated
   by `messageRewindBoundary` (a confirmed turn, complete history, the first
-  message of its run). This rewinds the conversation only — workspace files are
-  not changed, and the source thread keeps its history.
-- **Scope:** Per-tool-call file checkpoints and restoring files to an earlier
-  step (the rest of D3.3) remain open; they need native snapshot work beyond the
-  per-turn Undo/Reapply that exists today. Whether rewind improves task outcomes
-  is unmeasured (D1).
+  message of its run). The conversation rewind never changes workspace files.
+  A separate "Rewind and restore files" action asks for confirmation, then
+  restores the target turn's saved per-turn checkpoint through the same native
+  restore as Undo before forking. The native side preflights every affected
+  file against the turn's saved end state; a conflict leaves all files
+  untouched, the conversation is still rewound, and the outcome is reported
+  explicitly.
+- **Scope:** Per-tool-call file checkpoints (restoring files to a step inside a
+  turn) remain open; the file-aware rewind works at turn boundaries when a
+  ready per-turn snapshot exists. Whether rewind improves task outcomes is
+  unmeasured (D1).
+
+### First-party prices are built in, approximate and overridable
+
+- **Date:** 2026-11-16
+- **Decision:** `harness/pricing.ts` carries approximate USD list prices per 1M
+  tokens for the first-party Anthropic, OpenAI and Google families, including
+  cached read and cache-write rates where the provider charges them. A model
+  inherits its family's rate (for example, any `claude-sonnet-*` or `gpt-5*`
+  release), so a newer release is priced without an app update; a family the
+  table does not know stays unpriced rather than guessed.
+- **Precedence:** A user-entered price wins leg by leg; cached legs, which the
+  model editor does not collect, still come from the catalog row or the built-in
+  table. A live provider listing wins over the built-in table, and gateways
+  (`openrouter`, `cline`, `kilo`, custom endpoints) are never table-priced
+  because they publish their own prices or are user-defined. The resolved cost
+  flows through `providerModels`/`withLibrary` into the model picker, receipts,
+  the usage ledger and the cost estimate; `ModelsProviders` merges an entry's
+  own price over the live row for display.
+- **Truthfulness:** These are estimates, not billed amounts, and the table is a
+  dated snapshot (2026-11-16) of published list prices, not a price feed. The
+  cost labels omit an estimate the table cannot price for every counted leg.
+  Whether estimates improve cost decisions is unmeasured (D1).
+
+### Tool-call ids are normalized at the wire boundary
+
+- **Date:** 2026-11-16
+- **Decision:** `safeToolIds` in `harness/wire.ts` rewrites tool-call ids that
+  fall outside a conservative provider-safe shape (`[A-Za-z0-9_-]{1,64}`)
+  before a request is built. One map covers assistant calls and tool results,
+  so pairing is preserved; replacements (`glitter_tool_N`) never collide with an
+  id already in the history. Already-safe ids are left untouched, keeping a
+  provider's own prompt-cache prefix stable. The Anthropic, OpenAI Chat
+  Completions and OpenAI Responses builders all apply it.
+- **Scope:** Format normalization only; provenance is not asserted, and tool
+  names come from the Harness registry rather than a provider. Per-thread
+  browser pages are recorded separately below.
+
+### Each thread has its own browser page
+
+- **Date:** 2026-11-16
+- **Decision:** `BrowserManager` keys a page by workspace root plus an optional
+  session id (`browserViewKey`): a workspace draft uses the root key, a thread
+  uses its session key. The browser tool is built per turn with the turn's
+  session, so its subject and control target that thread's page and origin.
+  The panel sends the selected thread's session with
+  `browserOpen`/`browserControl`/`browserClose`; state and frame events carry
+  the session, and the app ignores another thread's events. Opening the panel
+  queries state without launching a blank page; a typed address or the agent's
+  `open` launches one. The native side requires the session to be bound and to
+  belong to the grant the panel names, so one workspace cannot reach another
+  workspace's page.
+- **Lifecycle:** A page closes on browser close, on Stop during a browser
+  action, on host shutdown, or when Chromium disconnects. Pages persist while
+  their thread exists; a deleted thread's page is not closed explicitly yet and
+  closes with the app. A background thread's `reveal` does not hijack the
+  selected thread's panel; selecting that thread shows its page.
+- **Scope:** One page per thread, not per turn or message; the panel shows one
+  page at a time. The real-Chromium isolation path is the opt-in browser test;
+  the packaged desktop thread-switch interaction is unrun.
 
 ### Orchestrator separates judgement from execution in the built-in harness
 

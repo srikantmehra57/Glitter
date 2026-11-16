@@ -310,7 +310,8 @@ async function dispatchBrowser(method: string, params: Record<string, unknown>) 
   const { parseBrowserControl } = await import("./browser.js");
   const workspaceRoot = typeof params.workspaceRoot === "string" ? params.workspaceRoot : "";
   if (!workspaceRoot.trim()) throw new Error("A workspace root is required for browser control.");
-  if (method === "browserClose") return manager.control(workspaceRoot, { action: "close" });
+  const sessionId = typeof params.sessionId === "string" && params.sessionId ? params.sessionId : undefined;
+  if (method === "browserClose") return manager.control(workspaceRoot, { action: "close" }, { sessionId });
   if (method === "browserOpen") {
     const input: BrowserControlInput = {
       action: "open",
@@ -318,13 +319,14 @@ async function dispatchBrowser(method: string, params: Record<string, unknown>) 
       ...(typeof params.width === "number" ? { width: params.width } : {}),
       ...(typeof params.height === "number" ? { height: params.height } : {}),
     };
-    return manager.control(workspaceRoot, input);
+    return manager.control(workspaceRoot, input, { sessionId });
   }
   const raw = { ...params };
   delete raw.workspaceRoot;
+  delete raw.sessionId;
   const parsed = parseBrowserControl(raw);
   if (!parsed.request) throw new Error(parsed.error ?? "Invalid browser input.");
-  return manager.control(workspaceRoot, parsed.request);
+  return manager.control(workspaceRoot, parsed.request, { sessionId });
 }
 
 async function dispatch(method: string, params: Record<string, unknown>) {
@@ -386,7 +388,7 @@ async function dispatchHarness(method: string, params: Record<string, unknown>) 
     case "resumeSession": {
       const replayed = replayCreate("resumeSession", params);
       if (replayed) return replayed;
-      const resumed = await harness.resumeSession({ sessionId, workspaceRoot, approvalMode: typeof params.approvalMode === "string" ? params.approvalMode : undefined });
+      const resumed = await harness.resumeSession({ sessionId, workspaceRoot, approvalMode: typeof params.approvalMode === "string" ? params.approvalMode : undefined, historyLimit: typeof params.historyLimit === "number" && Number.isFinite(params.historyLimit) ? params.historyLimit : undefined });
       rememberCreate("resumeSession", params, resumed);
       return resumed;
     }
@@ -494,8 +496,19 @@ async function dispatchHarness(method: string, params: Record<string, unknown>) 
     }
     case "exportSession":
       return harness.exportSession({ sessionId, workspaceRoot, format: typeof params.format === "string" ? params.format : undefined });
+    case "sessionHistory":
+      return harness.sessionHistory({
+        sessionId,
+        before: typeof params.before === "string" ? params.before : undefined,
+        limit: typeof params.limit === "number" && Number.isFinite(params.limit) ? params.limit : undefined,
+      });
     case "forkSession":
-      return harness.forkSession({ sessionId, workspaceRoot, cutTurnId: typeof params.cutTurnId === "string" ? params.cutTurnId : undefined });
+      return harness.forkSession({
+        sessionId,
+        workspaceRoot,
+        cutTurnId: typeof params.cutTurnId === "string" ? params.cutTurnId : undefined,
+        childSessionId: typeof params.childSessionId === "string" ? params.childSessionId : undefined,
+      });
     case "readChildSession":
       return harness.readChildSession({
         sessionId,

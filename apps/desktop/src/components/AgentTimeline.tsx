@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  BellRing, Bot, Brain, Check, CircleDot, ChevronRight, ChevronUp, CircleAlert, CircleSlash, Copy, FilePen, FileText, Globe, Info, Layers, ListChecks,
+  BellRing, Bot, Brain, Check, CircleDot, ChevronRight, ChevronUp, CircleAlert, CircleSlash, Copy, FilePen, FileText, Globe, History, Info, Layers, ListChecks,
   LoaderCircle, Pencil, Play, RotateCcw, Search, SquareTerminal, Target, Undo2, Workflow, Wrench, X,
 } from "lucide-react";
 import { Orb } from "./Orb";
@@ -364,7 +364,7 @@ function messageTimeValue(recordedAt?: string) {
   };
 }
 
-function MessageActions({ text, recordedAt, tooltipAlign = "start", onEdit, editLabel, onRetry, retryLabel, onRewind, rewindLabel, busy }: {
+function MessageActions({ text, recordedAt, tooltipAlign = "start", onEdit, editLabel, onRetry, retryLabel, onRewind, rewindLabel, onRewindFiles, rewindFilesLabel, busy }: {
   text: string;
   recordedAt?: string;
   tooltipAlign?: "start" | "end";
@@ -374,6 +374,8 @@ function MessageActions({ text, recordedAt, tooltipAlign = "start", onEdit, edit
   retryLabel?: string;
   onRewind?: () => void;
   rewindLabel?: string;
+  onRewindFiles?: () => void;
+  rewindFilesLabel?: string;
   busy?: boolean;
 }) {
   const [copied, setCopied] = useState(false);
@@ -415,6 +417,11 @@ function MessageActions({ text, recordedAt, tooltipAlign = "start", onEdit, edit
               <Undo2 size={13} aria-hidden="true" />
             </button>
           ) : null}
+          {onRewindFiles ? (
+            <button type="button" className="icon-btn small" aria-label={rewindFilesLabel ?? "Rewind and restore files"} data-tooltip={rewindFilesLabel ?? "Rewind and restore files"} data-tooltip-side="top" data-tooltip-align={tooltipAlign} disabled={busy} onClick={onRewindFiles}>
+              <History size={13} aria-hidden="true" />
+            </button>
+          ) : null}
           {onRetry ? (
             <button type="button" className="icon-btn small" aria-label={retryLabel ?? "Retry"} data-tooltip={retryLabel ?? "Retry"} data-tooltip-side="top" data-tooltip-align={tooltipAlign} disabled={busy} onClick={onRetry}>
               <RotateCcw size={13} aria-hidden="true" />
@@ -444,6 +451,12 @@ function UserMessageView({ step }: { step: AgentStep }) {
   const rewindToMessage = useAppStore((state) => state.rewindToMessage);
   const sessionId = useAppStore((state) => state.selectedSessionId);
   const busy = useAppStore(selectThreadBusy);
+  // The file-aware rewind needs this turn's native checkpoint, with files.
+  const canRestoreFiles = useAppStore((state) => {
+    const current = currentThread(state);
+    const snapshot = step.item.turnId ? current?.snapshots?.[step.item.turnId] : undefined;
+    return Boolean(snapshot && snapshot.state === "ready" && snapshot.files.length);
+  });
   const text = step.detail ?? "";
   const resendable = Boolean(text || step.item.images?.length || step.item.refs?.length);
   useEffect(() => {
@@ -521,6 +534,8 @@ function UserMessageView({ step }: { step: AgentStep }) {
           retryLabel="Resend this message"
           onRewind={sessionId && step.item.turnId ? () => void rewindToMessage(sessionId, step.item.itemId) : undefined}
           rewindLabel="Rewind to here"
+          onRewindFiles={sessionId && step.item.turnId && canRestoreFiles ? () => void rewindToMessage(sessionId, step.item.itemId, { restoreFiles: true }) : undefined}
+          rewindFilesLabel="Rewind and restore files"
         />
       ) : null}
     </article>
@@ -1067,6 +1082,26 @@ export function AgentTimeline({ thread, scrollContainerRef, planFloating = false
   // Last render's runs, so a stream frame hands every settled run back as the same
   // object and only the run being written re-renders (see `stabilizeRuns`).
   const previousRuns = useRef<AgentRun[]>([]);
+  const loadEarlierHistory = useAppStore((state) => state.loadEarlierHistory);
+  // Prepend preserves the reader's place: remember the height, then add the
+  // growth to scrollTop once the older page has rendered above the viewport.
+  const historyScroll = useRef<{ height: number } | null>(null);
+  const onLoadEarlier = () => {
+    const scroller = scrollContainerRef?.current;
+    if (scroller) historyScroll.current = { height: scroller.scrollHeight };
+    void loadEarlierHistory(thread.sessionId);
+  };
+  useLayoutEffect(() => {
+    const scroller = scrollContainerRef?.current;
+    const pending = historyScroll.current;
+    if (!scroller || !pending) return;
+    const grown = scroller.scrollHeight - pending.height;
+    if (grown > 0) scroller.scrollTop += grown;
+    historyScroll.current = null;
+  }, [thread.items.length, scrollContainerRef]);
+  useEffect(() => {
+    if (!thread.historyLoading) historyScroll.current = null;
+  }, [thread.historyLoading]);
   const runs = useMemo(() => {
     const next = stabilizeRuns(previousRuns.current, groupAgentRuns(thread.items, { activeTurnId: thread.activeTurnId, lastTurnId: thread.lastTurnId, lastOutcome: thread.lastOutcome, waiting: Boolean(thread.pendingApproval || thread.userInputs?.length), threadRunning: thread.status === "running" }));
     previousRuns.current = next;
@@ -1173,6 +1208,13 @@ export function AgentTimeline({ thread, scrollContainerRef, planFloating = false
   const liveTokenSpeed = thread.status === "running" && !thread.pendingApproval && !thread.userInputs?.length && !thread.cancelRequested ? thread.tokenSpeed : undefined;
   return (
     <div className="timeline">
+      {thread.historyCursor ? (
+        <div className="timeline-history">
+          <button type="button" className="ghost-btn small" onClick={onLoadEarlier} disabled={thread.historyLoading} aria-busy={thread.historyLoading || undefined}>
+            {thread.historyLoading ? "Loading earlier messages…" : thread.historyFailed ? "Retry earlier messages" : "Load earlier messages"}
+          </button>
+        </div>
+      ) : null}
       {runs.map((run, index) => {
         if (!isVisible(index)) {
           const h = heightsRef.current.get(run.id) ?? estimateRunHeight(run);

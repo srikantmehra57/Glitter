@@ -182,6 +182,24 @@ describe("message editing", () => {
     expect(rewindToMessage).toHaveBeenCalledWith("s1", "u");
   });
 
+  it("offers a file-aware rewind only when the turn's files were saved", async () => {
+    const rewindToMessage = vi.fn(async () => {});
+    seedStore({ rewindToMessage });
+    mount(thread({
+      agentId: "harness",
+      snapshots: { t1: { snapshotId: "snap-1", sessionId: "s1", turnId: "t1", state: "ready", files: ["a.txt"], reason: null, createdAt: 1 } },
+      items: [item({ itemId: "u", kind: "userMessage", turnId: "t1", text: "Original" })],
+    }));
+    await userEvent.setup().click(screen.getByRole("button", { name: "Rewind and restore files" }));
+    expect(rewindToMessage).toHaveBeenCalledWith("s1", "u", { restoreFiles: true });
+  });
+
+  it("hides the file-aware rewind when the turn has no saved file state", () => {
+    seedStore({ rewindToMessage: vi.fn() });
+    mount(thread({ agentId: "harness", items: [item({ itemId: "u", kind: "userMessage", turnId: "t1", text: "Original" })] }));
+    expect(screen.queryByRole("button", { name: "Rewind and restore files" })).toBeNull();
+  });
+
 });
 
 describe("AgentTimeline", () => {
@@ -794,5 +812,48 @@ describe("timeline edit and thought previews", () => {
     expect(screen.getByRole("button", { name: /2 thoughts/ })).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByText("Detail that should stay hidden.")).toBeNull();
     expect(screen.getByText("All set.").closest(".msg.agent")).not.toBeNull();
+  });
+});
+
+describe("transcript history paging", () => {
+  beforeEach(resetStore);
+
+  it("offers the earlier page while a cursor exists and asks the store for it", async () => {
+    const loadEarlierHistory = vi.fn(async () => {});
+    const t = thread({
+      historyCursor: "i-2",
+      historyExhausted: false,
+      items: [item({ itemId: "i-2", kind: "agentMessage", turnId: "t1", text: "two" })],
+    });
+    seedStore({ threads: [t], selectedSessionId: t.sessionId, loadEarlierHistory });
+    render(<AgentTimeline thread={t} />);
+    await userEvent.setup().click(screen.getByRole("button", { name: "Load earlier messages" }));
+    expect(loadEarlierHistory).toHaveBeenCalledWith("s1");
+  });
+
+  it("labels a failed page as a retry and hides once the window is complete", () => {
+    const failed = thread({
+      historyCursor: "i-2",
+      historyExhausted: false,
+      historyFailed: true,
+      items: [item({ itemId: "i-2", kind: "agentMessage", turnId: "t1", text: "two" })],
+    });
+    seedStore({ threads: [failed], selectedSessionId: failed.sessionId, loadEarlierHistory: vi.fn() });
+    const view = render(<AgentTimeline thread={failed} />);
+    expect(screen.getByRole("button", { name: "Retry earlier messages" })).toBeInTheDocument();
+    view.rerender(<AgentTimeline thread={{ ...failed, historyCursor: null, historyExhausted: true }} />);
+    expect(screen.queryByRole("button", { name: /earlier messages/ })).toBeNull();
+  });
+
+  it("disables the control while an older page loads", () => {
+    const loading = thread({
+      historyCursor: "i-2",
+      historyExhausted: false,
+      historyLoading: true,
+      items: [item({ itemId: "i-2", kind: "agentMessage", turnId: "t1", text: "two" })],
+    });
+    seedStore({ threads: [loading], selectedSessionId: loading.sessionId, loadEarlierHistory: vi.fn() });
+    render(<AgentTimeline thread={loading} />);
+    expect(screen.getByRole("button", { name: "Loading earlier messages…" })).toBeDisabled();
   });
 });

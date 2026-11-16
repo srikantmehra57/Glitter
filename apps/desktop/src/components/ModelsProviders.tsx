@@ -3,6 +3,7 @@ import { useShallow } from "zustand/react/shallow";
 import { Activity, Check, ChevronRight, ExternalLink, Eye, EyeOff, FileText, Globe, Image as ImageIcon, Info, KeyRound, LoaderCircle, Pencil, Plus, RefreshCw, Search, Trash2, TriangleAlert, Video, X } from "lucide-react";
 import { openUrl } from "../lib/bridge";
 import { modelPriceParts } from "../lib/cost";
+import { mergeModelCost } from "../../../../packages/glitter-harness/src/harness/pricing";
 import { describeError } from "../lib/errors";
 import { humanizeModelLabel } from "../lib/format";
 import { EFFORT_LABELS, type AgentId, type Model, type ModelTestResult, type ReasoningEffort, type Settings, type UserModelEntry } from "../lib/types";
@@ -453,7 +454,7 @@ function ModelLibraryRows({ providerId, onAdd, onEdit }: { providerId: string; o
         images: entry.images ?? live?.images ?? null,
         documents: entry.documents ?? null,
         video: entry.video ?? null,
-        cost: live?.cost ?? entry.cost ?? null,
+        cost: mergeModelCost(entry.cost, live?.cost),
         isDefault: live?.isDefault,
       };
       return { entry, model };

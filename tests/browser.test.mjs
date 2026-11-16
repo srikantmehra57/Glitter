@@ -13,7 +13,7 @@ import { metadataPlugin, STANDALONE_BANNER } from '../packages/glitter-harness/s
 const temporary = await mkdtemp(join(tmpdir(), 'glitter-browser-tests-'));
 const outfile = join(temporary, 'browser.mjs');
 await writeFile(join(temporary, 'entry.ts'), `
-  export { BrowserManager, browserExtension, normalizeBrowserUrl, parseBrowserControl } from ${JSON.stringify(resolve('packages/glitter-harness/src/browser.ts'))};
+  export { BrowserManager, browserExtension, browserViewKey, normalizeBrowserUrl, parseBrowserControl } from ${JSON.stringify(resolve('packages/glitter-harness/src/browser.ts'))};
   export { ExtensionRegistry } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/registry.ts'))};
   export { decide } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/permission/policy.ts'))};
   export { covers, scopesFor } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/permission/grants.ts'))};
@@ -23,7 +23,7 @@ await writeFile(join(temporary, 'entry.ts'), `
   export { browserPoint, normalizeBrowserAddress } from ${JSON.stringify(resolve('apps/desktop/src/lib/browser.ts'))};
 `);
 await build({ entryPoints: [join(temporary, 'entry.ts')], bundle: true, platform: 'node', format: 'esm', outfile, logLevel: 'silent', plugins: [metadataPlugin], banner: { js: STANDALONE_BANNER } });
-const { BrowserManager, browserExtension, normalizeBrowserUrl, parseBrowserControl, ExtensionRegistry, decide, covers, scopesFor, anthropicMessages, openAiMessages, estimateRequestTokens, fitHistory, SessionStore, browserPoint, normalizeBrowserAddress } = await import(pathToFileURL(outfile).href);
+const { BrowserManager, browserExtension, browserViewKey, normalizeBrowserUrl, parseBrowserControl, ExtensionRegistry, decide, covers, scopesFor, anthropicMessages, openAiMessages, estimateRequestTokens, fitHistory, SessionStore, browserPoint, normalizeBrowserAddress } = await import(pathToFileURL(outfile).href);
 
 test('browser URLs and control arguments are bounded and closed', () => {
   assert.equal(normalizeBrowserUrl('localhost:3000'), 'http://localhost:3000/');
@@ -47,6 +47,20 @@ test('the browser extension registers without launching and marks read versus co
   assert.match(turn.prompt.stable.join('\n'), /untrusted evidence/);
   assert.deepEqual(manager.subject('/workspace', { action: 'snapshot' }), { kind: 'browser', control: false, origin: '' });
   assert.deepEqual(manager.subject('/workspace', { action: 'navigate', url: 'localhost:3000' }), { kind: 'browser', control: true, origin: 'http://localhost:3000' });
+});
+
+test('browser views are keyed per thread, and each turn gets its own tool definition', () => {
+  assert.equal(browserViewKey('/repo'), '/repo');
+  assert.equal(browserViewKey('/repo', null), '/repo');
+  assert.notEqual(browserViewKey('/repo', 'h-1'), browserViewKey('/repo', 'h-2'));
+  assert.equal(browserViewKey('/repo', 'h-1'), browserViewKey('/repo', 'h-1'));
+  const manager = new BrowserManager(() => {});
+  const registry = new ExtensionRegistry();
+  registry.register(browserExtension(manager));
+  const first = registry.snapshot({ sessionId: 'h-1', turnId: 't1', workspaceRoot: '/repo', mode: 'build', delegationDepth: 0 });
+  const second = registry.snapshot({ sessionId: 'h-2', turnId: 't1', workspaceRoot: '/repo', mode: 'build', delegationDepth: 0 });
+  assert.notEqual(first.tools.get('browser'), second.tools.get('browser'), 'each turn builds its own browser tool');
+  assert.deepEqual(manager.subject('/repo', { action: 'snapshot' }, 'h-1'), { kind: 'browser', control: false, origin: '' });
 });
 
 test('browser control asks per origin in Ask and Auto, with read-only and full-access paths', () => {

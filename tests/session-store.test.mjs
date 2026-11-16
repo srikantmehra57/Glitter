@@ -209,6 +209,32 @@ test('a long, compacted session projects under a small heap without loading the 
   assert.equal(JSON.parse(child.stdout)[0].content[0].text, 'kept after compaction');
 });
 
+test('transcript pages walk backwards by cursor and keep each item\'s last record', async () => {
+  const root = await mkdtemp(join(temporary, 'history-'));
+  const store = new SessionStore(root);
+  const id = 'h-history-001';
+  await store.create(meta(id));
+  const log = join(root, 'sessions', `${id}.jsonl`);
+  const records = Array.from({ length: 7 }, (_, at) => ({ type: 'item', item: { itemId: `i-${at}`, kind: 'agentMessage', status: 'inProgress', text: `t${at}` } }));
+  // An item updated later keeps its first position but carries its final state.
+  records.push({ type: 'item', item: { itemId: 'i-2', kind: 'agentMessage', status: 'completed', text: 't2 done' } });
+  await writeFile(log, `${records.map((record) => JSON.stringify(record)).join('\n')}\n`);
+
+  const newest = await store.historyPage(id, { limit: 3 });
+  assert.deepEqual(newest.items.map((item) => item.itemId), ['i-4', 'i-5', 'i-6']);
+  assert.equal(newest.exhausted, false);
+
+  const older = await store.historyPage(id, { limit: 3, before: 'i-4' });
+  assert.deepEqual(older.items.map((item) => item.itemId), ['i-1', 'i-2', 'i-3']);
+  assert.equal(older.items.find((item) => item.itemId === 'i-2').status, 'completed', 'the last record for an item wins');
+  assert.equal(older.exhausted, false);
+
+  const oldest = await store.historyPage(id, { limit: 3, before: 'i-1' });
+  assert.deepEqual(oldest.items.map((item) => item.itemId), ['i-0']);
+  assert.equal(oldest.exhausted, true, 'the first page says there is nothing older');
+  await assert.rejects(store.historyPage(id, { before: 'i-gone' }), /unavailable/);
+});
+
 test('read reports unreadable lines, and a torn last line separately, and keeps everything else', async () => {
   const root = await mkdtemp(join(temporary, 'damaged-'));
   const store = new SessionStore(root);

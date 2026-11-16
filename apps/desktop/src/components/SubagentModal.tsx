@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { useModalDialog } from "../lib/dialogFocus";
 import { useRetained } from "../lib/presence";
 import { LoaderCircle, ScanSearch, X } from "lucide-react";
@@ -30,6 +30,8 @@ export function SubagentModal() {
   // Drawn from the last child view while the dialog animates out.
   const viewing = useRetained(open);
   const close = useAppStore((s) => s.closeChild);
+  const forkChildThread = useAppStore((s) => s.forkChildThread);
+  const [forking, setForking] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
 
   useModalDialog(Boolean(open), dialog);
@@ -37,6 +39,10 @@ export function SubagentModal() {
   const items = viewing?.items ?? [];
   const shown = items.slice(-CHILD_ITEMS);
   const result = viewing?.result ?? null;
+  const onFork = async () => {
+    setForking(true);
+    try { await forkChildThread(); } finally { setForking(false); }
+  };
 
   if (!viewing) return null;
 
@@ -81,6 +87,9 @@ export function SubagentModal() {
           ) : <p className="review-note">No transcript items yet.</p>}
         <footer className="preview-foot">
           <span className="preview-note"><ScanSearch size={12} aria-hidden="true" />Point-in-time read — the child may still be writing.</span>
+          <button type="button" className="ghost-btn small" onClick={onFork} disabled={forking} aria-busy={forking || undefined}>
+            {forking ? "Forking…" : "Fork to a new thread"}
+          </button>
         </footer>
       </>
     )}

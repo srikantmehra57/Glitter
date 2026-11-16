@@ -1042,7 +1042,7 @@ users in the remote page. Resize updates the actual browser viewport.
 Empty and failure states name what happened and offer the next action. A short
 footnote says that agent inspection shares page content and screenshots with
 the selected model provider. Frames are transient store state, never settings,
-thread history or session memory. Closing the header closes the shared browser;
+thread history or session memory. Closing the header closes this thread's browser;
 hiding the panel stops only its stream and leaves agent work able to continue.
 
 ### Palette

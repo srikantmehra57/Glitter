@@ -8,6 +8,7 @@ import type { ApprovalMode } from "./permission/policy.js";
 import type { OrchestratorPlan } from "./orchestrator/handoffs.js";
 import type { OrchestratorSettings, RouteRecord } from "./orchestrator/types.js";
 import type { ChatMessage, ContentPart } from "./wire.js";
+import { TRANSCRIPT_PAGE_MAX, TRANSCRIPT_PAGE_SIZE } from "../protocol.js";
 
 export type PendingSteer = { itemId: string; text: string; images?: Array<{ mediaType: string; base64Data: string }> };
 
@@ -37,13 +38,16 @@ function cleanForkMessage(message: ChatMessage): ChatMessage {
 
 /**
  * The canonical records a fork keeps. Running state (checkpoints, tool-started
- * replay markers) and role/delegation state are dropped; the kept records are
- * projected by the normal reader, so compaction, settled steers and tool
- * pairing stay correct. The source must be a settled manual thread.
+ * replay markers), role/delegation state are dropped except an Orchestrator
+ * thread's Lead and Builder sessions, which are part of its conversation; the
+ * kept records are projected by the normal reader, so compaction, settled
+ * steers and tool pairing stay correct. The source must be a settled manual
+ * thread.
  */
-const FORK_KEEP = new Set<Record_["type"]>(["message", "item", "compaction", "route", "workspaceRestores", "steer", "steerSettled", "question", "questionSettled"]);
+const FORK_KEEP = new Set<Record_["type"]>(["message", "item", "compaction", "route", "workspaceRestores", "steer", "steerSettled", "question", "questionSettled", "leadMessage", "leadReset", "builderStart", "builderMessage", "builderEnd"]);
 function cleanForkRecord(record: Record_): Record_ {
   if (record.type === "message") return { ...record, message: cleanForkMessage(record.message) };
+  if (record.type === "leadMessage" || record.type === "builderMessage") return { ...record, message: cleanForkMessage(record.message) };
   if (record.type === "item") return { ...record, item: record.item.status === "inProgress" ? { ...record.item, status: "cancelled" } : record.item };
   return record;
 }
@@ -716,6 +720,23 @@ export class SessionStore {
     stamp(leadMessages);
     if (builder) stamp(builder.messages);
     return { messages, items: [...items.values()], ...(workspaceRestoreIds.size ? { workspaceRestoreIds: [...workspaceRestoreIds] } : {}), ...(unreadable || tornTail ? { damaged: { lines: unreadable, tornTail } } : {}), checkpoint: { ...(turn ? { turn } : {}), approvals: [...approvals.values()] }, ...(steering.size ? { steering: [...steering.values()] } : {}), ...(question ? { question } : {}), ...(delegation ? { delegation } : {}), ...(routes.length ? { routes } : {}), ...(leadMessages.length ? { leadMessages } : {}), ...(builder ? { builder } : {}) };
+  }
+
+  /**
+   * One page of the transcript, newest-first by position. Items are keyed
+   * updates, so the page carries each item's last recorded state; `before` is
+   * the oldest loaded item id and returns the page immediately older than it.
+   * The log is re-projected per page: correct, but a very long thread pays the
+   * scan again (a byte-offset item index is future work).
+   */
+  async historyPage(sessionId: string, options?: { before?: string; limit?: number }): Promise<{ items: Array<Record<string, unknown>>; exhausted: boolean }> {
+    const requested = options?.limit ?? TRANSCRIPT_PAGE_SIZE;
+    const limit = Math.min(TRANSCRIPT_PAGE_MAX, Math.max(1, Math.floor(Number.isFinite(requested) ? requested : TRANSCRIPT_PAGE_SIZE)));
+    const { items } = await this.read(sessionId);
+    const end = options?.before === undefined ? items.length : items.findIndex((item) => item.itemId === options.before);
+    if (end < 0) throw new Error("That part of this thread's saved history is unavailable.");
+    const start = Math.max(0, end - limit);
+    return { items: items.slice(start, end), exhausted: start === 0 };
   }
 
   remove(sessionId: string): Promise<void> {
