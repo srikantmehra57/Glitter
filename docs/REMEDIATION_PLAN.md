@@ -1051,9 +1051,17 @@ showing a measured improvement over the D1 baseline.
       non-fatal; setHooks bounds), `tests/bridge-dispatch.test.mjs`,
       `HooksCard.test.tsx`, `harnessHooks.test.ts`, and native DTO tests. Gates:
       `npm run typecheck`, `npm test`, `npm run test:ui` and `cargo test`.
-      Residuals, open: pre-tool/blocking hooks, model-visible hook output, and
-      Claude Code-style hook compatibility. A packaged desktop hook interaction
-      is unrun (owner: repository maintainer).
+      **Model-visible hook output done 2026-11-17** (decision: "User hooks run
+      sandboxed after a tool, and never fail the turn" in DECISIONS.md). Bounded
+      hook output is appended to the tool result the model receives under a
+      label saying it is information, not instructions: 2,000 characters per
+      hook and 4,000 per call. The command is never echoed (it can contain a
+      secret); the user still gets the notice, including the command on failure.
+      Evidence: `tests/harness.test.mjs` (the provider request contains the
+      labelled, bounded output but not the command). Gates: `npm run typecheck
+      -w @glitter/harness` and the focused Node test. Residuals, open:
+      pre-tool/blocking hooks and Claude Code-style hook compatibility. A
+      packaged desktop hook interaction is unrun (owner: repository maintainer).
 - [x] **D3.3 Checkpoints and `/rewind`.** Per-tool-call checkpoints beyond per-turn
       Undo, building on F2.2's scoped snapshots; rewind to any step.
       **Conversation rewind implemented 2026-11-16** (decision: "Rewind forks the

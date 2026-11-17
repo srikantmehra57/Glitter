@@ -52,6 +52,6 @@ export function HooksCard({ hooks, onChange, syncError, onRetry }: {
         {full ? <p className="settings-note" role="status">The list holds {HARNESS_HOOK_LIMIT} hooks. Remove one to add another.</p> : null}
       </form>
     </section>
-    <p className="settings-note">Hooks run in the workspace sandbox with no network, after the tool finishes. Their output is shown as a notice; a failing hook never fails the turn. Use * to run after every tool.</p>
+    <p className="settings-note">Hooks run in the workspace sandbox with no network, after the tool finishes. Their output is shown as a notice and passed back to the agent; the command itself is not. A failing hook never fails the turn. Use * to run after every tool.</p>
   </>;
 }

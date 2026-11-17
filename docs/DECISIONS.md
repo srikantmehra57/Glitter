@@ -733,9 +733,18 @@ must respect. Don't log routine changes here; they belong in git history and
   the same bounds. Hook commands are user-configured, run through the existing
   seatbelt sandbox, and cannot be rewritten by the model. The agent cannot edit
   the hook configuration (it lives in Settings).
-- **Scope:** Post-tool only; pre-tool/blocking hooks, model-visible hook output,
-  and Claude Code-style hook compatibility remain open. Whether hooks improve
-  task outcomes is unmeasured (D1).
+- **Model-visible output (2026-11-17):** A bounded slice of a hook's output is
+  appended to that tool's result for the model, under a label that says it is
+  informational and not instructions. Each hook contributes at most 2,000
+  characters and all hooks on one call at most 4,000. The command itself is
+  never sent to the model because it can contain a secret; the user still sees
+  the full summary as a notice, including the command on failure. A failing
+  hook's exit status is also included for the model, and a hook that cannot run
+  reports that briefly. The notice remains the source for the user; the model
+  gets only what it needs to react.
+- **Scope:** Post-tool only; pre-tool/blocking hooks and Claude Code-style hook
+  compatibility remain open. Whether hooks improve task outcomes is unmeasured
+  (D1).
 
 ### A thread opens on its newest transcript page
 

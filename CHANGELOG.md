@@ -15,6 +15,11 @@ superseded, including the retired Muse and ACP integrations.
 
 ### Added
 
+- **Hook output reaches the agent.** A post-tool hook's bounded output is added
+  to the tool result the model sees, labelled as information rather than
+  instructions. The hook command itself is never sent to the model, since it
+  can contain a secret; the user still gets the notice, and a failing hook
+  still never fails the turn.
 - **Stopped MCP calls are cancelled at the server.** When a turn is stopped
   during an MCP tool call, the harness sends the server a cancellation notice
   naming that call, over both stdio and HTTP, so it can abandon work already
