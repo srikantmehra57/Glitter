@@ -46,7 +46,7 @@ The macOS DMG target shells out to `create-dmg` (`brew install create-dmg`). Wit
 | `npm run typecheck` | `tsc --noEmit` for the bridge and the renderer |
 | `npm test` | Node test suite (`tests/*.test.mjs`) |
 | `npm run test:ui` | Vitest + Testing Library DOM tests (`apps/desktop/src/**/*.test.tsx`) |
-| `npm run test:native` | `cargo test`, including the mock-app native end-to-end tests |
+| `npm run test:native` | `cargo test`, including the mock-app native end-to-end tests; runs serially (`--test-threads=1`) because snapshot tests spawn git under tight deadlines |
 | `npm run check:a11y` / `check:contrast` / `check:versions` | Accessibility sweep, WCAG AA contrast of every theme and accent pair, version-manifest agreement |
 | `npm run verify` | Every gate above plus `npm audit`, in order. Run before a PR. |
 | `npm run eval:harness -- --validate` / `--dry` / `--probes` | Validate fixtures, exercise them offline, or run scripted protocol probes. None of these call a provider. See [Harness evaluation](../evals/harness/README.md) for bounded live runs. |
@@ -203,7 +203,9 @@ Bump all six manifests together. See [RELEASING.md](RELEASING.md).
   embeds the UI. `tauri dev` turns it off. Build the UI first.
 - **"Bridge script missing".** Run `npm run build:bridge`.
 - **Spurious test timeouts.** Something heavy is running in parallel. Run the
-  gates one at a time.
+  gates one at a time; `test:native` already serializes its test threads because
+  parallel snapshot tests could outlive a git command's deadline and fail with
+  `unavailable` instead of `ready`.
 - **Doc edits failing `npm test`.** See the markdown corpus note under
   [Tests](#tests).
 - **A folder that worked before now says it needs re-opening.** Grants live in

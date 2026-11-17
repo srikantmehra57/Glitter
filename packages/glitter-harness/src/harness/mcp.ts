@@ -37,6 +37,14 @@ const MAX_SEARCH_RESULTS = 8;
 const OUTPUT_CHARS = 24 * 1024;
 /** Reject hostile input before a frame or response can accumulate without bound. */
 const MAX_MCP_MESSAGE_BYTES = 1024 * 1024;
+/** Bounds for an external tool schema before it becomes a provider tool definition. */
+const MAX_SCHEMA_CHARS = 32_000;
+const MAX_SCHEMA_NODES = 400;
+const MAX_SCHEMA_DEPTH = 12;
+const MAX_SCHEMA_KEYS = 40;
+const MAX_SCHEMA_ITEMS = 100;
+const MAX_SCHEMA_STRING = 2_000;
+const JSON_TYPES = new Set(["object", "array", "string", "number", "integer", "boolean", "null"]);
 const PROTOCOL_VERSION = "2025-06-18";
 const FALLBACK_PROTOCOL_VERSION = "2024-11-05";
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -424,7 +432,7 @@ async function readBoundedResponse(response: Response, name: string): Promise<st
   }
 }
 
-type Exchange = { listTools(signal?: AbortSignal): Promise<McpTool[]>; callTool(name: string, input: Record<string, unknown>, signal?: AbortSignal): Promise<{ text: string; isError: boolean; images?: ImagePart[] }>; close(): Promise<void> };
+type Exchange = { listTools(signal?: AbortSignal, onSkipped?: (name: string, reason: string) => void): Promise<McpTool[]>; callTool(name: string, input: Record<string, unknown>, signal?: AbortSignal): Promise<{ text: string; isError: boolean; images?: ImagePart[] }>; close(): Promise<void> };
 
 class StdioExchange implements Exchange {
   private nextId = 1;
@@ -553,14 +561,14 @@ class StdioExchange implements Exchange {
     this.send({ jsonrpc: "2.0", method: "notifications/initialized" });
   }
 
-  async listTools(signal?: AbortSignal): Promise<McpTool[]> {
+  async listTools(signal?: AbortSignal, onSkipped?: (name: string, reason: string) => void): Promise<McpTool[]> {
     const tools: McpTool[] = [];
     let cursor: string | undefined;
     for (let page = 0; page < MAX_TOOL_PAGES && tools.length < MAX_TOOLS_PER_SERVER; page += 1) {
       const result = await this.request("tools/list", cursor ? { cursor } : {}, CONNECT_TIMEOUT_MS, signal) as Json;
       for (const row of Array.isArray(result?.tools) ? result.tools : []) {
         if (tools.length >= MAX_TOOLS_PER_SERVER) break;
-        const tool = parseTool(row, this.config.name);
+        const tool = parseTool(row, onSkipped);
         if (tool) tools.push(tool);
       }
       cursor = typeof result?.nextCursor === "string" && result.nextCursor ? result.nextCursor : undefined;
@@ -711,14 +719,14 @@ class HttpExchange implements Exchange {
     try { await this.post({ jsonrpc: "2.0", method, ...(params ? { params } : {}) }, CONNECT_TIMEOUT_MS); } catch { /* initialized is advisory */ }
   }
 
-  async listTools(signal?: AbortSignal): Promise<McpTool[]> {
+  async listTools(signal?: AbortSignal, onSkipped?: (name: string, reason: string) => void): Promise<McpTool[]> {
     const tools: McpTool[] = [];
     let cursor: string | undefined;
     for (let page = 0; page < MAX_TOOL_PAGES && tools.length < MAX_TOOLS_PER_SERVER; page += 1) {
       const result = await this.rpc("tools/list", cursor ? { cursor } : {}, CONNECT_TIMEOUT_MS, signal) as Json;
       for (const row of Array.isArray(result?.tools) ? result.tools : []) {
         if (tools.length >= MAX_TOOLS_PER_SERVER) break;
-        const tool = parseTool(row, this.config.name);
+        const tool = parseTool(row, onSkipped);
         if (tool) tools.push(tool);
       }
       cursor = typeof result?.nextCursor === "string" && result.nextCursor ? result.nextCursor : undefined;
@@ -737,13 +745,76 @@ class HttpExchange implements Exchange {
   }
 }
 
-function parseTool(row: unknown, server: string): McpTool | undefined {
+/**
+ * MCP servers are external and unauditable, and their tool schemas go to the
+ * provider verbatim. Refuse a schema that could inflate the request, recurse
+ * without bound, or make a provider follow a remote reference. Returns a reason
+ * when the tool must be skipped, or undefined when it is safe to offer.
+ */
+export function mcpInputSchemaProblem(schema: unknown): string | undefined {
+  if (!isRecord(schema)) return "argument schema is not an object";
+  let encoded: string;
+  try { encoded = JSON.stringify(schema); } catch { return "argument schema is not JSON"; }
+  if (encoded.length > MAX_SCHEMA_CHARS) return `argument schema is longer than ${MAX_SCHEMA_CHARS} characters`;
+  let nodes = 0;
+  const walk = (value: unknown, depth: number, path: string): string | undefined => {
+    if (++nodes > MAX_SCHEMA_NODES) return `argument schema has more than ${MAX_SCHEMA_NODES} nodes`;
+    if (depth > MAX_SCHEMA_DEPTH) return `argument schema is nested deeper than ${MAX_SCHEMA_DEPTH} levels`;
+    if (value === null || typeof value === "boolean" || typeof value === "number") return undefined;
+    if (typeof value === "string") return value.length > MAX_SCHEMA_STRING ? "argument schema has an overlong string" : undefined;
+    if (Array.isArray(value)) {
+      if (value.length > MAX_SCHEMA_ITEMS) return `argument schema has an array longer than ${MAX_SCHEMA_ITEMS} entries`;
+      for (let index = 0; index < value.length; index += 1) {
+        const problem = walk(value[index], depth + 1, `${path}/${index}`);
+        if (problem) return problem;
+      }
+      return undefined;
+    }
+    if (!isRecord(value)) return `argument schema has an unsupported value at ${path}`;
+    const keys = Object.keys(value);
+    if (keys.length > MAX_SCHEMA_KEYS) return `argument schema has more than ${MAX_SCHEMA_KEYS} keys at ${path}`;
+    for (const key of keys) {
+      const entry = value[key];
+      if (key === "$ref") {
+        // A provider that resolves an absolute reference can fetch a URL chosen
+        // by the server. Only pointers into this schema are safe.
+        if (typeof entry !== "string" || !entry.startsWith("#/") || /[\\\r\n]|\.\./.test(entry)) return "argument schema uses a remote or invalid $ref";
+      } else if (key === "$id" || key === "$dynamicRef" || key === "$recursiveRef" || key === "$dynamicAnchor" || key === "$recursiveAnchor") {
+        return `argument schema uses the unsupported ${key} keyword`;
+      } else if (key === "type") {
+        const types = Array.isArray(entry) ? entry : [entry];
+        if (types.length > JSON_TYPES.size || types.some((item) => typeof item !== "string" || !JSON_TYPES.has(item))) return "argument schema has an invalid type";
+      } else if (key === "required") {
+        if (!Array.isArray(entry) || entry.some((item) => typeof item !== "string")) return "argument schema has an invalid required list";
+      } else if (key === "properties" || key === "patternProperties" || key === "$defs" || key === "definitions" || key === "dependentSchemas") {
+        if (!isRecord(entry)) return `argument schema has an invalid ${key}`;
+      } else if (key === "additionalProperties") {
+        if (typeof entry !== "boolean" && !isRecord(entry)) return "argument schema has invalid additionalProperties";
+      } else if (key === "items" || key === "contains" || key === "propertyNames" || key === "not" || key === "if" || key === "then" || key === "else") {
+        if (!isRecord(entry) && !Array.isArray(entry)) return `argument schema has an invalid ${key}`;
+      } else if (key === "enum" || key === "anyOf" || key === "oneOf" || key === "allOf" || key === "prefixItems") {
+        if (!Array.isArray(entry)) return `argument schema has an invalid ${key}`;
+      }
+      const problem = walk(entry, depth + 1, `${path}/${key}`);
+      if (problem) return problem;
+    }
+    return undefined;
+  };
+  return walk(schema, 0, "#");
+}
+
+function parseTool(row: unknown, onSkipped?: (name: string, reason: string) => void): McpTool | undefined {
   if (!isRecord(row)) return undefined;
   const name = str(row.name).trim();
   if (!name || name.length > 128) return undefined;
   const description = str(row.description).trim().replace(/\s+/g, " ").slice(0, MAX_TOOL_DESCRIPTION);
-  const inputSchema = isRecord(row.inputSchema) ? row.inputSchema : { type: "object", properties: {} };
-  return Object.freeze({ name, description, inputSchema });
+  const schema = row.inputSchema == null ? { type: "object", properties: {} } : row.inputSchema;
+  const problem = mcpInputSchemaProblem(schema);
+  if (problem) {
+    onSkipped?.(name, problem);
+    return undefined;
+  }
+  return Object.freeze({ name, description, inputSchema: schema as Json });
 }
 
 /** How many times a stdio server that died is started again in one generation, and the first wait; each wait doubles. */
@@ -787,7 +858,7 @@ class RestartingExchange implements Exchange {
   /** The process currently serving this server, for diagnostics. */
   get child() { return this.current.child; }
 
-  async listTools(signal?: AbortSignal): Promise<McpTool[]> { return (await this.alive(signal)).listTools(signal); }
+  async listTools(signal?: AbortSignal, onSkipped?: (name: string, reason: string) => void): Promise<McpTool[]> { return (await this.alive(signal)).listTools(signal, onSkipped); }
   async callTool(name: string, input: Record<string, unknown>, signal?: AbortSignal) { return (await this.alive(signal)).callTool(name, input, signal); }
 
   async close(): Promise<void> {
@@ -927,6 +998,13 @@ export function mcpExtension(manager: McpManager): Extension {
   };
 }
 
+/** Report skipped tools without letting an untrusted server flood the thread with notices. */
+function skippedToolNotice(server: string, skipped: readonly string[]): string {
+  const shown = skipped.slice(0, 5).join("; ");
+  const more = skipped.length > 5 ? `; and ${skipped.length - 5} more` : "";
+  return `MCP server ${server} did not load ${skipped.length} tool${skipped.length === 1 ? "" : "s"} with unsafe argument schemas: ${shown}${more}.`;
+}
+
 type SyncNotice = { sessionId?: string; level: "warning" | "info"; message: string };
 type Emit = (event: string, payload: unknown) => void;
 
@@ -1019,7 +1097,8 @@ export class McpManager {
     if (!connection || generation.retired) return;
     this.refreshing.add(key);
     try {
-      const tools = await connection.exchange.listTools();
+      const skippedTools: string[] = [];
+      const tools = await connection.exchange.listTools(undefined, (name, reason) => { skippedTools.push(`${name}: ${reason}`); });
       if (this.generations.get(sessionId) !== generation || generation.retired) return;
       const updated = generation.servers.map((row) => row === connection ? { ...row, tools } : row);
       const { byName, kept, excluded } = generationTools(updated);
@@ -1031,6 +1110,7 @@ export class McpManager {
       generation.byName = byName;
       generation.definitions = [...byName.values()].map((row) => row.definition);
       this.emit("agentNotice", { sessionId, level: "info", message: `MCP server ${serverName} refreshed its tools: ${tools.length} available.` });
+      if (skippedTools.length) this.emit("agentNotice", { sessionId, level: "warning", message: skippedToolNotice(serverName, skippedTools) });
     } catch (error) {
       this.emit("agentNotice", { sessionId, level: "warning", message: `MCP server ${serverName} could not refresh its tools (${messageOf(error)}). Its previous tools stay available.` });
     } finally {
@@ -1069,6 +1149,7 @@ export class McpManager {
     // that generation available to the next turn.
     this.retire(sessionId);
     const built: Exchange[] = [];
+    const skippedTools: Array<{ server: string; name: string; reason: string }> = [];
     for (const config of servers) diagnostics.rememberValues([...Object.values(config.env), ...Object.values(config.headers)]);
     const starts = servers.map(async (config): Promise<McpConnection> => {
       let exchange: Exchange;
@@ -1080,10 +1161,15 @@ export class McpManager {
         exchange = await HttpExchange.start(config);
       }
       built.push(exchange);
-      return { config, exchange, tools: await exchange.listTools() };
+      const tools = await exchange.listTools(undefined, (name, reason) => { skippedTools.push({ server: config.name, name, reason }); });
+      return { config, exchange, tools };
     });
     try {
       const connections = await Promise.all(starts);
+      for (const server of new Set(skippedTools.map((row) => row.server))) {
+        const rows = skippedTools.filter((row) => row.server === server).map((row) => `${row.name}: ${row.reason}`);
+        this.notice({ sessionId, level: "warning", message: skippedToolNotice(server, rows) }, true);
+      }
       const { byName, kept, excluded } = generationTools(connections);
       // A server left out for a name clash does not take the others down with it.
       for (const { connection, reason } of excluded) {

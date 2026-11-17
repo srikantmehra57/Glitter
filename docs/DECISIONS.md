@@ -943,8 +943,30 @@ must respect. Don't log routine changes here; they belong in git history and
 - **Scope:** stdio only; the non-streaming HTTP transport has no notification
   channel, so legacy SSE and HTTP change notifications remain open (D4.3). No
   server restart is needed for a tool change. Other MCP gaps — session
-  re-initialise, server-side cancel, provider-side schema validation and OAuth —
-  remain open.
+  re-initialise, server-side cancel and OAuth — remain open; argument schemas
+  are validated separately below.
+
+### MCP argument schemas are bounded before they reach a provider
+
+- **Date:** 2026-11-17
+- **Decision:** An MCP tool's `inputSchema` is validated when the tool list is
+  read, before it becomes a provider tool definition. Schemas are capped in
+  size, node count, depth, keys per object, array length and string length.
+  Remote references (`$ref` that is not a local `#/` pointer) and the rebasing
+  keywords (`$id`, `$dynamicRef`, `$recursiveRef` and their anchors) are refused,
+  as are malformed `type`, `required`, `properties`, `items` and composition
+  keywords. A tool with a bad schema is skipped; the rest of that server's tools
+  still load, and the thread gets a notice naming the skipped tools and why. A
+  missing schema still becomes an empty object schema.
+- **Trust boundary:** MCP servers are external and unauditable, and the schema
+  goes to the provider verbatim. Bounding it closes a route to inflated
+  requests, unbounded recursion and provider-side fetches chosen by the server.
+  The notice names at most five tools so a hostile server cannot flood the
+  thread. No renderer or native change: `parseTool` in `harness/mcp.ts` is the
+  single funnel for both stdio and HTTP servers.
+- **Scope:** Legacy SSE, HTTP change notifications, session re-initialise,
+  server-side cancel, OAuth, resources/prompts and cross-turn activated tools
+  remain open (D4.3).
 
 ### A transient model failure may continue on a fallback
 

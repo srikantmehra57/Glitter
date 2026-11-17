@@ -15,6 +15,11 @@ superseded, including the retired Muse and ACP integrations.
 
 ### Added
 
+- **MCP tool schemas are validated.** An MCP server's argument schema is bounded
+  and checked before it reaches a provider: remote references, rebasing keywords
+  and oversized or deeply nested schemas are refused. A tool with a bad schema
+  is skipped, the other tools on that server still load, and the thread is told
+  which tools were skipped and why.
 - **Parallel read-only exploration.** The `explore` tool investigates several
   independent questions at once in separate read-only children. Each child has
   its own session and step limit, the number of live children is bounded, and a

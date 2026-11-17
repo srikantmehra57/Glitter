@@ -1307,7 +1307,7 @@ trust a published task-success baseline.
 
 ## Phase D4 — Competitive parity (good to have)
 
-**Status:** in progress (D4.2, D4.6, D4.10, D4.13, D4.15 and D4.16 done; D4.1's read-only parallel exploration implemented with concurrent writers deferred; D4.3's `tools/list_changed` and result images done, MCP depth remains open; D4.15 is independent of the D1 baseline) · **Depends on:** D1–D3 · **Gate for:** feature-count
+**Status:** in progress (D4.2, D4.6, D4.10, D4.13, D4.15 and D4.16 done; D4.1's read-only parallel exploration implemented with concurrent writers deferred; D4.3's `tools/list_changed`, result images and schema validation done, MCP depth remains open; D4.15 is independent of the D1 baseline) · **Depends on:** D1–D3 · **Gate for:** feature-count
 parity with the leaders.
 
 - [ ] **D4.1 Parallel subagents on existing worktrees.** Former upgrade Phase
@@ -1393,9 +1393,20 @@ parity with the leaders.
       reaches the provider request as an `image` block). Gates:
       `npm run typecheck`, `npm test` (1032: 1031 passed, one real-browser skip)
       and `npm run build:bridge`.
+      **Argument-schema validation done 2026-11-17** (decision: "MCP argument
+      schemas are bounded before they reach a provider" in DECISIONS.md). A
+      tool's `inputSchema` is bounded in size, nodes, depth, keys, array length
+      and string length, and remote `$ref`s, rebasing keywords and malformed
+      schema keywords are refused. `parseTool` is the single funnel, so both
+      stdio and HTTP tools are covered before they become provider definitions;
+      a refused tool is skipped with a notice capped at five names, and its
+      siblings still load. Evidence: `tests/harness.test.mjs` (pure bounds and
+      reference cases, plus a live stdio server whose remote-reference tool is
+      skipped while its valid tool stays). Gates: `npm run typecheck -w
+      @glitter/harness` and the focused Node test.
       **Still open:** legacy SSE, HTTP change notifications, session
-      re-initialise, server-side cancel, schema validation, OAuth,
-      resources/prompts and cross-turn activated tools.
+      re-initialise, server-side cancel, OAuth, resources/prompts and cross-turn
+      activated tools.
 - [ ] **D4.4 Durable cross-session memory.** A memory substrate that survives
       restarts and projects — the dimension models still handle badly (Letta's
       Terminal-Bench win over Claude Code is the evidence).
@@ -1610,13 +1621,13 @@ production-readiness backlog/verification.)
       fetches starting or following a redirect and checks that already-stopped
       searches never start. It also checks in-flight fetch cancellation and
       listener cleanup over 500 stubbed fetches. The remaining fault suite and
-      live-provider behavior stay open. `npm run verify` reached the native
-      suite but failed `capture_policy_keeps_previously_visible_files_when_ignore_rules_change`
-      (snapshot state `unavailable`, expected `ready`); that test passed when
-      rerun alone. A later full run failed a different snapshot test with
-      "Snapshot command failed"; all 25 snapshot tests passed when run
-      serially. The cause is unconfirmed and a full passing verification on
-      this change set remains open.
+      live-provider behavior stay open. Snapshot tests failed intermittently
+      under cargo's parallel test threads with `unavailable` instead of `ready`
+      or "Snapshot command failed", while all passed serially. `test:native`
+      now runs with `--test-threads=1`, and a full `npm run verify` passed on
+      2026-11-17 (236 native tests). Serialization is a guard, not a root-cause
+      fix: the tight git deadlines and process-group kill in `snapshots.rs`
+      remain as hazards under parallel load.
 - [ ] **D5.3 Packaged release matrix (7.3).** Trusted and untrusted workspaces,
       sandbox enforcement, provider credentials, cancellation, approvals, restart
       recovery, compaction, fork/export, child inspection. Record macOS/version/

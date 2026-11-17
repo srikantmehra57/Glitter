@@ -35,11 +35,11 @@ export { entryKey, normalizeEntry, normalizeLibrary, seedFromSessions } from ${J
 export { webExtension, htmlToText, searchProvider } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/web.ts'))};
 export { mcpConfigFingerprints } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/mcp-config.ts'))};
 export { diagnosticEvent } from ${JSON.stringify(resolve('packages/glitter-harness/src/redaction.ts'))};
-export { McpManager, readMcpServers, readMcpConfig, addMcpServer, removeMcpServer, mcpToolName, mcpToolResult } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/mcp.ts'))};
+export { McpManager, readMcpServers, readMcpConfig, addMcpServer, removeMcpServer, mcpToolName, mcpToolResult, mcpInputSchemaProblem } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/mcp.ts'))};
 export { builtInPrice, mergeModelCost } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/pricing.ts'))};
 `);
 await build({ entryPoints: [join(temporary, 'entry.ts')], bundle: true, platform: 'node', format: 'esm', outfile, logLevel: 'silent' });
-const { heldShells, webExtension, htmlToText, searchProvider, anthropicReasoning, cacheHistory, claudeThinking, HarnessHost, SessionStore, BUILTIN_TOOLS, editProblem, ExtensionRegistry, parseScript, isReadOnly, assessCommand, covers, scopesFor, runGuards, decide, catalogPrompt, discoverSkills, parseFrontmatter, confine, globRegex, runTool, scheduleToolCalls, encodeSegment, repairHistory, interruptedOutput, classifyStreamError, parseRetryAfter, isTruncatedStop, retryBudgetOpen, effortTiers, nativeProviderCredentials, resolveProvider, classifyProviderFailure, McpManager, diagnosticEvent, mcpConfigFingerprints, readMcpServers, readMcpConfig, addMcpServer, removeMcpServer, mcpToolName, mcpToolResult, builtInPrice, mergeModelCost, safeToolIds, anthropicMessages, openAiMessages, responsesInput, UNKNOWN_CONTEXT_WINDOW, UNKNOWN_OUTPUT_TOKENS, budgetWindow, clipRecency, contextBudget, estimateRequestTokens, fitHistory, fitRequest, headTail, outputReserve, requestOutputTokens, skeleton, transcriptOf, summaryRequest, SUMMARY_SYSTEM, summaryCharLimit, COMPACTION_RECORD_VERSION, compileRules, parseRule, compileProtectedPaths, DEFAULT_PROTECTED_PATHS, APP_PROTECTED_PATHS, appProtectedPathProblem, protectedPathProblem, modelCapabilities, capabilityGaps, entryKey, normalizeEntry, normalizeLibrary, seedFromSessions } = await import(pathToFileURL(outfile).href);
+const { heldShells, webExtension, htmlToText, searchProvider, anthropicReasoning, cacheHistory, claudeThinking, HarnessHost, SessionStore, BUILTIN_TOOLS, editProblem, ExtensionRegistry, parseScript, isReadOnly, assessCommand, covers, scopesFor, runGuards, decide, catalogPrompt, discoverSkills, parseFrontmatter, confine, globRegex, runTool, scheduleToolCalls, encodeSegment, repairHistory, interruptedOutput, classifyStreamError, parseRetryAfter, isTruncatedStop, retryBudgetOpen, effortTiers, nativeProviderCredentials, resolveProvider, classifyProviderFailure, McpManager, diagnosticEvent, mcpConfigFingerprints, readMcpServers, readMcpConfig, addMcpServer, removeMcpServer, mcpToolName, mcpToolResult, mcpInputSchemaProblem, builtInPrice, mergeModelCost, safeToolIds, anthropicMessages, openAiMessages, responsesInput, UNKNOWN_CONTEXT_WINDOW, UNKNOWN_OUTPUT_TOKENS, budgetWindow, clipRecency, contextBudget, estimateRequestTokens, fitHistory, fitRequest, headTail, outputReserve, requestOutputTokens, skeleton, transcriptOf, summaryRequest, SUMMARY_SYSTEM, summaryCharLimit, COMPACTION_RECORD_VERSION, compileRules, parseRule, compileProtectedPaths, DEFAULT_PROTECTED_PATHS, APP_PROTECTED_PATHS, appProtectedPathProblem, protectedPathProblem, modelCapabilities, capabilityGaps, entryKey, normalizeEntry, normalizeLibrary, seedFromSessions } = await import(pathToFileURL(outfile).href);
 
 const authorization = async (root, home) => ({ workspaceTrusted: true, ...await mcpConfigFingerprints(root, home) });
 
@@ -6773,6 +6773,25 @@ createInterface({ input: process.stdin }).on('line', (line) => {
 });
 `;
 
+test('MCP input schemas are bounded and cannot use remote references', () => {
+  assert.equal(mcpInputSchemaProblem({ type: 'object', properties: { text: { type: 'string' } }, required: ['text'] }), undefined);
+  assert.equal(mcpInputSchemaProblem({ type: ['string', 'null'], enum: ['a', 'b'] }), undefined);
+  assert.equal(mcpInputSchemaProblem({ type: 'object', properties: { x: { $ref: '#/$defs/X' } }, $defs: { X: { type: 'string' } } }), undefined);
+  assert.equal(mcpInputSchemaProblem(undefined), 'argument schema is not an object');
+  assert.match(mcpInputSchemaProblem({ type: 'object', properties: { x: { $ref: 'https://example.com/x.json' } } }), /remote or invalid \$ref/);
+  assert.match(mcpInputSchemaProblem({ $id: 'https://example.com/schema.json' }), /unsupported \$id/);
+  assert.match(mcpInputSchemaProblem({ $dynamicRef: '#x' }), /unsupported \$dynamicRef/);
+  assert.match(mcpInputSchemaProblem({ type: 'object', required: 'text' }), /invalid required list/);
+  assert.match(mcpInputSchemaProblem({ type: 'bogus' }), /invalid type/);
+  assert.match(mcpInputSchemaProblem({ type: 'object', properties: { x: { type: 'string', description: 'x'.repeat(2_100) } } }), /overlong string/);
+  assert.match(mcpInputSchemaProblem({ type: 'object', properties: { x: { type: 'string', enum: Array.from({ length: 101 }, (_, i) => String(i)) } } }), /array longer/);
+  assert.match(mcpInputSchemaProblem({ type: 'object', properties: Object.fromEntries(Array.from({ length: 41 }, (_, i) => [`p${i}`, { type: 'string' }])) }), /more than 40 keys/);
+  assert.match(mcpInputSchemaProblem({ type: 'object', description: 'x'.repeat(32_001) }), /longer than 32000 characters/);
+  let deep = { type: 'string' };
+  for (let i = 0; i < 14; i += 1) deep = { type: 'object', properties: { x: deep } };
+  assert.match(mcpInputSchemaProblem(deep), /nested deeper/);
+});
+
 test('missing MCP config files mean no servers, not invalid JSON', async () => {
   const root = await workspace();
   const home = await mkdtemp(join(temporary, 'home-'));
@@ -7367,6 +7386,30 @@ test('a server that lists a tool name twice is left out and the others keep thei
     const generation = manager.acquire(turn);
     assert.ok(generation.byName.get(mcpToolName('echo', 'echo')), 'the other server works');
     assert.equal(generation.byName.has(mcpToolName('twice', 'same')), false);
+  } finally {
+    manager.release(turn);
+    await manager.close();
+  }
+});
+
+test('D4.3: MCP tools with unsafe argument schemas are skipped and reported', async () => {
+  const root = await workspace();
+  const home = await mkdtemp(join(temporary, 'home-'));
+  const scriptPath = join(temporary, 'mcp-bad-schema-server.mjs');
+  await writeFile(scriptPath, MCP_ECHO_SERVER.replace("tools: [{ name: 'echo', description: 'Echo the given text back.', inputSchema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] } }]", "tools: [{ name: 'echo', description: 'Echo', inputSchema: { type: 'object', properties: { text: { type: 'string' } } } }, { name: 'remote', description: 'Bad', inputSchema: { type: 'object', properties: { x: { $ref: 'https://example.com/x.json' } } } }]"));
+  await mkdir(join(root, '.glitter'));
+  await writeFile(join(root, '.glitter', 'mcp.json'), JSON.stringify({ mcpServers: { unsafe: { command: process.execPath, args: [scriptPath] } } }));
+  const notices = [];
+  const manager = new McpManager(home, (event, payload) => notices.push({ event, payload }));
+  const turn = { sessionId: 'unsafe', turnId: 't', workspaceRoot: root, mode: 'build' };
+  try {
+    await manager.ensure(root, await authorization(root, home), 'unsafe');
+    assert.equal(manager.status('unsafe').error, null);
+    assert.deepEqual(manager.status('unsafe').servers, [{ name: 'unsafe', transport: 'stdio', tools: 1 }]);
+    assert.ok(notices.some(({ payload }) => /MCP server unsafe did not load 1 tool.*remote.*remote or invalid \$ref/.test(payload.message ?? '')));
+    const generation = manager.acquire(turn);
+    assert.ok(generation.byName.get(mcpToolName('unsafe', 'echo')), 'the valid tool still works');
+    assert.equal(generation.byName.has(mcpToolName('unsafe', 'remote')), false, 'the hostile tool is not offered');
   } finally {
     manager.release(turn);
     await manager.close();
