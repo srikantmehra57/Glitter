@@ -16,20 +16,37 @@ export const MAX_DELEGATED_STEPS = 24;
 export const DELEGATE_PROFILE = "delegate";
 /** The leaf profile: the same narrowed set without task. */
 export const DELEGATE_LEAF_PROFILE = "delegate-leaf";
+/** Read-only children can share the parent's workspace because they cannot write. */
+export const DELEGATE_READONLY_PROFILE = "delegate-readonly";
+/** Bounds one fan-out call, independently of the host's live-child cap. */
+export const MAX_PARALLEL_TASKS = 6;
 
 export type DelegationRequest = { description: string; prompt: string; model?: string };
+export type ParallelTask = DelegationRequest;
+export type ParallelDelegationResult = {
+  description: string;
+  childSessionId?: string;
+  text: string;
+  failed?: boolean;
+  stopped?: boolean;
+  capped?: boolean;
+};
 
 export type DelegationResult = {
   childSessionId: string;
   /** The child's final reply, or why it failed. Bounded by the host. */
   text: string;
   failed?: boolean;
+  stopped?: boolean;
   capped?: boolean;
 };
 
 export interface Delegator {
   canDelegate(context: TurnContext): boolean;
   delegate(context: TurnContext, request: DelegationRequest, signal?: AbortSignal): Promise<DelegationResult>;
+  /** Optional so a custom delegator can serve only the single-task contract. */
+  canParallelExplore?(context: TurnContext): boolean;
+  delegateParallel?(context: TurnContext, tasks: ParallelTask[], signal?: AbortSignal): Promise<ParallelDelegationResult[]>;
 }
 
 const MAX_DESCRIPTION = 120;
@@ -39,7 +56,10 @@ const MAX_RESULT = 30_000;
 export function delegationExtension(delegator: Delegator): Extension {
   return {
     id: "delegation",
-    tools: [(context) => (delegator.canDelegate(context) ? taskTool(delegator, context) : undefined)],
+    tools: [
+      (context) => (delegator.canDelegate(context) ? taskTool(delegator, context) : undefined),
+      (context) => (delegator.canParallelExplore?.(context) ? exploreTool(delegator, context) : undefined),
+    ],
     prompt: [
       {
         placement: "stable",
@@ -51,6 +71,12 @@ export function delegationExtension(delegator: Delegator): Extension {
         placement: "volatile",
         text: (context) => (delegator.canDelegate(context)
           ? "You can hand a self-contained task to a child agent with the task tool. The child works in the same workspace under this thread's permission mode, has a smaller tool set and a step limit, and cannot ask the user; give it everything it needs."
+          : ""),
+      },
+      {
+        placement: "volatile",
+        text: (context) => (delegator.canParallelExplore?.(context)
+          ? "For several independent read-only questions, use the explore tool to run them concurrently in separate read-only children. They can search and read files but cannot change anything; a child that needs to write must be a regular sequential task."
           : ""),
       },
     ],
@@ -91,15 +117,84 @@ function taskTool(delegator: Delegator, context: TurnContext): ToolDefinition {
       const model = typeof input.model === "string" && input.model.trim() ? input.model.trim() : undefined;
       const result = await delegator.delegate(context, { description, prompt, ...(model ? { model } : {}) }, signal);
       const text = result.text.trim().slice(0, MAX_RESULT);
-      const head = result.failed ? "The delegated task failed." : "The delegated task finished.";
-      const capped = result.capped ? `It stopped after ${MAX_DELEGATED_STEPS} steps without finishing.` : "";
+      const head = result.stopped ? "The delegated task stopped." : result.failed ? "The delegated task failed." : result.capped ? "The delegated task is incomplete." : "The delegated task finished.";
       return {
         value: {
           kind: "task",
           childSessionId: result.childSessionId,
           summary: description,
-          text: [head, capped, text].filter(Boolean).join("\n\n"),
+          text: [head, `Child session: ${result.childSessionId}`, text].filter(Boolean).join("\n\n"),
           ...(result.failed ? { failed: true } : {}),
+        },
+      };
+    },
+  };
+}
+
+function exploreTool(delegator: Delegator, context: TurnContext): ToolDefinition {
+  return {
+    schema: {
+      name: "explore",
+      description: "Run several independent read-only investigations concurrently and wait for all of them. Each child can read and search files but cannot edit, run commands, call MCP tools or ask the user. Use a separate task tool for anything that writes.",
+      parameters: {
+        type: "object",
+        properties: {
+          tasks: {
+            type: "array",
+            description: `The independent questions to investigate, at most ${MAX_PARALLEL_TASKS}.`,
+            items: {
+              type: "object",
+              properties: {
+                description: { type: "string", description: "A short label for the investigation, up to 120 characters." },
+                prompt: { type: "string", description: "The full question, with any context the child needs." },
+                model: { type: "string", description: "Optional model id from the model list, for this child only." },
+              },
+              required: ["description", "prompt"],
+              additionalProperties: false,
+            },
+          },
+        },
+        required: ["tasks"],
+        additionalProperties: false,
+      },
+    },
+    kind: "delegate",
+    // Fan-out is internal; parent writes must wait until all readers settle.
+    concurrencySafe: false,
+    validate: (_root, input) => {
+      if (!Array.isArray(input.tasks) || input.tasks.length === 0) return "At least one investigation is required.";
+      if (input.tasks.length > MAX_PARALLEL_TASKS) return `At most ${MAX_PARALLEL_TASKS} investigations can run in parallel.`;
+      for (const [index, raw] of input.tasks.entries()) {
+        const task = raw as Record<string, unknown>;
+        const description = typeof task?.description === "string" ? task.description.trim() : "";
+        const prompt = typeof task?.prompt === "string" ? task.prompt.trim() : "";
+        if (!description) return `Investigation ${index + 1} needs a short description.`;
+        if (description.length > MAX_DESCRIPTION) return `Investigation ${index + 1}'s description is limited to ${MAX_DESCRIPTION} characters.`;
+        if (!prompt) return `Investigation ${index + 1} needs a prompt.`;
+        if (prompt.length > MAX_PROMPT) return `Investigation ${index + 1}'s prompt is limited to ${MAX_PROMPT.toLocaleString("en-US")} characters.`;
+        if (task.model !== undefined && (typeof task.model !== "string" || !task.model.trim())) return `Investigation ${index + 1} has an invalid model id.`;
+      }
+      return undefined;
+    },
+    run: async (_root, input, signal) => {
+      const tasks = (input.tasks as ParallelTask[]).map((task) => ({
+        description: task.description.trim(),
+        prompt: task.prompt.trim(),
+        ...(typeof task.model === "string" && task.model.trim() ? { model: task.model.trim() } : {}),
+      }));
+      if (!delegator.delegateParallel) throw new Error("Parallel exploration is unavailable.");
+      const results = await delegator.delegateParallel(context, tasks, signal);
+      return {
+        value: {
+          kind: "explore",
+          results: results.map((result) => ({
+            description: result.description,
+            ...(result.childSessionId ? { childSessionId: result.childSessionId } : {}),
+            text: result.text.trim().slice(0, MAX_RESULT),
+            ...(result.failed ? { failed: true } : {}),
+            ...(result.stopped ? { stopped: true } : {}),
+            ...(result.capped ? { capped: true } : {}),
+          })),
         },
       };
     },

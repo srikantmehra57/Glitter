@@ -39,6 +39,21 @@ describe("thread layout", () => {
     expect(screen.getByRole("region", { name: "Plan" }).closest(".conversation")).not.toBeNull();
   });
 
+  it("shows a read-only side chat banner with a close action", () => {
+    const closeSideChat = vi.fn(async () => {});
+    seedStore({
+      closeSideChat,
+      threads: [{
+        sessionId: "s1", workspacePath: "/repo", title: "Side chat · Work", updatedAt: new Date().toISOString(), status: "idle", unread: false, opened: true,
+        items: [], sideChat: true, sideChatOf: { sessionId: "s0", title: "Work" }, config: { mode: "plan" },
+      }],
+    });
+    render(<ThreadView />);
+    expect(screen.getByText(/Side chat — a temporary, read-only copy/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Close side chat" }));
+    expect(closeSideChat).toHaveBeenCalledWith("s1");
+  });
+
   it("dismisses the floating plan with Escape or an outside pointer without stopping the turn", async () => {
     const stopTurn = vi.fn(async () => {});
     seedStore({ stopTurn });

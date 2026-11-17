@@ -8,6 +8,7 @@ import { diagnostics } from "../redaction.js";
 import type { Extension, TurnContext } from "./registry.js";
 import type { Subject } from "./permission/grants.js";
 import type { ToolDefinition, ToolProduced } from "./tools.js";
+import type { ImagePart } from "./wire.js";
 
 /**
  * MCP for the harness. Servers are user configuration, never renderer input:
@@ -366,16 +367,32 @@ export function mcpToolName(server: string, tool: string): string {
 }
 
 /** The MCP result as text for the model, with non-text blocks described rather than dropped. */
-function toolText(result: unknown): { text: string; isError: boolean } {
+/** Image types the provider wires accept; anything else stays a text placeholder. */
+const MCP_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
+const MAX_MCP_IMAGES = 4;
+
+export function mcpToolResult(result: unknown): { text: string; isError: boolean; images?: ImagePart[] } {
   const record = isRecord(result) ? result : {};
   const parts: string[] = [];
+  const images: ImagePart[] = [];
   for (const part of Array.isArray(record.content) ? record.content : []) {
     if (!isRecord(part)) continue;
-    if (typeof part.text === "string") parts.push(part.text);
-    else if (typeof part.type === "string") parts.push(`[${part.type}${typeof part.mimeType === "string" ? ` ${part.mimeType}` : ""}${typeof part.uri === "string" ? ` ${part.uri}` : ""}]`);
+    if (typeof part.text === "string") { parts.push(part.text); continue; }
+    if (part.type === "image") {
+      const mediaType = typeof part.mimeType === "string" ? part.mimeType.toLowerCase() : "";
+      const data = typeof part.data === "string" ? part.data : "";
+      if (MCP_IMAGE_TYPES.has(mediaType) && data && images.length < MAX_MCP_IMAGES) {
+        images.push({ type: "image", mediaType, data });
+        parts.push(`[image ${mediaType}]`);
+      } else {
+        parts.push(`[image ${mediaType || "unknown"} omitted]`);
+      }
+      continue;
+    }
+    if (typeof part.type === "string") parts.push(`[${part.type}${typeof part.mimeType === "string" ? ` ${part.mimeType}` : ""}${typeof part.uri === "string" ? ` ${part.uri}` : ""}]`);
   }
   if (!parts.length && isRecord(record.structuredContent)) parts.push(JSON.stringify(record.structuredContent, null, 2));
-  return { text: bounded(parts.join("\n") || "(no output)"), isError: record.isError === true };
+  return { text: bounded(parts.join("\n") || "(no output)"), isError: record.isError === true, ...(images.length ? { images } : {}) };
 }
 
 function messageTooLarge(name: string, kind: "frame" | "response"): Error {
@@ -407,7 +424,7 @@ async function readBoundedResponse(response: Response, name: string): Promise<st
   }
 }
 
-type Exchange = { listTools(signal?: AbortSignal): Promise<McpTool[]>; callTool(name: string, input: Record<string, unknown>, signal?: AbortSignal): Promise<{ text: string; isError: boolean }>; close(): Promise<void> };
+type Exchange = { listTools(signal?: AbortSignal): Promise<McpTool[]>; callTool(name: string, input: Record<string, unknown>, signal?: AbortSignal): Promise<{ text: string; isError: boolean; images?: ImagePart[] }>; close(): Promise<void> };
 
 class StdioExchange implements Exchange {
   private nextId = 1;
@@ -420,7 +437,7 @@ class StdioExchange implements Exchange {
   /** The server is no longer answering: it exited, failed to start, or was closed. */
   get dead(): boolean { return this.closed; }
 
-  private constructor(private readonly config: McpServerConfig, readonly child: ReturnType<typeof spawnIsolated>["child"]) {
+  private constructor(private readonly config: McpServerConfig, readonly child: ReturnType<typeof spawnIsolated>["child"], private readonly onToolsChanged?: () => void) {
     child.stdin.on("error", () => {});
     child.stdout.on("data", (chunk: Buffer) => {
       if (this.closed) return;
@@ -439,9 +456,9 @@ class StdioExchange implements Exchange {
     child.on("error", (error) => this.fail(`The ${config.name} MCP server could not start: ${error.message}`));
   }
 
-  static async start(config: McpServerConfig, workspaceRoot: string, protectedPaths?: readonly string[]): Promise<StdioExchange> {
+  static async start(config: McpServerConfig, workspaceRoot: string, protectedPaths?: readonly string[], onToolsChanged?: () => void): Promise<StdioExchange> {
     const { child } = spawnIsolated(config.command ?? "", [...config.args], { workspace: workspaceRoot, cwd: workspaceRoot, extraEnv: config.env, protectedPaths });
-    const exchange = new StdioExchange(config, child);
+    const exchange = new StdioExchange(config, child, onToolsChanged);
     try {
       await exchange.initialize();
       return exchange;
@@ -467,6 +484,12 @@ class StdioExchange implements Exchange {
     } catch { return; }
     // A server request (roots, sampling) is outside what we offer. Answer it
     // so the server does not wait forever; notifications need no answer.
+    if (message.method && message.id == null) {
+      // A server may add or remove tools mid-session; refresh its list on the
+      // next read rather than requiring a config change or a restart.
+      if (message.method === "notifications/tools/list_changed") this.onToolsChanged?.();
+      return;
+    }
     if (message.method && message.id != null) {
       try { this.send({ jsonrpc: "2.0", id: message.id, error: { code: -32601, message: "This client does not support server requests." } }); } catch { /* closing */ }
       return;
@@ -548,7 +571,7 @@ class StdioExchange implements Exchange {
 
   async callTool(name: string, input: Record<string, unknown>, signal?: AbortSignal) {
     const result = await this.request("tools/call", { name, arguments: input }, this.config.timeoutMs, signal);
-    return toolText(result);
+    return mcpToolResult(result);
   }
 
   async close() {
@@ -706,7 +729,7 @@ class HttpExchange implements Exchange {
 
   async callTool(name: string, input: Record<string, unknown>, signal?: AbortSignal) {
     const result = await this.rpc("tools/call", { name, arguments: input }, this.config.timeoutMs, signal);
-    return toolText(result);
+    return mcpToolResult(result);
   }
 
   async close() {
@@ -818,7 +841,7 @@ function generationTools(servers: McpConnection[]): { byName: Generation["byName
         subject: (): Subject => ({ kind: "mcp", server: config.name, tool: tool.name }),
         run: async (_root, input, signal): Promise<ToolProduced> => {
           const result = await exchange.callTool(tool.name, input, signal);
-          return { value: { kind: "mcp", server: config.name, tool: tool.name, text: result.text, ...(result.isError ? { isError: true } : {}) } };
+          return { value: { kind: "mcp", server: config.name, tool: tool.name, text: result.text, ...(result.isError ? { isError: true } : {}) }, ...(result.images?.length ? { images: result.images } : {}) };
         },
       };
       rows.set(name, { server: config.name, tool, definition });
@@ -916,6 +939,9 @@ export type McpAuthorization = {
 export class McpManager {
   private readonly generations = new Map<string, Generation>();
   private readonly syncing = new Map<string, Promise<void>>();
+  private readonly refreshing = new Set<string>();
+  /** `tools/list_changed` notices that arrived before the session's generation existed. */
+  private readonly pendingChanges = new Set<string>();
   private readonly errors = new Map<string, string>();
   private readonly acquired = new WeakMap<TurnContext, Generation | null>();
   /** Swapped-out generations still held by a running turn; `close()` reaps them too. */
@@ -967,13 +993,52 @@ export class McpManager {
     const previous = this.generations.get(sessionId);
     if (!previous) return;
     this.generations.delete(sessionId);
+    const prefix = `${sessionId}\u0000`;
+    for (const key of this.pendingChanges) if (key.startsWith(prefix)) this.pendingChanges.delete(key);
     previous.retired = true;
     this.retired.add(previous);
     if (previous.refs === 0) void this.closeGeneration(previous);
   }
 
-  private async reconcile(workspaceRoot: string, authorization: McpAuthorization, sessionId: string, force = false) {
-    let servers: McpServerConfig[];
+  /**
+   * A stdio server announced `tools/list_changed`. Read its tools again and
+   * update the live generation in place; a running turn keeps the snapshot it
+   * started with, and the next turn sees the new set. An update that would make
+   * a server's tool names collide is refused whole, leaving the previous tools.
+   */
+  private async refreshServerTools(sessionId: string, serverName: string) {
+    const key = `${sessionId}\u0000${serverName}`;
+    if (this.refreshing.has(key)) return;
+    const generation = this.generations.get(sessionId);
+    if (!generation) {
+      // The server announced a change while its generation was still starting.
+      this.pendingChanges.add(key);
+      return;
+    }
+    const connection = generation.servers.find((row) => row.config.name === serverName);
+    if (!connection || generation.retired) return;
+    this.refreshing.add(key);
+    try {
+      const tools = await connection.exchange.listTools();
+      if (this.generations.get(sessionId) !== generation || generation.retired) return;
+      const updated = generation.servers.map((row) => row === connection ? { ...row, tools } : row);
+      const { byName, kept, excluded } = generationTools(updated);
+      if (excluded.length) {
+        this.emit("agentNotice", { sessionId, level: "warning", message: `MCP server ${serverName} refreshed its tools, but the update was refused: ${excluded.map((entry) => entry.reason).join(" ")} The previous tools stay available.` });
+        return;
+      }
+      generation.servers = kept;
+      generation.byName = byName;
+      generation.definitions = [...byName.values()].map((row) => row.definition);
+      this.emit("agentNotice", { sessionId, level: "info", message: `MCP server ${serverName} refreshed its tools: ${tools.length} available.` });
+    } catch (error) {
+      this.emit("agentNotice", { sessionId, level: "warning", message: `MCP server ${serverName} could not refresh its tools (${messageOf(error)}). Its previous tools stay available.` });
+    } finally {
+      this.refreshing.delete(key);
+    }
+  }
+
+  private async reconcile(workspaceRoot: string, authorization: McpAuthorization, sessionId: string, force = false) {    let servers: McpServerConfig[];
     let skipped: Generation["skipped"] = [];
     let configFingerprint: string;
     try {
@@ -1008,7 +1073,8 @@ export class McpManager {
     const starts = servers.map(async (config): Promise<McpConnection> => {
       let exchange: Exchange;
       if (config.transport === "stdio") {
-        const begin = () => StdioExchange.start(config, workspaceRoot, this.protectedPaths);
+        const changed = () => { void this.refreshServerTools(sessionId, config.name); };
+        const begin = () => StdioExchange.start(config, workspaceRoot, this.protectedPaths, changed);
         exchange = new RestartingExchange(await begin(), config.name, begin, { restartBaseMs: this.tuning.restartBaseMs ?? RESTART_BASE_MS, maxRestarts: this.tuning.maxRestarts ?? MAX_RESTARTS });
       } else {
         exchange = await HttpExchange.start(config);
@@ -1036,6 +1102,13 @@ export class McpManager {
       };
       this.generations.set(sessionId, generation);
       this.errors.delete(sessionId);
+      // A notice that arrived during startup now has a generation to refresh.
+      const prefix = `${sessionId}\u0000`;
+      for (const key of [...this.pendingChanges]) {
+        if (!key.startsWith(prefix)) continue;
+        this.pendingChanges.delete(key);
+        void this.refreshServerTools(sessionId, key.slice(prefix.length));
+      }
       if (connections.length) this.notice({ sessionId, level: "info", message: `MCP is ready: ${generation.servers.length} server${generation.servers.length === 1 ? "" : "s"}, ${generation.definitions.length} tool${generation.definitions.length === 1 ? "" : "s"}.` }, false);
     } catch (error) {
       // A start that was still in flight when another failed has no generation

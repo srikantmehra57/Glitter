@@ -243,6 +243,15 @@ function StepRowView({ step }: { step: AgentStep }) {
   const openFile = useAppStore((state) => state.openFile);
   const setInspectorTab = useAppStore((state) => state.setInspectorTab);
   const setDockOpen = useAppStore((state) => state.setDockOpen);
+  const rewindToStep = useAppStore((state) => state.rewindToStep);
+  const sessionId = useAppStore((state) => state.selectedSessionId);
+  // Only mutating tools get a native checkpoint; its state becomes ready when
+  // the turn finishes. A step cannot be rewound mid-turn or after another rewind.
+  const stepCheckpoint = useAppStore((state) => {
+    const thread = state.threads.find((item) => item.sessionId === state.selectedSessionId);
+    const snapshot = step.item.turnId ? thread?.snapshots?.[step.item.turnId] : undefined;
+    return snapshot?.steps?.find((item) => item.itemId === step.item.itemId)?.state;
+  });
   const failed = step.status === "failed";
   const running = step.status === "running";
   const labels = LABELS[step.kind];
@@ -305,6 +314,7 @@ function StepRowView({ step }: { step: AgentStep }) {
         ) : null}
         {step.kind === "read" && step.path ? <button type="button" className="ghost-btn small step-open" onClick={() => void openFile(step.path!)}>Open file</button> : null}
         {step.item.presentation?.artifactPath ? <button type="button" className="ghost-btn small step-open" onClick={() => void openFile(step.item.presentation!.artifactPath!)}>Open saved output</button> : null}
+        {stepCheckpoint === "ready" && sessionId && step.item.turnId ? <button type="button" className="ghost-btn small step-open" aria-label="Rewind files to this tool call" title="Restore files to the state captured at this tool call, undoing later file changes in the turn" onClick={() => void rewindToStep(sessionId, step.item.turnId!, step.item.itemId)}>Rewind files to here</button> : null}
         <FullOutputLink step={step} />
         </>}</Collapse>
       </div>

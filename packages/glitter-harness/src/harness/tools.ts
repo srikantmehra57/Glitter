@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
-import { existsSync, realpathSync } from "node:fs";
-import { chmod, mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
+import { existsSync, realpathSync, statSync } from "node:fs";
+import { chmod, mkdir, mkdtemp, readFile, readdir, stat, unlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { Worker } from "node:worker_threads";
@@ -41,6 +42,8 @@ export type ToolValue =
   | { kind: "mcp"; server: string; tool: string; text: string; isError?: boolean }
   /** A delegated child agent's final reply. */
   | { kind: "task"; childSessionId: string; summary: string; text: string; failed?: boolean }
+  /** Several independent read-only children, each with its own outcome. */
+  | { kind: "explore"; results: Array<{ description: string; childSessionId?: string; text: string; failed?: boolean; stopped?: boolean; capped?: boolean }> }
   /** The browser's current page and a receipt for the requested action. */
   | { kind: "browser"; path: string; text: string }
   /** A fetched page or a search, as text the model reads. */
@@ -158,6 +161,8 @@ export type ToolContext = {
   fullAccess?: boolean;
   /** The session the call belongs to, for state that outlives the call (background shells). */
   sessionId?: string;
+  /** The session's shell state: its working directory and toolchain environment across calls. */
+  shellState?: ShellState;
   /** Settings → Permissions' protected paths, which the shell's sandbox cannot write. The defaults when absent. */
   protectedPaths?: readonly string[];
   /** A workspace-relative file the user's `Read(…)` rules deny: search skips it. */
@@ -165,6 +170,9 @@ export type ToolContext = {
   /** How long a search may run before it is stopped. For tests; the default is 20 seconds. */
   searchTimeoutMs?: number;
 };
+
+/** A thread's shell continuity. The host owns one per live session. */
+export type ShellState = { cwd?: string; env?: Record<string, string> };
 
 export const BUILTIN_TOOLS: readonly ToolDefinition[] = [
   {
@@ -268,7 +276,7 @@ export const BUILTIN_TOOLS: readonly ToolDefinition[] = [
   {
     schema: {
       name: "bash",
-      description: "Run a shell command in the workspace root. Use for builds, tests, git and other CLI work. Writes outside the workspace and temp are blocked. The command runs without internet access unless you set network: true, which the user may be asked to approve; set it only for commands that must go online (installing packages, fetching, git push or pull). Set run_in_background: true for a command that keeps running, such as a dev server or a watcher: it returns a shell id at once, and bash_output reads what it has printed.",
+      description: "Run a shell command. The working directory and toolchain environment (PATH, virtualenv, pyenv, nvm, cargo and similar roots) persist between calls in this thread; file tools still resolve from the workspace root. Writes outside the workspace and temp are blocked. The command runs without internet access unless you set network: true, which the user may be asked to approve; set it only for commands that must go online (installing packages, fetching, git push or pull). Set run_in_background: true for a command that keeps running, such as a dev server or a watcher: it returns a shell id at once, and bash_output reads what it has printed.",
       parameters: {
         type: "object",
         properties: {
@@ -335,6 +343,9 @@ export const BUILTIN_EXTENSION: Extension = {
   profiles: {
     delegate: ["read_file", "list_files", "grep", "write_file", "edit_file", "multi_edit", "bash", "bash_output", "kill_shell", "web_fetch?", "web_search?", "todo_write", "task"],
     "delegate-leaf": ["read_file", "list_files", "grep", "write_file", "edit_file", "multi_edit", "bash", "bash_output", "kill_shell", "web_fetch?", "web_search?", "todo_write"],
+    // Parallel exploration can share the parent's workspace because it cannot
+    // write: no shell, edits, MCP, questions or further delegation.
+    "delegate-readonly": ["read_file", "list_files", "grep", "todo_write"],
   },
   guards: [dangerGuard, gitControlGuard],
   prompt: [{
@@ -505,6 +516,12 @@ export function render(value: ToolValue, continuation?: Continuation): string {
     case "task":
       text = value.text;
       break;
+    case "explore":
+      text = value.results.map((result) => {
+        const status = result.stopped ? "stopped" : result.failed ? "failed" : result.capped ? "incomplete (step limit)" : "finished";
+        return `${result.description}: ${status}${result.childSessionId ? ` (child session: ${result.childSessionId})` : ""}\n${result.text}`;
+      }).join("\n\n");
+      break;
     case "browser":
     case "web":
       text = value.text;
@@ -553,6 +570,8 @@ export function presentationMeta(value: ToolValue): PresentationMeta {
       return { kind: "mcp", path: `${value.server} › ${value.tool}` };
     case "task":
       return { kind: "task" };
+    case "explore":
+      return { kind: "explore" };
     case "browser":
       return { kind: "browser", path: value.path };
     case "web":
@@ -1100,20 +1119,90 @@ async function editTool(root: string, input: Record<string, unknown>): Promise<{
 }
 
 /**
+ * Toolchain variables a thread's shell may carry to its next call. Credentials,
+ * loader hooks and shell start-up variables are never captured or reapplied.
+ */
+const SHELL_ENV = [
+  "PATH", "VIRTUAL_ENV", "PYTHONPATH", "PYTHONHOME", "PIP_REQUIRE_VIRTUALENV",
+  "CONDA_PREFIX", "CONDA_DEFAULT_ENV", "NVM_BIN", "NVM_DIR", "NODE_PATH",
+  "GEM_HOME", "GEM_PATH", "BUNDLE_PATH", "GOPATH", "GOBIN", "JAVA_HOME",
+  "MAVEN_HOME", "GRADLE_HOME", "CARGO_HOME", "RUSTUP_HOME", "RBENV_ROOT",
+  "PYENV_ROOT", "ASDF_DATA_DIR", "MISE_DATA_DIR", "DOTNET_ROOT", "PNPM_HOME",
+  "BUN_INSTALL",
+] as const;
+const SHELL_ENV_SET = new Set<string>(SHELL_ENV);
+
+let shellStateDir: Promise<string> | null = null;
+let shellStateSeq = 0;
+const shellStateIds = new WeakMap<object, string>();
+
+/** The per-call state file for one live session's shell; null when temp is unavailable. */
+function shellMarker(state: ShellState): Promise<string | null> {
+  shellStateDir ??= mkdtemp(join(tmpdir(), "glitter-shell-")).catch(() => "");
+  let id = shellStateIds.get(state);
+  if (!id) {
+    id = `state-${++shellStateSeq}`;
+    shellStateIds.set(state, id);
+  }
+  return shellStateDir.then((dir) => dir ? join(dir, `${id}.state`) : null);
+}
+
+const shQuote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
+
+/** A stored directory is used only while it is a real directory inside this workspace. */
+function validCwd(root: string, candidate?: string): string | undefined {
+  if (!candidate || !isAbsolute(candidate)) return undefined;
+  try {
+    const base = realpathSync(root);
+    const real = realpathSync(candidate);
+    const rel = relative(base, real);
+    return rel.startsWith("..") || isAbsolute(rel) || !statSync(real).isDirectory() ? undefined : real;
+  } catch { return undefined; }
+}
+
+async function readShellState(marker: string, root: string): Promise<Pick<ShellState, "cwd" | "env"> | null> {
+  const raw = await readFile(marker, "utf8").catch(() => null);
+  await unlink(marker).catch(() => {});
+  if (raw == null) return null;
+  const fields = raw.split("\0");
+  const cwd = validCwd(root, fields.shift());
+  const env: Record<string, string> = {};
+  for (const field of fields) {
+    const at = field.indexOf("=");
+    if (at <= 0) continue;
+    const key = field.slice(0, at);
+    if (!SHELL_ENV_SET.has(key)) continue;
+    env[key] = field.slice(at + 1);
+  }
+  return { ...(cwd ? { cwd } : {}), ...(Object.keys(env).length ? { env } : {}) };
+}
+
+/** Capture the final directory and toolchain env even when the command exits or `set -e` fires. */
+function shellWrapper(marker: string | null, command: string): string {
+  if (!marker) return command;
+  const capture = `printf '%s\\0' "$PWD" ${SHELL_ENV.map((key) => `"${key}=\${${key}-}"`).join(" ")} > ${shQuote(marker)} 2>/dev/null`;
+  return `__glitter_capture() { ${capture}; }\ntrap __glitter_capture EXIT\n${command}`;
+}
+
+/**
  * The harness shell: the workspace write sandbox, and offline unless the call
  * asked for the network (and was allowed it) or the thread is in Full access.
  * An offline command cannot read cloud and registry tokens either.
  */
-export function spawnShell(root: string, command: string, online: boolean, protectedPaths?: readonly string[]) {
+export function spawnShell(root: string, command: string, online: boolean, protectedPaths?: readonly string[], options?: { cwd?: string; env?: Record<string, string> }) {
   const workspace = realpathSync(root);
-  return spawnIsolated("/bin/sh", ["-c", command], { workspace, cwd: workspace, network: online, protectedPaths, ...(online ? {} : { denyReadRoots: credentialRoots() }) });
+  return spawnIsolated("/bin/sh", ["-c", command], { workspace, cwd: options?.cwd ?? workspace, network: online, protectedPaths, ...(options?.env ? { extraEnv: options.env } : {}), ...(online ? {} : { denyReadRoots: credentialRoots() }) });
 }
 
 async function shellTool(root: string, input: Readonly<Record<string, unknown>>, signal?: AbortSignal, context?: ToolContext): Promise<{ value: ToolValue }> {
   const command = str(input.command);
   if (!command.trim()) throw new ToolError("A command is required.");
   const timeout = Math.min(SHELL_MAX_MS, Math.max(1000, int(input.timeout_ms) ?? SHELL_DEFAULT_MS));
-  const { child } = spawnShell(root, command, input.network === true || context?.fullAccess === true, context?.protectedPaths);
+  const state = context?.shellState;
+  const start = validCwd(root, state?.cwd) ?? realpathSync(root);
+  const marker = state ? await shellMarker(state) : null;
+  if (marker) await unlink(marker).catch(() => {});
+  const { child } = spawnShell(root, shellWrapper(marker, command), input.network === true || context?.fullAccess === true, context?.protectedPaths, { cwd: start, ...(state?.env ? { env: state.env } : {}) });
   child.stdin.end();
   let stdout = "";
   let capped = false;
@@ -1156,6 +1245,14 @@ async function shellTool(root: string, input: Readonly<Record<string, unknown>>,
   });
   clearTimeout(timer);
   signal?.removeEventListener("abort", abort);
+  if (state && marker) {
+    const saved = await readShellState(marker, root);
+    if (saved) {
+      if (saved.cwd) state.cwd = saved.cwd;
+      const env = Object.fromEntries(Object.entries(saved.env ?? {}).filter(([, value]) => value !== ""));
+      state.env = Object.keys(env).length ? env : undefined;
+    }
+  }
   const note = timedOut ? `\n… stopped after ${Math.round(timeout / 1000)}s.` : signal?.aborted ? "\n… stopped by the user." : capped ? "\n… capture stopped; the command kept writing." : "";
   return { value: { kind: "terminal", command, stdout, exitCode, ...(note ? { note } : {}) } };
 }
@@ -1165,7 +1262,9 @@ function startBackground(root: string, input: Readonly<Record<string, unknown>>,
   if (!command.trim()) throw new ToolError("A command is required.");
   if (!context?.sessionId) throw new ToolError("Background shells need a thread.");
   const online = input.network === true || context.fullAccess === true;
-  const shell = startShell(context.sessionId, command, () => spawnShell(root, command, online, context.protectedPaths).child);
+  const start = validCwd(root, context.shellState?.cwd);
+  const env = context.shellState?.env;
+  const shell = startShell(context.sessionId, command, () => spawnShell(root, command, online, context.protectedPaths, { ...(start ? { cwd: start } : {}), ...(env ? { env } : {}) }).child);
   return { value: { kind: "process", shellId: shell.id, command, output: "", running: true, started: true } };
 }
 
@@ -1194,6 +1293,9 @@ function pack(produced: ToolProduced): ToolOutcome {
     if (value.isError) outcome.isError = true;
   } else if (value.kind === "task") {
     if (value.failed) outcome.isError = true;
+  } else if (value.kind === "explore") {
+    // One child failing does not fail the whole investigation; each result
+    // carries its own failure state for the model to read.
   } else if (value.kind === "process") {
     outcome.command = value.command;
     if (value.exitCode !== undefined) {
@@ -1235,6 +1337,7 @@ export async function executeTool(definition: ToolDefinition, root: string, inpu
     const produced = await definition.run(root, input, signal, {
       ...(options?.fullAccess ? { fullAccess: true } : {}),
       ...(options?.sessionId ? { sessionId: options.sessionId } : {}),
+      ...(options?.shellState ? { shellState: options.shellState } : {}),
       ...(options?.protectedPaths ? { protectedPaths: options.protectedPaths } : {}),
       ...(options?.readDenied ? { readDenied: options.readDenied } : {}),
       ...(options?.searchTimeoutMs ? { searchTimeoutMs: options.searchTimeoutMs } : {}),

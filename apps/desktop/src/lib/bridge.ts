@@ -309,6 +309,8 @@ function mockBridge(method: string, params: Record<string, unknown>): unknown {
       return { applied: true };
     case "harnessHooks":
       return { applied: true, hooks: Array.isArray(params.hooks) ? params.hooks.length : 0 };
+    case "harnessFallbacks":
+      return { fallbacks: Array.isArray(params.models) ? params.models : [] };
     case "deleteSession":
       return { deleted: true };
     case "forkSession":
@@ -429,6 +431,12 @@ export async function turnSnapshots(grantId: string, sessionId: string): Promise
 export async function restoreTurnSnapshot(grantId: string, sessionId: string, snapshotId: string, reapply: boolean): Promise<SnapshotRestore> {
   if (!isTauri()) throw new Error("Restoring files needs the desktop app.");
   return invoke<SnapshotRestore>("turn_snapshot_restore", { grantId, sessionId, snapshotId, reapply });
+}
+
+/** Restore the file state captured at one tool call; paths stay native. */
+export async function rewindSnapshotStep(grantId: string, sessionId: string, snapshotId: string, itemId: string): Promise<SnapshotRestore> {
+  if (!isTauri()) throw new Error("Restoring files needs the desktop app.");
+  return invoke<SnapshotRestore>("turn_snapshot_rewind_step", { grantId, sessionId, snapshotId, itemId });
 }
 
 export async function forgetTurnSnapshots(grantId: string, sessionId: string): Promise<void> {

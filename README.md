@@ -275,7 +275,8 @@ Coding agents should start with [AGENTS.md](AGENTS.md).
   [docs/RELEASING.md](docs/RELEASING.md).
 - **macOS only.** There are no Windows or Linux builds, and the app CI runs on
   macOS. Some platform code for them remains in the source but is not built or
-  tested.
+  tested. The platform decision and its review triggers are recorded in
+  [DECISIONS.md](docs/DECISIONS.md).
 - **Summaries are lossy.** Compaction asks the thread's model to summarize its
   history. A very long transcript may need to omit older middle entries from
   that request, and a summary can miss details. The full transcript remains

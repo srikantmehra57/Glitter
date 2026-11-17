@@ -200,6 +200,19 @@ describe("message editing", () => {
     expect(screen.queryByRole("button", { name: "Rewind and restore files" })).toBeNull();
   });
 
+  it("offers a file rewind on a tool call whose step was checkpointed", async () => {
+    const rewindToStep = vi.fn(async () => true);
+    seedStore({ rewindToStep });
+    mount(thread({
+      snapshots: { t1: { snapshotId: "snap-1", sessionId: "s1", turnId: "t1", state: "ready", files: ["a.txt"], reason: null, createdAt: 1, steps: [{ itemId: "s1:t1:tool:w1", state: "ready", createdAt: 2 }] } },
+      items: [item({ itemId: "s1:t1:tool:w1", kind: "toolCall", turnId: "t1", tool: "edit_file", args: JSON.stringify({ path: "a.txt", old_string: "before", new_string: "after" }), visibleOutput: "Updated" })],
+    }));
+    expect(screen.queryByRole("button", { name: "Rewind files to this tool call" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Edited\s*a\.txt/ }));
+    await userEvent.setup().click(screen.getByRole("button", { name: "Rewind files to this tool call" }));
+    expect(rewindToStep).toHaveBeenCalledWith("s1", "t1", "s1:t1:tool:w1");
+  });
+
 });
 
 describe("AgentTimeline", () => {

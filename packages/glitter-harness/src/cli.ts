@@ -44,7 +44,7 @@ async function main(argv: string[]): Promise<number> {
 
   const workspaceRoot = workspaceOf(args.cwd);
   const credentials = loadCredentials({ keychain: args.keychain });
-  const defaults = appDefaults();
+  const defaults = appDefaults(undefined, workspaceRoot);
   const dataDir = harnessDataDir();
   // A terminal has no trust prompt, so the folder is untrusted until a flag says
   // otherwise: its AGENTS.md, CLAUDE.md and skills stay out of the prompt, as in the app.
@@ -67,6 +67,7 @@ async function main(argv: string[]): Promise<number> {
   if (ruleProblems.length && !args.print) renderer.notice(`Some saved permission rules were skipped: ${ruleProblems.join(" ")}`);
   if (defaults.limits) host.setLimits(defaults.limits);
   if (defaults.hooks) host.setHooks(defaults.hooks);
+  if (defaults.fallbacks) host.setFallbacks(defaults.fallbacks);
 
   try {
     // Reads the model library the app keeps beside the threads.

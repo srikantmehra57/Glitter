@@ -365,8 +365,8 @@ function PermissionsPanel({ draft, onChange }: { draft: Settings; onChange: (pat
       </SettingRow>
     </section>
     <ProtectedPathsCard paths={draft.protectedPaths} onChange={(protectedPaths) => onChange({ protectedPaths })} />
-    <PermissionRulesCard rules={draft.harnessRules ?? []} onChange={(harnessRules) => onChange({ harnessRules })} problems={ruleProblems} syncError={rulesError} onRetry={() => { void useAppStore.getState().applyHarnessRules(true).catch(() => {}); }} />
-    <RunLimitsCard limits={draft.harnessLimits} onChange={(harnessLimits) => onChange({ harnessLimits })} syncError={limitsError} onRetry={() => { void useAppStore.getState().applyHarnessLimits(true); }} />
+    <PermissionRulesCard rules={draft.harnessRules ?? []} onChange={(harnessRules) => onChange({ harnessRules })} workspaces={draft.workspaces} workspaceRules={draft.workspaceHarnessRules ?? {}} onWorkspaceChange={(path, rules) => onChange({ workspaceHarnessRules: { ...draft.workspaceHarnessRules, [path]: rules } })} problems={ruleProblems} syncError={rulesError} onRetry={() => { void useAppStore.getState().applyHarnessRules(true).catch(() => {}); }} />
+    <RunLimitsCard limits={draft.harnessLimits} onChange={(harnessLimits) => onChange({ harnessLimits })} spendCapUsd={draft.spendCapUsd} onSpendCapChange={(spendCapUsd) => onChange({ spendCapUsd })} syncError={limitsError} onRetry={() => { void useAppStore.getState().applyHarnessLimits(true); }} />
     <HooksCard hooks={draft.harnessHooks ?? []} onChange={(harnessHooks) => onChange({ harnessHooks })} syncError={hooksError} onRetry={() => { void useAppStore.getState().applyHarnessHooks(true); }} />
   </div>;
 }

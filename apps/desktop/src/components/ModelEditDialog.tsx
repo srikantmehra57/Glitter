@@ -67,9 +67,11 @@ export function ModelEditDialog({ request, providers, onClose }: {
   const [error, setError] = useState<string | null>(null);
   const [advanced, setAdvanced] = useState(false);
   const [listingVersion, setListingVersion] = useState(0);
+  const smartPopulated = useRef(false);
 
   const seed = () => {
     const entry = editing;
+    smartPopulated.current = false;
     setProviderId(entry?.providerId ?? request?.providerId ?? providers[0]?.id ?? "");
     setModel(entry?.model ?? "");
     setSmart(true);
@@ -126,10 +128,12 @@ export function ModelEditDialog({ request, providers, onClose }: {
   }, [listed, needle]);
 
   const clearMetadata = () => {
+    smartPopulated.current = false;
     setDisplayName(""); setContextWindow(""); setMaxOutputTokens(""); setEfforts([]); setDefaultEffort(undefined);
     setCost(null); setEffortSource("user"); setImages("unknown"); setDocuments("unknown"); setVideo("unknown");
   };
   const fillFrom = (row: Model) => {
+    smartPopulated.current = true;
     setDisplayName(row.displayLabel && row.displayLabel !== bareId(row) ? row.displayLabel : "");
     setContextWindow(row.contextLimit ? String(row.contextLimit) : "");
     setMaxOutputTokens(row.outputLimit ? String(row.outputLimit) : "");
@@ -147,10 +151,13 @@ export function ModelEditDialog({ request, providers, onClose }: {
     if (smart) fillFrom(row); else clearMetadata();
   };
   // Typing an exact id the provider lists fills its details too, while smart is on.
+  // Only clear metadata when switching away from a previously auto-filled model so
+  // manually typed fields are not lost while fixing a typo in Model ID.
   const onModelText = (value: string) => {
     setModel(value);
     const match = smart ? listed.find((row) => bareId(row) === value.trim()) : undefined;
-    if (match) fillFrom(match); else clearMetadata();
+    if (match) fillFrom(match);
+    else if (smartPopulated.current) clearMetadata();
   };
   const toggleSmart = () => {
     setSmart((value) => {
@@ -165,8 +172,11 @@ export function ModelEditDialog({ request, providers, onClose }: {
 
   const toggleEffort = (tier: ReasoningEffort) => {
     setEffortSource("user");
-    setDefaultEffort(undefined);
-    setEfforts((all) => all.includes(tier) ? all.filter((item) => item !== tier) : [...TIER_CHOICES.filter((item) => all.includes(item) || item === tier)]);
+    setEfforts((all) => {
+      const removing = all.includes(tier);
+      if (removing && defaultEffort === tier) setDefaultEffort(undefined);
+      return removing ? all.filter((item) => item !== tier) : [...TIER_CHOICES.filter((item) => all.includes(item) || item === tier)];
+    });
   };
 
   const windowNumber = Number(contextWindow.trim());
@@ -245,7 +255,7 @@ export function ModelEditDialog({ request, providers, onClose }: {
       </label>
       {suggestionsLoading ? <p className="model-edit-note" role="status"><LoaderCircle size={12} className="spin" aria-hidden="true" />Listing {providers.find((provider) => provider.id === providerId)?.name ?? "provider"} models…</p> : null}
       {suggestionsError ? <p className="model-edit-note" role="alert">{suggestionsError} Type the model id instead.</p> : null}
-      {!editing ? <div className="model-suggestion-tools"><span>{listed.length ? `${matches.length} of ${listed.length} models` : "Type an ID if your provider does not list models."}</span><button type="button" className="text-btn" disabled={suggestionsLoading || busy} onClick={() => { setSuggestions({}); setListingVersion((version) => version + 1); }}><RefreshCw size={12} aria-hidden="true" />Refresh</button></div> : null}
+      {!editing ? <div className="model-suggestion-tools"><span>{listed.length ? `${matches.length} of ${listed.length} models` : "Type an ID if your provider does not list models."}</span><button type="button" className="text-btn" disabled={suggestionsLoading || busy} onClick={() => { setSuggestions((all) => { const next = { ...all }; delete next[providerId]; return next; }); setListingVersion((version) => version + 1); }}><RefreshCw size={12} aria-hidden="true" />Refresh</button></div> : null}
       {!editing && !suggestionsLoading && !suggestionsError && matches.length ? (
         <ul className="model-suggestions" aria-label="Model suggestions">
           {matches.map((row) => {
@@ -318,7 +328,7 @@ export function ModelEditDialog({ request, providers, onClose }: {
           })}
         </div>
         <p className="field-help">{efforts.length
-          ? (effortSource === "fetched" ? "Fetched from the provider. Click a level to make it the default, or remove levels the model rejects." : "Your own set. Click a level to make it the default.")
+          ? (effortSource === "fetched" ? "Fetched from the provider. Toggle levels on or off, then pick the default below." : "Your own set. Toggle levels on or off, then pick the default below.")
           : "No levels means the model exposes no effort choice. Add the ones it accepts."}</p>
         {efforts.length ? (
           <SelectMenu

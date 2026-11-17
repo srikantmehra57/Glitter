@@ -14,14 +14,14 @@ import { entryKey, libraryFile, loadLibrary, MAX_LIBRARY_MODELS, normalizeEntry,
 import { ExtensionRegistry, type HookEvents, type HookFailure, type HookName, type TurnContext, type TurnContributions } from "./registry.js";
 import type { UserInputResponse } from "../protocol.js";
 import { McpManager, addMcpServer as writeMcpServer, mcpExtension, readMcpConfig, readMcpServers, removeMcpServer as eraseMcpServer, type McpAuthorization, type McpScope, type McpServerInput } from "./mcp.js";
-import { DELEGATE_LEAF_PROFILE, DELEGATE_PROFILE, MAX_DELEGATED_STEPS, MAX_DELEGATION_DEPTH, delegationExtension, type DelegationRequest, type DelegationResult } from "./delegation.js";
+import { DELEGATE_LEAF_PROFILE, DELEGATE_PROFILE, DELEGATE_READONLY_PROFILE, MAX_DELEGATED_STEPS, MAX_DELEGATION_DEPTH, MAX_PARALLEL_TASKS, delegationExtension, type DelegationRequest, type DelegationResult, type ParallelDelegationResult, type ParallelTask } from "./delegation.js";
 import { ASK_USER_TOOL, EXIT_PLAN_TOOL, planReviewQuestion, questionRequest, settlement, type Asked, type PendingQuestion } from "./questions.js";
 import { discoverSkills, expandInvocation, skillIcon, skillsExtension } from "./skills.js";
 import { SessionStore, COMPACTION_RECORD_VERSION, type BuilderSessionRecord, type DelegationPolicy, type PendingSteer, type SessionMeta, type WorkspaceRestore } from "./store.js";
 import { TRANSCRIPT_PAGE_MAX, TRANSCRIPT_PAGE_SIZE } from "../protocol.js";
 import { EXPORT_LOG_LIMIT, exportSecretValues, renderThreadJson, renderThreadMarkdown } from "./export.js";
 import { excludedFromModelImports, normalizeModelLibraryImport, type ModelLibraryImport } from "../model-library-migration.js";
-import { BUILTIN_EXTENSION, BUILTIN_TOOLS, canonicalize, confine, executeTool, executionMode, prepareTool, repeatReminder, scheduleToolCalls, spawnShell, type PresentationMeta, type ToolDefinition, type ToolKind } from "./tools.js";
+import { BUILTIN_EXTENSION, BUILTIN_TOOLS, canonicalize, confine, executeTool, executionMode, prepareTool, repeatReminder, scheduleToolCalls, spawnShell, type PresentationMeta, type ShellState, type ToolDefinition, type ToolKind } from "./tools.js";
 import { builtInPrice, mergeModelCost, type ModelPrice } from "./pricing.js";
 import { stopAllShells, stopSessionShells } from "./shells.js";
 import { webExtension } from "./web.js";
@@ -346,6 +346,7 @@ type Live = {
   contextNotified?: boolean;
   outputCapsNoted?: Map<string, number>;
   mcpAuthorization: McpAuthorization;
+  permissionWorkspaceRoot?: string;
   /** Set by a routed turn so a delegated child defaults to the model actually running. */
   activeModelId?: string;
   /** Set when a routed turn ends asking a question; its answer keeps the shape. */
@@ -374,6 +375,11 @@ type Live = {
   usageTimer?: ReturnType<typeof setTimeout>;
   /** The last turn whose `turnCompleted` went out, so the safety net never sends a second one. */
   settledTurnId?: string;
+  /** A fallback model used for the rest of this turn after the primary failed. */
+  fallback?: { turnId: string; modelId: string };
+  /** Models that already failed in this turn, so a chain never retries one. */
+  failedTurn?: string;
+  failedModels?: Set<string>;
 };
 
 /** One call's result. A call that asks the user also carries its questions and its transcript item. */
@@ -391,12 +397,14 @@ type HostLimits = {
   maxSteps?: number;
   /** Steps a delegated child may take. */
   maxSubagentSteps?: number;
+  /** Maximum number of delegated children alive at once, including parallel explorers. */
+  maxParallelChildren?: number;
   /** How long an approval card waits for an answer; afterwards the call is refused. */
   approvalTtlMs?: number;
   /** Test seam: invoked after a call is approved and before it runs. Production leaves it unset. */
   beforeTool?: (name: string) => Promise<void> | void;
   /** Native desktop checkpoint barrier, before any tool that can affect files. */
-  snapshotBarrier?: (sessionId: string, turnId: string, signal: AbortSignal) => Promise<void>;
+  snapshotBarrier?: (sessionId: string, turnId: string, itemId: string, signal: AbortSignal) => Promise<void>;
   /** False when nothing can answer an approval (a headless run): every request is refused as unavailable. */
   approvalChannel?: boolean;
   /** Test seam: the folder user skills load from. Production uses the OS home folder. */
@@ -418,11 +426,14 @@ export class HarnessHost {
   private credentials: ProviderCredentials = {};
   /** The user's persistent allow and deny rules (Settings → Permissions), for every thread. */
   private rules: CompiledRules = compileRules([]);
+  private workspaceRules = new Map<string, CompiledRules>();
+  private readonly emptyRules = compileRules([]);
   /** Files an edit asks about in every mode and the shell cannot write (Settings → Permissions). */
   private protected: ProtectedPaths = compileProtectedPaths(DEFAULT_PROTECTED_PATHS);
   /** User-configured post-tool hooks (Settings → Permissions), run in the workspace sandbox. */
   private userHooks: readonly UserHook[] = [];
   private sessions = new Map<string, Live>();
+  private delegating = new Map<string, { parentId: string; controller: AbortController }>();
   private opening = new Set<string>();
   private closing = new Set<string>();
   private stopping = false;
@@ -445,6 +456,10 @@ export class HarnessHost {
   private probes: ProbeStore = createProbeStore();
   /** One live check per role and model, so two Settings views never pay for the same probe. */
   private readonly probeRuns = new Map<string, Promise<ProbeResult>>();
+  /** Each live session's shell directory and toolchain environment. In-memory for this run. */
+  private readonly shellStates = new Map<string, ShellState>();
+  /** Ordered models tried after a manual thread's primary call fails transiently. */
+  private fallbacks: string[] = [];
   /** Read-tool capability per model; a failed check is cached for this host's lifetime. */
   private readonly readProbes = new Map<string, Promise<{ ok: boolean; detail: string }>>();
   private readonly emit: Emit;
@@ -518,8 +533,9 @@ export class HarnessHost {
       live.controller?.abort();
       live.compactionController?.abort();
     }
-    // An opening can still be between its lease and its first projection.
-    while (this.opening.size || this.closing.size || this.deleting.size) await new Promise((resolve) => setTimeout(resolve, 10));
+    for (const child of this.delegating.values()) child.controller.abort();
+    // Admission may still be between its lease and its first projection.
+    while (this.opening.size || this.closing.size || this.deleting.size || this.delegating.size) await new Promise((resolve) => setTimeout(resolve, 10));
     for (const sessionId of [...this.sessions.keys()]) await this.closeSession({ sessionId });
     await this.store.releaseAll();
     await stopAllShells();
@@ -853,9 +869,9 @@ export class HarnessHost {
   }
 
   async listSessions(workspaceRoot?: string) {
-    // Delegated children are part of their parent's transcript, not threads of
-    // their own, so they never appear in the sidebar.
-    const rows = (await this.store.list(workspaceRoot)).filter((meta) => !meta.delegation);
+    // Delegated children belong to their parent's transcript, and a side chat is
+    // a temporary view of one thread: neither is a sidebar thread.
+    const rows = (await this.store.list(workspaceRoot)).filter((meta) => !meta.delegation && !meta.sideChat);
     return { sessions: rows.map((meta) => ({ sessionId: meta.sessionId, name: meta.title, workspaceRoot: meta.workspaceRoot, updatedAt: meta.updatedAt, status: this.sessions.get(meta.sessionId)?.prompting ? "running" : "idle" })) };
   }
 
@@ -882,7 +898,7 @@ export class HarnessHost {
     return { markdown: renderThreadMarkdown(current.title, saved.items, secrets) };
   }
 
-  async startSession(options: { workspaceRoot: string; modelId?: string; effort?: string; mode?: string; approvalMode?: string; mcpAuthorization?: McpAuthorization; orchestrator?: unknown }) {
+  async startSession(options: { workspaceRoot: string; permissionWorkspaceRoot?: string; modelId?: string; effort?: string; mode?: string; approvalMode?: string; mcpAuthorization?: McpAuthorization; orchestrator?: unknown }) {
     if (this.stopping) throw new Error("Harness is stopping.");
     if (!options.workspaceRoot) throw new Error("A workspace is required.");
     const normalized = options.orchestrator === undefined ? undefined : normalizeOrchestratorSettings(options.orchestrator);
@@ -910,6 +926,7 @@ export class HarnessHost {
       await this.store.create(meta);
       if (this.stopping) throw new Error("Harness is stopping.");
       const live = this.track(meta, [], options.approvalMode);
+      live.permissionWorkspaceRoot = options.permissionWorkspaceRoot ?? meta.workspaceRoot;
       live.mcpAuthorization = options.mcpAuthorization ?? this.authorization(live.meta.sessionId) ?? { workspaceTrusted: false };
       return { sessionId: meta.sessionId, opening: { result: { session: { sessionId: meta.sessionId, workspaceRoot: meta.workspaceRoot, modelId: modelId ?? null, providerId: modelId ? splitModelId(modelId).providerId : null } } }, agentConfig: this.config(live) };
     } catch (error) {
@@ -925,13 +942,15 @@ export class HarnessHost {
     return live;
   }
 
-  async resumeSession(options: { sessionId: string; workspaceRoot: string; approvalMode?: string; historyLimit?: number }) {
+  async resumeSession(options: { sessionId: string; workspaceRoot: string; permissionWorkspaceRoot?: string; approvalMode?: string; historyLimit?: number }) {
     if (this.stopping) throw new Error("Harness is stopping.");
     if (this.deleting.has(options.sessionId)) throw new Error("This thread is being deleted.");
     if (this.closing.has(options.sessionId)) throw new Error("This thread is closing. Try again when it has closed.");
     if (this.opening.has(options.sessionId)) throw new Error("This thread is opening. Try again when it has opened.");
     const open = this.sessions.get(options.sessionId);
     if (open) {
+      if (open.meta.workspaceRoot !== options.workspaceRoot) throw new Error("That thread belongs to another workspace.");
+      open.permissionWorkspaceRoot = options.permissionWorkspaceRoot ?? open.meta.workspaceRoot;
       // An explicit history limit is a reconnecting renderer asking to rebuild
       // its transcript; re-emitting is idempotent (items merge by id).
       const history = options.historyLimit === undefined
@@ -960,7 +979,7 @@ export class HarnessHost {
     } finally { this.opening.delete(options.sessionId); }
   }
 
-  private async restoreSession(options: { sessionId: string; workspaceRoot: string; approvalMode?: string; historyLimit?: number }, meta: SessionMeta) {
+  private async restoreSession(options: { sessionId: string; workspaceRoot: string; permissionWorkspaceRoot?: string; approvalMode?: string; historyLimit?: number }, meta: SessionMeta) {
     const { messages, items, workspaceRestoreIds, steering, question, delegation, routes, leadMessages, builder, checkpoint, damaged } = await this.store.read(options.sessionId);
     const openedTurn = checkpoint.turn?.state === "open" ? checkpoint.turn : undefined;
     // A crash can leave the last assistant's tool calls without results. Settle
@@ -985,6 +1004,7 @@ export class HarnessHost {
       await this.store.update(options.sessionId, { delegation: policy, mode: meta.mode });
     }
     const live = this.track(meta, messages, policy ? policy.approvalMode : options.approvalMode);
+    live.permissionWorkspaceRoot = options.permissionWorkspaceRoot ?? meta.workspaceRoot;
     live.workspaceRestoreIds = new Set(workspaceRestoreIds);
     live.steering = steering ?? [];
     // Replay the transcript exactly as it was recorded; nothing runs again.
@@ -1096,7 +1116,7 @@ export class HarnessHost {
     this.stopInFlight(live);
     live.compactionController?.abort();
     // `prompting` includes admission before `work` or a controller exists.
-    while (live.prompting) {
+    while (live.prompting || [...this.delegating.values()].some((child) => child.parentId === live.meta.sessionId)) {
       this.stopInFlight(live);
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
@@ -1112,6 +1132,16 @@ export class HarnessHost {
     await stopSessionShells(sessionId);
     await this.mcp.closeSession(sessionId);
     this.sessions.delete(sessionId);
+    this.shellStates.delete(sessionId);
+  }
+
+  private shellState(live: Live): ShellState {
+    let state = this.shellStates.get(live.meta.sessionId);
+    if (!state) {
+      state = {};
+      this.shellStates.set(live.meta.sessionId, state);
+    }
+    return state;
   }
 
   /** Permanent deletion is scoped to the native-authorized workspace. */
@@ -1173,13 +1203,15 @@ export class HarnessHost {
    * not running state or delegations. A delegated child is forked through its
    * parent (`childSessionId`): the parent grants the authority, the relation is
    * verified, and the clone becomes a visible manual thread without the
-   * delegation record. The new thread is left on disk for the caller to open
-   * like any other (resume loads its transcript), so no live session or writer
-   * lease is held here. A fork shares its source's worktree (the app carries
-   * that over) and restores no files: it is a conversation operation, not a file
-   * operation.
+   * delegation record. A side chat (`sideChat`) is a hidden Plan-mode clone:
+   * it shares the conversation up to now, cannot edit or run commands, and is
+   * deleted when the app closes it. The new thread is left on disk for the
+   * caller to open like any other (resume loads its transcript), so no live
+   * session or writer lease is held here. A fork shares its source's worktree
+   * (the app carries that over) and restores no files: it is a conversation
+   * operation, not a file operation.
    */
-  async forkSession(options: { sessionId: string; workspaceRoot: string; cutTurnId?: string; childSessionId?: string }) {
+  async forkSession(options: { sessionId: string; workspaceRoot: string; cutTurnId?: string; childSessionId?: string; sideChat?: boolean }) {
     if (this.stopping) throw new Error("Harness is stopping.");
     const sourceId = options.childSessionId ?? options.sessionId;
     const meta = await this.store.meta(sourceId);
@@ -1195,16 +1227,18 @@ export class HarnessHost {
     if (source && (source.prompting || source.compacting || source.question || source.pendingPlan || source.approvedPlan || source.builder)) throw new Error("Wait for the thread to finish its turn or pending question before forking.");
     await this.store.settled();
     const now = new Date().toISOString();
+    const sideChat = options.sideChat === true;
     const forkMeta: SessionMeta = {
       sessionId: `h-${randomUUID()}`,
       workspaceRoot: meta.workspaceRoot,
-      title: meta.title ? `${meta.title} (fork)` : null,
+      title: sideChat ? `Side chat · ${meta.title ?? "Untitled thread"}`.slice(0, 200) : meta.title ? `${meta.title} (fork)` : null,
       createdAt: now,
       updatedAt: now,
       ...(meta.modelId ? { modelId: meta.modelId } : {}),
       ...(meta.effort ? { effort: meta.effort } : {}),
-      mode: meta.mode === "plan" ? "plan" : "build",
-      ...(!options.childSessionId && meta.orchestrator ? { orchestrator: meta.orchestrator } : {}),
+      mode: sideChat ? "plan" : meta.mode === "plan" ? "plan" : "build",
+      ...(!sideChat && meta.orchestrator ? { orchestrator: meta.orchestrator } : {}),
+      ...(sideChat ? { sideChat: true } : {}),
     };
     await this.store.fork(sourceId, forkMeta, options.cutTurnId);
     return { sessionId: forkMeta.sessionId };
@@ -1215,13 +1249,47 @@ export class HarnessHost {
    * that could not be read, so the app can say so. Leaving the protected paths
    * out keeps the current set (the defaults until the app sends one).
    */
-  setPermissionRules(rules: readonly PermissionRule[], protectedPaths?: readonly string[]) {
+  setPermissionRules(rules: readonly PermissionRule[], protectedPaths?: readonly string[], workspaceRoot?: string) {
+    if (workspaceRoot !== undefined) {
+      if (!workspaceRoot || protectedPaths !== undefined) throw new Error("Workspace rules need a root and cannot change global protected paths.");
+      const compiled = compileRules(rules);
+      if (rules.length) this.workspaceRules.set(workspaceRoot, compiled);
+      else this.workspaceRules.delete(workspaceRoot);
+      return { problems: compiled.problems };
+    }
     this.rules = compileRules(rules);
     if (protectedPaths) {
       this.protected = compileProtectedPaths(protectedPaths);
       this.mcp.protectedPaths = this.protected.patterns;
     }
     return { problems: this.rules.problems };
+  }
+
+  /**
+   * Settings → Models & providers' fallback chain: ordered model ids tried
+   * after a manual thread's primary call fails with a retryable error. Bounded;
+   * provider availability and capabilities are checked at failover time.
+   */
+  setFallbacks(models: readonly string[]) {
+    const bounded = [...new Set(models
+      .filter((id): id is string => typeof id === "string")
+      .map((id) => id.trim())
+      .filter((id) => id.length > 0 && id.length <= 200))].slice(0, 5);
+    this.fallbacks = bounded;
+    return { fallbacks: this.fallbacks };
+  }
+
+  /** Resolve a fallback's model row and skip one that cannot serve this request. */
+  private async fallbackRow(live: Live, modelId: string, tools: readonly ToolSchema[], messages: readonly ChatMessage[]): Promise<{ provider: ResolvedProvider; modelId: string; model: string; listed: CatalogModel | undefined; window: number | null } | undefined> {
+    const { providerId, model } = splitModelId(modelId);
+    const provider = resolveProvider(providerId, this.credentials);
+    if (!provider) return undefined;
+    const listed = await this.listedFor(modelId);
+    const capabilities = modelCapabilities({ providerId, model, wire: provider.wire, ...(listed?.listedReasoning !== undefined ? { listedReasoning: listed.listedReasoning } : {}), ...(listed?.reasoningEfforts ? { listedEfforts: listed.reasoningEfforts } : {}), ...(listed?.listedImages !== undefined ? { listedImages: listed.listedImages } : {}) });
+    if (tools.length && capabilities.tools.value === false) return undefined;
+    const hasImages = messages.some((message) => message.role === "user" && message.content.some((part) => part.type === "image"));
+    if (hasImages && capabilities.images.value === false) return undefined;
+    return { provider, modelId, model, listed, window: this.windowFor(provider.id, model, listed?.contextLimit) };
   }
 
   /** How long an approval card waits before the call is refused. */
@@ -1235,7 +1303,7 @@ export class HarnessHost {
    * so a direct bridge client cannot widen a turn beyond what Settings offers.
    */
   setLimits(limits: Partial<HostLimits>) {
-    const bounds = { maxSteps: [1, 400], maxSubagentSteps: [1, 100], approvalTtlMs: [30_000, 3_600_000], retryElapsedMs: [0, 600_000] } as const;
+    const bounds = { maxSteps: [1, 400], maxSubagentSteps: [1, 100], maxParallelChildren: [1, 8], approvalTtlMs: [30_000, 3_600_000], retryElapsedMs: [0, 600_000] } as const;
     const next = { ...this.limits };
     for (const key of Object.keys(bounds) as Array<keyof typeof bounds>) {
       const value = limits[key];
@@ -1417,6 +1485,7 @@ export class HarnessHost {
   async setMode(sessionId: string, mode: string) {
     const live = this.requireLive(sessionId);
     if (live.meta.delegation) throw new Error("A delegated task keeps the mode it was created with.");
+    if (live.meta.sideChat && mode !== "plan") throw new Error("A side chat is read-only. Close it and continue in the thread to make changes.");
     return this.changed(live, { mode: mode === "plan" ? "plan" : "build" });
   }
 
@@ -1440,32 +1509,31 @@ export class HarnessHost {
 
   // ─── Delegation ───────────────────────────────────────────────────────────
 
-  /** A child below the cap may hand off once more; a child at the cap gets no task tool. */
   canDelegate(context: TurnContext): boolean {
-    return (context.delegationDepth ?? 0) < MAX_DELEGATION_DEPTH;
+    const policy = this.sessions.get(context.sessionId)?.meta.delegation;
+    return policy?.profile !== DELEGATE_READONLY_PROFILE && Math.max(context.delegationDepth ?? 0, policy?.depth ?? 0) < MAX_DELEGATION_DEPTH;
   }
 
-  /**
-   * Run one self-contained task in a child session. The child shares this
-   * host's turn loop and workspace, but gets the narrowed profile for its
-   * depth, a step cap, and the parent's permission mode fixed for its life.
-   * Approval requests surface in the visible thread, but grants stay in the child.
-   */
-  async delegate(context: TurnContext, request: DelegationRequest, signal?: AbortSignal): Promise<DelegationResult> {
+  private async runDelegate(context: TurnContext, request: DelegationRequest, signal?: AbortSignal, profileOverride?: string): Promise<DelegationResult> {
     const parent = this.requireLive(context.sessionId);
     if (!this.canDelegate(context)) throw new Error("This agent cannot delegate any further.");
     if (request.model && !splitModelId(request.model).providerId) throw new Error("Pick a model from the list.");
     if (signal?.aborted) throw new Error("The user stopped this turn.");
-    const depth = (context.delegationDepth ?? 0) + 1;
-    const profile = depth >= MAX_DELEGATION_DEPTH ? DELEGATE_LEAF_PROFILE : DELEGATE_PROFILE;
+    const liveChildren = new Set([...this.delegating.keys(), ...[...this.sessions.values()].filter((live) => live.meta.delegation).map((live) => live.meta.sessionId)]);
+    if (liveChildren.size >= (this.limits.maxParallelChildren ?? 4)) throw new Error("Not started: the delegated child limit was reached. Retry after another child finishes.");
+    const depth = Math.max(context.delegationDepth ?? 0, parent.meta.delegation?.depth ?? 0) + 1;
+    const profile = profileOverride ?? (depth >= MAX_DELEGATION_DEPTH ? DELEGATE_LEAF_PROFILE : DELEGATE_PROFILE);
     const planMode = parent.meta.mode === "plan";
     const now = new Date().toISOString();
     const childSessionId = `h-${randomUUID()}`;
-    // Stamped in the child's index row and in its own log: the scope is
-    // reconstructable from either, and neither is ever widened later.
+    const controller = new AbortController();
+    const parentSignal = signal ?? parent.controller?.signal;
+    const abort = () => controller.abort();
+    if (parentSignal?.aborted) abort();
+    else parentSignal?.addEventListener("abort", abort, { once: true });
+    // Reserve before storage awaits, including children still being admitted in other threads.
+    this.delegating.set(childSessionId, { parentId: parent.meta.sessionId, controller });
     const delegation: DelegationPolicy = { parentSessionId: parent.meta.sessionId, depth, profile, approvalMode: parent.approvalMode, planMode };
-    // A delegated task defaults to the model actually running this turn, not the
-    // thread's Lead slot.
     const modelId = request.model ?? parent.activeModelId ?? parent.meta.modelId;
     const meta: SessionMeta = {
       sessionId: childSessionId,
@@ -1478,52 +1546,80 @@ export class HarnessHost {
       mode: planMode ? "plan" : "build",
       delegation,
     };
-    await this.store.acquire(childSessionId);
+    const itemId = this.itemId(parent, "subagent");
+    const started = Date.now();
+    const base = { itemId, kind: "subagent", role: "delegate", objective: request.description, childSessionId, readOnly: true, turnId: parent.turnId };
+    let announced = false;
     try {
+      await this.store.acquire(childSessionId);
       await this.store.create(meta);
       await this.store.append(childSessionId, [{ type: "delegation", delegation }]);
       const child = this.track(meta, [], delegation.approvalMode);
       child.muted = true;
       const turnId = this.mintTurnId();
-      const itemId = this.itemId(parent, "subagent");
-      const started = Date.now();
-      // The durable catalog lives in the parent's log: a child is discoverable
-      // here without opening or waking it.
-      this.emitItem(parent, { itemId, kind: "subagent", status: "inProgress", role: "delegate", objective: request.description, childSessionId, readOnly: true, controlStatus: "running", turnId: parent.turnId }, true);
+      this.emitItem(parent, { ...base, status: "inProgress", controlStatus: "running" }, true);
+      announced = true;
       const user: ChatMessage = { role: "user", content: this.userContent(request.prompt) };
       child.messages.push(user);
       child.turnId = turnId;
       await this.store.append(childSessionId, [{ type: "message", message: user }, { type: "checkpoint", checkpoint: { kind: "turn", turnId, state: "open" } }]);
       this.emitItem(child, { itemId: `${childSessionId}:${turnId}:user`, kind: "userMessage", status: "completed", text: request.prompt, turnId }, true);
       child.prompting = true;
-      const work = this.runTurn(child, turnId, { stepCap: this.limits.maxSubagentSteps ?? MAX_DELEGATED_STEPS, profileId: profile, signal });
+      const stepCap = this.limits.maxSubagentSteps ?? MAX_DELEGATED_STEPS;
+      const work = this.runTurn(child, turnId, { stepCap, signal: controller.signal });
       child.work = work;
       const run = await work;
       const params = run.outcome.params as { terminal?: string; error?: { message?: string } } | undefined;
       const failed = run.outcome.kind === "failed";
       const stopped = !failed && params?.terminal === "cancelled";
       const error = params?.error?.message ?? "The delegated task failed.";
-      const text = failed || stopped ? [run.text, stopped ? "The user stopped this turn." : error].filter(Boolean).join("\n\n") : run.text;
+      const reason = stopped ? "The user stopped this turn." : failed ? error : run.capped ? `The delegated task reached its step limit after ${stepCap} steps without finishing.` : "";
+      const reply = [reason, run.text].filter(Boolean).join("\n\n");
+      const text = reply.length > 30_000 ? `${reply.slice(0, 29_980)}\n… [truncated]` : reply;
       this.emitItem(parent, {
-        itemId,
-        kind: "subagent",
+        ...base,
         status: stopped ? "cancelled" : failed ? "failed" : "completed",
-        role: "delegate",
-        objective: request.description,
-        childSessionId,
-        readOnly: true,
         controlStatus: failed || stopped ? "failed" : "resultReady",
-        turnId: parent.turnId,
         durationMs: Date.now() - started,
         ...(failed || stopped
-          ? { failureReason: stopped ? "The user stopped this turn." : error }
-          : { result: { summary: request.description, text: run.text, artifactRefs: [], evidenceRefs: [] } }),
+          ? { failureReason: reason }
+          : { result: { summary: request.description, text, capped: run.capped, artifactRefs: [], evidenceRefs: [] } }),
       }, true);
-      return { childSessionId, text, failed: failed || stopped, capped: run.capped };
+      return { childSessionId, text, failed: failed || stopped, stopped, capped: run.capped };
+    } catch (error) {
+      if (!announced) throw error;
+      const stopped = controller.signal.aborted;
+      const text = stopped ? "The user stopped this turn." : error instanceof Error ? error.message : String(error);
+      this.emitItem(parent, { ...base, status: stopped ? "cancelled" : "failed", controlStatus: "failed", durationMs: Date.now() - started, failureReason: text }, true);
+      return { childSessionId, text, failed: true, stopped };
     } finally {
+      parentSignal?.removeEventListener("abort", abort);
       this.sessions.delete(childSessionId);
-      await this.store.release(childSessionId);
+      this.shellStates.delete(childSessionId);
+      try { await this.store.release(childSessionId); }
+      finally { this.delegating.delete(childSessionId); }
     }
+  }
+
+  async delegate(context: TurnContext, request: DelegationRequest, signal?: AbortSignal): Promise<DelegationResult> {
+    return this.runDelegate(context, request, signal);
+  }
+
+  canParallelExplore(context: TurnContext): boolean {
+    return this.canDelegate(context) && (context.delegationDepth ?? 0) === 0 && !this.sessions.get(context.sessionId)?.meta.delegation;
+  }
+
+  async delegateParallel(context: TurnContext, tasks: ParallelTask[], signal?: AbortSignal): Promise<ParallelDelegationResult[]> {
+    if (!this.canParallelExplore(context)) throw new Error("This agent cannot start parallel exploration.");
+    if (signal?.aborted) throw new Error("The user stopped this turn.");
+    if (!tasks.length || tasks.length > MAX_PARALLEL_TASKS) throw new Error(`Provide between 1 and at most ${MAX_PARALLEL_TASKS} investigations.`);
+    return Promise.all(tasks.map(async (task): Promise<ParallelDelegationResult> => {
+      try {
+        return { description: task.description, ...await this.runDelegate(context, task, signal, DELEGATE_READONLY_PROFILE) };
+      } catch (error) {
+        return { description: task.description, text: error instanceof Error ? error.message : String(error), failed: true, ...(signal?.aborted ? { stopped: true } : {}) };
+      }
+    }));
   }
 
   /**
@@ -1593,6 +1689,11 @@ export class HarnessHost {
       current = parent;
     }
     return current;
+  }
+
+  private scopedRules(live: Live): CompiledRules {
+    const owner = this.surface(live);
+    return this.workspaceRules.get(owner.permissionWorkspaceRoot ?? owner.meta.workspaceRoot) ?? this.emptyRules;
   }
 
   private emitUsage(live: Live) {
@@ -1695,6 +1796,7 @@ export class HarnessHost {
       this.emit("approvalResolved", { approvalId: id, sessionId: live.meta.sessionId });
     }
     live.controller?.abort();
+    for (const child of this.delegating.values()) if (child.parentId === live.meta.sessionId) child.controller.abort();
   }
 
   private get homeDir() { return this.limits.homeDir ?? homedir(); }
@@ -2392,7 +2494,7 @@ export class HarnessHost {
 
   /** Run the user's post-tool hooks for a finished call. Sandboxed, bounded and non-fatal. */
   private async runUserHooks(live: Live, call: { name: string }, signal: AbortSignal) {
-    if (!this.userHooks.length) return;
+    if (!this.userHooks.length || live.meta.delegation?.profile === DELEGATE_READONLY_PROFILE) return;
     const matching = this.userHooks.filter((hook) => hook.tool === "*" || hook.tool === call.name);
     for (const hook of matching) {
       if (signal.aborted || this.stopping) break;
@@ -2464,7 +2566,9 @@ export class HarnessHost {
     }
     live.controller = controller;
     const sessionId = live.meta.sessionId;
-    const stepCap = options.stepCap ?? this.limits.maxSteps ?? MAX_STEPS;
+    const stepCap = live.meta.delegation
+      ? Math.min(options.stepCap ?? Infinity, this.limits.maxSubagentSteps ?? MAX_DELEGATED_STEPS)
+      : options.stepCap ?? this.limits.maxSteps ?? MAX_STEPS;
     let outcome: Json = { kind: "completed", params: { terminal: "completed" } };
     const cancelled = () => { outcome = { kind: "completed", params: { terminal: "cancelled" } }; };
     let turn: TurnContributions | undefined;
@@ -2475,7 +2579,7 @@ export class HarnessHost {
     let routeAssessment: RouterAssessment | undefined;
     try {
       // Before the first await, so a registry change made during this turn waits for the next one.
-      turn = this.registry.snapshot({ sessionId, turnId, workspaceRoot: live.meta.workspaceRoot, mode: live.meta.mode === "plan" ? "plan" : "build", delegationDepth: live.meta.delegation?.depth ?? 0, workspaceTrusted: this.workspaceTrusted(live) }, options.profileId);
+      turn = this.registry.snapshot({ sessionId, turnId, workspaceRoot: live.meta.workspaceRoot, mode: live.meta.mode === "plan" ? "plan" : "build", delegationDepth: live.meta.delegation?.depth ?? 0, workspaceTrusted: this.workspaceTrusted(live) }, live.meta.delegation?.profile ?? options.profileId);
       const contributions = turn;
       await this.hook(contributions, "turnStarted", { context: contributions.context });
       // Once per turn: a mid-turn edit of AGENTS.md must not change the cached prefix.
@@ -2640,25 +2744,60 @@ export class HarnessHost {
       let window = this.windowFor(provider.id, model, listed?.contextLimit);
       const route = input.stage ? { routeId: input.stage.routeId, role: input.stage.role, stage: input.stage.stage, ...(input.stage.effort ? { effort: input.stage.effort } : {}) } : undefined;
       const schemas = input.toolSchemas?.() ?? input.offered();
+      // A manual thread with a configured chain may continue this turn on a
+      // fallback after the primary fails. A successful fallback is sticky for
+      // the rest of the turn; the thread's saved model does not change.
+      const manualFallbacks = !input.stage && !live.muted && this.fallbacks.length > 0;
+      let effective = { provider, modelId, model, listed, window };
+      if (manualFallbacks && live.fallback?.turnId === live.turnId && live.fallback.modelId !== modelId) {
+        const row = await this.fallbackRow(live, live.fallback.modelId, schemas, history.messages);
+        if (row) effective = row;
+        else live.fallback = undefined;
+      }
       // Near the window, the thread's own history is summarized before the call rather than trimmed.
       if (!input.history && !live.question && !live.pendingPlan && !live.approvedPlan && !live.builder && compactable(live.messages)) {
-        const estimate = estimateRequestTokens({ system: this.servingSystem(input.system, model, provider), messages: this.history(live, provider), tools: schemas });
-        const output = requestOutputTokens({ providerId, model, wire: provider.wire, listedOutput: this.outputLimitFor(modelId), window });
-        if (estimate > COMPACT_AT * contextBudget(budgetWindow(window), output).input) {
-          if (window == null) this.noteCapabilities(live, modelId, model, provider.id, window, listed?.listedReasoning, listed?.reasoningEfforts, listed?.listedImages);
-          try { await this.compactLive(live, "auto", input.signal, window == null); }
+        const estimate = estimateRequestTokens({ system: this.servingSystem(input.system, effective.model, effective.provider), messages: this.history(live, effective.provider), tools: schemas });
+        const output = requestOutputTokens({ providerId: effective.provider.id, model: effective.model, wire: effective.provider.wire, listedOutput: this.outputLimitFor(effective.modelId), window: effective.window });
+        if (estimate > COMPACT_AT * contextBudget(budgetWindow(effective.window), output).input) {
+          if (effective.window == null) this.noteCapabilities(live, effective.modelId, effective.model, effective.provider.id, effective.window, effective.listed?.listedReasoning, effective.listed?.reasoningEfforts, effective.listed?.listedImages);
+          try { await this.compactLive(live, "auto", input.signal, effective.window == null); }
           catch (error) {
             if (input.signal.aborted) return { text, capped, asked, cancelled: true, steps };
             if (!live.muted) this.emit("agentNotice", { sessionId, level: "warning", message: `Could not summarize the thread (${error instanceof Error ? error.message : String(error)}); shortening older output instead.` });
           }
           // Compaction may have learned a provider limit, including on failure.
           // Use that evidence on the immediately following turn request.
-          window = this.windowFor(provider.id, model, listed?.contextLimit);
+          effective.window = this.windowFor(effective.provider.id, effective.model, effective.listed?.contextLimit);
         }
       }
-      const isolated = input.history ? (provider.wire === "anthropic" ? [...history.messages] : clipRecency(history.messages)) : undefined;
+      const isolated = input.history ? (effective.provider.wire === "anthropic" ? [...history.messages] : clipRecency(history.messages)) : undefined;
       const callOptions = { ...(isolated ? { messages: isolated } : {}), ...(input.emitText === false ? { emitText: false } : {}) };
-      const { message: reply, stopReason, effort } = await this.callModel(live, provider, modelId, model, input.system, schemas, input.signal, window, listed?.listedReasoning, listed?.reasoningEfforts, listed?.listedImages, route, Object.keys(callOptions).length ? callOptions : undefined);
+      const callWith = (row: typeof effective) => this.callModel(live, row.provider, row.modelId, row.model, input.system, schemas, input.signal, row.window, row.listed?.listedReasoning, row.listed?.reasoningEfforts, row.listed?.listedImages, route, Object.keys(callOptions).length ? callOptions : undefined);
+      let result: { message: AssistantMessage; stopReason: string; effort?: string } | undefined;
+      try {
+        result = await callWith(effective);
+      } catch (error) {
+        if (!manualFallbacks || input.signal.aborted || !(error instanceof ProviderError) || !isTransientProviderError(error)) throw error;
+        if (live.failedTurn !== live.turnId) { live.failedTurn = live.turnId; live.failedModels = new Set(); }
+        live.failedModels!.add(effective.modelId);
+        for (const candidate of this.fallbacks) {
+          if (candidate === effective.modelId || live.failedModels!.has(candidate)) continue;
+          const row = await this.fallbackRow(live, candidate, schemas, history.messages);
+          if (!row) continue;
+          this.notice(live, "warning", `${effective.modelId} failed (${error.message}); trying ${candidate} for the rest of this turn.`);
+          try {
+            result = await callWith(row);
+            live.fallback = { turnId: live.turnId, modelId: row.modelId };
+            break;
+          } catch (fallbackError) {
+            if (input.signal.aborted) throw fallbackError;
+            live.failedModels!.add(candidate);
+            this.notice(live, "warning", `${candidate} also failed (${fallbackError instanceof Error ? fallbackError.message : String(fallbackError)}).`);
+          }
+        }
+        if (!result) throw error;
+      }
+      const { message: reply, stopReason, effort } = result;
       // A provider that rejected the effort fell back for this call; the route record keeps what actually ran.
       if (input.stage && effort !== input.stage.effort) {
         input.stage.effort = effort;
@@ -3986,8 +4125,8 @@ export class HarnessHost {
     let subject: Subject | undefined;
     try { subject = definition.subject?.(live.meta.workspaceRoot, frozen) ?? { kind: "none" }; } catch { /* refused below */ }
     // Guards first, in every mode: the policy below never sees a call they refused.
-    const refusal = subject ? runGuards(turn.guards, { toolName: call.name, kind, subject }) : "A permission check failed, so this call was refused.";
-    const verdict: Verdict = refusal || !subject ? { kind: "deny", reason: refusal ?? "" } : decide({ kind, toolName: call.name, subject, mode: live.approvalMode, planMode: live.meta.mode === "plan", grants: [...live.grants, ...this.rules.grants], protectedPath: this.protected.matches });
+    const refusal = subject ? runGuards([...turn.guards, this.scopedRules(live).guard], { toolName: call.name, kind, subject }) : "A permission check failed, so this call was refused.";
+    const verdict: Verdict = refusal || !subject ? { kind: "deny", reason: refusal ?? "" } : decide({ kind, toolName: call.name, subject, mode: live.approvalMode, planMode: live.meta.mode === "plan", grants: [...live.grants, ...this.rules.grants, ...this.scopedRules(live).grants], protectedPath: this.protected.matches });
     if (verdict.kind === "deny") {
       const output = noted(verdict.reason);
       this.emitItem(live, { ...base, status: "failed", failureReason: output, visibleOutput: output }, true);
@@ -4014,7 +4153,7 @@ export class HarnessHost {
         return { id: call.id, name: call.name, output, isError: true };
       }
       if (latest.kind === "browser" && (latest.origin !== subject.origin || latest.control !== subject.control)) {
-        const refreshed = decide({ kind, subject: latest, mode: live.approvalMode, planMode: live.meta.mode === "plan", grants: [...live.grants, ...approvedGrants, ...this.rules.grants], protectedPath: this.protected.matches });
+        const refreshed = decide({ kind, subject: latest, mode: live.approvalMode, planMode: live.meta.mode === "plan", grants: [...live.grants, ...approvedGrants, ...this.rules.grants, ...this.scopedRules(live).grants], protectedPath: this.protected.matches });
         if (refreshed.kind === "deny") {
           const output = noted(refreshed.reason);
           this.emitItem(live, { ...base, status: "failed", failureReason: output, visibleOutput: output }, true);
@@ -4035,7 +4174,8 @@ export class HarnessHost {
     if (this.limits.beforeTool) await this.limits.beforeTool(call.name);
     if (this.limits.snapshotBarrier && (kind !== "read" && kind !== "plan" || call.name === "kill_shell")) {
       const owner = this.surface(live);
-      await this.limits.snapshotBarrier(owner.meta.sessionId, owner.turnId, signal);
+      const itemId = typeof base.itemId === "string" ? base.itemId : `${owner.meta.sessionId}:${owner.turnId}:tool:${call.id}`;
+      await this.limits.snapshotBarrier(owner.meta.sessionId, owner.turnId, itemId, signal);
     }
     const observed = { id: call.id, name: call.name, input: frozen };
     await this.hook(turn, "toolStarting", { context: turn.context, call: observed });
@@ -4048,7 +4188,7 @@ export class HarnessHost {
     // A deny can be added while approval or a hook is waiting. Recheck the
     // current guards immediately before execution, including after the async
     // checkpoint, and do not retain an approval for a call that is now denied.
-    const finalRefusal = subject ? runGuards(turn.guards, { toolName: call.name, kind, subject }) : "A permission check failed, so this call was refused.";
+    const finalRefusal = subject ? runGuards([...turn.guards, this.scopedRules(live).guard], { toolName: call.name, kind, subject }) : "A permission check failed, so this call was refused.";
     if (finalRefusal) {
       const output = noted(finalRefusal);
       this.emitItem(live, { ...base, status: "failed", failureReason: output, visibleOutput: output }, true);
@@ -4057,7 +4197,7 @@ export class HarnessHost {
     live.grants.push(...approvedGrants);
     // Frozen before observers see it: a hook cannot rewrite what the model or the card receives.
     // Background shells belong to the visible thread, so a delegated task's dev server outlives the task but not the thread.
-    const result = Object.freeze(await executeTool(definition, live.meta.workspaceRoot, frozen, signal, { canRead: live.meta.mode !== "plan", sessionId: this.surface(live).meta.sessionId, protectedPaths: this.protected.patterns, readDenied: this.rules.readDenied, ...(live.approvalMode === "allowAll" ? { fullAccess: true } : {}) }));
+    const result = Object.freeze(await executeTool(definition, live.meta.workspaceRoot, frozen, signal, { canRead: live.meta.mode !== "plan" && live.meta.delegation?.profile !== DELEGATE_READONLY_PROFILE, sessionId: this.surface(live).meta.sessionId, shellState: this.shellState(live), protectedPaths: this.protected.patterns, readDenied: (path) => this.rules.readDenied(path) || this.scopedRules(live).readDenied(path), ...(live.approvalMode === "allowAll" ? { fullAccess: true } : {}) }));
     await this.hook(turn, "toolFinished", { context: turn.context, call: observed, outcome: result });
     await this.runUserHooks(live, call, signal);
     const rules = !result.isError && (kind === "read" || kind === "edit") && typeof frozen.path === "string" ? await this.nestedRules(live, frozen.path) : "";

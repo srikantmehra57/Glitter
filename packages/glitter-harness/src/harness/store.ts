@@ -87,6 +87,8 @@ export type SessionMeta = {
   manual?: { modelId?: string; effort?: string };
   /** Present only on a delegated child. Hidden from the session list, shown in its parent's log. */
   delegation?: DelegationPolicy;
+  /** A temporary side chat: hidden from the session list, read-only, discarded when closed. */
+  sideChat?: boolean;
   /**
    * Tokens this session has used so far, as the providers reported them.
    * `promptTokens` is uncached input. Cache reads and writes are disjoint from it.

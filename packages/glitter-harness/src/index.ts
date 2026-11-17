@@ -24,7 +24,7 @@ const harnessAuthorizations = new Map<string, McpAuthorization>();
 let browser: BrowserManager | undefined;
 let browserLoading: Promise<BrowserManager> | null = null;
 const snapshotWaiters = new Map<string, () => void>();
-function waitForSnapshot(sessionId: string, turnId: string, signal: AbortSignal): Promise<void> {
+function waitForSnapshot(sessionId: string, turnId: string, itemId: string, signal: AbortSignal): Promise<void> {
   if (signal.aborted) return Promise.reject(new Error("The user stopped this turn."));
   const barrierId = randomUUID();
   return new Promise((resolve, reject) => {
@@ -39,7 +39,7 @@ function waitForSnapshot(sessionId: string, turnId: string, signal: AbortSignal)
     timer.unref?.();
     snapshotWaiters.set(barrierId, () => finish());
     signal.addEventListener("abort", stopped, { once: true });
-    emit("snapshotBarrier", { sessionId, turnId, barrierId });
+    emit("snapshotBarrier", { sessionId, turnId, itemId, barrierId });
   });
 }
 const harness = new HarnessHost((event, payload) => emit(event, payload), undefined, undefined,
@@ -374,6 +374,7 @@ async function dispatchHarness(method: string, params: Record<string, unknown>) 
       if (replayed) return replayed;
       const started = await harness.startSession({
         workspaceRoot,
+        permissionWorkspaceRoot: typeof params.permissionWorkspaceRoot === "string" ? params.permissionWorkspaceRoot : undefined,
         modelId: typeof params.modelId === "string" ? params.modelId : undefined,
         effort: typeof params.reasoningEffort === "string" ? params.reasoningEffort : undefined,
         mode: typeof params.mode === "string" ? params.mode : undefined,
@@ -388,7 +389,7 @@ async function dispatchHarness(method: string, params: Record<string, unknown>) 
     case "resumeSession": {
       const replayed = replayCreate("resumeSession", params);
       if (replayed) return replayed;
-      const resumed = await harness.resumeSession({ sessionId, workspaceRoot, approvalMode: typeof params.approvalMode === "string" ? params.approvalMode : undefined, historyLimit: typeof params.historyLimit === "number" && Number.isFinite(params.historyLimit) ? params.historyLimit : undefined });
+      const resumed = await harness.resumeSession({ sessionId, workspaceRoot, permissionWorkspaceRoot: typeof params.permissionWorkspaceRoot === "string" ? params.permissionWorkspaceRoot : undefined, approvalMode: typeof params.approvalMode === "string" ? params.approvalMode : undefined, historyLimit: typeof params.historyLimit === "number" && Number.isFinite(params.historyLimit) ? params.historyLimit : undefined });
       rememberCreate("resumeSession", params, resumed);
       return resumed;
     }
@@ -477,10 +478,15 @@ async function dispatchHarness(method: string, params: Record<string, unknown>) 
       return harness.setPermissionRules(
         Array.isArray(params.rules) ? (params.rules as Array<{ effect?: unknown; rule?: unknown }>).filter((entry) => (entry.effect === "allow" || entry.effect === "deny") && typeof entry.rule === "string").map((entry) => ({ effect: entry.effect as "allow" | "deny", rule: entry.rule as string })) : [],
         Array.isArray(params.protectedPaths) ? normalizeProtectedPaths(params.protectedPaths) : undefined,
+        typeof params.workspaceRoot === "string" ? params.workspaceRoot : undefined,
       );
     case "harnessHooks":
       return harness.setHooks(
         Array.isArray(params.hooks) ? (params.hooks as Array<{ tool?: unknown; command?: unknown }>).filter((entry) => typeof entry?.tool === "string" && typeof entry?.command === "string").map((entry) => ({ tool: entry.tool as string, command: entry.command as string })) : [],
+      );
+    case "harnessFallbacks":
+      return harness.setFallbacks(
+        Array.isArray(params.models) ? (params.models as unknown[]).filter((value): value is string => typeof value === "string") : [],
       );
     case "compactSession":
       return harness.compactSession({ sessionId });
@@ -508,6 +514,7 @@ async function dispatchHarness(method: string, params: Record<string, unknown>) 
         workspaceRoot,
         cutTurnId: typeof params.cutTurnId === "string" ? params.cutTurnId : undefined,
         childSessionId: typeof params.childSessionId === "string" ? params.childSessionId : undefined,
+        ...(params.sideChat === true ? { sideChat: true } : {}),
       });
     case "readChildSession":
       return harness.readChildSession({

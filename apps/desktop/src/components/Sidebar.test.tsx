@@ -74,6 +74,19 @@ describe("Sidebar", () => {
     expect(within(list).getByLabelText("Unread")).toBeInTheDocument();
   });
 
+  it("keeps side chats out of the list and opens one from the thread menu", async () => {
+    const openSideChat = vi.fn(async () => "h-side");
+    seed([thread("a", { title: "Source" }), thread("h-side", { title: "Side chat · Source", sideChat: true, sideChatOf: { sessionId: "a", title: "Source" } })]);
+    seedStore({ openSideChat });
+    mount();
+    const list = screen.getByRole("list");
+    expect(within(list).getAllByRole("listitem")).toHaveLength(1);
+    expect(within(list).queryByText("Side chat · Source")).toBeNull();
+    await userEvent.setup().click(screen.getByRole("button", { name: "Actions for Source" }));
+    await userEvent.setup().click(screen.getByRole("menuitem", { name: "Side chat" }));
+    expect(openSideChat).toHaveBeenCalledWith("a");
+  });
+
   it("flags a thread waiting on the user ahead of its running spinner", () => {
     seed([thread("a", { status: "running", pendingApproval: approval("a") }), thread("b", { userInputs: [{ userInputId: "q", sessionId: "b", turnId: "t1", itemId: "i", toolCallId: "c", toolName: "ask_user", viewCursor: "v", questions: [] }] }), thread("c", { status: "running" })]);
     mount();

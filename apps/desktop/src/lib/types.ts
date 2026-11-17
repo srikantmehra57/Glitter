@@ -548,6 +548,12 @@ export type ThreadOutcome = "completed" | "failed" | "cancelled" | "interrupted"
 
 export type ApprovalFeedback = { id: string; text: string; state: "queued" | "sending" | "failed" | "uncertain"; error?: string };
 
+/** A file-state checkpoint captured at one tool call, keyed by transcript item id. */
+export type ToolStepSnapshot = {
+  itemId: string;
+  state: "capturing" | "ready" | "undone" | "unavailable";
+  createdAt: number;
+};
 export type TurnSnapshot = {
   snapshotId: string;
   sessionId: string;
@@ -556,6 +562,7 @@ export type TurnSnapshot = {
   files: string[];
   reason: string | null;
   createdAt: number;
+  steps?: ToolStepSnapshot[];
 };
 /**
  * A thread's own git worktree: a separate checkout on its own branch, with its
@@ -611,6 +618,10 @@ export type Thread = {
   notice?: { level: "info" | "warning"; message: string; key?: string } | null;
   /** Fork provenance: the source thread this one branched from. */
   forkedFrom?: { sessionId: string; title: string; cutTurnId?: string; firstMessage?: boolean } | null;
+  /** A temporary, read-only side chat; hidden from the sidebar and deleted when closed. */
+  sideChat?: boolean;
+  /** The thread a side chat was opened from, so closing it returns there. */
+  sideChatOf?: { sessionId: string; title: string };
   /** The owning workspace's root, also for a worktree thread: it groups the thread in the sidebar. */
   workspacePath: string;
   /** Set when the thread runs in its own worktree rather than in the workspace folder. */
@@ -745,10 +756,15 @@ export type Settings = {
   defaultApprovalMode: ApprovalMode | undefined;
   /** Persistent allow and deny rules for every built-in agent thread. Syntax is checked by the harness. */
   harnessRules?: PermissionRule[];
+  workspaceHarnessRules?: Record<string, PermissionRule[]>;
   /** Post-tool hooks for the built-in agent: a command run after a matching tool finishes. */
   harnessHooks?: UserHook[];
   /** Run limits for the built-in agent: step caps, approval patience and the retry budget. Absent means the defaults. */
   harnessLimits?: HarnessLimits;
+  /** Stop a thread after its estimated USD spend reaches this amount; 0 turns the cap off. */
+  spendCapUsd?: number;
+  /** Ordered models tried after a manual thread's model call fails transiently. */
+  harnessFallbacks?: string[];
   /** Files the built-in agent's edits ask about in every mode and its shell cannot write. Absent means the defaults. */
   protectedPaths?: string[];
   /** Prevent the app's interactive Terminal pane from starting a shell. */
@@ -819,8 +835,11 @@ export const DEFAULT_SETTINGS: Settings = {
   defaultEffort: undefined,
   defaultApprovalMode: "onRequest",
   harnessRules: [],
+  workspaceHarnessRules: {},
   harnessHooks: [],
   harnessLimits: DEFAULT_HARNESS_LIMITS,
+  spendCapUsd: 0,
+  harnessFallbacks: [],
   disableTerminal: false,
   notifications: true,
   editor: "default",

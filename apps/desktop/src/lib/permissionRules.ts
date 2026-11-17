@@ -35,6 +35,15 @@ export function normalizeHarnessRules(value: unknown): PermissionRule[] {
   return out;
 }
 
+export function normalizeWorkspaceHarnessRules(value: unknown): Record<string, PermissionRule[]> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  return Object.fromEntries(Object.entries(value).flatMap(([path, entries]) => {
+    if (!path.startsWith("/") || /[\u0000-\u001f\u007f-\u009f]/.test(path)) return [];
+    const rules = normalizeHarnessRules(entries);
+    return rules.length ? [[path, rules]] : [];
+  }));
+}
+
 /**
  * Files the built-in agent's edits ask about in every permission mode and its
  * shell cannot write. Mirrors `DEFAULT_PROTECTED_PATHS` in the harness; a test

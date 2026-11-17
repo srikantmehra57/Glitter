@@ -95,6 +95,12 @@ export function estimateUsageCost(usage: TokenUsage | null | undefined, cost: Mo
   return estimateCallCost({ inputTokens: input + cacheReadTokens + cacheWriteTokens, cachedTokens: cacheReadTokens + cacheWriteTokens, cacheReadTokens, cacheWriteTokens, outputTokens: usage.outputTokens ?? 0 }, cost);
 }
 
+/** A thread's estimated spend in USD at one model's rates; undefined when unpriced or another currency. */
+export function usageSpendUsd(usage: TokenUsage | null | undefined, cost: Model["cost"]): number | undefined {
+  const estimate = estimateUsageCost(usage, cost);
+  return estimate && estimate.currency === "USD" ? estimate.amount : undefined;
+}
+
 /**
  * Money for estimate labels: "$0.42", free models "$0.00". Sub-cent values
  * keep decimals so they never round to a misleading "$0.00"; anything below

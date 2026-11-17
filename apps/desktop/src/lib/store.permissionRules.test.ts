@@ -14,7 +14,7 @@ describe("persistent permission rules", () => {
     resetStore();
     bridgeMock.call.mockReset();
     bridgeMock.subscribe.mockReset();
-    seedStore({ preview: false, harnessRules: oldRules });
+    seedStore({ preview: false, theme: "dark", harnessRules: oldRules });
   });
 
   it("does not cache an acknowledgement from a bridge that has exited", async () => {
@@ -48,6 +48,37 @@ describe("persistent permission rules", () => {
     release({ problems: [] });
     await Promise.all([first, second]);
     expect(bridgeMock.call.mock.calls.map(([, params]) => params.rules)).toEqual([oldRules, newRules]);
+  });
+
+  it("applies each workspace through its grant and clears removed workspace rules", async () => {
+    bridgeMock.call.mockResolvedValue({ problems: [] });
+    seedStore({
+      workspaces: [{ id: "a", path: "/repo-a", name: "A", grantId: "ga" }, { id: "b", path: "/repo-b", name: "B", grantId: "gb" }],
+      workspaceHarnessRules: { "/repo-a": newRules },
+    });
+    await useAppStore.getState().applyHarnessRules(true);
+    expect(bridgeMock.call).toHaveBeenCalledWith("harnessRules", { agentId: "harness", grantId: "ga", rules: newRules });
+    expect(bridgeMock.call).toHaveBeenCalledWith("harnessRules", { agentId: "harness", grantId: "gb", rules: [] });
+    bridgeMock.call.mockClear();
+    await useAppStore.getState().commitSettings({ workspaceHarnessRules: {} });
+    expect(bridgeMock.call).toHaveBeenCalledWith("harnessRules", { agentId: "harness", grantId: "ga", rules: [] });
+  });
+
+  it("does not release a waiting sync until the newest workspace rules are applied", async () => {
+    let release!: (value: { problems: string[] }) => void;
+    const pending = new Promise<{ problems: string[] }>((resolve) => { release = resolve; });
+    let held = false;
+    bridgeMock.call.mockImplementation((_method, params) => {
+      if (params.grantId === "g" && !held) { held = true; return pending; }
+      return Promise.resolve({ problems: [] });
+    });
+    seedStore({ workspaces: [{ id: "w", path: "/repo", name: "Repo", grantId: "g" }], workspaceHarnessRules: { "/repo": oldRules } });
+    const first = useAppStore.getState().applyHarnessRules(true);
+    await vi.waitFor(() => expect(held).toBe(true));
+    seedStore({ workspaceHarnessRules: { "/repo": newRules } });
+    release({ problems: [] });
+    await first;
+    expect(bridgeMock.call.mock.calls.filter(([, params]) => params.grantId).map(([, params]) => params.rules)).toEqual([oldRules, newRules]);
   });
 
   it("keeps a draft unsent when the current rules cannot be applied", async () => {

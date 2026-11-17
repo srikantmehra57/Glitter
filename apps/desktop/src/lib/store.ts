@@ -6,19 +6,21 @@ import { LazyStore } from "@tauri-apps/plugin-store";
 import { SettingsPersistence, settingsFields } from "./settingsPersistence";
 import { modelLibraryExclusions } from "../../../../packages/glitter-harness/src/model-library-migration";
 import { TRANSCRIPT_PAGE_SIZE } from "../../../../packages/glitter-harness/src/protocol";
-import { effectiveProtectedPaths, normalizeHarnessRules } from "./permissionRules";
+import { effectiveProtectedPaths, normalizeHarnessRules, normalizeWorkspaceHarnessRules } from "./permissionRules";
 import { normalizeHarnessLimits } from "./harnessLimits";
 import { normalizeHarnessHooks } from "./harnessHooks";
+import { normalizeHarnessFallbacks } from "./harnessFallbacks";
 import { composeLineComments, LINE_COMMENT_LIMIT, type LineComment } from "./lineComments";
 import { rememberCommand } from "./palette";
 import { menuAccelerators } from "./shortcuts";
 import { buildSuggestionPrompt, cheapestModel, parseSuggestions, suggestionSignature, SUGGESTION_BRIDGE_TIMEOUT_MS, SUGGESTION_BUDGET_MS, SUGGESTION_MIN_GAP_MS, SUGGESTION_TTL_MS } from "./suggestions";
 import { stepZoom } from "./zoom";
 import { asLedger, compact, EMPTY_LEDGER, recordTurn, turnEntry, type UsageLedger } from "./usageLedger";
+import { formatCost, usageSpendUsd } from "./cost";
 import { persistableDrafts, rememberPrompt, NewerSessionMemoryError, SessionMemoryPersistence, SESSION_MEMORY_VERSION, type Draft, type SessionMemory, type ThreadMeta } from "./sessionMemory";
-import { bridge, catalogInstall, catalogList, catalogRemove, githubInstall, libraryCheckUpdates, libraryList, libraryRemove, librarySetEnabled, marketplaceAdd, marketplaceAvatars, marketplaceRefresh, marketplaceRemove, gitCommit, gitDiscardAll, gitDiscardFiles, gitDiscardHunk, gitGraph as readGitGraph, gitInit, gitReview, gitBranches, gitPull, gitPullRequest, gitPush, gitSnapshot, gitStage, gitSwitch, gitWorktreeCreate, gitWorktreeHandoff, gitWorktreeRemove, turnSnapshots, restoreTurnSnapshot, forgetTurnSnapshots, listWorkspaceFiles, listProviderModels, modelLibraryList, modelLibraryPut, modelLibraryRemove, MOCK_FILES, mockThreads, mockWorkspaceFile, mockWorktree, providerKeysGet, readWorkspaceFile, onBridgeEvent, onWindowCloseRequested, persistStoreDocument, preserveLegacyMuseKey, pickFolder, readDroppedPaths, removeGrant, repairStoreDocument, setInterfaceZoom, setWindowAppearance, setMenuShortcuts, setWorkspaceTrust, trustPreview, verifyGrants, type BridgeEventPayloads } from "./bridge";
+import { bridge, catalogInstall, catalogList, catalogRemove, githubInstall, libraryCheckUpdates, libraryList, libraryRemove, librarySetEnabled, marketplaceAdd, marketplaceAvatars, marketplaceRefresh, marketplaceRemove, gitCommit, gitDiscardAll, gitDiscardFiles, gitDiscardHunk, gitGraph as readGitGraph, gitInit, gitReview, gitBranches, gitPull, gitPullRequest, gitPush, gitSnapshot, gitStage, gitSwitch, gitWorktreeCreate, gitWorktreeHandoff, gitWorktreeRemove, turnSnapshots, restoreTurnSnapshot, rewindSnapshotStep, forgetTurnSnapshots, listWorkspaceFiles, listProviderModels, modelLibraryList, modelLibraryPut, modelLibraryRemove, MOCK_FILES, mockThreads, mockWorkspaceFile, mockWorktree, providerKeysGet, readWorkspaceFile, onBridgeEvent, onWindowCloseRequested, persistStoreDocument, preserveLegacyMuseKey, pickFolder, readDroppedPaths, removeGrant, repairStoreDocument, setInterfaceZoom, setWindowAppearance, setMenuShortcuts, setWorkspaceTrust, trustPreview, verifyGrants, type BridgeEventPayloads } from "./bridge";
 import { MOCK_AGENTS, MOCK_GIT, MOCK_GIT_GRAPH, mockGitReview } from "./mock";
-import { KEYED_PROVIDER_IDS, type ProviderStatus } from "./providers";
+import { isCustomProviderId, KEYED_PROVIDER_IDS, type ProviderStatus } from "./providers";
 import { clampTier, modelFor, tiersFor } from "./effort";
 import { orchestratorStart } from "./orchestrator";
 import { dropHunk, parseUnifiedDiff, reviewTarget } from "./diff";
@@ -92,6 +94,9 @@ let harnessLimitsQueue: Promise<void> = Promise.resolve();
 /** The post-tool hooks the running bridge was last told. A new process starts with none. */
 let harnessHooksApplied: string | null = null;
 let harnessHooksQueue: Promise<void> = Promise.resolve();
+/** The fallback chain the running bridge was last told. A new process starts with none. */
+let harnessFallbacksApplied: string | null = null;
+let harnessFallbacksQueue: Promise<void> = Promise.resolve();
 const deletingThreads = new Set<string>();
 /**
  * The newest agent detection still running. The UI no longer waits for it at
@@ -475,12 +480,16 @@ type AppStore = Settings & {
   harnessLimitsError: string | null;
   /** Post-tool hooks the bridge could not apply at the last call. */
   harnessHooksError: string | null;
+  /** Fallback models the bridge could not apply at the last call. */
+  harnessFallbacksError: string | null;
   /** Tell the harness host the saved limits. Never rejects: a send proceeds with the previous limits. */
   applyHarnessLimits: (force?: boolean) => Promise<void>;
   /** Tell the harness host the saved rules. Rejects so a thread cannot run without them. */
   applyHarnessRules: (force?: boolean) => Promise<void>;
   /** Tell the harness host the saved post-tool hooks. Never rejects: a send proceeds with the previous hooks. */
   applyHarnessHooks: (force?: boolean) => Promise<void>;
+  /** Tell the harness host the saved fallback chain. Never rejects: a send proceeds with the previous chain. */
+  applyHarnessFallbacks: (force?: boolean) => Promise<void>;
   refreshDetection: () => Promise<void>;
   startHost: (restart?: boolean) => Promise<void>;
   chooseProject: () => Promise<void>;
@@ -496,11 +505,17 @@ type AppStore = Settings & {
   archiveThread: (sessionId: string, archived?: boolean) => void;
   deleteThread: (sessionId: string) => Promise<void>;
   forkThread: (sessionId: string, options?: { cutTurnId?: string; firstMessage?: boolean }) => Promise<string | null>;
+  /** Open a hidden, read-only side chat that forks the thread's conversation. */
+  openSideChat: (sessionId: string) => Promise<string | null>;
+  /** Discard a side chat and return to the thread it came from. */
+  closeSideChat: (sessionId: string) => Promise<void>;
   editAndResend: (sessionId: string, turnId: string, value: string, images?: TranscriptItem["images"], refs?: TranscriptItem["refs"]) => Promise<void>;
   /** Rewind the conversation to before a message by forking there; the message text is placed in the composer. With `restoreFiles`, the turn's saved file state is restored first when the native conflict check allows it. */
   rewindToMessage: (sessionId: string, itemId: string, options?: { restoreFiles?: boolean }) => Promise<void>;
   /** Rewind to the most recent user message boundary. */
   rewindLast: () => Promise<void>;
+  /** Restore workspace files to the checkpoint captured at one tool call inside a turn. */
+  rewindToStep: (sessionId: string, turnId: string, itemId: string) => Promise<boolean>;
   compactThread: () => Promise<void>;
   /** Load the transcript page immediately older than the loaded window (`sessionHistory`). */
   loadEarlierHistory: (sessionId: string) => Promise<void>;
@@ -769,6 +784,35 @@ function recordUsage(get: () => AppStore, set: (patch: Partial<AppStore>) => voi
   // Late reports can add duration, cache or trajectory detail even when the totals match.
   set({ usageLedger: recordTurn(state.usageLedger, existing ? { ...entry, at: existing.at } : entry) });
   scheduleLedger(get);
+}
+
+/** A thread's estimated USD spend at its model's catalog price; undefined when off or unpriced. */
+function threadSpendUsd(state: Pick<AppStore, "models" | "spendCapUsd">, thread: Pick<Thread, "config" | "usage">): number | undefined {
+  if (!state.spendCapUsd || state.spendCapUsd <= 0) return undefined;
+  const cost = state.models.find((model) => model.modelId === thread.config?.modelId)?.cost;
+  return usageSpendUsd(thread.usage, cost);
+}
+
+/**
+ * Stop a running thread once its estimated spend reaches the cap. It drains
+ * queued turns like Stop and leaves a notice; the next send is refused until
+ * the cap is raised or a new thread starts.
+ */
+function stopForSpendCap(sessionId: string) {
+  const state = useAppStore.getState();
+  const thread = state.threads.find((item) => item.sessionId === sessionId);
+  if (!thread || thread.status !== "running" || thread.cancelRequested) return;
+  const spend = threadSpendUsd(state, thread);
+  if (spend == null || !state.spendCapUsd || spend < state.spendCapUsd) return;
+  const message = `Stopped at this thread's estimated spend cap (${formatCost(spend)}). Raise the cap in Settings → Permissions to continue.`;
+  useAppStore.setState((current) => ({ threads: current.threads.map((item) => item.sessionId === sessionId ? { ...item, cancelRequested: true, notice: { level: "warning" as const, message, key: "spendCap" } } : item) }));
+  const queued = thread.queuedTurns ?? [];
+  if (queued.length) {
+    void Promise.allSettled(queued.map((entry) => bridge("unqueueTurn", { sessionId, turnId: entry.turnId, agentId: thread.agentId }))).then(() => {
+      useAppStore.setState((current) => ({ threads: current.threads.map((item) => item.sessionId === sessionId ? { ...item, queuedTurns: [] } : item) }));
+    });
+  }
+  void cancelSession(sessionId, thread.activeTurnId ?? undefined);
 }
 
 /**
@@ -1228,6 +1272,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   harnessRulesError: null,
   harnessLimitsError: null,
   harnessHooksError: null,
+  harnessFallbacksError: null,
   catalogEntries: [],
   catalogSkillsRoot: null,
   catalogLoading: false,
@@ -1413,10 +1458,11 @@ export const useAppStore = create<AppStore>((set, get) => ({
     // Apply before the first await: a later change must build its complete
     // settings document from this patch, not from the pre-change state.
     set({ ...patch });
-    const rulesUpdate = "harnessRules" in patch || "protectedPaths" in patch
+    const rulesUpdate = "harnessRules" in patch || "workspaceHarnessRules" in patch || "protectedPaths" in patch
       ? get().applyHarnessRules(true).catch((error) => { set({ error: describeError("Could not apply the permission rules", error) }); })
       : null;
     const limitsUpdate = "harnessLimits" in patch ? get().applyHarnessLimits(true) : null;
+    const fallbacksUpdate = "harnessFallbacks" in patch ? get().applyHarnessFallbacks(true) : null;
     const settings = settingsFields(get());
     applyTheme(settings);
     // A failed write must not reject into a `void` call site (which would leave
@@ -1430,6 +1476,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     if ("shortcutOverrides" in patch) void setMenuShortcuts(menuAccelerators(settings.shortcutOverrides ?? {})).catch((error) => log.warn("shortcuts.menu_failed", { error: message(error) }));
     if (rulesUpdate) await rulesUpdate;
     if (limitsUpdate) await limitsUpdate;
+    if (fallbacksUpdate) await fallbacksUpdate;
     // Only the workspace draft shows the chips. A toggle from an open thread
     // must not start a suggestion turn in the background.
     if (patch.suggestionsEnabled === true && get().selectedSessionId == null && !get().restoringSession) void get().refreshSuggestions(true);
@@ -1466,21 +1513,37 @@ export const useAppStore = create<AppStore>((set, get) => ({
   applyHarnessRules: async (force = false) => {
     if (get().preview) return;
     if (force) harnessRulesApplied = null;
+    const snapshot = () => {
+      const state = get();
+      const workspaceRules = normalizeWorkspaceHarnessRules(state.workspaceHarnessRules);
+      return {
+        rules: normalizeHarnessRules(state.harnessRules),
+        protectedPaths: effectiveProtectedPaths(state.protectedPaths),
+        workspaces: state.workspaces.filter((workspace) => workspace.grantId).map((workspace) => ({
+          grantId: workspace.grantId, path: workspace.path, rules: workspaceRules[workspace.path] ?? [],
+        })),
+      };
+    };
     const apply = async () => {
       try {
         for (;;) {
           const generation = harnessRulesGeneration;
-          const rules = normalizeHarnessRules(get().harnessRules);
-          const protectedPaths = effectiveProtectedPaths(get().protectedPaths);
-          const signature = JSON.stringify([rules, protectedPaths]);
+          const { rules, protectedPaths, workspaces } = snapshot();
+          const signature = JSON.stringify({ rules, protectedPaths, workspaces });
           if (harnessRulesApplied === signature) return;
           const result = await bridge<{ problems?: string[] }>("harnessRules", { agentId: "harness", rules, protectedPaths });
           if (generation !== harnessRulesGeneration) throw new Error("The agent connection restarted while applying rules.");
+          const problems = [...(result.problems ?? [])];
+          for (const workspace of workspaces) {
+            const scoped = await bridge<{ problems?: string[] }>("harnessRules", { agentId: "harness", grantId: workspace.grantId, rules: workspace.rules });
+            if (generation !== harnessRulesGeneration) throw new Error("The agent connection restarted while applying rules.");
+            problems.push(...(scoped.problems ?? []).map((problem) => `${workspace.path}: ${problem}`));
+          }
           harnessRulesApplied = signature;
           // Settings may have changed while the bridge was answering. Install
           // the newest snapshot before releasing any waiting session or send.
-          if (JSON.stringify([normalizeHarnessRules(get().harnessRules), effectiveProtectedPaths(get().protectedPaths)]) !== signature) continue;
-          set({ harnessRuleProblems: result.problems ?? [], harnessRulesError: null });
+          if (JSON.stringify(snapshot()) !== signature) continue;
+          set({ harnessRuleProblems: problems, harnessRulesError: null });
           return;
         }
       } catch (error) {
@@ -1521,6 +1584,33 @@ export const useAppStore = create<AppStore>((set, get) => ({
     await operation;
   },
 
+  applyHarnessFallbacks: async (force = false) => {
+    if (get().preview) return;
+    if (force) harnessFallbacksApplied = null;
+    const apply = async () => {
+      try {
+        for (;;) {
+          const generation = harnessRulesGeneration;
+          const models = normalizeHarnessFallbacks(get().harnessFallbacks);
+          const signature = JSON.stringify(models);
+          if (harnessFallbacksApplied === signature) return;
+          await bridge("harnessFallbacks", { agentId: "harness", models });
+          if (generation !== harnessRulesGeneration) throw new Error("The agent connection restarted while applying the fallback models.");
+          harnessFallbacksApplied = signature;
+          if (JSON.stringify(normalizeHarnessFallbacks(get().harnessFallbacks)) !== signature) continue;
+          set({ harnessFallbacksError: null });
+          return;
+        }
+      } catch (error) {
+        harnessFallbacksApplied = null;
+        set({ harnessFallbacksError: sentenceAfter(describeError("Could not apply the fallback models", error), "Open threads may still use the previous chain.") });
+      }
+    };
+    const operation = harnessFallbacksQueue.then(apply);
+    harnessFallbacksQueue = operation;
+    await operation;
+  },
+
   refreshProviders: async () => {
     const version = ++providersVersion;
     try {
@@ -1553,7 +1643,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
         models: get().models.filter((model) => rows.some((row) => row.id === model.providerId && row.configured)),
       });
       await get().refreshModels(true);
-      return provider === "custom" ? rows.find((row) => row.configured && !previous.some((old) => old.id === row.id))?.id ?? provider : provider;
+      return provider === "custom" ? rows.find((row) => isCustomProviderId(row.id) && row.configured && !previous.some((old) => old.id === row.id))?.id ?? provider : provider;
     });
     providerWrites = run.catch(() => {});
     return run;
@@ -1918,6 +2008,60 @@ export const useAppStore = create<AppStore>((set, get) => ({
       set({ error: describeError("Could not fork the thread", error) });
       return null;
     }
+  },
+
+  openSideChat: async (sessionId) => {
+    const source = get().threads.find((thread) => thread.sessionId === sessionId);
+    if (!source) return null;
+    if (source.status === "running") { set({ error: "Wait for the turn to finish before opening a side chat." }); return null; }
+    const preview = get().preview;
+    try {
+      const opened = preview
+        ? { sessionId: `preview-${uid()}` }
+        : await bridge<{ sessionId: string }>("forkSession", { agentId: "harness", sessionId, sideChat: true });
+      const title = `Side chat · ${source.title}`.slice(0, 200);
+      const sideChat: Thread = {
+        sessionId: opened.sessionId,
+        agentId: "harness",
+        workspacePath: source.workspacePath,
+        worktree: source.worktree,
+        title,
+        customTitle: true,
+        order: Date.now(),
+        updatedAt: new Date().toISOString(),
+        status: "idle",
+        unread: false,
+        items: preview ? [...source.items] : [],
+        opened: preview,
+        historyExhausted: preview,
+        config: { ...source.config, mode: "plan", orchestrator: null },
+        modes: source.modes,
+        sideChat: true,
+        sideChatOf: { sessionId: source.sessionId, title: source.title },
+      };
+      set({ threads: [sideChat, ...get().threads] });
+      scheduleMemory(get);
+      await get().selectThread(opened.sessionId);
+      return opened.sessionId;
+    } catch (error) {
+      set({ error: describeError("Could not open a side chat", error) });
+      return null;
+    }
+  },
+
+  closeSideChat: async (sessionId) => {
+    const thread = get().threads.find((item) => item.sessionId === sessionId);
+    if (!thread?.sideChat) return;
+    const confirmed = await get().confirm({
+      title: "Close this side chat?",
+      body: "Its conversation is permanently deleted. The thread it came from and its history are unchanged.",
+      confirmLabel: "Close side chat",
+    });
+    if (!confirmed) return;
+    const sourceId = thread.sideChatOf?.sessionId;
+    await get().deleteThread(sessionId);
+    if (get().threads.some((item) => item.sessionId === sessionId)) return;
+    if (sourceId && get().threads.some((item) => item.sessionId === sourceId)) await get().selectThread(sourceId);
   },
 
   editAndResend: async (sessionId, turnId, value, images, refs) => {
@@ -2635,6 +2779,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       await get().applyHarnessRules();
       await get().applyHarnessLimits();
       await get().applyHarnessHooks();
+      await get().applyHarnessFallbacks();
       const opened = await bridge<{ agentConfig?: AgentSessionConfig; alreadyOpen?: boolean; history?: { cursor: string | null; exhausted: boolean } }>("resumeSession", { agentId: "harness", sessionId, historyLimit: TRANSCRIPT_PAGE_SIZE });
       // A reopened thread keeps the app's permission mode.
       const approvalMode = approvalModeForAgent("harness", thread.config?.approvalMode);
@@ -2678,7 +2823,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const state = get();
     const rank = new Map(state.workspaces.map((workspace, index) => [workspace.path, index]));
     const ordered = state.threads
-      .filter((thread) => !thread.archived && rank.has(thread.workspacePath))
+      .filter((thread) => !thread.archived && !thread.sideChat && rank.has(thread.workspacePath))
       .sort((a, b) => rank.get(a.workspacePath)! - rank.get(b.workspacePath)! || Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || (b.order ?? 0) - (a.order ?? 0));
     const next = nextAttentionThread(ordered, state.selectedSessionId);
     if (next && next.sessionId !== state.selectedSessionId) await get().selectThread(next.sessionId);
@@ -2727,6 +2872,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
         await get().applyHarnessRules();
         await get().applyHarnessLimits();
         await get().applyHarnessHooks();
+        await get().applyHarnessFallbacks();
+      await get().applyHarnessFallbacks();
         let opened: { sessionId: string; agentConfig?: AgentSessionConfig };
         try {
           opened = await bridge<{ sessionId: string; agentConfig?: AgentSessionConfig }>("startSession", { agentId, grantId: worktree?.grantId ?? workspace.grantId ?? undefined, ...(orchestrator ? { orchestrator } : { modelId: ownModel ? config.modelId : undefined, reasoningEffort: config.effort }), ...(mode ? { mode } : {}), ...(approvalMode ? { approvalMode } : {}) });
@@ -2802,6 +2949,42 @@ export const useAppStore = create<AppStore>((set, get) => ({
     return restored;
   },
 
+  rewindToStep: async (sessionId, turnId, itemId) => {
+    const state = get();
+    const thread = state.threads.find((item) => item.sessionId === sessionId);
+    const workspace = threadScope(state, thread);
+    const snapshot = thread?.snapshots?.[turnId];
+    const step = snapshot?.steps?.find((item) => item.itemId === itemId);
+    const key = `${turnId}:${itemId}`;
+    if (!thread || !workspace || !snapshot || !step || step.state !== "ready" || thread.snapshotPending || thread.rewindPending || state.submitting || thread.status === "running") return false;
+    const update = (patch: Partial<Thread>) => set({ threads: get().threads.map((item) => item.sessionId === sessionId ? { ...item, ...patch } : item) });
+    let restored = false;
+    update({ snapshotPending: key, snapshotError: undefined });
+    try {
+      const confirmed = await state.confirm({ title: "Rewind files to this tool call?", body: "Glitter restores the workspace files to the state captured at this step and undoes the file changes made by later tool calls in the turn. Earlier work in the turn stays. Every affected file must still match its saved state; otherwise nothing is restored. The conversation is unchanged.", confirmLabel: "Rewind files" });
+      if (!confirmed) return false;
+      const live = get().threads.find((item) => item.sessionId === sessionId);
+      if (!live || live.status === "running" || get().submitting || get().selectedSessionId !== sessionId || get().selectedWorkspaceId !== workspace.id || threadScope(get(), live)?.grantId !== workspace.grantId || live.snapshots?.[turnId] !== snapshot) return false;
+      if (state.preview) {
+        update({ snapshots: { ...live.snapshots, [turnId]: { ...snapshot, steps: snapshot.steps?.map((entry) => entry.itemId === itemId ? { ...entry, state: "undone" } : entry) } }, notice: { level: "info", message: "Preview — no workspace files were changed." } });
+        return true;
+      }
+      if (!workspace.grantId) throw new Error(UNGRANTED_ERROR);
+      const selection = selectionVersion;
+      await runGitMutation(workspace, selection, async () => {
+        const result = await rewindSnapshotStep(workspace.grantId!, sessionId, snapshot.snapshotId, itemId);
+        if (result.conflicts.length) throw new Error(`Files changed since this step: ${result.conflicts.slice(0, 8).join(", ")}${result.conflicts.length > 8 ? ` and ${result.conflicts.length - 8} more` : ""}. Nothing was restored.`);
+        restored = true;
+        const current = get().threads.find((item) => item.sessionId === sessionId);
+        if (current?.snapshots?.[turnId] === snapshot) update({ snapshots: { ...current.snapshots, [turnId]: result.snapshot } });
+        return gitSnapshot(workspace.grantId!);
+      });
+      get().refreshFileIndex();
+    } catch (error) { update({ snapshotError: { turnId, message: describeError(restored ? "Files restored; Changes could not refresh" : "Rewind to this step failed", error) } }); }
+    finally { update({ snapshotPending: undefined }); }
+    return restored;
+  },
+
   sendPrompt: async (options) => {
     const initial = get();
     const active = currentThread(initial);
@@ -2814,6 +2997,13 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const images = initial.images;
     const refs = initial.contextRefs;
     if (!text && !images.length && !refs.length) return false;
+    if (active && initial.spendCapUsd) {
+      const spend = threadSpendUsd(initial, active);
+      if (spend != null && spend >= initial.spendCapUsd) {
+        set({ error: `This thread has reached its estimated spend cap (${formatCost(spend)}). Raise the cap in Settings → Permissions or start a new thread.` });
+        return false;
+      }
+    }
     const payload = composePrompt(text, refs);
     // Persist the draft now: a pending debounce firing mid-send would be fine
     // (it reads get() at fire time), but this guarantees it lands before the
@@ -2856,6 +3046,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       await get().applyHarnessRules();
       await get().applyHarnessLimits();
       await get().applyHarnessHooks();
+      await get().applyHarnessFallbacks();
       // A leading `/selector` invokes a session skill for real: the typed
       // spelling matches the catalog verbatim (unknown stays plain text),
       // and the invocation travels as a structured skill part.
@@ -3021,6 +3212,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       await get().applyHarnessRules();
       await get().applyHarnessLimits();
       await get().applyHarnessHooks();
+      await get().applyHarnessFallbacks();
       if (!get().preview) await bridge("respondUserInput", { sessionId, userInputId, response });
       update({ userInputs: get().threads.find((item) => item.sessionId === sessionId)?.userInputs?.filter((request) => request.userInputId !== userInputId) });
     } catch (error) { update({ error: sentenceAfter(describeError("Could not respond", error), "Your answer is retained; retry or cancel the question.") }); }
@@ -3749,6 +3941,7 @@ async function deliverApprovalFeedback(sessionId: string): Promise<void> {
     await useAppStore.getState().applyHarnessRules();
     await useAppStore.getState().applyHarnessLimits();
     await useAppStore.getState().applyHarnessHooks();
+    await useAppStore.getState().applyHarnessFallbacks();
     let steered = false;
     if (thread.status === "running" && !state.preview) {
       try {
@@ -4053,6 +4246,7 @@ export function bindBridgeEvents() {
       update(data.sessionId, (thread) => withLateUsage({ ...thread, plan: data.plan ?? thread.plan, planAnchor: data.plan ? planAnchorFor(thread, data.plan) : thread.planAnchor, goal: data.goal ?? thread.goal, context: data.context !== undefined ? data.context : thread.context, usage: data.usage ?? thread.usage, hostBranch: data.branch ?? thread.hostBranch }));
       // Usage reported after the turn ended replaces that turn's estimate in the ledger.
       if (data.usage) recordUsage(useAppStore.getState, useAppStore.setState, data.sessionId);
+      if (data.usage) stopForSpendCap(data.sessionId);
     }
     if (event === "modelCall") {
       const data = payload as BridgeEventPayloads["modelCall"];
@@ -4340,7 +4534,7 @@ function rescope(get: () => AppStore, set: (patch: Partial<AppStore>) => void, f
 function workspaceThreads(state: Pick<AppStore, "threads" | "workspaces" | "selectedWorkspaceId">): Thread[] {
   const path = currentWorkspace(state)?.path;
   return state.threads
-    .filter((thread) => thread.workspacePath === path && !thread.archived)
+    .filter((thread) => thread.workspacePath === path && !thread.archived && !thread.sideChat)
     .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || (b.order ?? 0) - (a.order ?? 0));
 }
 

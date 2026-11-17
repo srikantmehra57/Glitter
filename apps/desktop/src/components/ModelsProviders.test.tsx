@@ -35,7 +35,14 @@ describe("models & providers panel", () => {
     expect(screen.queryByText(/Hidden models and providers stay out/)).not.toBeInTheDocument();
   });
 
-  it("connects a provider from the gallery, links to where a key is made, and shows only its mask", async () => {
+  it("orders Providers before New thread defaults, Fallback models, and Web search", () => {
+    render(<ModelsProviders draft={DEFAULT_SETTINGS} edit={noop} />);
+    const headings = screen.getAllByRole("heading", { level: 4 }).map((el) => el.textContent);
+    expect(headings.indexOf("Providers")).toBeLessThan(headings.indexOf("New thread defaults"));
+    expect(headings.indexOf("New thread defaults")).toBeLessThan(headings.indexOf("Fallback models"));
+  });
+
+  it("connects a provider from the gallery, shows overview and card summary, and opens connection settings on demand", async () => {
     render(<ModelsProviders draft={DEFAULT_SETTINGS} edit={noop} />);
     fireEvent.click(screen.getByRole("button", { name: "Add provider" }));
     fireEvent.click(screen.getByRole("button", { name: /NVIDIA NIM/ }));
@@ -55,14 +62,21 @@ describe("models & providers panel", () => {
     expect(within(form).getByLabelText("API key")).toHaveAttribute("type", "text");
     fireEvent.click(within(form).getByRole("button", { name: "Connect" }));
 
-    const rail = await screen.findByRole("navigation", { name: "Connected providers" });
-    expect(within(rail).getByRole("button", { name: /NVIDIA NIM/ })).toBeInTheDocument();
-    expect(await screen.findByText("Connected")).toBeInTheDocument();
-    expect(within(screen.getByRole("form", { name: "Connection settings" })).getByLabelText("API key").getAttribute("placeholder")).toContain("••••5678");
+    const nav = await screen.findByRole("navigation", { name: "Connected providers" });
+    expect(within(nav).getByRole("button", { name: /NVIDIA NIM/ })).toBeInTheDocument();
+    const card = screen.getByRole("region", { name: "NVIDIA NIM" });
+    expect(within(card).getByText("Connected")).toBeInTheDocument();
+    expect(within(card).getByText("Key ••••5678")).toBeInTheDocument();
+
+    // Expanding connection settings shows the masked placeholder and disables Save until edited.
+    fireEvent.click(within(card).getByRole("button", { name: "Edit connection" }));
+    const editForm = screen.getByRole("form", { name: "Connection settings" });
+    expect(within(editForm).getByLabelText("API key").getAttribute("placeholder")).toContain("••••5678");
+    expect(within(editForm).getByRole("button", { name: "Save" })).toBeDisabled();
     expect(document.body.textContent).not.toContain("nvapi-secret");
   });
 
-  it("adds a named custom endpoint with its API type, then another beside it, and removes only one", async () => {
+  it("adds a named custom endpoint, allows changing URL to keyless server, and removes only one", async () => {
     render(<ModelsProviders draft={DEFAULT_SETTINGS} edit={noop} />);
     fireEvent.click(screen.getByRole("button", { name: "Add provider" }));
     fireEvent.click(screen.getByRole("button", { name: /Create custom endpoint/ }));
@@ -74,8 +88,17 @@ describe("models & providers panel", () => {
     fireEvent.change(within(screen.getByRole("form", { name: "Connection settings" })).getByLabelText("API key"), { target: { value: "gw-secret-9012" } });
     fireEvent.click(screen.getByRole("button", { name: "Add endpoint" }));
 
-    const rail = await screen.findByRole("navigation", { name: "Connected providers" });
-    expect(await within(rail).findByRole("button", { name: /Work gateway/ })).toBeInTheDocument();
+    const nav = await screen.findByRole("navigation", { name: "Connected providers" });
+    expect(await within(nav).findByRole("button", { name: /Work gateway/ })).toBeInTheDocument();
+
+    // Editing URL on a keyed custom endpoint warns that the saved key clears, without trapping save.
+    const workCard = screen.getByRole("region", { name: "Work gateway" });
+    fireEvent.click(within(workCard).getByRole("button", { name: "Edit connection" }));
+    const editForm = screen.getByRole("form", { name: "Connection settings" });
+    expect(within(editForm).getByRole("button", { name: "Save" })).toBeDisabled();
+    fireEvent.change(within(editForm).getByLabelText("Base URL"), { target: { value: "http://localhost:8000/v1" } });
+    expect(within(editForm).getByText(/Changing the address clears the saved key/)).toBeInTheDocument();
+    expect(within(editForm).getByRole("button", { name: "Save" })).toBeEnabled();
 
     // A second endpoint lands under its own name; the first is untouched.
     fireEvent.click(screen.getByRole("button", { name: "Add provider" }));
@@ -83,24 +106,27 @@ describe("models & providers panel", () => {
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "vLLM" } });
     fireEvent.change(screen.getByLabelText("Base URL"), { target: { value: "http://localhost:8000/v1" } });
     fireEvent.click(screen.getByRole("button", { name: "Add endpoint" }));
-    expect(await within(rail).findByRole("button", { name: /vLLM/ })).toBeInTheDocument();
-    expect(within(rail).getByRole("button", { name: /Work gateway/ })).toBeInTheDocument();
+    const navAfter = await screen.findByRole("navigation", { name: "Connected providers" });
+    expect(await within(navAfter).findByRole("button", { name: /vLLM/ })).toBeInTheDocument();
+    expect(within(navAfter).getByRole("button", { name: /Work gateway/ })).toBeInTheDocument();
 
     // Removing one removes only that one.
-    fireEvent.click(within(rail).getByRole("button", { name: /vLLM/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
-    await waitFor(() => expect(within(rail).queryByRole("button", { name: /vLLM/ })).not.toBeInTheDocument());
-    expect(within(rail).getByRole("button", { name: /Work gateway/ })).toBeInTheDocument();
+    const vllmCard = screen.getByRole("region", { name: "vLLM" });
+    fireEvent.click(within(vllmCard).getByRole("button", { name: "Remove" }));
+    await waitFor(() => expect(within(navAfter).queryByRole("button", { name: /vLLM/ })).not.toBeInTheDocument());
+    expect(within(navAfter).getByRole("button", { name: /Work gateway/ })).toBeInTheDocument();
   });
 
-  it("shows an empty rail with the add-provider action and no model action", () => {
+  it("shows empty overview and gallery with no model action when no providers are connected", () => {
     render(<ModelsProviders draft={DEFAULT_SETTINGS} edit={noop} />);
-    expect(screen.getByText("No providers connected")).toBeInTheDocument();
+    expect(screen.getByText("None connected")).toBeInTheDocument();
+    expect(screen.getByText("Connect your first provider")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Add model" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Add provider" })).toBeEnabled();
   });
 
-  it("shows only connected providers, scopes the model list to the selected one, and marks readiness", () => {
+  it("shows all connected providers at full width, filters via pills, marks user default & fallback, and preserves test results", async () => {
+    const testModel = vi.fn(async () => ({ latencyMs: 450, firstTokenMs: 210, reply: "ready" }));
     seedStore({
       providerStatus: [
         { id: "openai", configured: true, keyHint: null, baseUrl: null },
@@ -108,23 +134,55 @@ describe("models & providers panel", () => {
         { id: "kilo", configured: false, keyHint: null, baseUrl: null },
       ],
       modelLibrary: [entry("openai", "one", "One"), entry("anthropic", "two", "Two"), entry("anthropic", "three", "Three")],
-      models: [],
+      models: [{ modelId: "openai/one", providerId: "openai", displayLabel: "One", isDefault: true }],
+      testModel,
     });
-    render(<ModelsProviders draft={DEFAULT_SETTINGS} edit={noop} />);
-    const rail = screen.getByRole("navigation", { name: "Connected providers" });
-    expect(within(rail).getAllByRole("button")).toHaveLength(2);
+    render(<ModelsProviders draft={{ ...DEFAULT_SETTINGS, defaultModel: "anthropic/two", harnessFallbacks: ["openai/one"] }} edit={noop} />);
+    const nav = screen.getByRole("navigation", { name: "Connected providers" });
+    expect(within(nav).getAllByRole("button")).toHaveLength(3); // All + OpenAI + Anthropic
     expect(screen.queryByText("Kilo API")).not.toBeInTheDocument();
-    // OpenAI has one model (ready dot); Anthropic has two.
-    expect(within(rail).getByRole("button", { name: /OpenAI/ }).querySelector(".provider-dot.ready")).not.toBeNull();
-    fireEvent.click(within(rail).getByRole("button", { name: /OpenAI/ }));
+
+    // All view shows both cards at once, with user Default and Fallback #1 badges.
+    expect(screen.getByRole("button", { name: "Edit One" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Edit Two" })).toBeInTheDocument();
+    expect(screen.getByText("Default")).toBeInTheDocument();
+    expect(screen.getByText("Fallback #1")).toBeInTheDocument();
+    expect(within(nav).getByRole("button", { name: /OpenAI/ }).querySelector(".provider-dot.ready")).not.toBeNull();
+
+    // Filter to OpenAI and test its model.
+    fireEvent.click(within(nav).getByRole("button", { name: /OpenAI/ }));
     expect(screen.getByRole("button", { name: "Edit One" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Edit Two" })).not.toBeInTheDocument();
-    fireEvent.click(within(rail).getByRole("button", { name: /Anthropic/ }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Test One" }));
+    expect(await screen.findByText("450 ms")).toBeInTheDocument();
+
+    // Filter to Anthropic, then return to OpenAI — test result is preserved.
+    fireEvent.click(within(nav).getByRole("button", { name: /Anthropic/ }));
     expect(screen.getByRole("button", { name: "Edit Two" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Edit Three" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Edit One" })).not.toBeInTheDocument();
+
+    fireEvent.click(within(nav).getByRole("button", { name: /OpenAI/ }));
+    expect(screen.getByText("450 ms")).toBeInTheDocument();
+
+    fireEvent.click(within(nav).getByRole("button", { name: /Anthropic/ }));
     fireEvent.click(screen.getAllByRole("button", { name: "Add model" })[0]);
     expect(screen.getByRole("button", { name: "Provider" })).toHaveTextContent("Anthropic");
+  });
+
+  it("keeps model metadata visible when a reply test fails", async () => {
+    seedStore({
+      providerStatus: [{ id: "openai", configured: true, keyHint: null, baseUrl: null }],
+      modelLibrary: [{ ...entry("openai", "gpt-5", "GPT-5"), contextWindow: 400000 }],
+      models: [],
+      testModel: vi.fn(async () => { throw new Error("Rate limit reached"); }),
+    });
+    render(<ModelsProviders draft={DEFAULT_SETTINGS} edit={noop} />);
+    fireEvent.click(screen.getByRole("button", { name: "Test GPT-5" }));
+    expect(await screen.findByText("No reply")).toBeInTheDocument();
+    expect(screen.getByText(/400K context/)).toBeInTheDocument();
+    expect(screen.getByText(/Rate limit reached/)).toBeInTheDocument();
   });
 
   it("flags a connected provider with no models as needing one", () => {
@@ -134,8 +192,8 @@ describe("models & providers panel", () => {
       models: [],
     });
     render(<ModelsProviders draft={DEFAULT_SETTINGS} edit={noop} />);
-    const rail = screen.getByRole("navigation", { name: "Connected providers" });
-    expect(within(rail).getByRole("button", { name: /OpenAI/ }).querySelector(".provider-dot.ready")).toBeNull();
+    const nav = screen.getByRole("navigation", { name: "Connected providers" });
+    expect(within(nav).getByRole("button", { name: /OpenAI/ }).querySelector(".provider-dot.ready")).toBeNull();
     expect(screen.getByText("No models are configured")).toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: "Add model" }).length).toBeGreaterThan(0);
   });

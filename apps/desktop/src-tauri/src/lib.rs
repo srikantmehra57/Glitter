@@ -175,6 +175,7 @@ const BRIDGE_METHODS: &[&str] = &[
     "harnessLimits",
     "harnessRules",
     "harnessHooks",
+    "harnessFallbacks",
     "orchestratorProbe",
     "browserOpen",
     "browserControl",
@@ -804,8 +805,9 @@ fn sidecar_path(state: &AppState) -> Result<PathBuf, String> {
 fn snapshot_barrier<R: Runtime>(app: &AppHandle<R>, payload: &Value) {
     let Some(session) = payload.get("sessionId").and_then(Value::as_str).filter(|s| !s.is_empty() && s.len() <= 128) else { return; };
     let Some(turn) = payload.get("turnId").and_then(Value::as_str).filter(|s| !s.is_empty() && s.len() <= 128) else { return; };
+    let Some(item) = payload.get("itemId").and_then(Value::as_str).filter(|s| !s.is_empty() && s.len() <= 256) else { return; };
     let Some(barrier) = payload.get("barrierId").and_then(Value::as_str).filter(|s| uuid::Uuid::parse_str(s).is_ok()) else { return; };
-    let (session, turn, barrier) = (session.to_owned(), turn.to_owned(), barrier.to_owned());
+    let (session, turn, item, barrier) = (session.to_owned(), turn.to_owned(), item.to_owned(), barrier.to_owned());
     let handle = app.clone();
     std::thread::spawn(move || {
         let state = handle.state::<AppState>();
@@ -814,6 +816,9 @@ fn snapshot_barrier<R: Runtime>(app: &AppHandle<R>, payload: &Value) {
                 snapshot_window(&root, || {
                     if let Ok(mut snapshots) = state.snapshots.lock() {
                         snapshots.prepare_mutation(&grant, &root, &session, &turn);
+                        // Best effort: a failed step checkpoint must never stop
+                        // the tool or invalidate the whole turn's Undo state.
+                        let _ = snapshots.capture_step(&grant, &root, &session, &turn, &item);
                     }
                 }, |(), clean| {
                     if !clean || snapshot_owner(&state, &grant, &session).ok().as_ref() != Some(&root) {
@@ -1050,6 +1055,13 @@ fn bridge_request_impl<R: Runtime>(state: &AppState, app: &AppHandle<R>, id: Str
     // native side resolves every grant itself and injects the canonical root.
     // A grant that cannot be resolved fails the call before the bridge spawns.
     let mut call_grant: Option<String> = None;
+    if method == "harnessRules" {
+        if let Some(grant_id) = params.get("grantId").and_then(Value::as_str) {
+            let root = grant_root(state, grant_id)?;
+            params.as_object_mut().ok_or("Bridge parameters must be an object")?
+                .insert("workspaceRoot".into(), Value::String(root.to_string_lossy().into_owned()));
+        }
+    }
     if method == "startSession" {
         let grant_id = params.get("grantId").and_then(Value::as_str).unwrap_or("").to_string();
         let root = grant_root(state, &grant_id)?;
@@ -1122,6 +1134,11 @@ fn bridge_request_impl<R: Runtime>(state: &AppState, app: &AppHandle<R>, id: Str
                 let dir = grant_root(state, &grant_id).ok()?;
                 worktree_origin(state, &store, &dir)
             });
+            if matches!(method.as_str(), "startSession" | "resumeSession") {
+                let scope = origin.clone().unwrap_or(grant_root(state, &grant_id)?);
+                params.as_object_mut().ok_or("Bridge parameters must be an object")?
+                    .insert("permissionWorkspaceRoot".into(), Value::String(scope.to_string_lossy().into_owned()));
+            }
             mcp_consent::inject(state, &grant_id, origin.as_deref(), &mut params)?;
         }
     }
@@ -1302,6 +1319,24 @@ async fn turn_snapshot_restore<R: Runtime>(app: AppHandle<R>, grant_id: String, 
         // Resolve again after waiting behind another native mutation.
         snapshot_owner(&state, &grant_id, &session_id)?;
         snapshots.restore(&grant_id, &root, &session_id, &snapshot_id, reapply)
+    })
+    .await
+}
+
+/// Restore only the files changed after one tool call. The renderer cannot
+/// nominate paths or trees; it names a tool item the native side recorded.
+#[tauri::command]
+async fn turn_snapshot_rewind_step<R: Runtime>(app: AppHandle<R>, grant_id: String, session_id: String, snapshot_id: String, item_id: String) -> Result<snapshots::RestoreResult, String> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let root = snapshot_owner(&state, &grant_id, &session_id)?;
+        let _write = git_write_lock();
+        record_workspace_mutation(&root);
+        let mut snapshots = state.snapshots.lock().map_err(|_| "Snapshot storage is unavailable.")?;
+        snapshots.open(app.path().app_data_dir().map_err(|_| "Snapshot storage is unavailable.")?.join("turn-snapshots"))?;
+        // Resolve again after waiting behind another native mutation.
+        snapshot_owner(&state, &grant_id, &session_id)?;
+        snapshots.rewind_to_step(&grant_id, &root, &session_id, &snapshot_id, &item_id)
     })
     .await
 }
@@ -4813,6 +4848,7 @@ pub fn run() {
                 git_review,
                 turn_snapshots,
                 turn_snapshot_restore,
+                turn_snapshot_rewind_step,
                 turn_snapshots_forget,
                 git_init,
                 git_worktree_create,
@@ -6456,6 +6492,12 @@ while :; do sleep 1; done
         let again = mint_grant(&state, canon.clone()).unwrap();
         assert_eq!(grant.grant_id, again.grant_id, "re-picking a root returns its grant");
 
+        assert!(call("rules-ungranted", "harnessRules", json!({ "agentId": "harness", "grantId": "missing", "rules": [] })).is_err());
+        assert!(call("rules-root", "harnessRules", json!({ "agentId": "harness", "workspaceRoot": "/etc", "rules": [] })).is_err());
+        call("rules-scoped", "harnessRules", json!({ "agentId": "harness", "grantId": grant.grant_id, "rules": [{ "effect": "deny", "rule": "Edit(local.txt)" }] })).unwrap();
+        assert!(wait_until(|| response_for(&lines, "rules-scoped").is_some(), E2E_WAIT_MS));
+        assert_eq!(response_for(&lines, "rules-scoped").unwrap()["result"]["workspaceRoot"], canon.to_string_lossy().to_string());
+
         // A session call without a grant id is refused before the bridge.
         assert!(call("n0", "startSession", json!({})).is_err());
 
@@ -6463,6 +6505,8 @@ while :; do sleep 1; done
         // otherwise) and the response binds session -> grant via the snoop.
         call("r1", "startSession", json!({ "grantId": grant.grant_id })).unwrap();
         assert!(wait_until(|| state.sessions.lock().unwrap().get("s-1") == Some(&grant.grant_id), E2E_WAIT_MS), "session did not bind to the grant");
+        assert!(wait_until(|| response_for(&lines, "r1").is_some(), E2E_WAIT_MS), "start response never arrived");
+        assert_eq!(response_for(&lines, "r1").unwrap()["result"]["permissionWorkspaceRoot"], canon.to_string_lossy().to_string());
 
         // Export only follows a bound session, and native code supplies its root.
         assert!(call("export-nope", "exportSession", json!({ "sessionId": "s-nope" })).is_err());

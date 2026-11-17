@@ -303,6 +303,20 @@ test('run limits survive settings persistence with bounded defaults', () => {
     { maxSteps: 400, maxSubagentSteps: 1, approvalTtlMs: 600000, retryElapsedMs: 0 });
 });
 
+test('the thread spend cap persists as a bounded whole-dollar amount', () => {
+  assert.equal(DEFAULT_SETTINGS.spendCapUsd, 0);
+  assert.equal(settingsFields({ ...DEFAULT_SETTINGS, spendCapUsd: 7 }).spendCapUsd, 7);
+  assert.equal(settingsFields({ ...DEFAULT_SETTINGS, spendCapUsd: -5 }).spendCapUsd, 0);
+  assert.equal(settingsFields({ ...DEFAULT_SETTINGS, spendCapUsd: 9999 }).spendCapUsd, 1000);
+  assert.equal(settingsFields({ ...DEFAULT_SETTINGS, spendCapUsd: 2.7 }).spendCapUsd, 2);
+  assert.equal(settingsFields({ ...DEFAULT_SETTINGS, spendCapUsd: 'bad' }).spendCapUsd, 0);
+});
+
+test('fallback models persist as a bounded, deduplicated chain', () => {
+  assert.deepEqual(settingsFields({ ...DEFAULT_SETTINGS, harnessFallbacks: undefined }).harnessFallbacks, []);
+  assert.deepEqual(settingsFields({ ...DEFAULT_SETTINGS, harnessFallbacks: [' a/b ', 'a/b', '', 7, 'c/d', 'e/f', 'g/h', 'i/j'] }).harnessFallbacks, ['a/b', 'c/d', 'e/f', 'g/h', 'i/j']);
+});
+
 test('the theme engine resolves appearance settings to root attributes and the shell opacity', () => {
   const base = { theme: 'system', darkIntensity: 'mid', accentColor: 'ember', accentSidebar: false, sidebarTranslucency: 50 };
   const desktop = { prefersDark: true, windowMaterial: true, reducedTransparency: false };
@@ -1118,6 +1132,10 @@ test('permission rules normalize to what the native side accepts and stay findab
   assert.deepEqual(settingsFields({ ...DEFAULT_SETTINGS, harnessRules: rules }).harnessRules, normalized);
   assert.deepEqual(settingsFields({ ...DEFAULT_SETTINGS, harnessRules: 'nonsense' }).harnessRules, []);
   assert.deepEqual(settingsFields(DEFAULT_SETTINGS).harnessRules, []);
+  assert.deepEqual(settingsFields({ ...DEFAULT_SETTINGS, workspaceHarnessRules: { '/repo': rules, relative: rules, '/other': [] } }).workspaceHarnessRules, { '/repo': normalized });
+  assert.deepEqual(settingsFields({ ...DEFAULT_SETTINGS, workspaceHarnessRules: null }).workspaceHarnessRules, {});
+  assert.ok(settingsTabsMatching('workspace rules').includes('Permissions'));
+  assert.ok(settingsTabsMatching('project rules').includes('Permissions'));
   for (const query of ['rules', 'denylist', 'always allow', 'permission rules']) assert.ok(settingsTabsMatching(query).includes('Permissions'), query);
 
   // Run limits (L8): clamped to the shared bounds on load, garbage falls back to defaults.

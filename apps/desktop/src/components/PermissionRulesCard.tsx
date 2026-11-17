@@ -1,7 +1,8 @@
 import { useId, useState } from "react";
 import { DEFAULT_PROTECTED_PATHS, HARNESS_RULE_LENGTH, HARNESS_RULE_LIMIT, PROTECTED_PATH_LENGTH, PROTECTED_PATH_LIMIT, effectiveProtectedPaths, harnessRuleProblem, protectedPathProblem } from "../lib/permissionRules";
-import type { PermissionRule, PermissionRuleEffect } from "../lib/types";
-import { SectionHead } from "./SettingsSection";
+import type { PermissionRule, PermissionRuleEffect, Workspace } from "../lib/types";
+import { SectionHead, SettingRow } from "./SettingsSection";
+import { SelectMenu } from "./SelectMenu";
 
 const EXAMPLES = "Bash(npm test) · Bash(npm run *) · Read(.env) · WebFetch(docs.example.com) · WebSearch · Mcp(github) · Network";
 
@@ -10,15 +11,32 @@ const EXAMPLES = "Bash(npm test) · Bash(npm run *) · Read(.env) · WebFetch(do
  * agent. The harness reads the syntax and answers with the rules it could not
  * parse; those are shown here and ignored there, never widened into a grant.
  */
-export function PermissionRulesCard({ rules, onChange, problems, syncError, onRetry }: {
+export function PermissionRulesCard({ rules, onChange, workspaces, workspaceRules, onWorkspaceChange, problems, syncError, onRetry }: {
   rules: PermissionRule[];
   onChange: (rules: PermissionRule[]) => void;
+  workspaces: Pick<Workspace, "path" | "name">[];
+  workspaceRules: Record<string, PermissionRule[]>;
+  onWorkspaceChange: (path: string, rules: PermissionRule[]) => void;
   problems: string[];
   syncError?: string | null;
   onRetry?: () => void;
 }) {
+  const id = useId();
+  const [selection, setSelection] = useState("");
+  const workspace = workspaces.find((entry) => entry.path === selection);
+  const scope = workspace?.path ?? "";
+  const current = scope ? workspaceRules[scope] ?? [] : rules;
+  const change = (next: PermissionRule[]) => scope ? onWorkspaceChange(scope, next) : onChange(next);
   return <>
-    <SectionHead title="Rules" help="Your own lists, applied to every thread." />
+    <SectionHead title="Rules" help="Global rules apply everywhere. Workspace rules add to them; a deny in either list always wins." />
+    <section className="settings-card" aria-label="Rule scope">
+      <SettingRow label={<label htmlFor={id}>Rules for</label>} help={workspace ? `${workspace.path} — includes this workspace’s worktree threads. Global rules still apply.` : "All threads inherit these rules. Choose a workspace to add rules only there."}>
+        <SelectMenu id={id} ariaLabel="Rules for" value={scope} placeholder="All workspaces" options={[
+          { value: "", label: "All workspaces", description: "Global rules" },
+          ...workspaces.map((entry) => ({ value: entry.path, label: entry.name, description: entry.path })),
+        ]} onChange={setSelection} />
+      </SettingRow>
+    </section>
     {syncError ? <div className="settings-note danger" role="alert">
       <p>{syncError}</p>
       {onRetry ? <button type="button" className="text-btn" onClick={onRetry}>Retry applying rules</button> : null}
@@ -28,8 +46,8 @@ export function PermissionRulesCard({ rules, onChange, problems, syncError, onRe
       <ul>{problems.map((problem) => <li key={problem}>{problem}</li>)}</ul>
       <span>They are ignored until you fix them. Nothing was widened to make them work.</span>
     </div> : null}
-    <RuleList effect="allow" title="Always allow" help="Skips the approval this rule names, for commands, web calls and MCP tools. A risky command still asks, and the danger checks still run." placeholder="Bash(npm test)" rules={rules} onChange={onChange} />
-    <RuleList effect="deny" title="Never allow" help="Matching tool calls are refused in every permission mode, including Full access." placeholder="Edit(.env)" rules={rules} onChange={onChange} />
+    <RuleList effect="allow" title="Always allow" help="Skips the approval this rule names, for commands, web calls and MCP tools. A risky command still asks, and the danger checks still run." placeholder="Bash(npm test)" rules={current} onChange={change} key={`${scope}:allow`} />
+    <RuleList effect="deny" title="Never allow" help="Matching tool calls are refused in every permission mode, including Full access." placeholder="Edit(.env)" rules={current} onChange={change} key={`${scope}:deny`} />
     <p className="settings-note">Write a rule as Tool(pattern): {EXAMPLES}. A path — Edit(.env), Read(.env), Edit(src/**) — is deny-only: edits already run in Ask and Auto, and reads never ask. A Read rule also keeps search out of the file. Network is allow-only. A Bash rule may end in * to cover a command prefix. Edit rules cover built-in edits; commands can still change those files. Rules cannot inspect commands run indirectly by other programs.</p>
   </>;
 }

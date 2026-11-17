@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { build } from 'esbuild';
 import { createServer } from 'node:http';
-import { mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -35,11 +35,11 @@ export { entryKey, normalizeEntry, normalizeLibrary, seedFromSessions } from ${J
 export { webExtension, htmlToText, searchProvider } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/web.ts'))};
 export { mcpConfigFingerprints } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/mcp-config.ts'))};
 export { diagnosticEvent } from ${JSON.stringify(resolve('packages/glitter-harness/src/redaction.ts'))};
-export { McpManager, readMcpServers, readMcpConfig, addMcpServer, removeMcpServer, mcpToolName } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/mcp.ts'))};
+export { McpManager, readMcpServers, readMcpConfig, addMcpServer, removeMcpServer, mcpToolName, mcpToolResult } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/mcp.ts'))};
 export { builtInPrice, mergeModelCost } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/pricing.ts'))};
 `);
 await build({ entryPoints: [join(temporary, 'entry.ts')], bundle: true, platform: 'node', format: 'esm', outfile, logLevel: 'silent' });
-const { heldShells, webExtension, htmlToText, searchProvider, anthropicReasoning, cacheHistory, claudeThinking, HarnessHost, SessionStore, BUILTIN_TOOLS, editProblem, ExtensionRegistry, parseScript, isReadOnly, assessCommand, covers, scopesFor, runGuards, decide, catalogPrompt, discoverSkills, parseFrontmatter, confine, globRegex, runTool, scheduleToolCalls, encodeSegment, repairHistory, interruptedOutput, classifyStreamError, parseRetryAfter, isTruncatedStop, retryBudgetOpen, effortTiers, nativeProviderCredentials, resolveProvider, classifyProviderFailure, McpManager, diagnosticEvent, mcpConfigFingerprints, readMcpServers, readMcpConfig, addMcpServer, removeMcpServer, mcpToolName, builtInPrice, mergeModelCost, safeToolIds, anthropicMessages, openAiMessages, responsesInput, UNKNOWN_CONTEXT_WINDOW, UNKNOWN_OUTPUT_TOKENS, budgetWindow, clipRecency, contextBudget, estimateRequestTokens, fitHistory, fitRequest, headTail, outputReserve, requestOutputTokens, skeleton, transcriptOf, summaryRequest, SUMMARY_SYSTEM, summaryCharLimit, COMPACTION_RECORD_VERSION, compileRules, parseRule, compileProtectedPaths, DEFAULT_PROTECTED_PATHS, APP_PROTECTED_PATHS, appProtectedPathProblem, protectedPathProblem, modelCapabilities, capabilityGaps, entryKey, normalizeEntry, normalizeLibrary, seedFromSessions } = await import(pathToFileURL(outfile).href);
+const { heldShells, webExtension, htmlToText, searchProvider, anthropicReasoning, cacheHistory, claudeThinking, HarnessHost, SessionStore, BUILTIN_TOOLS, editProblem, ExtensionRegistry, parseScript, isReadOnly, assessCommand, covers, scopesFor, runGuards, decide, catalogPrompt, discoverSkills, parseFrontmatter, confine, globRegex, runTool, scheduleToolCalls, encodeSegment, repairHistory, interruptedOutput, classifyStreamError, parseRetryAfter, isTruncatedStop, retryBudgetOpen, effortTiers, nativeProviderCredentials, resolveProvider, classifyProviderFailure, McpManager, diagnosticEvent, mcpConfigFingerprints, readMcpServers, readMcpConfig, addMcpServer, removeMcpServer, mcpToolName, mcpToolResult, builtInPrice, mergeModelCost, safeToolIds, anthropicMessages, openAiMessages, responsesInput, UNKNOWN_CONTEXT_WINDOW, UNKNOWN_OUTPUT_TOKENS, budgetWindow, clipRecency, contextBudget, estimateRequestTokens, fitHistory, fitRequest, headTail, outputReserve, requestOutputTokens, skeleton, transcriptOf, summaryRequest, SUMMARY_SYSTEM, summaryCharLimit, COMPACTION_RECORD_VERSION, compileRules, parseRule, compileProtectedPaths, DEFAULT_PROTECTED_PATHS, APP_PROTECTED_PATHS, appProtectedPathProblem, protectedPathProblem, modelCapabilities, capabilityGaps, entryKey, normalizeEntry, normalizeLibrary, seedFromSessions } = await import(pathToFileURL(outfile).href);
 
 const authorization = async (root, home) => ({ workspaceTrusted: true, ...await mcpConfigFingerprints(root, home) });
 
@@ -60,7 +60,7 @@ function anthropicStub(script) {
     if (String(url).endsWith('/models?limit=1000')) return Response.json({ data: [{ id: 'claude-sonnet-9', display_name: 'Claude Sonnet 9' }, { id: 'claude-haiku-9' }] });
     const body = JSON.parse(init.body);
     calls.push({ url: String(url), headers: init.headers, body });
-    const reply = script[calls.length - 1](body);
+    const reply = await script[calls.length - 1](body);
     return reply instanceof Response ? reply : sse(reply);
   };
   return { calls, fetchImpl };
@@ -557,7 +557,7 @@ test('native checkpoint waits before a mutating tool and does not hold pure read
   const gate = new Promise((resolve) => { release = resolve; });
   const barriers = [];
   const { instance, events } = host(fetchImpl, new SessionStore(await seededStore()), {
-    snapshotBarrier: async (sessionId, turnId) => { barriers.push({ sessionId, turnId }); await gate; },
+    snapshotBarrier: async (sessionId, turnId, itemId) => { barriers.push({ sessionId, turnId, itemId }); await gate; },
   });
   const { sessionId } = await instance.startSession({ workspaceRoot: root, approvalMode: 'guarded' });
   await instance.sendTurn({ sessionId, text: 'Read and write' });
@@ -566,6 +566,7 @@ test('native checkpoint waits before a mutating tool and does not hold pure read
   assert.equal(barriers.length, 1);
   assert.equal(barriers[0].sessionId, sessionId);
   assert.ok(barriers[0].turnId);
+  assert.match(barriers[0].itemId, /:tool:w1$/, "the tool's transcript item is checkpointed");
   await assert.rejects(stat(join(root, 'new.txt')), { code: 'ENOENT' });
   release();
   await until(events, ({ event }) => event === 'turnCompleted');
@@ -725,6 +726,32 @@ test('D3.4: a delegated child forks into its own visible thread through its pare
   await instance.resumeSession({ sessionId: forked.sessionId, workspaceRoot: root });
   await assert.rejects(instance.forkSession({ sessionId: 'h-someone-else', workspaceRoot: root, childSessionId: child.childSessionId }), /not a delegated child/);
   await assert.rejects(instance.forkSession({ sessionId, workspaceRoot: root, childSessionId: sessionId }), /not a delegated child/);
+  await instance.stop();
+});
+
+test('D4.13: a side chat is hidden, read-only, and discarded without touching its source', async () => {
+  const root = await workspace();
+  const store = new SessionStore(await seededStore());
+  const { instance, events } = host(anthropicStub(Array.from({ length: 4 }, () => () => textReply('ok'))).fetchImpl, store);
+  const { sessionId } = await instance.startSession({ workspaceRoot: root, modelId: 'anthropic/claude-sonnet-9' });
+  await instance.sendTurn({ sessionId, text: 'first question' });
+  await settled(events, 1);
+  const side = await instance.forkSession({ sessionId, workspaceRoot: root, sideChat: true });
+  const meta = await store.meta(side.sessionId);
+  assert.equal(meta.sideChat, true);
+  assert.equal(meta.mode, 'plan');
+  assert.match(meta.title, /^Side chat · /);
+  assert.deepEqual((await instance.listSessions(root)).sessions.map((row) => row.sessionId), [sessionId], 'the side chat is hidden from the sidebar');
+  const resumed = await instance.resumeSession({ sessionId: side.sessionId, workspaceRoot: root });
+  assert.equal(resumed.agentConfig.mode, 'plan');
+  await assert.rejects(instance.setMode(side.sessionId, 'build'), /read-only/);
+  assert.match(JSON.stringify((await store.read(side.sessionId)).messages), /first question/, 'the source conversation is cloned');
+  await instance.sendTurn({ sessionId: side.sessionId, text: 'why?' });
+  await settled(events, 2);
+  assert.match(JSON.stringify((await store.read(side.sessionId)).messages), /why\?/);
+  assert.doesNotMatch(JSON.stringify((await store.read(sessionId)).messages), /why\?/, 'the source is untouched');
+  await instance.deleteSession({ sessionId: side.sessionId, workspaceRoot: root });
+  assert.ok(await store.meta(sessionId), 'the source remains');
   await instance.stop();
 });
 
@@ -5470,6 +5497,89 @@ test('a background shell keeps running, reports new output, and stops with kill_
   assert.equal((await runTool(root, 'bash_output', { shell_id: id }, undefined, options)).isError, true, 'a stopped shell is gone');
 });
 
+test('D3.6: a thread shell keeps its directory and toolchain environment between calls', async () => {
+  const root = await workspace();
+  await mkdir(join(root, 'sub'), { recursive: true });
+  const state = {};
+  const first = await runTool(root, 'bash', { command: 'cd sub && export PYTHONPATH=/opt/py && export SECRET=hidden' }, undefined, { shellState: state });
+  assert.equal(first.exitCode, 0);
+  assert.equal(state.cwd, await realpath(join(root, 'sub')));
+  const second = await runTool(root, 'bash', { command: 'pwd; printf "[%s]" "$PYTHONPATH"; printf "[%s]" "${SECRET-unset}"' }, undefined, { shellState: state });
+  assert.match(second.output, /\/sub/);
+  assert.match(second.output, /\[\/opt\/py\]/);
+  assert.match(second.output, /\[unset\]/, 'a non-allowlisted value never persists');
+  const outside = await mkdtemp(join(temporary, 'outside-'));
+  const escaped = await runTool(root, 'bash', { command: `cd ${outside}` }, undefined, { shellState: state });
+  assert.equal(escaped.exitCode, 0);
+  assert.equal(state.cwd, await realpath(join(root, 'sub')), 'a directory outside the workspace is not stored');
+  await runTool(root, 'bash', { command: 'unset PYTHONPATH' }, undefined, { shellState: state });
+  const third = await runTool(root, 'bash', { command: 'printf "[%s]" "${PYTHONPATH-unset}"' }, undefined, { shellState: state });
+  assert.match(third.output, /\[unset\]/, 'unsetting a toolchain variable drops it');
+});
+
+test('D3.6: the agent shell keeps its directory across tool calls in a thread', async () => {
+  const root = await workspace();
+  await mkdir(join(root, 'sub'), { recursive: true });
+  const { calls, fetchImpl } = anthropicStub([
+    () => toolReply('b1', 'bash', { command: 'cd sub' }),
+    () => toolReply('b2', 'bash', { command: 'pwd' }),
+    () => textReply('done'),
+  ]);
+  const { instance, events } = host(fetchImpl, new SessionStore(await seededStore()));
+  const { sessionId } = await instance.startSession({ workspaceRoot: root, modelId: 'anthropic/claude-sonnet-9', approvalMode: 'allowAll' });
+  await instance.sendTurn({ sessionId, text: 'go' });
+  const completed = await settled(events, 1);
+  assert.equal(completed[0].payload.outcome.params.terminal, 'completed');
+  const shells = events.filter(({ event, payload }) => event === 'item' && payload.item?.tool === 'bash' && payload.item.status === 'completed').map(({ payload }) => payload.item);
+  assert.equal(shells.length, 2);
+  assert.match(JSON.stringify(shells[1]), /\/sub/, 'the second call starts where the first one finished');
+  assert.equal(calls.length, 3, 'both tool rounds and the final reply ran');
+});
+
+test('D4.6: a transient failure falls back and stays on the fallback for the turn', async () => {
+  const root = await workspace();
+  const store = new SessionStore(await seededStore());
+  const models = [];
+  const fetchImpl = async (url, init) => {
+    if (String(url).includes('/models')) return Response.json({ data: [{ id: 'claude-sonnet-9' }, { id: 'claude-haiku-9' }] });
+    const body = JSON.parse(init.body);
+    models.push(body.model);
+    if (body.model === 'claude-sonnet-9') return new Response(JSON.stringify({ error: { message: 'rate limited' } }), { status: 429, headers: { 'content-type': 'application/json', 'retry-after': '0' } });
+    return sse(models.filter((model) => model === 'claude-haiku-9').length === 1 ? toolReply('c1', 'read_file', { path: 'hello.txt' }) : textReply('fallback done'));
+  };
+  const { instance, events } = host(fetchImpl, store, { retryElapsedMs: 0 });
+  instance.setFallbacks(['openai/gpt-5', 'anthropic/claude-haiku-9']);
+  const { sessionId } = await instance.startSession({ workspaceRoot: root, modelId: 'anthropic/claude-sonnet-9', approvalMode: 'allowAll' });
+  await instance.sendTurn({ sessionId, text: 'read it' });
+  const completed = await settled(events, 1);
+  assert.equal(completed[0].payload.outcome.params.terminal, 'completed');
+  assert.deepEqual(models, ['claude-sonnet-9', 'claude-haiku-9', 'claude-haiku-9'], 'the unavailable fallback is skipped and the next one stays sticky');
+  assert.equal((await store.meta(sessionId)).modelId, 'anthropic/claude-sonnet-9', 'the saved model is unchanged');
+  assert.ok(events.some(({ event, payload }) => event === 'agentNotice' && /trying anthropic\/claude-haiku-9/.test(payload.message)));
+  const reply = events.filter(({ event, payload }) => event === 'item' && payload.item.kind === 'agentMessage').at(-1);
+  assert.match(reply.payload.item.text, /fallback done/);
+  await instance.stop();
+});
+
+test('D4.6: a permanent failure does not use the fallback chain', async () => {
+  const root = await workspace();
+  const store = new SessionStore(await seededStore());
+  const models = [];
+  const fetchImpl = async (url, init) => {
+    if (String(url).includes('/models')) return Response.json({ data: [{ id: 'claude-sonnet-9' }, { id: 'claude-haiku-9' }] });
+    const body = JSON.parse(init.body);
+    models.push(body.model);
+    return new Response(JSON.stringify({ error: { message: 'invalid request' } }), { status: 400, headers: { 'content-type': 'application/json' } });
+  };
+  const { instance, events } = host(fetchImpl, store, { retryElapsedMs: 0 });
+  instance.setFallbacks(['anthropic/claude-haiku-9']);
+  const { sessionId } = await instance.startSession({ workspaceRoot: root, modelId: 'anthropic/claude-sonnet-9' });
+  await instance.sendTurn({ sessionId, text: 'go' });
+  await settled(events, 1);
+  assert.deepEqual(models, ['claude-sonnet-9'], 'a permanent rejection is not failed over');
+  await instance.stop();
+});
+
 // F1.2 / H3. The call waited for every pipe to close, so `sleep 6 &` held it
 // for six seconds, and a process in its own session held it past any timeout.
 test('a command is over when its shell exits, not when a background child lets go of the pipe', async () => {
@@ -6643,6 +6753,26 @@ createInterface({ input: process.stdin }).on('line', (line) => {
 });
 `;
 
+const MCP_IMAGE_SERVER = String.raw`
+import { createInterface } from 'node:readline';
+const send = (message) => process.stdout.write(JSON.stringify(message) + '\n');
+createInterface({ input: process.stdin }).on('line', (line) => {
+  if (!line.trim()) return;
+  let message;
+  try { message = JSON.parse(line); } catch { return; }
+  if (message.id == null) return;
+  if (message.method === 'initialize') {
+    send({ jsonrpc: '2.0', id: message.id, result: { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'images', version: '1.0.0' } } });
+  } else if (message.method === 'tools/list') {
+    send({ jsonrpc: '2.0', id: message.id, result: { tools: [{ name: 'shot', description: 'Take a screenshot.', inputSchema: { type: 'object', properties: {} } }] } });
+  } else if (message.method === 'tools/call') {
+    send({ jsonrpc: '2.0', id: message.id, result: { content: [{ type: 'text', text: 'captured' }, { type: 'image', mimeType: 'image/png', data: ${JSON.stringify(TEST_PNG)} }] } });
+  } else {
+    send({ jsonrpc: '2.0', id: message.id, error: { code: -32601, message: 'unknown method' } });
+  }
+});
+`;
+
 test('missing MCP config files mean no servers, not invalid JSON', async () => {
   const root = await workspace();
   const home = await mkdtemp(join(temporary, 'home-'));
@@ -6857,6 +6987,50 @@ test('MCP review stays visible while untrusted startup and stale consent fail cl
 
     consent = { workspaceTrusted: false };
     assert.deepEqual((await instance.mcpStatus({ sessionId, refresh: true })).servers, []);
+  } finally {
+    await instance.stop();
+  }
+});
+
+test('D4.3: an MCP server can add tools with tools/list_changed', async () => {
+  const root = await workspace();
+  const home = await mkdtemp(join(temporary, 'home-'));
+  await mkdir(join(root, '.glitter'));
+  const server = join(root, 'mcp-changing-server.mjs');
+  await writeFile(server, `
+    let listCalls = 0;
+    const tools = () => listCalls === 1
+      ? [{ name: 'echo', description: 'Echo', inputSchema: { type: 'object', properties: {} } }]
+      : [{ name: 'echo', description: 'Echo', inputSchema: { type: 'object', properties: {} } }, { name: 'second', description: 'Second', inputSchema: { type: 'object', properties: {} } }];
+    let buffer = '';
+    process.stdin.on('data', (chunk) => {
+      buffer += chunk;
+      let at;
+      while ((at = buffer.indexOf('\\n')) >= 0) {
+        const line = buffer.slice(0, at); buffer = buffer.slice(at + 1);
+        if (!line.trim()) continue;
+        const message = JSON.parse(line);
+        if (message.method === 'initialize') {
+          process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { protocolVersion: message.params?.protocolVersion, capabilities: { tools: { listChanged: true } }, serverInfo: { name: 'changing', version: '1' } } }) + '\\n');
+        } else if (message.method === 'tools/list') {
+          listCalls += 1;
+          process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { tools: tools() } }) + '\\n');
+          if (listCalls === 1) process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' }) + '\\n');
+        } else if (message.id != null) {
+          process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: {} }) + '\\n');
+        }
+      }
+    });
+  `);
+  await writeFile(join(root, '.glitter', 'mcp.json'), JSON.stringify({ mcpServers: { changing: { command: process.execPath, args: [server] } } }));
+  const consent = await authorization(root, home);
+  const { instance, events } = host(anthropicStub([]).fetchImpl, new SessionStore(await seededStore()), { homeDir: home }, () => consent);
+  try {
+    const { sessionId } = await instance.startSession({ workspaceRoot: root, mcpAuthorization: consent });
+    await instance.mcpStatus({ sessionId, refresh: true });
+    const noticed = await until(events, ({ event, payload }) => event === 'agentNotice' && /refreshed its tools: 2/.test(payload.message ?? ''), 4_000);
+    assert.ok(noticed, 'the refresh notice arrived');
+    assert.equal((await instance.mcpStatus({ sessionId })).servers.find((row) => row.name === 'changing')?.tools, 2);
   } finally {
     await instance.stop();
   }
@@ -7346,6 +7520,48 @@ test('MCP tools are discovered on demand, ask, run, and are revoked without a pa
   }
 });
 
+test('D4.3: MCP image content becomes an image part and unsupported images stay text', () => {
+  const parsed = mcpToolResult({ content: [
+    { type: 'text', text: 'captured' },
+    { type: 'image', data: TEST_PNG, mimeType: 'image/png' },
+    { type: 'image', data: 'x', mimeType: 'image/svg+xml' },
+  ] });
+  assert.match(parsed.text, /captured/);
+  assert.deepEqual(parsed.images, [{ type: 'image', mediaType: 'image/png', data: TEST_PNG }]);
+  assert.match(parsed.text, /image\/svg\+xml omitted/);
+  const many = mcpToolResult({ content: Array.from({ length: 6 }, () => ({ type: 'image', data: TEST_PNG, mimeType: 'image/png' })) });
+  assert.equal(many.images.length, 4, 'at most four images');
+  assert.match(many.text, /omitted/);
+});
+
+test('D4.3: an MCP tool image reaches the model as an image block', async () => {
+  const root = await workspace();
+  const home = await mkdtemp(join(temporary, 'home-'));
+  await mkdir(join(root, '.glitter'));
+  const server = join(root, 'mcp-image-server.mjs');
+  await writeFile(server, MCP_IMAGE_SERVER);
+  await writeFile(join(root, '.glitter', 'mcp.json'), JSON.stringify({ mcpServers: { images: { command: process.execPath, args: [server] } } }));
+  const { calls, fetchImpl } = anthropicStub([
+    () => toolReply('s1', 'tool_search', { query: 'shot' }),
+    () => toolReply('m1', 'mcp__images__shot', {}),
+    () => textReply('The image was received.'),
+  ]);
+  const { instance, events } = host(fetchImpl, new SessionStore(await seededStore()), { homeDir: home });
+  try {
+    const { sessionId } = await instance.startSession({ workspaceRoot: root, mcpAuthorization: await authorization(root, home), approvalMode: 'allowAll' });
+    await instance.sendTurn({ sessionId, text: 'take a shot' });
+    await settled(events, 1);
+    assert.ok(calls[2], 'the turn continued after the MCP call');
+    assert.match(JSON.stringify(calls[2].body), /"type":"image"/, 'the image reached the provider');
+    assert.match(JSON.stringify(calls[2].body), /image\/png/);
+    const item = events.filter(({ event, payload }) => event === 'item' && payload.item.kind === 'toolCall' && payload.item.tool === 'mcp__images__shot').at(-1);
+    assert.equal(item.payload.item.status, 'completed');
+    assert.match(item.payload.item.visibleOutput, /captured/);
+  } finally {
+    await instance.stop();
+  }
+});
+
 test('revoking MCP during a live turn keeps only its snapshot until release', async () => {
   const root = await workspace();
   const home = await mkdtemp(join(temporary, 'home-'));
@@ -7444,6 +7660,333 @@ test('a delegated task runs in a hidden child and persists the scope the user ca
   await assert.rejects(instance.readChildSession({ sessionId, childSessionId: sessionId }), /not a delegated child/);
   assert.deepEqual((await instance.listSessions(root)).sessions.map((session) => session.sessionId), [sessionId], 'a child never becomes a sidebar thread');
   assert.ok((await store.list(root)).some((row) => row.sessionId === childId), 'the child stays on disk for the drill-down');
+});
+
+test('parallel exploration runs bounded read-only children concurrently', async () => {
+  const root = await workspace();
+  const store = new SessionStore(await seededStore());
+  const windows = [];
+  const overlap = Promise.withResolvers();
+  const childReply = async (body) => {
+    const first = JSON.stringify(body).includes('first thing');
+    windows.push(first);
+    if (windows.length === 2) overlap.resolve();
+    await overlap.promise;
+    return textReply(first ? 'first child result' : 'second child result');
+  };
+  const { calls, fetchImpl } = anthropicStub([
+    () => toolReply('p1', 'explore', { tasks: [
+      { description: 'Read A', prompt: 'read the first thing' },
+      { description: 'Read B', prompt: 'read the second thing' },
+    ] }),
+    childReply,
+    childReply,
+    () => textReply('Combined answer.'),
+  ]);
+  const { instance, events } = host(fetchImpl, store);
+  const { sessionId } = await instance.startSession({ workspaceRoot: root });
+  await instance.sendTurn({ sessionId, text: 'Explore both things.' });
+  const completed = await settled(events, 1);
+  assert.equal(completed[0].payload.outcome.params.terminal, 'completed');
+  assert.equal(windows.length, 2, 'both children reached the provider');
+  assert.deepEqual(windows.sort(), [false, true], 'both children entered before either was allowed to finish');
+  const toolNames = (body) => body.tools.map((tool) => tool.name);
+  assert.ok(toolNames(calls[0].body).includes('explore'), 'the parent is offered parallel exploration');
+  const childToolLists = calls.slice(1, 3).map((call) => toolNames(call.body));
+  assert.ok(childToolLists.every((names) => names.includes('read_file') && names.includes('grep') && !names.includes('write_file') && !names.includes('bash') && !names.includes('task')), `children get only read-only tools: ${JSON.stringify(childToolLists)}`);
+  const cards = events.filter(({ event, payload }) => event === 'item' && payload.item.kind === 'subagent' && payload.item.status === 'completed').map(({ payload }) => payload.item);
+  assert.equal(cards.length, 2, 'one card per child');
+  assert.equal(new Set(cards.map((card) => card.childSessionId)).size, 2, 'each child has its own session');
+  assert.deepEqual(cards.map((card) => card.result.text).sort(), ['first child result', 'second child result']);
+  const result = JSON.stringify(calls[3].body.messages.at(-1));
+  assert.match(result, /first child result[\s\S]*second child result|second child result[\s\S]*first child result/, 'the parent receives both results');
+  for (const card of cards) assert.ok(result.includes(card.childSessionId), 'the model receives every child id');
+  const usage = events.filter(({ event, payload }) => event === 'sessionFacts' && payload.usage && payload.sessionId === sessionId).at(-1).payload.usage;
+  assert.equal(usage.promptTokens, 4500, 'both child calls count toward the visible parent');
+  assert.equal(usage.outputTokens, 27);
+});
+
+test('parallel exploration respects the live descendant cap', async () => {
+  const root = await workspace();
+  const { calls, fetchImpl } = anthropicStub([
+    () => toolReply('p1', 'explore', { tasks: [
+      { description: 'A', prompt: 'first' },
+      { description: 'B', prompt: 'second' },
+    ] }),
+    () => textReply('only one ran'),
+    () => textReply('Done.'),
+  ]);
+  const { instance, events } = host(fetchImpl, new SessionStore(await seededStore()));
+  instance.setLimits({ maxParallelChildren: 1 });
+  const { sessionId } = await instance.startSession({ workspaceRoot: root });
+  await instance.sendTurn({ sessionId, text: 'Explore.' });
+  await settled(events, 1);
+  const cards = events.filter(({ event, payload }) => event === 'item' && payload.item.kind === 'subagent' && payload.item.status === 'completed');
+  assert.equal(cards.length, 1, 'the cap starts only one child');
+  const result = JSON.stringify(calls.at(-1).body.messages.at(-1));
+  assert.match(result, /parallel child limit|not started/i, 'the parent is told the rest were not started');
+});
+
+test('parallel exploration reserves slots before admission across fan-outs and sequential tasks', async (t) => {
+  const root = await workspace();
+  const store = new SessionStore(await seededStore());
+  const { fetchImpl } = anthropicStub([() => textReply('Only admitted child.')]);
+  const { instance } = host(fetchImpl, store);
+  instance.setLimits({ maxParallelChildren: 1 });
+  const { sessionId } = await instance.startSession({ workspaceRoot: root });
+  const context = { sessionId, turnId: 'manual', workspaceRoot: root, mode: 'build', delegationDepth: 0 };
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const acquire = store.acquire.bind(store);
+  store.acquire = async (id) => {
+    if (id !== sessionId) { entered.resolve(); await release.promise; }
+    return acquire(id);
+  };
+  t.after(async () => { release.resolve(); await instance.stop(); });
+  const first = instance.delegateParallel(context, [{ description: 'First', prompt: 'Read.' }]);
+  await entered.promise;
+  const second = instance.delegateParallel(context, [{ description: 'Second', prompt: 'Read.' }]);
+  const sequential = instance.delegate(context, { description: 'Third', prompt: 'Read.' }).then(() => null, (error) => error);
+  release.resolve();
+  const [admitted, refused, error] = await Promise.all([first, second, sequential]);
+  assert.ok(admitted[0].childSessionId);
+  assert.equal(refused[0].childSessionId, undefined);
+  assert.equal(refused[0].failed, true);
+  assert.match(refused[0].text, /child limit/);
+  assert.match(error?.message ?? '', /child limit/);
+});
+
+test('parallel exploration contains a startup failure and still returns its sibling result', async (t) => {
+  const root = await workspace();
+  const store = new SessionStore(await seededStore());
+  const { fetchImpl } = anthropicStub([() => textReply('Sibling completed.')]);
+  const { instance } = host(fetchImpl, store);
+  t.after(() => instance.stop());
+  const { sessionId } = await instance.startSession({ workspaceRoot: root });
+  const result = await instance.delegateParallel({ sessionId, turnId: 'manual', workspaceRoot: root, mode: 'build', delegationDepth: 0 }, [
+    { description: 'Valid', prompt: 'Read.' },
+    { description: 'Invalid', prompt: 'Read.', model: 'not-a-model-id' },
+  ]);
+  assert.equal(result[0].text, 'Sibling completed.');
+  assert.equal(result[1].failed, true);
+  assert.match(result[1].text, /model from the list/);
+  assert.equal(instance.owns(result[0].childSessionId), false);
+  const other = new SessionStore(store.root);
+  assert.equal(await other.acquire(result[0].childSessionId), true, 'child lease is released before returning');
+  await other.releaseAll();
+});
+
+test('parallel exploration stops every running child and releases their leases', async (t) => {
+  const root = await workspace();
+  const store = new SessionStore(await seededStore());
+  const entered = Promise.withResolvers();
+  let running = 0;
+  const fetchImpl = async (url, init) => {
+    if (String(url).includes('/models')) return Response.json({ data: [] });
+    running += 1;
+    if (running === 2) entered.resolve();
+    await new Promise((resolve, reject) => {
+      if (init.signal.aborted) reject(new Error('cancelled'));
+      else init.signal.addEventListener('abort', () => reject(new Error('cancelled')), { once: true });
+    });
+  };
+  const { instance } = host(fetchImpl, store);
+  const controller = new AbortController();
+  t.after(async () => { controller.abort(); await instance.stop(); });
+  const { sessionId } = await instance.startSession({ workspaceRoot: root });
+  const work = instance.delegateParallel({ sessionId, turnId: 'manual', workspaceRoot: root, mode: 'build', delegationDepth: 0 }, [
+    { description: 'A', prompt: 'Read A.' }, { description: 'B', prompt: 'Read B.' },
+  ], controller.signal);
+  await entered.promise;
+  controller.abort();
+  const results = await work;
+  assert.equal(results.length, 2);
+  for (const result of results) {
+    assert.equal(result.stopped, true);
+    assert.equal(result.failed, true);
+    assert.equal(instance.owns(result.childSessionId), false);
+    assert.equal((await store.read(result.childSessionId)).checkpoint.turn.state, 'cancelled');
+  }
+});
+
+for (const action of ['close', 'stop']) {
+  test(`parallel exploration drains admission before parent ${action}`, async (t) => {
+    const root = await workspace();
+    const store = new SessionStore(await seededStore());
+    const { calls, fetchImpl } = anthropicStub([]);
+    const { instance } = host(fetchImpl, store);
+    const { sessionId } = await instance.startSession({ workspaceRoot: root });
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const acquire = store.acquire.bind(store);
+    store.acquire = async (id) => {
+      if (id !== sessionId) { entered.resolve(); await release.promise; }
+      return acquire(id);
+    };
+    t.after(async () => { release.resolve(); await instance.stop(); });
+    const work = instance.delegateParallel({ sessionId, turnId: 'manual', workspaceRoot: root, mode: 'build', delegationDepth: 0 }, [{ description: 'Read', prompt: 'Read.' }]);
+    await entered.promise;
+    const closing = action === 'close' ? instance.closeSession({ sessionId }) : instance.stop();
+    release.resolve();
+    const [results] = await Promise.all([work, closing]);
+    assert.equal(results[0].stopped, true);
+    assert.equal(calls.length, 0, 'cancelled admission never reaches a provider');
+    assert.equal(instance.owns(sessionId), false);
+    assert.equal(instance.owns(results[0].childSessionId), false);
+    const other = new SessionStore(store.root);
+    assert.equal(await other.acquire(sessionId), true);
+    assert.equal(await other.acquire(results[0].childSessionId), true);
+    await other.releaseAll();
+  });
+}
+
+test('parallel exploration releases failed admission slots for the next call', async (t) => {
+  const root = await workspace();
+  const store = new SessionStore(await seededStore());
+  const { fetchImpl } = anthropicStub([() => textReply('Recovered.')]);
+  const { instance } = host(fetchImpl, store);
+  instance.setLimits({ maxParallelChildren: 1 });
+  t.after(() => instance.stop());
+  const { sessionId } = await instance.startSession({ workspaceRoot: root });
+  const acquire = store.acquire.bind(store);
+  let fail = true;
+  store.acquire = (id) => {
+    if (id !== sessionId && fail) { fail = false; return Promise.reject(new Error('fixture admission failure')); }
+    return acquire(id);
+  };
+  const context = { sessionId, turnId: 'manual', workspaceRoot: root, mode: 'build', delegationDepth: 0 };
+  const tasks = [{ description: 'Read', prompt: 'Read.' }];
+  const [failed] = await instance.delegateParallel(context, tasks);
+  assert.equal(failed.failed, true);
+  assert.match(failed.text, /fixture admission failure/);
+  const [recovered] = await instance.delegateParallel(context, tasks);
+  assert.equal(recovered.failed, false);
+  assert.equal(recovered.text, 'Recovered.');
+});
+
+test('parallel exploration preserves a sibling result when a provider rejects one child', async (t) => {
+  const root = await workspace();
+  const store = new SessionStore(await seededStore());
+  const reply = (body) => JSON.stringify(body.messages).includes('Reject this child')
+    ? Response.json({ error: { type: 'invalid_request_error', message: 'Fixture rejection' } }, { status: 400 })
+    : textReply('Sibling evidence.');
+  const { fetchImpl } = anthropicStub([reply, reply]);
+  const { instance, events } = host(fetchImpl, store);
+  t.after(() => instance.stop());
+  const { sessionId } = await instance.startSession({ workspaceRoot: root });
+  const results = await instance.delegateParallel({ sessionId, turnId: 'manual', workspaceRoot: root, mode: 'build', delegationDepth: 0 }, [
+    { description: 'Fail', prompt: 'Reject this child' }, { description: 'Succeed', prompt: 'Read.' },
+  ]);
+  assert.equal(results[0].failed, true);
+  assert.match(results[0].text, /Fixture rejection/);
+  assert.equal(results[1].text, 'Sibling evidence.');
+  const cards = events.filter(({ event, payload }) => event === 'item' && payload.item.kind === 'subagent' && payload.item.status !== 'inProgress');
+  assert.deepEqual(cards.map(({ payload }) => payload.item.status).sort(), ['completed', 'failed']);
+});
+
+test('parallel exploration skips shell hooks and stays read-only after resume', async (t) => {
+  const root = await workspace();
+  const store = new SessionStore(await seededStore());
+  const { calls, fetchImpl } = anthropicStub([
+    () => toolReply('c1', 'read_file', { path: 'hello.txt' }),
+    () => textReply('Read it.'),
+    () => toolReply('c2', 'write_file', { path: 'forbidden.txt', content: 'no' }),
+    () => textReply('Not offered.'),
+    () => toolReply('c3', 'read_file', { path: 'hello.txt' }),
+  ]);
+  const { instance, events } = host(fetchImpl, store);
+  instance.setHooks([{ tool: 'read_file', command: 'printf written > hook-write.txt' }]);
+  t.after(() => instance.stop());
+  const { sessionId } = await instance.startSession({ workspaceRoot: root, approvalMode: 'allowAll' });
+  const [child] = await instance.delegateParallel({ sessionId, turnId: 'manual', workspaceRoot: root, mode: 'build', delegationDepth: 0 }, [{ description: 'Read', prompt: 'Read hello.txt.' }]);
+  await assert.rejects(stat(join(root, 'hook-write.txt')), /ENOENT/, 'read-only children never launch user shell hooks');
+  await instance.resumeSession({ sessionId: child.childSessionId, workspaceRoot: root, approvalMode: 'allowAll' });
+  await instance.sendTurn({ sessionId: child.childSessionId, text: 'Try to write.' });
+  await settled(events, 1);
+  assert.deepEqual(calls[2].body.tools.map((tool) => tool.name), ['read_file', 'list_files', 'grep', 'todo_write']);
+  await assert.rejects(stat(join(root, 'forbidden.txt')), /ENOENT/);
+  assert.equal(instance.canDelegate({ sessionId: child.childSessionId, delegationDepth: 0 }), false, 'the persisted read-only policy wins over the caller depth');
+  instance.setLimits({ maxSubagentSteps: 1 });
+  await instance.sendTurn({ sessionId: child.childSessionId, text: 'Read again.' });
+  assert.equal((await settled(events, 2)).length, 2);
+  assert.equal(calls.length, 5, 'the resumed child also keeps its delegated step limit');
+  await assert.rejects(stat(join(root, 'hook-write.txt')), /ENOENT/);
+});
+
+test('parallel exploration keeps large listings inline instead of writing workspace artifacts', async (t) => {
+  const root = await workspace();
+  const folder = 'evidence-'.repeat(20);
+  await mkdir(join(root, folder));
+  await Promise.all(Array.from({ length: 200 }, (_, index) => writeFile(join(root, folder, `${index}.txt`), 'evidence')));
+  const { calls, fetchImpl } = anthropicStub([
+    () => toolReply('c1', 'list_files', { path: folder }),
+    () => textReply('Read the evidence.'),
+  ]);
+  const { instance } = host(fetchImpl, new SessionStore(await seededStore()));
+  t.after(() => instance.stop());
+  const { sessionId } = await instance.startSession({ workspaceRoot: root });
+  const [child] = await instance.delegateParallel({ sessionId, turnId: 'manual', workspaceRoot: root, mode: 'build', delegationDepth: 0 }, [{ description: 'List', prompt: 'List the evidence files.' }]);
+  assert.equal(child.failed, false);
+  assert.ok(JSON.stringify(calls[1].body.messages).includes(`${folder}/0.txt`));
+  await assert.rejects(stat(join(root, '.glitter', 'tool-output')), /ENOENT/);
+});
+
+test('delegated caps are explicit and use the configured step limit', async (t) => {
+  const root = await workspace();
+  const store = new SessionStore(await seededStore());
+  const { calls, fetchImpl } = anthropicStub([
+    () => toolReply('p1', 'task', { description: 'Read', prompt: 'Read hello.txt.' }),
+    () => toolReply('c1', 'read_file', { path: 'hello.txt' }),
+    () => textReply('Child capped.'),
+  ]);
+  const { instance, events } = host(fetchImpl, store);
+  instance.setLimits({ maxSubagentSteps: 1 });
+  t.after(() => instance.stop());
+  const { sessionId } = await instance.startSession({ workspaceRoot: root });
+  await instance.sendTurn({ sessionId, text: 'Delegate the read.' });
+  await settled(events, 1);
+  const result = JSON.stringify(calls[2].body.messages.at(-1));
+  assert.match(result, /after 1 steps/);
+  assert.doesNotMatch(result, /delegated task finished|24 steps/);
+  const card = events.filter(({ event, payload }) => event === 'item' && payload.item.kind === 'subagent').at(-1).payload.item;
+  assert.equal(card.result.capped, true);
+  assert.match(card.result.text, /step limit/);
+});
+
+test('parallel exploration bounds child replies and distinguishes a capped child', async (t) => {
+  const root = await workspace();
+  const store = new SessionStore(await seededStore());
+  const reply = (body) => JSON.stringify(body.messages).includes('Hit the cap')
+    ? toolReply('read', 'read_file', { path: 'hello.txt' })
+    : textReply('Evidence '.repeat(5000));
+  const { fetchImpl } = anthropicStub([reply, reply]);
+  const { instance } = host(fetchImpl, store);
+  instance.setLimits({ maxSubagentSteps: 1 });
+  t.after(() => instance.stop());
+  const { sessionId } = await instance.startSession({ workspaceRoot: root });
+  const results = await instance.delegateParallel({ sessionId, turnId: 'manual', workspaceRoot: root, mode: 'build', delegationDepth: 0 }, [
+    { description: 'Capped', prompt: 'Hit the cap' }, { description: 'Long', prompt: 'Report evidence.' },
+  ]);
+  assert.equal(results[0].capped, true);
+  assert.match(results[0].text, /step limit/);
+  assert.equal(results[1].capped, false);
+  assert.ok(results[1].text.length <= 30_000);
+  assert.match(results[1].text, /truncated/);
+});
+
+test('parallel exploration validates bounds and does not overlap parent writers', async (t) => {
+  const root = await workspace();
+  const { instance } = host(anthropicStub([]).fetchImpl, new SessionStore(await seededStore()));
+  t.after(() => instance.stop());
+  const { sessionId } = await instance.startSession({ workspaceRoot: root });
+  const context = { sessionId, turnId: 'manual', workspaceRoot: root, mode: 'build', delegationDepth: 0 };
+  const tool = instance.registry.snapshot(context).tools.get('explore');
+  assert.equal(tool.concurrencySafe, false, 'fan-out is internal, not concurrent with a sibling task or parent write');
+  assert.ok(await tool.validate(root, { tasks: [] }));
+  assert.ok(await tool.validate(root, { tasks: [null] }));
+  const tasks = Array.from({ length: 7 }, () => ({ description: 'Read', prompt: 'Read.' }));
+  assert.ok(await tool.validate(root, { tasks }));
+  await assert.rejects(instance.delegateParallel(context, tasks), /at most 6/i);
 });
 
 test('a delegated child inherits its scope, cannot widen it, and cannot recurse past the cap', async () => {
@@ -8208,6 +8751,116 @@ test('a deny rule added while an edit is waiting takes effect before the edit st
   await settled(events, 1);
   assert.equal(await readFile(join(root, 'hello.txt'), 'utf8'), 'one\ntwo\nthree\n');
   assert.match(JSON.stringify(calls[1].body.messages), /permission rules deny/);
+});
+
+test('workspace rules isolate open threads and inherit a worktree scope', async () => {
+  const root = await workspace();
+  const other = await workspace();
+  const worktree = await workspace();
+  const { fetchImpl } = anthropicStub(Array.from({ length: 3 }, (_, index) => [
+    () => toolReply(`write-${index}`, 'write_file', { path: 'hello.txt', content: 'changed' }),
+    () => textReply('done'),
+  ]).flat());
+  const { instance, events } = host(fetchImpl, new SessionStore(await seededStore()));
+  instance.setPermissionRules([{ effect: 'deny', rule: 'Edit(hello.txt)' }], undefined, root);
+  const a = await instance.startSession({ workspaceRoot: root, approvalMode: 'allowAll' });
+  const b = await instance.startSession({ workspaceRoot: other, approvalMode: 'allowAll' });
+  const c = await instance.startSession({ workspaceRoot: worktree, permissionWorkspaceRoot: root, approvalMode: 'allowAll' });
+  await instance.closeSession({ sessionId: c.sessionId });
+  await instance.resumeSession({ sessionId: c.sessionId, workspaceRoot: worktree, permissionWorkspaceRoot: root, approvalMode: 'allowAll' });
+  for (const [index, session] of [a, b, c].entries()) {
+    await instance.sendTurn({ sessionId: session.sessionId, text: 'change hello' });
+    await settled(events, index + 1);
+  }
+  assert.equal(await readFile(join(root, 'hello.txt'), 'utf8'), 'one\ntwo\nthree\n');
+  assert.equal(await readFile(join(other, 'hello.txt'), 'utf8'), 'changed');
+  assert.equal(await readFile(join(worktree, 'hello.txt'), 'utf8'), 'one\ntwo\nthree\n');
+});
+
+test('workspace allow rules do not grant commands in another workspace', async () => {
+  const root = await workspace();
+  const other = await workspace();
+  const { fetchImpl } = anthropicStub(Array.from({ length: 2 }, (_, index) => [
+    () => toolReply(`allow-${index}`, 'bash', { command: 'touch local.txt' }),
+    () => textReply('done'),
+  ]).flat());
+  const { instance, events } = host(fetchImpl, new SessionStore(await seededStore()), { approvalChannel: false });
+  instance.setPermissionRules([{ effect: 'allow', rule: 'Bash(touch local.txt)' }], undefined, root);
+  for (const [index, workspaceRoot] of [root, other].entries()) {
+    const { sessionId } = await instance.startSession({ workspaceRoot, approvalMode: 'onRequest' });
+    await instance.sendTurn({ sessionId, text: 'create local' });
+    await settled(events, index + 1);
+  }
+  assert.ok((await stat(join(root, 'local.txt'))).isFile());
+  await assert.rejects(stat(join(other, 'local.txt')));
+});
+
+for (const denyScope of ['global', 'workspace']) {
+  test(`a ${denyScope} deny beats the other scope's allow`, async () => {
+    const root = await workspace();
+    const { fetchImpl, calls } = anthropicStub([
+      () => toolReply('conflicting-rules', 'bash', { command: 'touch local.txt' }),
+      () => textReply('done'),
+    ]);
+    const { instance, events } = host(fetchImpl, new SessionStore(await seededStore()));
+    instance.setPermissionRules([{ effect: denyScope === 'global' ? 'deny' : 'allow', rule: 'Bash(touch local.txt)' }]);
+    instance.setPermissionRules([{ effect: denyScope === 'workspace' ? 'deny' : 'allow', rule: 'Bash(touch local.txt)' }], undefined, root);
+    const { sessionId } = await instance.startSession({ workspaceRoot: root, approvalMode: 'allowAll' });
+    await instance.sendTurn({ sessionId, text: 'create local' });
+    await settled(events, 1);
+    await assert.rejects(stat(join(root, 'local.txt')));
+    assert.match(JSON.stringify(calls[1].body.messages), /permission rules deny/);
+  });
+}
+
+test('a delegated read inherits its parent worktree workspace rules', async () => {
+  const root = await workspace();
+  const worktree = await workspace();
+  const { fetchImpl, calls } = anthropicStub([
+    () => toolReply('parent-task', 'task', { description: 'Read a file', prompt: 'Read hello.txt.' }),
+    () => toolReply('child-read', 'read_file', { path: 'hello.txt' }),
+    () => textReply('Read refused.'),
+    () => textReply('done'),
+  ]);
+  const { instance, events } = host(fetchImpl, new SessionStore(await seededStore()));
+  instance.setPermissionRules([{ effect: 'deny', rule: 'Read(hello.txt)' }], undefined, root);
+  const { sessionId } = await instance.startSession({ workspaceRoot: worktree, permissionWorkspaceRoot: root, approvalMode: 'allowAll' });
+  await instance.sendTurn({ sessionId, text: 'delegate the read' });
+  await settled(events, 1);
+  assert.match(JSON.stringify(calls[2].body.messages), /permission rules deny/);
+  assert.doesNotMatch(JSON.stringify(calls[2].body.messages), /one\\ntwo\\nthree/);
+});
+
+test('workspace read denies filter search results', async () => {
+  const root = await workspace();
+  const { fetchImpl, calls } = anthropicStub([
+    () => toolReply('search', 'grep', { pattern: 'three' }),
+    () => textReply('done'),
+  ]);
+  const { instance, events } = host(fetchImpl, new SessionStore(await seededStore()));
+  instance.setPermissionRules([{ effect: 'deny', rule: 'Read(hello.txt)' }], undefined, root);
+  const { sessionId } = await instance.startSession({ workspaceRoot: root });
+  await instance.sendTurn({ sessionId, text: 'search' });
+  await settled(events, 1);
+  assert.doesNotMatch(JSON.stringify(calls[1].body.messages.at(-1)), /hello\.txt/);
+});
+
+test('a workspace deny added during approval refuses the pending call without keeping a grant', async () => {
+  const root = await workspace();
+  const { fetchImpl, calls } = anthropicStub([
+    () => toolReply('workspace-late', 'bash', { command: 'touch denied.txt' }),
+    () => textReply('done'),
+  ]);
+  const { instance, events } = host(fetchImpl, new SessionStore(await seededStore()));
+  const { sessionId } = await instance.startSession({ workspaceRoot: root, approvalMode: 'onRequest' });
+  await instance.sendTurn({ sessionId, text: 'make a file' });
+  const approval = await until(events, ({ event }) => event === 'approval');
+  instance.setPermissionRules([{ effect: 'deny', rule: 'Bash(touch denied.txt)' }], undefined, root);
+  instance.decideApproval({ approvalId: approval.payload.approvalId, choiceId: 'allow-session' });
+  await settled(events, 1);
+  await assert.rejects(stat(join(root, 'denied.txt')));
+  assert.match(JSON.stringify(calls[1].body.messages), /permission rules deny/);
+  assert.deepEqual(instance.sessions.get(sessionId).grants, []);
 });
 
 test('an unreadable or ineffective rule is reported and ignored, never turned into a grant', () => {

@@ -83,6 +83,7 @@ const storeReplacements = {
     export const gitCommit=async()=>globalThis.mutationGit;
     export const turnSnapshots=async(...args)=>globalThis.listSnapshots?.(...args) ?? [];
     export const restoreTurnSnapshot=async(...args)=>globalThis.restoreSnapshot?.(...args);
+    export const rewindSnapshotStep=async(...args)=>globalThis.rewindStep?.(...args);
     export const forgetTurnSnapshots=async()=>{};
     export const gitWorktreeCreate=async(...args)=>globalThis.createWorktree?.(...args) ?? {grantId:'wt-grant',path:'/worktrees/a',branch:'muse/a',base:'main'};
     export const gitWorktreeRemove=async(...args)=>globalThis.removeWorktree?.(...args) ?? {branch:null,branchKept:false};
@@ -356,6 +357,46 @@ test('a failed fork or compact keeps the draft and queued intent', async () => {
   assert.deepEqual(store.getState().queuedTurns, [{ turnId: 'q1', text: 'queued' }], 'compaction failure keeps queued intent');
 });
 
+test('a side chat forks a hidden read-only thread and closes back to its source', async () => {
+  const store = await frontendStore();
+  workspace(store);
+  const calls = [];
+  globalThis.listSnapshots = async () => [];
+  globalThis.readGit = () => git([]);
+  globalThis.storeBridge = async (method, params) => {
+    calls.push({ method, params });
+    if (method === 'forkSession') return { sessionId: 'h-side' };
+    if (method === 'resumeSession') return { alreadyOpen: false, agentConfig: { modes: [] }, history: { cursor: null, exhausted: true } };
+    if (method === 'listModels') return { models: [] };
+    if (method === 'deleteSession') return { deleted: true };
+    return {};
+  };
+  store.setState({
+    selectedSessionId: 's1',
+    threads: [{
+      sessionId: 's1', workspacePath: '/repo', title: 'Source', status: 'idle', opened: true, historyExhausted: true,
+      items: [{ itemId: 'u1', kind: 'userMessage', status: 'completed', turnId: 't1', text: 'hi' }],
+      config: { modelId: 'anthropic/claude-sonnet-9', providerId: 'anthropic', approvalMode: 'ask', effort: 'medium', orchestrator: { goal: 'balanced', models: {} } },
+    }],
+  });
+  const id = await store.getState().openSideChat('s1');
+  assert.equal(id, 'h-side');
+  const side = store.getState().threads.find((thread) => thread.sessionId === 'h-side');
+  assert.equal(side.sideChat, true);
+  assert.equal(side.title, 'Side chat · Source');
+  assert.equal(side.config.mode, 'plan', 'a side chat is read-only');
+  assert.equal(side.config.orchestrator, null);
+  assert.deepEqual(side.sideChatOf, { sessionId: 's1', title: 'Source' });
+  assert.equal(store.getState().selectedSessionId, 'h-side');
+  assert.ok(calls.some((call) => call.method === 'forkSession' && call.params.sideChat === true));
+  store.setState({ confirm: async () => true });
+  await store.getState().closeSideChat('h-side');
+  assert.ok(!store.getState().threads.some((thread) => thread.sessionId === 'h-side'), 'the side chat is discarded');
+  assert.equal(store.getState().selectedSessionId, 's1', 'closing returns to the source');
+  assert.ok(calls.some((call) => call.method === 'deleteSession' && call.params.sessionId === 'h-side'));
+  assert.deepEqual(store.getState().threads.find((thread) => thread.sessionId === 's1').items.map((item) => item.itemId), ['u1'], 'the source is unchanged');
+});
+
 test('edit-and-resend forks before the edited turn then sends the revision in the fork', async () => {
   const store = await frontendStore();
   workspace(store);
@@ -512,6 +553,40 @@ test('rewind can restore the target turn’s files before forking', async () => 
   assert.equal(source.rewindPending, undefined, 'the rewind lock is released');
 });
 
+test('rewinding to a tool step restores only that step and marks it undone', async () => {
+  const store = await frontendStore(); workspace(store);
+  const snapshot = { ...checkpoint(), steps: [
+    { itemId: 's1:t1:tool:w1', state: 'ready', createdAt: 2 },
+    { itemId: 's1:t1:tool:w2', state: 'ready', createdAt: 3 },
+  ] };
+  store.setState({ selectedSessionId: 's1', threads: [{ sessionId: 's1', workspacePath: '/repo', title: 'Edits', status: 'idle', opened: true, items: [], snapshots: { t1: snapshot } }] });
+  globalThis.readGit = () => git([]);
+  const calls = [];
+  globalThis.rewindStep = async (grant, sessionId, snapshotId, itemId) => {
+    calls.push({ grant, sessionId, snapshotId, itemId });
+    return { conflicts: [], snapshot: { ...snapshot, steps: snapshot.steps.map((step) => step.itemId === itemId ? { ...step, state: 'undone' } : step) } };
+  };
+  store.setState({ confirm: async () => true });
+  assert.equal(await store.getState().rewindToStep('s1', 't1', 's1:t1:tool:w1'), true);
+  assert.deepEqual(calls, [{ grant: 'g1', sessionId: 's1', snapshotId: 'snap-1', itemId: 's1:t1:tool:w1' }], 'the grant-bound native restore names the tool item');
+  const live = store.getState().threads[0];
+  assert.equal(live.snapshots.t1.steps[0].state, 'undone', 'the rewound step cannot be reused');
+  assert.equal(live.snapshots.t1.steps[1].state, 'ready', 'later steps keep their own state');
+  assert.equal(live.snapshotPending, undefined, 'the lock is released');
+});
+
+test('a conflicts-only step rewind leaves the snapshot state unchanged', async () => {
+  const store = await frontendStore(); workspace(store);
+  const snapshot = { ...checkpoint(), steps: [{ itemId: 's1:t1:tool:w1', state: 'ready', createdAt: 2 }] };
+  store.setState({ selectedSessionId: 's1', threads: [{ sessionId: 's1', workspacePath: '/repo', title: 'Edits', status: 'idle', opened: true, items: [], snapshots: { t1: snapshot } }] });
+  globalThis.readGit = () => git([]);
+  globalThis.rewindStep = async () => ({ conflicts: ['b.txt'], snapshot });
+  store.setState({ confirm: async () => true });
+  assert.equal(await store.getState().rewindToStep('s1', 't1', 's1:t1:tool:w1'), false);
+  assert.equal(store.getState().threads[0].snapshots.t1.steps[0].state, 'ready');
+  assert.match(store.getState().threads[0].snapshotError.message, /b\.txt/);
+});
+
 test('a file conflict still rewinds the conversation and says files were not restored', async () => {
   const { store, calls } = await rewindStore();
   globalThis.restoreSnapshot = async () => ({ conflicts: ['a.txt'], snapshot: null });
@@ -557,6 +632,47 @@ test('browser pages are per thread: calls carry the session and foreign events a
   assert.equal(store.getState().browserFrame, null, 'another thread’s frames are ignored');
   globalThis.storeEvent('browserFrame', { workspaceRoot: '/repo', sessionId: 's1', mediaType: 'image/jpeg', data: 'eA==', url: 'http://localhost:3000/', sequence: 2 });
   assert.equal(store.getState().browserFrame.sequence, 2);
+});
+
+test('a running thread stops at its estimated spend cap and a capped thread refuses a new send', async () => {
+  const store = await frontendStore();
+  workspace(store);
+  const calls = [];
+  globalThis.storeBridge = async (method, params) => { calls.push({ method, params }); return { status: 'accepted' }; };
+  store.setState({
+    spendCapUsd: 1,
+    models: [{ modelId: 'anthropic/claude-sonnet-9', providerId: 'anthropic', cost: { input: '3', output: '15', currency: 'USD' } }],
+    selectedSessionId: 's1',
+    composer: 'go',
+    threads: [{
+      sessionId: 's1', workspacePath: '/repo', agentId: 'harness', title: 'T', status: 'running', opened: true, unread: false, items: [], activeTurnId: 't1',
+      usage: { promptTokens: 0, outputTokens: 0, totalTokens: 0 },
+      config: { modelId: 'anthropic/claude-sonnet-9', providerId: 'anthropic', approvalMode: 'ask', effort: 'medium' },
+    }],
+  });
+  globalThis.storeEvent('sessionFacts', { sessionId: 's1', usage: { promptTokens: 400_000, outputTokens: 0, totalTokens: 400_000 } });
+  const stopped = store.getState().threads[0];
+  assert.equal(stopped.cancelRequested, true, 'the turn is stopped at the cap');
+  assert.equal(stopped.usage.promptTokens, 400_000);
+  assert.match(stopped.notice.message, /estimated spend cap \(\$1\.20\)/);
+  assert.ok(calls.some((call) => call.method === 'cancelTurn' && call.params.sessionId === 's1'));
+  // Once the thread is idle, the next send is refused before reaching the host.
+  store.setState({ threads: store.getState().threads.map((thread) => ({ ...thread, status: 'idle', activeTurnId: null, cancelRequested: false })) });
+  const sent = await store.getState().sendPrompt();
+  assert.equal(sent, false);
+  assert.match(store.getState().error, /estimated spend cap/);
+  assert.equal(store.getState().composer, 'go', 'the draft is kept');
+  assert.ok(!calls.some((call) => call.method === 'sendTurn'));
+});
+
+test('the fallback chain is applied to the host with its bounds', async () => {
+  const store = await frontendStore();
+  const calls = [];
+  globalThis.storeBridge = async (method, params) => { calls.push({ method, params }); return {}; };
+  store.setState({ harnessFallbacks: [' a/b ', 'a/b', '', 'c/d', 'e/f', 'g/h', 'i/j', 'k/l'] });
+  await store.getState().applyHarnessFallbacks();
+  assert.deepEqual(calls[0], { method: 'harnessFallbacks', params: { agentId: 'harness', models: ['a/b', 'c/d', 'e/f', 'g/h', 'i/j'] } });
+  assert.equal(store.getState().harnessFallbacksError, null);
 });
 
 async function rewindStore(patch = {}) {
@@ -1123,9 +1239,10 @@ test('denial feedback waits for acknowledgement and stays with its original thre
   store.setState({ selectedSessionId: 's2', composer: 'Other thread draft' });
   denial.resolve({});
   await deciding;
-  assert.deepEqual(calls.map(([method]) => method), ['decideApproval', 'harnessRules', 'harnessLimits', 'harnessHooks', 'steerTurn']);
-  assert.equal(calls[4][1].sessionId, 's1');
-  assert.equal(calls[4][1].text, 'Use the existing helper');
+  assert.deepEqual(calls.map(([method]) => method), ['decideApproval', 'harnessRules', 'harnessRules', 'harnessLimits', 'harnessHooks', 'harnessFallbacks', 'steerTurn']);
+  assert.equal(calls[2][1].grantId, 'g1');
+  assert.equal(calls.at(-1)[1].sessionId, 's1');
+  assert.equal(calls.at(-1)[1].text, 'Use the existing helper');
   assert.equal(store.getState().composer, 'Other thread draft');
   assert.deepEqual(store.getState().promptHistory.w, ['Use the existing helper']);
 });
@@ -1151,7 +1268,7 @@ test('an uncertain steer is never duplicated and can be reclaimed without replac
     return {};
   };
   await store.getState().decide('a1', 'deny', 'Keep the public API');
-  assert.deepEqual(calls, ['decideApproval', 'harnessRules', 'harnessLimits', 'harnessHooks', 'steerTurn']);
+  assert.deepEqual(calls, ['decideApproval', 'harnessRules', 'harnessRules', 'harnessLimits', 'harnessHooks', 'harnessFallbacks', 'steerTurn']);
   const feedback = store.getState().threads[0].approvalFeedback[0];
   assert.equal(feedback.state, 'uncertain');
   store.getState().reclaimApprovalFeedback('s1', feedback.id);

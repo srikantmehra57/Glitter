@@ -39,7 +39,7 @@ function handle(request) {
         return fail(id, "stub: native side did not inject workspaceRoot");
       }
       workspaceRoot = params.workspaceRoot;
-      respond(id, { sessionId: "s-1", workspaceRoot });
+      respond(id, { sessionId: "s-1", workspaceRoot, permissionWorkspaceRoot: params.permissionWorkspaceRoot });
       emit("approval", {
         approvalId: "a-1",
         sessionId: "s-1",
@@ -48,6 +48,9 @@ function handle(request) {
       });
       return;
     }
+    case "harnessRules":
+      if (params.grantId && !params.workspaceRoot) return fail(id, "stub: missing rule scope");
+      return respond(id, { workspaceRoot: params.workspaceRoot, rules: params.rules });
     case "listSessions":
       return respond(id, { sessions: [{ sessionId: "s-listed" }] });
     case "exportSession":
@@ -57,7 +60,7 @@ function handle(request) {
       if (params.text === "checkpoint test") {
         emit("turnStarted", { sessionId: params.sessionId, turnId: "t-1" });
         pendingCheckpoint = { id, sessionId: params.sessionId, text: params.text };
-        emit("snapshotBarrier", { sessionId: params.sessionId, turnId: "t-1", barrierId: "12345678-1234-4234-8234-123456789abc" });
+        emit("snapshotBarrier", { sessionId: params.sessionId, turnId: "t-1", itemId: "s-1:t-1:tool:stub", barrierId: "12345678-1234-4234-8234-123456789abc" });
         return;
       }
       return respond(id, { turnId: "t-1", sessionId: params.sessionId, text: params.text });

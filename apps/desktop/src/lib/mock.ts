@@ -105,7 +105,7 @@ export const MOCK_THREADS: Thread[] = [
     lastOutcome: "completed",
     lastTurnId: "turn-1",
     historyExhausted: true,
-    snapshots: { "turn-1": { snapshotId: "preview-snapshot-1", sessionId: "preview-1", turnId: "turn-1", state: "ready", files: ["apps/desktop/src/styles.css", "src/widget.ts", "scripts/check.py"], reason: null, createdAt: Date.now() / 1000 } },
+    snapshots: { "turn-1": { snapshotId: "preview-snapshot-1", sessionId: "preview-1", turnId: "turn-1", state: "ready", files: ["apps/desktop/src/styles.css", "src/widget.ts", "scripts/check.py"], reason: null, createdAt: Date.now() / 1000, steps: [{ itemId: "t2", state: "ready", createdAt: Date.now() / 1000 }] } },
     pinned: true,
     skills: [
       { selector: "review", displayName: "Review", description: "Review the working tree", source: "user" },

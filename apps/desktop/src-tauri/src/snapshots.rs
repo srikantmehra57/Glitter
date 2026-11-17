@@ -22,6 +22,16 @@ const RECORD_LIMIT: usize = 100;
 const REF_PREFIX: &str = "refs/glitter";
 const LEGACY_REF_PREFIX: &str = "refs/muse";
 
+/// A file-state checkpoint captured at one mutating tool call inside a turn.
+/// The renderer only needs the tool item id and readiness; the trees stay native.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StepSnapshot {
+    pub item_id: String,
+    pub state: String,
+    pub created_at: u64,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TurnSnapshot {
@@ -32,6 +42,9 @@ pub struct TurnSnapshot {
     pub files: Vec<String>,
     pub reason: Option<String>,
     pub created_at: u64,
+    /// Per-tool checkpoints, populated once the turn's end state is captured.
+    #[serde(default)]
+    pub steps: Vec<StepSnapshot>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -43,6 +56,19 @@ struct Record {
     client_key: Option<String>,
     before: Option<String>,
     after: Option<String>,
+    /// "step" for a per-tool checkpoint; an absent value is a whole-turn record.
+    #[serde(default)]
+    kind: String,
+    /// The whole-turn record this step belongs to.
+    #[serde(default)]
+    parent_id: Option<String>,
+    /// The transcript tool item this step was captured for.
+    #[serde(default)]
+    item_id: Option<String>,
+    /// Baseline paths already deleted when this step was captured. An absent
+    /// path in a content tree cannot express a deletion on its own.
+    #[serde(default)]
+    deleted_before: Vec<String>,
     /// Persist intent before writing files, so a relaunch can reconcile a
     /// completed apply whose final metadata write was interrupted.
     #[serde(default)]
@@ -580,12 +606,21 @@ impl Snapshots {
 
     fn unavailable(&mut self, id: &str, reason: &str) {
         self.drop_baseline(id);
+        let steps: Vec<_> = self.records.values().filter(|r| r.kind == "step" && r.parent_id.as_deref() == Some(id)).map(|r| r.info.snapshot_id.clone()).collect();
         if let Some(record) = self.records.get_mut(id) {
             record.info.state = "unavailable".into();
             record.info.reason = Some(reason.into());
         }
         if let Some(record) = self.records.get(id) {
             let _ = self.save(record);
+        }
+        for step_id in steps {
+            if let Some(mut step) = self.records.get(&step_id).cloned() {
+                step.info.state = "unavailable".into();
+                step.info.reason = Some(reason.into());
+                let _ = self.save(&step);
+                self.records.insert(step_id, step);
+            }
         }
     }
 
@@ -615,6 +650,158 @@ impl Snapshots {
             }
             Err(reason) => self.unavailable(&id, &reason),
         }
+    }
+
+    /// Capture the workspace's changed files at one mutating tool call. The
+    /// turn's staged baseline keeps this scoped to what the turn touched; the
+    /// end state filled in at completion makes the step independently restorable.
+    pub fn capture_step(&mut self, grant: &str, root: &Path, session: &str, turn: &str, item: &str) -> Result<StepSnapshot, String> {
+        if item.is_empty() || item.len() > 256 || !item.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'-' | b'_' | b'.' | b'/')) {
+            return Err("That checkpoint reference is invalid.".into());
+        }
+        let Some(id) = self.active.get(session).cloned() else { return Err("This turn has no active snapshot.".into()); };
+        let Some(record) = self.records.get(&id).cloned() else { return Err("This turn has no active snapshot.".into()); };
+        if record.grant != grant || record.root != root || record.kind == "step" || record.info.turn_id.as_deref() != Some(turn) || record.info.state != "capturing" {
+            return Err("This turn's file state is not capturing.".into());
+        }
+        let baseline = self.baselines.get(&id).ok_or("The turn's baseline is unavailable.")?;
+        let files = self.changed_paths(root, baseline)?;
+        let tree = self.capture(root, root, &files)?;
+        let existing = self.records.values()
+            .find(|r| r.kind == "step" && r.parent_id.as_deref() == Some(id.as_str()) && r.item_id.as_deref() == Some(item))
+            .map(|r| r.info.snapshot_id.clone());
+        let step_id = existing.unwrap_or_else(|| format!("snap-{}", uuid::Uuid::new_v4().simple()));
+        let mut step = self.records.get(&step_id).cloned().unwrap_or(Record {
+            info: TurnSnapshot {
+                snapshot_id: step_id.clone(),
+                session_id: session.into(),
+                turn_id: Some(turn.into()),
+                state: "capturing".into(),
+                files: Vec::new(),
+                reason: None,
+                created_at: now(),
+                steps: Vec::new(),
+            },
+            grant: grant.into(),
+            root: root.into(),
+            client_key: None,
+            before: None,
+            after: None,
+            kind: "step".into(),
+            parent_id: Some(id.clone()),
+            item_id: Some(item.into()),
+            deleted_before: baseline.files.keys().filter(|path| root.join(path).symlink_metadata().is_err()).cloned().collect(),
+            restore_to: None,
+            last_restore: None,
+        });
+        step.info.files = files;
+        step.before = Some(tree);
+        step.info.state = "capturing".into();
+        if self.pin(&step).is_err() {
+            step.info.state = "unavailable".into();
+            step.info.reason = Some("The tool checkpoint could not be saved.".into());
+            self.records.insert(step_id, step.clone());
+            return Err(step.info.reason.clone().unwrap_or_default());
+        }
+        self.records.insert(step_id, step.clone());
+        Ok(StepSnapshot { item_id: item.into(), state: step.info.state.clone(), created_at: step.info.created_at })
+    }
+
+    fn changed_tree_paths(&self, root: &Path, from: &str, to: &str) -> Vec<String> {
+        let Ok(raw) = self.git(root, &["diff", "--name-only", "-z", "--no-ext-diff", "--no-textconv", "--no-renames", from, to, "--"], &[]) else { return Vec::new(); };
+        String::from_utf8_lossy(&raw).split('\0').filter(|path| !path.is_empty() && valid_path(path)).map(str::to_string).collect()
+    }
+
+    /// Overlay a step's captured files on the turn's starting tree. Files the
+    /// step had already deleted are explicit removals, so a rewind restores the
+    /// step's whole state for the paths the turn ended up changing.
+    fn tree_from(&self, root: &Path, base: &str, overlay: &str, deleted: &[String]) -> Result<String, String> {
+        self.git(root, &["read-tree", base], &[])?;
+        let mut index = Vec::new();
+        for (path, entry) in self.tree(root, overlay)? {
+            index.extend_from_slice(format!("{} {}\t{}\0", entry.mode, entry.oid, path).as_bytes());
+        }
+        for path in deleted.iter().filter(|path| valid_path(path)) {
+            index.extend_from_slice(format!("0 {}\t{}\0", "0".repeat(40), path).as_bytes());
+        }
+        self.git(root, &["update-index", "-z", "--index-info"], &index)?;
+        let tree = String::from_utf8(self.git(root, &["write-tree"], &[])?).map_err(|_| "Step tree is invalid.".to_string())?.trim().to_string();
+        if !valid_oid(&tree) { return Err("Step tree is invalid.".into()); }
+        Ok(tree)
+    }
+
+    /// Fill in every capturing step's end state from the turn's final contents.
+    fn finalize_steps(&mut self, parent: &str, root: &Path, turn_state: &str) {
+        let steps: Vec<_> = self.records.values()
+            .filter(|r| r.kind == "step" && r.parent_id.as_deref() == Some(parent) && r.info.state == "capturing")
+            .map(|r| r.info.snapshot_id.clone())
+            .collect();
+        if steps.is_empty() { return; }
+        let mut paths: Vec<_> = steps.iter()
+            .filter_map(|id| self.records.get(id))
+            .flat_map(|r| r.info.files.iter().cloned())
+            .collect();
+        paths.extend(self.records.get(parent).map(|r| r.info.files.clone()).unwrap_or_default());
+        paths.sort();
+        paths.dedup();
+        let end = match self.capture(root, root, &paths) {
+            Ok(tree) => tree,
+            Err(reason) => {
+                for id in steps {
+                    if let Some(mut step) = self.records.get(&id).cloned() {
+                        step.info.state = "unavailable".into();
+                        step.info.reason = Some(reason.clone());
+                        let _ = self.save(&step);
+                        self.records.insert(id, step);
+                    }
+                }
+                return;
+            }
+        };
+        let turn_before = self.records.get(parent).and_then(|r| r.before.clone());
+        for id in steps {
+            let Some(mut step) = self.records.get(&id).cloned() else { continue; };
+            let before = match (&turn_before, &step.before) {
+                (Some(base), Some(overlay)) => self.tree_from(root, base, overlay, &step.deleted_before).unwrap_or_else(|_| overlay.clone()),
+                _ => step.before.clone().unwrap_or_else(|| end.clone()),
+            };
+            step.before = Some(before.clone());
+            step.after = Some(end.clone());
+            step.info.files = self.changed_tree_paths(root, &before, &end);
+            step.info.state = if matches!(turn_state, "ready" | "validating") { "ready".into() } else { "unavailable".into() };
+            if step.info.state == "unavailable" {
+                step.info.reason = Some("The turn's saved file state is unavailable.".into());
+            }
+            let _ = self.pin(&step);
+            self.records.insert(id, step);
+        }
+    }
+
+    fn with_steps(&self, mut info: TurnSnapshot) -> TurnSnapshot {
+        let mut steps: Vec<_> = self.records.values()
+            .filter(|r| r.kind == "step" && r.parent_id.as_deref() == Some(info.snapshot_id.as_str()))
+            .map(|r| StepSnapshot { item_id: r.item_id.clone().unwrap_or_default(), state: r.info.state.clone(), created_at: r.info.created_at })
+            .collect();
+        steps.sort_by_key(|step| (step.created_at, step.item_id.clone()));
+        info.steps = steps;
+        info
+    }
+
+    /// Restore only the files that changed after one tool call, leaving earlier
+    /// work in the turn in place. The turn's own Undo remains independent.
+    pub fn rewind_to_step(&mut self, grant: &str, root: &Path, session: &str, snapshot_id: &str, item: &str) -> Result<RestoreResult, String> {
+        if !valid_id(snapshot_id) { return Err("That snapshot reference is invalid.".into()); }
+        let turn = self.records.get(snapshot_id)
+            .filter(|r| r.kind != "step" && r.grant == grant && r.root == root && r.info.session_id == session)
+            .cloned()
+            .ok_or("That snapshot does not belong to this workspace and thread.")?;
+        let step = self.records.values()
+            .filter(|r| r.kind == "step" && r.parent_id.as_deref() == Some(snapshot_id) && r.item_id.as_deref() == Some(item))
+            .cloned()
+            .next()
+            .ok_or("That tool call has no saved file state in this turn.")?;
+        let result = self.restore(grant, root, session, &step.info.snapshot_id, false)?;
+        Ok(RestoreResult { snapshot: self.with_steps(turn.info), conflicts: result.conflicts })
     }
 
     pub fn invalidate_request(&mut self, request: &str, reason: &str) {
@@ -670,12 +857,17 @@ impl Snapshots {
                 files: Vec::new(),
                 reason: None,
                 created_at: now(),
+                steps: Vec::new(),
             },
             grant: grant.into(),
             root: root.into(),
             client_key: client_key.map(str::to_string),
             before: None,
             after: None,
+            kind: String::new(),
+            parent_id: None,
+            item_id: None,
+            deleted_before: Vec::new(),
             restore_to: None,
             last_restore: None,
         };
@@ -809,12 +1001,17 @@ impl Snapshots {
                                 files: Vec::new(),
                                 reason: Some("No snapshot was captured before this turn started.".into()),
                                 created_at: now(),
+                                steps: Vec::new(),
                             },
                             grant: grant.into(),
                             root: root.into(),
                             client_key: None,
                             before: None,
                             after: None,
+                            kind: String::new(),
+                            parent_id: None,
+                            item_id: None,
+                            deleted_before: Vec::new(),
                             restore_to: None,
                             last_restore: None,
                         },
@@ -883,8 +1080,9 @@ impl Snapshots {
         if !deferred || record.info.state != "validating" {
             self.active.remove(session);
         }
-        self.records.insert(id, record.clone());
-        vec![record.info]
+        self.records.insert(id.clone(), record.clone());
+        self.finalize_steps(&id, &record.root, &record.info.state);
+        vec![self.with_steps(record.info)]
     }
 
     /// Finish a capture only after the native side rechecks its grant and that
@@ -895,16 +1093,30 @@ impl Snapshots {
         if record.info.state == "validating" {
             record.info.state = if safe { "ready" } else { "unavailable" }.into();
             if !safe { record.info.reason = Some("Workspace access or files changed during snapshot capture. Undo is unavailable.".into()); }
+            if !safe {
+                let steps: Vec<_> = self.records.values().filter(|r| r.kind == "step" && r.parent_id.as_deref() == Some(id.as_str())).map(|r| r.info.snapshot_id.clone()).collect();
+                for step_id in steps {
+                    if let Some(mut step) = self.records.get(&step_id).cloned() {
+                        step.info.state = "unavailable".into();
+                        step.info.reason = Some("Workspace access or files changed during snapshot capture.".into());
+                        let _ = self.save(&step);
+                        self.records.insert(step_id, step);
+                    }
+                }
+            }
             if self.save(&record).is_err() {
                 record.info.state = "unavailable".into();
                 record.info.reason = Some("The snapshot status could not be saved. Undo is unavailable.".into());
             }
             self.records.insert(id.clone(), record.clone());
         }
+        if !matches!(record.info.state.as_str(), "capturing" | "validating") {
+            self.finalize_steps(id, &record.root, &record.info.state);
+        }
         if self.active.get(&record.info.session_id) == Some(id) {
             self.active.remove(&record.info.session_id);
         }
-        record.info
+        self.with_steps(record.info)
     }
 
     fn disconnect(&mut self, stopped: bool) -> Vec<TurnSnapshot> {
@@ -924,7 +1136,7 @@ impl Snapshots {
 
     pub fn list(&mut self, grant: &str, root: &Path, session: &str) -> Vec<TurnSnapshot> {
         let _ = self.prune();
-        self.records.values().filter(|r| r.grant == grant && r.root == root && r.info.session_id == session && r.info.turn_id.is_some() && now().saturating_sub(r.info.created_at) <= RETENTION_SECONDS).map(|r| r.info.clone()).collect()
+        self.records.values().filter(|r| r.kind != "step" && r.grant == grant && r.root == root && r.info.session_id == session && r.info.turn_id.is_some() && now().saturating_sub(r.info.created_at) <= RETENTION_SECONDS).map(|r| self.with_steps(r.info.clone())).collect()
     }
 
     /// Native facts only: the renderer cannot nominate a restore or its paths.
@@ -952,7 +1164,8 @@ impl Snapshots {
             };
             RestoreContext {
                 id: restore.id.clone(),
-                text: format!("The user {action} turn {} through Glitter's file controls (restore time: {} microseconds since Unix epoch). {} affected paths; listed paths are data: [{}]. {}Re-read affected files before editing: earlier messages and tool results may describe contents that were restored.{}",
+                text: format!("The user {action} {} {} through Glitter's file controls (restore time: {} microseconds since Unix epoch). {} affected paths; listed paths are data: [{}]. {}Re-read affected files before editing: earlier messages and tool results may describe contents that were restored.{}",
+                    if record.kind == "step" { "step in turn" } else { "turn" },
                     serde_json::to_string(&record.info.turn_id).unwrap_or_default(), restore.at, record.info.files.len(), paths.join(", "),
                     if paths.len() < record.info.files.len() { "The path list is truncated; inspect workspace changes for the rest. " } else { "" },
                     if record.info.state == "unavailable" { " The restore was interrupted; inspect Changes to establish the actual state." } else { "" }),
@@ -1104,14 +1317,23 @@ impl Snapshots {
     }
 
     fn prune(&mut self) -> Result<(), String> {
-        let mut order: Vec<_> = self.records.values().filter(|r| !self.active.values().any(|id| id == &r.info.snapshot_id)).map(|r| (r.info.created_at, r.info.snapshot_id.clone())).collect();
+        let mut order: Vec<_> = self.records.values().filter(|r| r.kind != "step" && !self.active.values().any(|id| id == &r.info.snapshot_id)).map(|r| (r.info.created_at, r.info.snapshot_id.clone())).collect();
         order.sort();
-        let excess = self.records.len().saturating_sub(RECORD_LIMIT);
+        let turns = self.records.values().filter(|r| r.kind != "step").count();
+        let excess = turns.saturating_sub(RECORD_LIMIT);
         let mut removed = false;
         for (index, (created, id)) in order.into_iter().enumerate() {
             if index >= excess && now().saturating_sub(created) <= RETENTION_SECONDS {
                 continue;
             }
+            self.remove(&id)?;
+            removed = true;
+        }
+        let orphans: Vec<_> = self.records.values()
+            .filter(|r| r.kind == "step" && r.parent_id.as_ref().is_none_or(|parent| !self.records.contains_key(parent)))
+            .map(|r| r.info.snapshot_id.clone())
+            .collect();
+        for id in orphans {
             self.remove(&id)?;
             removed = true;
         }
@@ -1333,6 +1555,12 @@ mod tests {
         fn end(&mut self, session: &str, turn: &str) -> TurnSnapshot {
             self.store.event("turnCompleted", &json!({ "sessionId": session, "turnId": turn }), Some(("grant", &self.root))).pop().unwrap()
         }
+        fn step(&mut self, session: &str, turn: &str, item: &str) -> StepSnapshot {
+            self.store.capture_step("grant", &self.root, session, turn, item).unwrap()
+        }
+        fn rewind_step(&mut self, turn: &TurnSnapshot, item: &str) -> RestoreResult {
+            self.store.rewind_to_step("grant", &self.root, &turn.session_id, &turn.snapshot_id, item).unwrap()
+        }
         fn restore(&mut self, info: &TurnSnapshot, reapply: bool) -> RestoreResult {
             self.store.restore("grant", &self.root, &info.session_id, &info.snapshot_id, reapply).unwrap()
         }
@@ -1373,6 +1601,55 @@ mod tests {
         assert_eq!(std::fs::read(f.root.join("edited.txt")).unwrap(), b"agent version\n");
         assert!(!f.root.join("deleted.bin").exists());
         assert_eq!(std::fs::read(f.root.join("new folder/café\tname.txt")).unwrap(), b"created\n");
+    }
+
+    #[test]
+    fn per_tool_steps_restore_files_to_a_step_short_of_the_turn() {
+        let mut f = Fixture::new(false);
+        f.write("a.txt", b"before\n");
+        f.write("b.txt", b"before\n");
+        f.begin("s1", "t1");
+        // First mutating tool changes a.txt; the step checkpoint captures that
+        // state before the second tool touches b.txt.
+        f.write("a.txt", b"step one\n");
+        let first = f.step("s1", "t1", "s1:t1:tool:w1");
+        assert_eq!(first.state, "capturing", "a step is not restorable mid-turn");
+        f.write("b.txt", b"step two\n");
+        let second = f.step("s1", "t1", "s1:t1:tool:w2");
+        assert_eq!(second.state, "capturing");
+        let turn = f.end("s1", "t1");
+        assert_eq!(turn.state, "ready", "{:?}", turn.reason);
+        assert_eq!(turn.steps.len(), 2, "the turn lists both tool checkpoints");
+        assert_eq!(turn.steps[0].item_id, "s1:t1:tool:w1");
+        assert!(turn.steps.iter().all(|step| step.state == "ready"), "both steps become restorable at turn end");
+        // Rewinding to the second step reverts only the work after it.
+        let result = f.rewind_step(&turn, "s1:t1:tool:w2");
+        assert!(result.conflicts.is_empty());
+        assert_eq!(std::fs::read(f.root.join("a.txt")).unwrap(), b"step one\n");
+        assert_eq!(std::fs::read(f.root.join("b.txt")).unwrap(), b"step two\n");
+        // Rewinding to the first step also reverts the second tool's file.
+        let result = f.rewind_step(&turn, "s1:t1:tool:w1");
+        assert!(result.conflicts.is_empty());
+        assert_eq!(std::fs::read(f.root.join("a.txt")).unwrap(), b"step one\n");
+        assert_eq!(std::fs::read(f.root.join("b.txt")).unwrap(), b"before\n");
+    }
+
+    #[test]
+    fn rewinding_to_a_step_refuses_files_changed_after_the_turn() {
+        let mut f = Fixture::new(false);
+        f.write("a.txt", b"before\n");
+        f.write("b.txt", b"before\n");
+        f.begin("s1", "t1");
+        f.write("a.txt", b"step one\n");
+        f.step("s1", "t1", "s1:t1:tool:w1");
+        f.write("b.txt", b"step two\n");
+        f.step("s1", "t1", "s1:t1:tool:w2");
+        let turn = f.end("s1", "t1");
+        f.write("b.txt", b"user edit\n");
+        let result = f.rewind_step(&turn, "s1:t1:tool:w1");
+        assert_eq!(result.conflicts, ["b.txt"], "a later edit to a step's file is reported, never overwritten");
+        assert_eq!(std::fs::read(f.root.join("b.txt")).unwrap(), b"user edit\n");
+        assert_eq!(std::fs::read(f.root.join("a.txt")).unwrap(), b"step one\n");
     }
 
     #[test]

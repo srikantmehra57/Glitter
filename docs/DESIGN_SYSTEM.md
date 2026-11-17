@@ -662,46 +662,49 @@ and the navigation, search and the command palette all read those names.
   acknowledgement without clearing those exclusions. When an earlier build
   already removed the choices, the notice says they are unavailable and asks
   the user to review the library instead of claiming to restore them. New
-   installs and unused old switches need no notice. **Providers** comes first:
-   a master-detail panel with connected providers in a 200px rail and the selected
-   provider's connection settings and model list beside it. The rail contains only
-   connected providers, split into Providers and Custom endpoints; removed providers
-   leave the rail and picker immediately. Each rail row ends in a 7px status dot —
-   success when the provider has at least one model in the picker, warning when it
-   is connected but has none — with the count or the next step on hover. **Add
-   provider** opens a searchable, two-column gallery: a **Create custom endpoint**
-   card first, then the available built-ins grouped under **Model labs**, **Gateways
-   & hosting** and **On this Mac**, each card a mark, a name, one line and a chevron.
-   Selecting a card opens that provider's connection form; saving selects it and
-   opens its model list. At compact widths the rail becomes a horizontal list above
-   the details. **New thread defaults** follows the panel — the default model and
-   reasoning effort, chosen from the connected library, with a quiet **Refresh the
-   library's details** action. A saved default that left the library stays visible
-   in the picker, labelled **Saved selection · not in the current catalog**. **Web
-   search** is a collapsed optional section after defaults.
-   The connection form is always visible in the detail, not folded behind an edit
-   toggle: a **Name** (custom endpoints only), **Base URL**, **API format** and **API
-   key**, then one primary action (**Connect**, **Enable**, **Add endpoint** or
-   **Save** once connected). A hosted provider's Base URL is read-only — the key is
-   only ever sent to that fixed address — and its API format is a read-only line;
-   custom endpoints edit both, and local servers edit the address. The key field has
-   a show/hide eye; once a key is saved the field shows only its mask and asks for a
-   new key to replace it. A connected provider's detail head carries its mark, name,
-   a **Connected** status with the same dot, and a quiet danger **Remove**. Custom
-   endpoints are minted by the keychain under their own id; the app shows only the
-   user's name, and the endpoint's mark is its initials on the custom tile. Any
-   number can coexist, each its own rail row and its own provider in the model
-   picker; changing an endpoint's address asks for its key again, so a saved key is
-   never sent to a new server. Web search — Tavily, Brave Search and Exa, in that
-   order — reuses a compact key row with a Globe mark, no address, and a **Get a key
-   at** link; its heading names the provider the agent searches with once one is
-   keyed, and otherwise says the agent can still fetch pages the user or it names.
-   The first key saved is the one used. **Model list** in each provider's details:
-   only the models the user added for that provider, as a flat bordered list, each
-   row showing its name, context window, output cap, effort range, price and modality
-   tags, with **Edit**, **Test** (the reply time as a chip, or why it failed) and
-   **Remove**; a search field appears past six models. An empty list is a dashed box
-   — **No models are configured** — with **Add model** scoped to that provider.
+   installs and unused old switches need no notice. The page opens with an
+   at-a-glance **Overview** strip (connected provider count, configured model
+   count, current thread default) beside **Add provider**. **Providers** follows:
+   when no provider is connected (or when adding one), a full-column gallery
+   shows **Create custom endpoint** first, then available built-ins grouped under
+   **Model labs**, **Gateways & hosting** and **On this Mac**, with search. Once
+   providers are connected, a horizontal filter bar of provider pills (**All**
+   plus each connected provider with its model count and 7px readiness dot —
+   success when ≥1 model, warning when none) and a model filter input sit above
+   full-width provider cards. Each provider card header shows its mark, name,
+   **Connected** status, API format, endpoint address, credential mask, model
+   count, and **Test all**, **Add model**, **Edit connection** and **Remove**
+   actions. Opening **Edit connection** (and new-provider setup) reveals the
+   connection form: **Name** (custom endpoints only), **Base URL** and **API
+   format** side by side, and **API key**, then one primary action (**Connect**,
+   **Enable**, **Add endpoint**, or **Save** enabled only when dirty). A hosted
+   provider's Base URL is read-only — the key is only ever sent to that fixed
+   address — and its API format is a read-only line; custom endpoints edit both,
+   and local servers edit the address with a **Reset default** action. The key
+   field has a show/hide eye; once a key is saved the field shows only its mask
+   and asks for a new key to replace it. Custom endpoints are minted by the
+   keychain under their own id; the app shows only the user's name, and the
+   endpoint's mark is its initials on the custom tile. Any number can coexist,
+   each its own filter pill, card and provider in the model picker; changing an
+   endpoint's address clears the saved key unless a new one is entered, so a
+   saved key is never sent to a new server. Inside each card, **Models** lists
+   only the models the user added for that provider in full-width rows showing
+   the display name, raw id when renamed, **Default** badge when matching the
+   user's saved default model, **Fallback #N** badge when in the fallback chain,
+   context window, output cap, effort range, price and modality tags, with
+   **Edit**, **Test** (preserving latency chips and non-destructive failure alerts
+   across filter switches) and **Remove**; an empty card invites **Add model**.
+   **New thread defaults** follows — the default model and reasoning effort,
+   chosen from the connected library, with **Refresh details** in its section
+   header. A saved default that left the library stays visible in the picker,
+   labelled **Saved selection · not in the current catalog**. **Fallback models**
+   follows defaults — an ordered chain of up to five models via `SelectMenu`,
+   filtered to connected providers and flagging any entry whose provider
+   disconnected or model left the library. **Web search · optional** is a single
+   collapsed card at the bottom whose summary names the active provider once
+   one is keyed; Tavily, Brave Search and Exa list compact rows with an
+   **Active** / **Saved** badge, key mask, collapsible key form with show/hide
+   eye, and **Get a key at** link. The first key saved is the one used.
    **Add model** opens a dialog with that provider selected: a **Smart configuration**
    switch (on by default) fills what the provider reports when a suggestion is picked
    or an exact listed id is typed; off, a pick sets only the id. **Model ID**, then
@@ -761,8 +764,13 @@ and the navigation, search and the command palette all read those names.
   `.git` is always off-limits, and offers **Restore defaults** as a text button
   only when the list differs from the defaults. The switch affects the interactive Terminal
   only; agent commands continue to follow their approval and permission rules.
-  Rules use separate **Always allow** and **Never allow**
-  cards, with a monospace rule list, an input and an Add rule button in each.
+  Rules start with a **Rules for** select menu: **All workspaces** edits global
+  rules, and a named workspace edits only its additional rules. The selected
+  workspace's full path appears in the row's help, which states that its worktree
+  threads inherit the same rules and global rules still apply. Denies in either
+  scope always win. Switching scope clears unfinished rule input. Rules use
+  separate **Always allow** and **Never allow** cards, with a monospace rule
+  list, an input and an Add rule button in each.
   Invalid rules and failed application are explained beside the cards, with a
   retry for a failed application. Copy states that Edit rules cover built-in
   edits, while shell commands can still change those files, that Read rules

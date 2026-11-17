@@ -41,7 +41,7 @@ function LimitInput({ id, value, min, max, suffix, onCommit }: { id: string; val
  * A full queue, an exhausted budget or an offline provider stops a run
  * either way.
  */
-export function RunLimitsCard({ limits, onChange, syncError, onRetry }: { limits?: HarnessLimits; onChange: (limits: HarnessLimits) => void; syncError?: string | null; onRetry?: () => void }) {
+export function RunLimitsCard({ limits, onChange, spendCapUsd, onSpendCapChange, syncError, onRetry }: { limits?: HarnessLimits; onChange: (limits: HarnessLimits) => void; spendCapUsd?: number; onSpendCapChange?: (value: number) => void; syncError?: string | null; onRetry?: () => void }) {
   const current = normalizeHarnessLimits(limits ?? DEFAULT_HARNESS_LIMITS);
   return <>
     <SectionHead title="Run limits" help="How far the agent goes before it hands back. Safe defaults; raise them for long or unattended work, lower them to stop a stuck run sooner." />
@@ -57,6 +57,9 @@ export function RunLimitsCard({ limits, onChange, syncError, onRetry }: { limits
       </SettingRow>
       <SettingRow label={<label htmlFor="limit-retry-elapsed" className="setting-label">Retry a failing provider for</label>} help="Budget for transient provider retries. 0 disables those retries; the agent may still retry after adjusting an incompatible request. The default is 120 seconds.">
         <LimitInput id="limit-retry-elapsed" value={Math.round(current.retryElapsedMs / 1000)} min={0} max={600} suffix="seconds" onCommit={(seconds) => onChange({ ...current, retryElapsedMs: seconds * 1000 })} />
+      </SettingRow>
+      <SettingRow label={<label htmlFor="limit-spend-cap" className="setting-label">Thread spend cap</label>} help="Stops a thread after its estimated spend reaches this many US dollars, using catalog prices and reported tokens. 0 turns the cap off; unpriced models and the CLI are not counted.">
+        <LimitInput id="limit-spend-cap" value={spendCapUsd ?? 0} min={0} max={1000} suffix="USD" onCommit={(value) => onSpendCapChange?.(value)} />
       </SettingRow>
       {syncError ? <div className="setting-row"><span className="field-help" role="alert">{syncError}</span><button type="button" className="ghost-btn small" onClick={onRetry}>Retry</button></div> : null}
     </section>

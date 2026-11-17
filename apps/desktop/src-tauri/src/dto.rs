@@ -266,6 +266,9 @@ struct ForkSessionParams {
     /// A delegated child to promote through its parent's authority.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     child_session_id: Option<String>,
+    /// A hidden, read-only side chat of the source thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    side_chat: Option<bool>,
 }
 
 /// A thread export: message-only Markdown (default) or full-fidelity JSON.
@@ -453,6 +456,8 @@ struct ListProviderModelsParams {
 struct HarnessRulesParams {
     agent_id: AgentId,
     rules: Vec<PermissionRuleParam>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    grant_id: Option<String>,
     /// Settings → Permissions' protected paths. Absent keeps the bridge's
     /// current set (the defaults). Each one is a workspace-relative glob.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -488,6 +493,14 @@ struct HarnessHooksParams {
     hooks: Vec<HookParam>,
 }
 
+/// Settings → Models & providers' ordered fallback chain for manual threads.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct HarnessFallbacksParams {
+    agent_id: AgentId,
+    models: Vec<String>,
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct HookParam {
@@ -498,6 +511,9 @@ struct HookParam {
 /// Mirrors `MAX_USER_HOOKS`, `HOOK_TOOL_LIMIT` and `HOOK_COMMAND_LIMIT` in the harness.
 const HOOKS_LIMIT: usize = 20;
 const HOOK_TOOL_LIMIT: usize = 120;
+/// Mirrors `setFallbacks` in the harness: at most five ids of 200 characters.
+const FALLBACKS_LIMIT: usize = 5;
+const FALLBACK_MODEL_LIMIT: usize = 200;
 const HOOK_COMMAND_LIMIT: usize = 4096;
 
 /// Settings → Permissions' run limits for the built-in agent. The same bounds
@@ -1332,6 +1348,13 @@ pub fn validate_params(method: &str, params: &Value) -> Result<Value, String> {
         }
         "harnessRules" => {
             let parsed: HarnessRulesParams = parse(method, body)?;
+            if let Some(grant) = parsed.grant_id.as_deref() {
+                required(method, "grantId", grant)?;
+                capped(method, "grantId", grant, GRANT_ID_LIMIT)?;
+                if parsed.protected_paths.is_some() {
+                    return Err(format!("Invalid {method} parameters: protected paths are global."));
+                }
+            }
             if parsed.rules.len() > RULES_LIMIT {
                 return Err(format!("Invalid {method} parameters: at most {RULES_LIMIT} rules."));
             }
@@ -1372,6 +1395,20 @@ pub fn validate_params(method: &str, params: &Value) -> Result<Value, String> {
                 }
                 if hook.command.chars().any(|ch| ch.is_control() && ch != '\n' && ch != '\t') {
                     return Err(format!("Invalid {method} parameters: a hook command cannot contain control characters."));
+                }
+            }
+            emit(method, &parsed)
+        }
+        "harnessFallbacks" => {
+            let parsed: HarnessFallbacksParams = parse(method, body)?;
+            if parsed.models.len() > FALLBACKS_LIMIT {
+                return Err(format!("Invalid {method} parameters: at most {FALLBACKS_LIMIT} fallback models."));
+            }
+            for model in &parsed.models {
+                required(method, "models", model)?;
+                capped(method, "models", model, FALLBACK_MODEL_LIMIT)?;
+                if model.chars().any(char::is_control) {
+                    return Err(format!("Invalid {method} parameters: a fallback model id cannot contain control characters."));
                 }
             }
             emit(method, &parsed)
@@ -1635,6 +1672,7 @@ mod tests {
             ("forkSession", json!({ "agentId": "harness", "sessionId": "h-1" })),
             ("forkSession", json!({ "sessionId": "h-1", "cutTurnId": "turn-abc123" })),
             ("forkSession", json!({ "sessionId": "h-1", "childSessionId": "h-2" })),
+            ("forkSession", json!({ "sessionId": "h-1", "sideChat": true })),
             ("readChildSession", json!({ "sessionId": "h-1", "childSessionId": "h-2" })),
             ("readChildSession", json!({ "agentId": "harness", "sessionId": "h-1", "childSessionId": "h-2", "excludeItems": false })),
             ("browserOpen", json!({ "grantId": "wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "url": "http://localhost:3000", "width": 1100, "height": 760 })),
@@ -1661,6 +1699,8 @@ mod tests {
             ("harnessHooks", json!({ "agentId": "harness", "hooks": [{ "tool": "edit_file", "command": "npm run format" }] })),
             ("harnessHooks", json!({ "agentId": "harness", "hooks": [] })),
             ("harnessHooks", json!({ "agentId": "harness", "hooks": [{ "tool": "*", "command": "echo done\nexit 0" }] })),
+            ("harnessFallbacks", json!({ "agentId": "harness", "models": [] })),
+            ("harnessFallbacks", json!({ "agentId": "harness", "models": ["anthropic/claude-sonnet-9", "openai/gpt-5.5"] })),
             ("orchestratorProbe", json!({ "agentId": "harness", "role": "builder", "providerId": "anthropic", "modelId": "anthropic/claude-sonnet-5" })),
             ("harnessMcpAddServer", json!({ "sessionId": "h-1", "scope": "workspace", "server": { "name": "docs", "transport": "stdio", "command": "npx", "args": ["-y", "server-filesystem", "."], "env": { "LOG_LEVEL": "warn" } } })),
             ("harnessMcpAddServer", json!({ "sessionId": "h-1", "scope": "home", "server": { "name": "docs", "transport": "http", "url": "https://example.com/mcp", "headers": { "Authorization": "Bearer token" }, "timeoutMs": 30000 } })),
@@ -1705,6 +1745,7 @@ mod tests {
         assert!(validate_params("forkSession", &json!({ "sessionId": "s", "childSessionId": "" })).is_err());
         assert!(validate_params("forkSession", &json!({ "sessionId": "s", "childSessionId": 7 })).is_err());
         assert!(validate_params("forkSession", &json!({ "sessionId": "s", "childSessionId": "x".repeat(ID_LIMIT + 1) })).is_err());
+        assert!(validate_params("forkSession", &json!({ "sessionId": "s", "sideChat": "yes" })).is_err());
         assert!(validate_params("browserOpen", &json!({ "grantId": "g", "sessionId": "" })).is_err());
         assert!(validate_params("browserControl", &json!({ "grantId": "g", "sessionId": 7, "action": "state" })).is_err());
         assert!(validate_params("browserClose", &json!({ "grantId": "g", "sessionId": "" })).is_err());
@@ -1762,6 +1803,11 @@ mod tests {
         assert!(validate_params("harnessMcpAddServer", &json!({ "sessionId": "s", "scope": "workspace", "server": { "name": "x", "transport": "stdio", "command": "x", "timeoutMs": 100 } })).is_err());
         assert!(validate_params("harnessMcpAddServer", &json!({ "sessionId": "s", "scope": "workspace", "server": { "name": "x".repeat(65), "transport": "stdio", "command": "x" } })).is_err());
         assert!(validate_params("harnessRules", &json!({ "agentId": "muse", "rules": [] })).is_err(), "no other agent exists");
+        assert!(validate_params("harnessRules", &json!({ "agentId": "harness", "grantId": "g", "rules": [] })).is_ok());
+        assert!(validate_params("harnessRules", &json!({ "agentId": "harness", "grantId": "", "rules": [] })).is_err());
+        assert!(validate_params("harnessRules", &json!({ "agentId": "harness", "grantId": "g", "rules": [], "protectedPaths": [] })).is_err());
+        assert!(validate_params("harnessRules", &json!({ "agentId": "harness", "workspaceRoot": "/etc", "rules": [] })).is_err());
+        assert!(validate_params("startSession", &json!({ "agentId": "harness", "grantId": "g", "permissionWorkspaceRoot": "/etc" })).is_err());
         // Run limits are closed and bounded: agent, exact key set, per-field bounds.
         let limits = json!({ "agentId": "harness", "limits": { "maxSteps": 80, "maxSubagentSteps": 24, "approvalTtlMs": 600_000, "retryElapsedMs": 120_000 } });
         let parsed = validate_params("harnessLimits", &limits).expect("valid limits parse");
@@ -1790,6 +1836,11 @@ mod tests {
         assert!(validate_params("harnessHooks", &json!({ "agentId": "harness", "hooks": [{ "tool": "bash", "command": "" }] })).is_err());
         assert!(validate_params("harnessHooks", &json!({ "agentId": "harness", "hooks": [{ "tool": "bash", "command": "x".repeat(4097) }] })).is_err());
         assert!(validate_params("harnessHooks", &json!({ "agentId": "harness", "hooks": (0..21).map(|_| json!({ "tool": "bash", "command": "x" })).collect::<Vec<_>>() })).is_err());
+        assert!(validate_params("harnessFallbacks", &json!({ "agentId": "harness", "models": (0..6).map(|n| format!("p/m{n}")).collect::<Vec<_>>() })).is_err());
+        assert!(validate_params("harnessFallbacks", &json!({ "agentId": "harness", "models": [""] })).is_err());
+        assert!(validate_params("harnessFallbacks", &json!({ "agentId": "harness", "models": ["x".repeat(201)] })).is_err());
+        assert!(validate_params("harnessFallbacks", &json!({ "agentId": "harness", "models": ["bad\u{7f}id"] })).is_err());
+        assert!(validate_params("harnessFallbacks", &json!({ "agentId": "harness", "models": "anthropic/x" })).is_err());
         assert!(validate_params("testModel", &json!({ "agentId": "muse", "modelId": "m" })).is_err());
         assert!(validate_params("testModel", &json!({ "agentId": "harness", "modelId": "" })).is_err());
         assert!(validate_params("testModel", &json!({ "modelId": "anthropic/m" })).is_err());

@@ -41,7 +41,7 @@ export class HarnessHost {
   async sessionHistory(options) { return { items: [{ itemId: 'i-1' }], exhausted: false, options }; }
   async forkSession(options) { return { sessionId: 'h-fork', options }; }
   async sendTurn(options) {
-    if (options.text === 'wait-checkpoint') await this.limits.snapshotBarrier(options.sessionId, 'turn-1', new AbortController().signal);
+    if (options.text === 'wait-checkpoint') await this.limits.snapshotBarrier(options.sessionId, 'turn-1', 'item-1', new AbortController().signal);
     if (process.env.GLITTER_TEST_HANG_SUBMIT) return new Promise(() => {});
     if (options.text === 'throw-credential') throw new Error('Authorization: Bearer CANARY-DISPATCH');
     if (options.text === 'throw-known-key') throw new Error('rejected CANARY-KNOWN-KEY');
@@ -64,7 +64,7 @@ export class HarnessHost {
   async setModel(options) { return { model: options.modelId }; }
   async setOption(sessionId, option, value) { return { option, value }; }
   async setApprovalMode(sessionId, mode) { return { mode }; }
-  setPermissionRules(rules) { return { rules }; }
+  setPermissionRules(rules, protectedPaths, workspaceRoot) { return { rules, protectedPaths, workspaceRoot }; }
   setHooks(hooks) { return { hooks }; }
 }`;
 
@@ -427,6 +427,8 @@ test('fork forwards the native workspace and source session to the Harness', asy
     assert.equal(cut.result.options.cutTurnId, 'turn-1', 'the cut turn reaches the Harness');
     const child = await bridge.request('forkSession', { sessionId: 'h-owned', workspaceRoot: '/repo', childSessionId: 'h-child' });
     assert.equal(child.result.options.childSessionId, 'h-child', 'the delegated child reaches the Harness through its parent');
+    const side = await bridge.request('forkSession', { sessionId: 'h-owned', workspaceRoot: '/repo', sideChat: true });
+    assert.equal(side.result.options.sideChat, true, 'the side-chat flag reaches the Harness');
   });
 });
 
@@ -439,6 +441,17 @@ test('permission rules keep only allow and deny entries with a rule', async () =
       { effect: 'deny', rule: 'Read(.env)' },
     ] });
     assert.deepEqual(response.result.rules, [{ effect: 'allow', rule: 'Bash(git status)' }, { effect: 'deny', rule: 'Read(.env)' }]);
+  });
+});
+
+test('workspace permission roots reach rule updates and session start and resume', async () => {
+  await withBridge(async (bridge) => {
+    const rules = await bridge.request('harnessRules', { workspaceRoot: '/repo', rules: [{ effect: 'deny', rule: 'Edit(local.txt)' }] });
+    assert.equal(rules.result.workspaceRoot, '/repo');
+    const started = await bridge.request('startSession', { workspaceRoot: '/worktree', permissionWorkspaceRoot: '/repo' });
+    assert.equal(started.result.options.permissionWorkspaceRoot, '/repo');
+    const resumed = await bridge.request('resumeSession', { sessionId: 'h-owned', workspaceRoot: '/worktree', permissionWorkspaceRoot: '/repo' });
+    assert.equal(resumed.result.options.permissionWorkspaceRoot, '/repo');
   });
 });
 

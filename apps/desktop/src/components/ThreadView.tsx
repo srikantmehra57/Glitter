@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { backgroundAgents, describeAgents, describeLive, estimateTurnTokens, hasVisibleReply, trailingWork } from "../lib/agent";
-import { GitFork, Activity as ActivityIcon, ArrowDown, TriangleAlert, Bug, ChevronRight, CircleAlert, FlaskConical, FolderOpen, GitBranch, GitCompareArrows, Globe2, LoaderCircle, PanelRight, Pencil, ScanSearch, Sparkles, SquareTerminal, WifiOff, X } from "lucide-react";
+import { GitFork, MessagesSquare, Activity as ActivityIcon, ArrowDown, TriangleAlert, Bug, ChevronRight, CircleAlert, FlaskConical, FolderOpen, GitBranch, GitCompareArrows, Globe2, LoaderCircle, PanelRight, Pencil, ScanSearch, Sparkles, SquareTerminal, WifiOff, X } from "lucide-react";
 import { Orb } from "./Orb";
 import { BranchMenu } from "./BranchMenu";
 import { FindBar } from "./FindBar";
@@ -113,6 +113,7 @@ export function ThreadView() {
     selectedSessionId: state.selectedSessionId,
     fileIndex: state.fileIndex,
     openViewer: state.openViewer,
+    closeSideChat: state.closeSideChat,
   })));
   const scroller = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
@@ -284,6 +285,7 @@ export function ThreadView() {
     <Collapse open={Boolean(s.persistNotice)}>{() => <div className="banner warn" role="status"><TriangleAlert size={14} aria-hidden="true" /><span>{persistNotice}</span><button className="icon-btn small" aria-label="Dismiss" onClick={s.dismissPersistNotice}><X size={13} /></button></div>}</Collapse>
     <Collapse open={Boolean(error)}>{() => <div className="banner" role="alert"><CircleAlert size={14} aria-hidden="true" /><span>{shownError}</span>{needsGrant(shownError ?? "") && <button className="ghost-btn small" onClick={() => void s.chooseProject()}><FolderOpen size={13} />Open workspace</button>}{needsWorkspace(shownError ?? "") && <button className="ghost-btn small" onClick={() => void s.chooseProject()}><FolderOpen size={13} />Open a workspace</button>}{thread && !thread.opened && <button className="ghost-btn small" onClick={() => void s.selectThread(thread.sessionId)}>Reconnect</button>}<button className="ghost-btn small" onClick={() => s.setSettingsOpen(true)}>Settings</button><button className="icon-btn small" aria-label="Dismiss" onClick={s.dismissError}><X size={13} /></button></div>}</Collapse>
     <Collapse open={Boolean(thread?.viewHealth)}>{() => <div className="banner warn" role="status"><TriangleAlert size={14} aria-hidden="true" /><span>Live updates unavailable{viewHealth?.noneReason ? ` (${viewHealth.noneReason})` : ""}. Reconnect to restore them.</span>{thread && <button className="ghost-btn small" onClick={() => void s.selectThread(thread.sessionId)}>Reconnect</button>}</div>}</Collapse>
+    <Collapse open={Boolean(thread?.sideChat)}>{() => <div className="banner info" role="status"><MessagesSquare size={14} aria-hidden="true" /><span>Side chat — a temporary, read-only copy of this thread’s conversation. Closing it deletes the side chat; the original thread is unchanged.</span>{thread ? <button className="ghost-btn small" onClick={() => void s.closeSideChat(thread.sessionId)}>Close side chat</button> : null}</div>}</Collapse>
     <div className={`review-layout${s.dockOpen ? " docked" : ""}${s.dockExpanded && s.dockOpen ? " expanded" : ""}${browserOpen ? " browser-docked" : ""}`}>
     <div className={`thread-main${centered ? " centered" : ""}`}>
     <div className="thread-transcript">

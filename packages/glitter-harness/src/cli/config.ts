@@ -1,7 +1,8 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { PROVIDERS, nativeProviderCredentials, type ProviderCredentials } from "../harness/providers.js";
 import type { PermissionRule } from "../harness/permission/rules.js";
 import { normalizeProtectedPaths } from "../harness/permission/protected.js";
@@ -132,10 +133,12 @@ export type AppDefaults = {
   limits?: { maxSteps?: number; maxSubagentSteps?: number; approvalTtlMs?: number; retryElapsedMs?: number };
   /** Settings → Permissions' post-tool hooks; absent means none. The host bounds the set. */
   hooks?: { tool: string; command: string }[];
+  /** Settings → Models & providers' fallback chain; absent means none. The host bounds it. */
+  fallbacks?: string[];
 };
 
 /** The app's saved defaults and permission rules from its settings file. */
-export function appDefaults(file = join(appDataDir(), "glitter.json")): AppDefaults {
+export function appDefaults(file = join(appDataDir(), "glitter.json"), workspaceRoot?: string): AppDefaults {
   let settings: Record<string, unknown> = {};
   try {
     const parsed = JSON.parse(readFileSync(file, "utf8")) as { settings?: unknown };
@@ -144,11 +147,22 @@ export function appDefaults(file = join(appDataDir(), "glitter.json")): AppDefau
     return { rules: [] };
   }
   const text = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : undefined);
-  const rules = Array.isArray(settings.harnessRules)
-    ? (settings.harnessRules as Array<{ effect?: unknown; rule?: unknown }>)
+  const scopes = settings.workspaceHarnessRules;
+  let scoped: unknown;
+  if (workspaceRoot && scopes && typeof scopes === "object" && !Array.isArray(scopes)) {
+    const records = scopes as Record<string, unknown>;
+    const stores = [join(dirname(file), "worktrees"), join(dirname(dirname(file)), "com.musecode.desktop", "worktrees")].flatMap((store) => {
+      try { return [realpathSync(store)]; } catch { return []; }
+    });
+    // Match the native repo_key layout without trusting a worktree's .git file.
+    const origin = Object.keys(records).find((root) => stores.some((store) => dirname(workspaceRoot) === join(store, createHash("sha256").update(root).digest("hex").slice(0, 16))));
+    scoped = records[origin ?? workspaceRoot];
+  }
+  const rules = [settings.harnessRules, scoped].flatMap((entries) => Array.isArray(entries)
+    ? (entries as Array<{ effect?: unknown; rule?: unknown }>)
       .filter((entry) => entry && (entry.effect === "allow" || entry.effect === "deny") && typeof entry.rule === "string")
       .map((entry) => ({ effect: entry.effect as "allow" | "deny", rule: entry.rule as string }))
-    : [];
+    : []);
   const modelId = text(settings.defaultModel);
   const modelLibraryMigration = "modelLibraryMigration" in settings || "hiddenModels" in settings || "hiddenProviders" in settings ? modelLibraryMigrationFromSettings(settings) : undefined;
   const limits = (() => {
@@ -166,11 +180,18 @@ export function appDefaults(file = join(appDataDir(), "glitter.json")): AppDefau
       .filter((entry) => entry && typeof entry.tool === "string" && typeof entry.command === "string" && entry.tool.trim() && entry.command.trim())
       .map((entry) => ({ tool: (entry.tool as string).trim(), command: (entry.command as string).trim() }))
     : [];
+  const fallbacks = Array.isArray(settings.harnessFallbacks)
+    ? [...new Set((settings.harnessFallbacks as unknown[])
+      .filter((id): id is string => typeof id === "string")
+      .map((id) => id.trim())
+      .filter((id) => id && id.length <= 200))].slice(0, 5)
+    : [];
   return {
     ...(modelLibraryMigration ? { modelLibraryMigration } : {}),
     ...(Array.isArray(settings.protectedPaths) ? { protectedPaths: normalizeProtectedPaths(settings.protectedPaths) } : {}),
     ...(limits ? { limits } : {}),
     ...(hooks.length ? { hooks } : {}),
+    ...(fallbacks.length ? { fallbacks } : {}),
     // Harness models are `provider/model`. An id saved for an earlier agent has no provider and is ignored.
     ...(modelId?.includes("/") ? { modelId } : {}),
     ...(text(settings.defaultEffort) ? { effort: text(settings.defaultEffort) } : {}),

@@ -30,12 +30,22 @@ F3.3's model-library migration and one-time notice and F3.4's streamed log
 projection and automatic index repair are implemented and verified on the same
 date. Their packaged desktop interactions remain unrun. D3.4 is implemented
 2026-11-16 (transcript pagination, Orchestrator forks and delegated-child
-forks), and D3.3 gained a file-aware rewind at turn boundaries; packaged
-desktop interactions are unrun. D4.15's built-in first-party price table is
+forks), and D3.3 gained a file-aware rewind at turn boundaries plus per-tool
+file checkpoints; packaged desktop interactions are unrun. D4.15's built-in first-party price table is
 implemented 2026-11-16 as an item independent of the D1 baseline. D4.16's
 cross-provider tool-id normalization and per-thread browser pages are
-implemented the same day.
-Completed items are marked below, and partial work and accepted residuals are
+implemented the same day. D3.6's persistent shell state is implemented the same
+day, with the packaged desktop check unrun. D4.13's side chats are implemented
+the same day, with the packaged desktop interaction unrun. D4.6's per-thread
+spend cap and automatic fallback chains are implemented the same day. D4.3's
+`tools/list_changed` refresh and MCP tool-result images are implemented the same
+day; the rest of MCP depth remains open. D3.5 is recorded as macOS-only for this
+release line, with review triggers in DECISIONS.md. D4.10's workspace permission
+rules are implemented 2026-11-16: additive global and workspace lists,
+grant-bound synchronization, worktree/delegation inheritance and CLI parity.
+D4.1's initial read-only parallel exploration landed the same day with bounded,
+cancellable children; concurrent writers stay deferred pending D1 evidence and
+D6.5's merge strategy. Completed items are marked below, and partial work and accepted residuals are
 called out without claiming that the corresponding finding is closed.
 
 ## Provenance and method
@@ -1011,15 +1021,16 @@ showing a measured improvement over the D1 baseline.
 
 ## Phase D3 — Basic parity (incomplete without these)
 
-**Status:** in progress (Markdown and full-fidelity JSON export, whole-thread, Orchestrator and delegated-child forks, canonical edit-and-resend, transcript pagination and file-aware rewind implemented) · **Depends on:** F0–F2; D1 for any quality claim ·
+**Status:** in progress (Markdown and full-fidelity JSON export, whole-thread, Orchestrator and delegated-child forks, canonical edit-and-resend, transcript pagination, turn and per-tool file rewind, persistent shell state and the macOS-only platform decision implemented) · **Depends on:** F0–F2; D1 for any quality claim ·
 **Gate for:** any "top-3" claim.
 
 - [ ] **D3.1 Signed, notarized releases + auto-updater.** Gatekeeper blocks every
       other Mac; there is no update path. Needs an Apple Developer ID Application
-      certificate, notarization credentials (and Windows Authenticode for D3.5) —
-      **paid, owner decision**. Then a tag-triggered `release.yml` (import cert
-      from secrets, `npm run build` with `APPLE_*`, `verify-macos-package.mjs`,
-      staple, upload `.dmg`/`.msi`); `tauri-plugin-updater` with `stable`/`beta`
+      certificate and notarization credentials — **paid, owner decision** (the
+      macOS-only decision in D3.5 removes Windows signing from this scope). Then
+      a tag-triggered `release.yml` (import cert from secrets, `npm run build`
+      with `APPLE_*`, `verify-macos-package.mjs`, staple, upload `.dmg`);
+      `tauri-plugin-updater` with `stable`/`beta`
       feeds, offline updater key + backup, previous artifact kept for rollback;
       release artifacts + checksums on GitHub Releases. Governed by RELEASING.md.
 - [x] **D3.2 User-configurable hooks.** Pre/post tool-use hooks (formatter/test
@@ -1043,7 +1054,7 @@ showing a measured improvement over the D1 baseline.
       Residuals, open: pre-tool/blocking hooks, model-visible hook output, and
       Claude Code-style hook compatibility. A packaged desktop hook interaction
       is unrun (owner: repository maintainer).
-- [ ] **D3.3 Checkpoints and `/rewind`.** Per-tool-call checkpoints beyond per-turn
+- [x] **D3.3 Checkpoints and `/rewind`.** Per-tool-call checkpoints beyond per-turn
       Undo, building on F2.2's scoped snapshots; rewind to any step.
       **Conversation rewind implemented 2026-11-16** (decision: "Rewind forks the
       conversation; file-state checkpoints are separate" in DECISIONS.md). A
@@ -1070,9 +1081,28 @@ showing a measured improvement over the D1 baseline.
       `npm test` (1013: 1012 passed, one real-browser skip), `npm run test:ui`
       (535), `npm run build:ui` with the chunk check, `npm run check:a11y` and
       `npm run check:contrast`.
-      **Still open:** per-tool-call file checkpoints inside a turn (restoring
-      files to a step short of the whole turn). A packaged desktop rewind
-      interaction is unrun (owner: repository maintainer).
+      **Per-tool checkpoints implemented 2026-11-16** (decision: "A tool call can
+      have its own file checkpoint inside a turn" in DECISIONS.md). The private
+      barrier now carries the mutating tool's transcript item id; Rust records a
+      step checkpoint against the turn's staged baseline and finalizes it with
+      the turn's end state. A step's saved state covers every path the turn
+      changed — including files that existed before the step and files a step
+      deleted — so "Rewind files to here" on a tool row reverts only the file
+      changes made after that step, leaving earlier work and the conversation
+      intact. The grant-bound native restore preflights every affected file; a
+      conflict reports the files and writes nothing. A step is restorable once,
+      after its turn completes, independently of the turn's Undo/Reapply;
+      failed step capture is best effort and never blocks a tool. Evidence:
+      native `per_tool_steps_restore_files_to_a_step_short_of_the_turn` and
+      `rewinding_to_a_step_refuses_files_changed_after_the_turn`,
+      `tests/harness.test.mjs` (the barrier carries the tool item id),
+      `tests/state-hardening.test.mjs` (grant-bound dispatch, step state,
+      conflict) and `AgentTimeline.test.tsx` (the tool-row action). Gates:
+      `npm run typecheck`, `npm test` (1043: 1042 passed, one live-browser skip),
+      the native snapshot suite (33 passed) and `npm run test:ui`. Residuals:
+      a packaged desktop rewind interaction is unrun (owner: repository
+      maintainer), and a step cannot be rewound a second time or forward again
+      without undoing the turn first.
 - [x] **D3.4 Thread lifecycle parity (fork, export, edit-and-resend).** Former
       upgrade Phase 5; redo Harness export (the old Markdown export rode the
       retired Muse CLI).
@@ -1232,11 +1262,37 @@ showing a measured improvement over the D1 baseline.
         `npm run typecheck`, `npm test`, `npm run test:ui` and `cargo test`. A
         packaged save-dialog interaction is unrun (owner: repository maintainer).
       - Preserve drafts and queued intent across a failed fork/compact/export.
-- [ ] **D3.5 Cross-platform strategy.** Windows and Linux builds, or a recorded
+- [x] **D3.5 Cross-platform strategy.** Windows and Linux builds, or a recorded
       decision to stay macOS-only with rationale. Sandbox seams exist (seatbelt vs
       none); plan bubblewrap/Windows equivalents.
-- [ ] **D3.6 Persistent shell state.** cwd/env/virtualenv continuity across calls
+      **Done 2026-11-16** (decision: "Glitter ships for macOS only, for now" in
+      DECISIONS.md). This release line stays macOS 13+ only; Windows/Linux
+      builds, installers, CI and support claims are out of scope. Rationale: the
+      trust boundary is the seatbelt sandbox, which needs an equivalent OS
+      sandbox on each platform before any agent runs, plus signing, a release
+      matrix and maintainer capacity; there is no signed macOS build yet (D3.1).
+      Revisit triggers and the first steps — sandbox design and tests, then
+      builds — are recorded in the decision.
+- [x] **D3.6 Persistent shell state.** cwd/env/virtualenv continuity across calls
       (a session shell) so multi-step workflows do not reset each call.
+      **Done 2026-11-16** (decision: "A thread's shell keeps its directory and
+      toolchain environment" in DECISIONS.md). The host keeps one `ShellState`
+      per live session. An `EXIT` trap in each foreground `bash` call writes the
+      final `$PWD` and an allowlisted toolchain environment to a private temp
+      marker; the host validates the directory is a real directory inside the
+      workspace, then spawns the next call there and merges the variables after
+      the credential scrub. Secrets, loader hooks and shell start-up variables
+      are never captured; a directory outside the workspace or a deleted
+      directory is ignored; background shells start from the state but do not
+      update it; the state is in-memory for this app run and dropped when the
+      session closes or is deleted. Evidence: `tests/harness.test.mjs` (cwd and
+      env across calls, a non-allowlisted value never persists, an outside
+      directory is ignored, unsetting drops a variable, and two tool calls in
+      one turn share the state). Gates: `npm run typecheck`, `npm test`
+      (1021: 1020 passed, one real-browser skip) and `npm run build:bridge`.
+      Residuals: shell aliases/functions and variables
+      outside the allowlist do not persist; state does not survive an app
+      restart; a packaged desktop check is unrun (owner: repository maintainer).
 
 **Primary surfaces:** RELEASING.md + release CI, `harness/registry.ts` (hooks),
 `snapshots.rs` + timeline (checkpoints), `harness/store.ts`/`host.ts`/`index.ts`/
@@ -1251,7 +1307,7 @@ trust a published task-success baseline.
 
 ## Phase D4 — Competitive parity (good to have)
 
-**Status:** in progress (D4.2, D4.15 and D4.16 done; D4.15 is independent of the D1 baseline) · **Depends on:** D1–D3 · **Gate for:** feature-count
+**Status:** in progress (D4.2, D4.6, D4.10, D4.13, D4.15 and D4.16 done; D4.1's read-only parallel exploration implemented with concurrent writers deferred; D4.3's `tools/list_changed` and result images done, MCP depth remains open; D4.15 is independent of the D1 baseline) · **Depends on:** D1–D3 · **Gate for:** feature-count
 parity with the leaders.
 
 - [ ] **D4.1 Parallel subagents on existing worktrees.** Former upgrade Phase
@@ -1264,6 +1320,39 @@ parity with the leaders.
       workspace write conflicts; independent read-only exploration is the initial
       case; concurrent writers need explicit isolation. Highest-leverage parity
       item; the worktrees exist.
+      **Read-only parallel exploration implemented 2026-11-16** (decision:
+      "Parallel children are read-only until each has its own worktree" in
+      DECISIONS.md). An `explore` tool fans out up to six independent
+      read-only children in one turn using the `delegate-readonly` profile
+      (workspace reads and search only). Children use their own sessions and
+      step caps, slots are reserved before storage awaits so parallel and
+      sequential delegation share the `maxParallelChildren` bound, a parent
+      abort fans out to every child, and a startup or provider failure is
+      contained to that child while sibling results survive. The visible parent
+      gets one subagent card per child and the model gets per-child results;
+      usage still reaches the parent's spend cap.
+      **Hardening verified 2026-11-17:** persisted profiles and delegated step
+      limits survive resume; read-only children skip user shell hooks and
+      workspace output spills. Close and shutdown drain admission as well as
+      running children. The default host-wide cap is four, shared with sequential
+      delegation and restored children; excess tasks report not-started failures.
+      Results include child ids, bounded replies and explicit failure/stop/cap
+      states; a capped task is not described as finished. Evidence: 14 focused
+      delegation tests in `tests/harness.test.mjs`, including overlap, cap races,
+      failed admission recovery, sibling startup/provider failures, cancellation,
+      close/stop drains, persisted read-only scope/step limits, shell-hook and
+      output-artifact suppression, usage aggregation and parent-writer exclusion.
+      Gates: `npm run typecheck`, `npm test` (1057: 1056 passed, one real-browser
+      skip), `npm run build:bridge` and `git diff --check`. UI/native suites,
+      full `npm run verify`, opt-in live Chromium and packaged desktop
+      interactions were not run for this harness-only slice. Specialist reviews
+      were attempted but unavailable because their configured model could not
+      run; local review and regression tests supplied the available checks.
+      Residuals, still open: structured artifact/evidence references, model-side
+      child-transcript inspection, concurrent writing children, a worktree and
+      derived grant per writer, conflict-aware merge (D6.5), and a measured
+      task-level win against the D1 baseline. No live-provider quality claim is
+      made; the packaged interaction remains maintainer-owned.
 - [x] **D4.2 Narrow tool-authoring contract (6.1).** Document schema/argument
       validation, canonical results, continuation, concurrency, permission
       subject, timeout, cancellation and replay classification. Keep registration
@@ -1284,30 +1373,139 @@ parity with the leaders.
       tools across turns without invalidating the prompt-cache prefix (M20), and
       close the protocol gaps in L12 (legacy SSE, session re-initialise,
       `tools/list_changed`, server-side cancel, schema validation).
+      **`tools/list_changed` done 2026-11-16** (decision: "An MCP server's tool
+      list may change mid-session" in DECISIONS.md). A stdio server's
+      notification makes the harness list that server's tools again and update
+      the live generation in place; a running turn keeps its snapshot, the next
+      turn sees the new tools, the thread gets a notice, and a duplicate
+      model-facing name refuses the update whole while the previous tools stay.
+      A notice arriving during startup is queued and applied once the generation
+      exists. Evidence: `tests/harness.test.mjs` (a live stdio server adds a tool
+      after the first listing; the notice and the status count of 2). Gates:
+      `npm run typecheck`, `npm test` (1030: 1029 passed, one real-browser skip)
+      and `npm run build:bridge`.
+      **MCP tool-result images done 2026-11-16.** `mcpToolResult` turns image
+      content in a tool result into an image part the model receives (PNG, JPEG,
+      GIF and WebP, at most four per result); unsupported types and excess images
+      stay a text placeholder. This reuses the existing tool-image path and its
+      request bounds. Evidence: `tests/harness.test.mjs` (the parser keeps one
+      image and refuses an SVG and excess images; a live stdio server's image
+      reaches the provider request as an `image` block). Gates:
+      `npm run typecheck`, `npm test` (1032: 1031 passed, one real-browser skip)
+      and `npm run build:bridge`.
+      **Still open:** legacy SSE, HTTP change notifications, session
+      re-initialise, server-side cancel, schema validation, OAuth,
+      resources/prompts and cross-turn activated tools.
 - [ ] **D4.4 Durable cross-session memory.** A memory substrate that survives
       restarts and projects — the dimension models still handle badly (Letta's
       Terminal-Bench win over Claude Code is the evidence).
 - [ ] **D4.5 Language-server diagnostics.** Feed compiler/linter errors back after
       edits automatically instead of via bash.
-- [ ] **D4.6 Model fallback chains + per-thread spend caps.** Automatic failover on
+- [x] **D4.6 Model fallback chains + per-thread spend caps.** Automatic failover on
       `RATE_LIMIT`/outage and a budget that stops a runaway thread; the cost ledger
       exists.
+      **Per-thread spend cap done 2026-11-16** (decision: "A thread's spend cap
+      is a client-side estimate" in DECISIONS.md). Settings → Permissions' Run
+      limits has a bounded whole-dollar cap (0 off). The app prices the thread's
+      reported cumulative usage at its model's catalog rates (user/listing/
+      built-in, cached legs included) and stops a running thread at the cap:
+      queued turns are drained like Stop, a notice names the estimate, and the
+      next send is refused until the cap is raised or a new thread starts.
+      Evidence: `tests/state-hardening.test.mjs` (stop at the cap, notice,
+      cancelTurn, next-send refusal and kept draft), `tests/lib.test.mjs`
+      (settings bounds) and `RunLimitsCard.test.tsx` (the field). Gates:
+      `npm run typecheck`, `npm test` (1025: 1024 passed, one real-browser skip),
+      `npm run test:ui` (539), `npm run build:ui` with the chunk check,
+      `npm run check:a11y` and `npm run check:contrast`. Residuals:
+      unpriced/non-USD models and the CLI are not counted; a call can
+      overshoot before the stop.
+      **Automatic fallback chains done 2026-11-16** (decision: "A transient
+      model failure may continue on a fallback" in DECISIONS.md). Settings →
+      Models & providers holds an ordered chain of at most five models; the app
+      applies it via `harnessFallbacks` (bounded in the DTO and in the harness)
+      and the CLI reads the same list. In a manual top-level thread, a call that
+      fails with a transient provider error after its retries tries the next
+      fallback whose provider has a key and whose known capabilities cover the
+      turn's tools and images, posts a notice, and stays on it for the rest of
+      the turn; the saved model is unchanged and the next turn retries the
+      primary. A failed model is not retried in that turn, and a permanent error
+      is not failed over. Evidence: `tests/harness.test.mjs` (transient
+      failover with a sticky fallback, an unavailable fallback skipped, the
+      saved model unchanged, the notice, and a permanent error not failed
+      over), `tests/cli.test.mjs` (the shared bounded chain),
+      `tests/state-hardening.test.mjs` (wildcard normalization and the host
+      apply), `tests/lib.test.mjs` (settings bounds) and
+      `FallbackModelsCard.test.tsx` (add, reorder, remove). Gates:
+      `npm run typecheck`, `npm test` (1029: 1028 passed, one real-browser skip),
+      `npm run test:ui` (540), `npm run build:ui` with the chunk check,
+      `npm run check:a11y`, `npm run check:contrast`, `npm run test:native`
+      (234) and `npm run build:bridge`. Residuals: manual
+      top-level threads only (Orchestrator roles and delegated children keep
+      their models); unknown capabilities are attempted; if every fallback
+      fails the original error is surfaced. A packaged desktop interaction is
+      unrun (owner: repository maintainer).
 - [ ] **D4.7 IDE surface or ACP.** VS Code/JetBrains extension, or Agent Client
       Protocol support (Zed/OpenHands speak ACP) as the cheap entry into editors.
 - [ ] **D4.8 Semantic code search.** Embeddings/repository map for large codebases;
       ripgrep-backed, `.gitignore`-aware search as the floor (builds on F1.3).
 - [ ] **D4.9 CI integration + automated PR review.** GitHub Actions/GitLab agent
       runs and PR review (Codex review, Bugbot are default expectations).
-- [ ] **D4.10 Per-project permission rules.** Rules are global today; scope them
-      per workspace.
+- [x] **D4.10 Per-project permission rules.**
+      **Implemented 2026-11-16** (decision: "Workspace permission rules add to
+      global rules" in DECISIONS.md). Settings → Permissions → Rules for edits
+      global lists or a workspace's additional lists, saved in app settings by
+      canonical root. Denies from either scope win; protected files stay global.
+      The existing rules sync sends workspace lists through grant-bound native
+      authorization, waits for the newest settings and resets on bridge restart.
+      Each thread retains its own scope, including worktree and delegated runs;
+      the CLI reads the same lists and app-managed worktree layout. Repository
+      files cannot grant permissions. Moving a folder or opening an arbitrary
+      subfolder/external worktree does not inherit the old folder's rules.
+      Evidence: harness tests for isolated open threads, scoped allows, deny
+      precedence, resumed worktrees, delegated reads, search filtering and a
+      deny added during approval; CLI and bridge-dispatch tests; settings and
+      UI tests for scope switching, draft clearing, removal and overlapping
+      sync; native DTO and grant-bound end-to-end assertions. Gates:
+      `npm run typecheck`, `npm test` (1041: 1040 passed, one real-browser skip),
+      `npm run test:ui` (543), `npm run test:native` (234), `npm run build:bridge`,
+      `npm run build:ui`, chunk, a11y and contrast checks. Browser-preview
+      interactions verified scope selection by mouse and keyboard, add/remove,
+      duplicate rejection and separation from global rules, with no console
+      errors. Screenshot capture was unavailable (hidden browser surface).
+      The full `npm run verify`, opt-in live Chromium and packaged desktop
+      interactions were not run; packaged checks remain maintainer-owned.
+      Independent reviewer agents were unavailable; changes were reviewed
+      directly. No paid provider calls were made.
 - [ ] **D4.11 Provider breadth + documents.** Bedrock, Vertex, Azure; subscription
       sign-in where terms allow; native Gemini wire; PDF/document attachments.
 - [ ] **D4.12 Orchestrator user tuning (Phase 5).** Editable presets, consult and
       review budgets, effort ceilings, plan templates, per-role fallback lists and
       more than one Builder model (e.g. a UI specialist). Expose the internal
       tuning contract in Settings only after D1 supports the defaults.
-- [ ] **D4.13 Side chat.** A temporary question that uses the thread's context
+- [x] **D4.13 Side chat.** A temporary question that uses the thread's context
       without adding to it; build on fork with discard-on-close.
+      **Done 2026-11-16** (decision: "A side chat is a hidden, read-only fork"
+      in DECISIONS.md). The thread menu opens a side chat: `forkSession` with
+      `sideChat: true` clones the conversation, forces Plan mode, drops
+      Orchestrator, shares the source worktree and marks the session `sideChat`.
+      `listSessions` hides it, the app keeps `sideChat`/`sideChatOf` on the
+      thread and out of the sidebar, and the host refuses a non-plan `setMode`.
+      The ThreadView banner explains the read-only temporary copy and offers
+      "Close side chat", which confirms, deletes the side session and its log,
+      and returns to the source; the source is unchanged. Evidence:
+      `tests/harness.test.mjs` (hidden from listings, plan mode, mode refusal,
+      cloned context, source untouched, deletion), `tests/bridge-dispatch.test.mjs`
+      (`sideChat` forwarded), native DTO tests,
+      `tests/state-hardening.test.mjs` (creation, selection, read-only config,
+      close back to the source), `Sidebar.test.tsx` (hidden row and menu entry)
+      and `ThreadView.test.tsx` (banner and close). Gates: `npm run typecheck`,
+      `npm test` (1023: 1022 passed, one real-browser skip), `npm run test:ui`
+      (538), `npm run build:ui` with the chunk check, `npm run check:a11y`,
+      `npm run check:contrast`, `npm run test:native` (234) and
+      `npm run build:bridge`. Residuals: a crash before Close leaves a hidden log
+      that is not reaped automatically; the side chat shares the source worktree,
+      with Plan mode as the file protection; the packaged desktop interaction is
+      unrun (owner: repository maintainer).
 - [x] **D4.15 Built-in price table (L11).** Ship prices (including cached rates)
       for first-party providers so cost shows without an OpenRouter-style
       listing; keep the user override.
@@ -1589,13 +1787,18 @@ a permission to serialize independent investigation.
 ## Open decisions to record in DECISIONS.md before implementing
 
 - ~~F0.4~~ and ~~F0.7~~: recorded in DECISIONS.md on 2026-11-14.
-- F2.7: how a worktree thread gets ignored files (`node_modules`, `.env`).
+- ~~F2.7~~: a worktree thread's git directories are writable and ignored files
+  are not copied; recorded in DECISIONS.md on 2026-11-15.
 - ~~F2.1~~: bounded package-cache roots, create-only parents and exact Cargo
   cache metadata files; recorded in DECISIONS.md on 2026-11-14.
-- F3.1: deletion recoverable (trash) vs permanent.
-- D3.1/D3.5: paid signing certificates and cross-platform commitment vs documented
-  macOS-only focus.
-- D4.1: concurrent-writer isolation strategy before parallel builders.
+- ~~F3.1~~: deletion is permanent; recorded in DECISIONS.md on 2026-11-15.
+- ~~D3.5~~: macOS-only for this release line, with review triggers; recorded in
+  DECISIONS.md on 2026-11-16.
+- D3.1: paid signing and notarization certificates remain an owner decision.
+- ~~D4.1~~: read-only children may share the parent's scope; concurrent writers
+  need one native derived worktree and grant per child, disjoint write roots and
+  a conflict-aware merge — recorded in DECISIONS.md on 2026-11-16, with writer
+  parallelism deferred to D1 evidence and D6.5.
 - D6.4: VM/container sandbox scope vs the existing seatbelt boundary.
 
 ## Consolidation record

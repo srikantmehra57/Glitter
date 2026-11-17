@@ -773,10 +773,37 @@ must respect. Don't log routine changes here; they belong in git history and
   file against the turn's saved end state; a conflict leaves all files
   untouched, the conversation is still rewound, and the outcome is reported
   explicitly.
-- **Scope:** Per-tool-call file checkpoints (restoring files to a step inside a
-  turn) remain open; the file-aware rewind works at turn boundaries when a
-  ready per-turn snapshot exists. Whether rewind improves task outcomes is
+- **Scope:** File rewind works both at turn boundaries and at individual mutating
+  tool calls (the section below). Whether rewind improves task outcomes is
   unmeasured (D1).
+
+### A tool call can have its own file checkpoint inside a turn
+
+- **Date:** 2026-11-16
+- **Context:** Per-turn Undo is too coarse for a long turn: the user may want to
+  keep the earlier edits in a turn and discard what later tool calls changed.
+  Capturing a whole workspace at every tool would undo F2.2's scoped snapshots.
+- **Decision:** The private snapshot barrier already awaited before each
+  mutating tool now also carries that tool's transcript item id. Rust captures
+  the paths the turn has changed so far against its staged baseline and records
+  a step checkpoint tied to the turn and item. When the turn completes, each
+  step's end state is filled from the final workspace over the union of step
+  paths, so a step's restorable state covers every path the turn ended up
+  changing — including files that existed before the step and files a step had
+  already deleted. Tool rows with a ready step offer "Rewind files to here".
+- **Restore:** The renderer names only a grant, session, turn snapshot and tool
+  item; the native side resolves the opaque step id, preflights every affected
+  file against that step's end state and applies the same checked Git patch as
+  Undo. A conflicting file is reported and nothing is written. A step becomes
+  restorable when its turn completes and cannot be rewound twice; it is
+  independent of the turn's Undo/Reapply. A restore is reported to the model
+  once through the existing restore-notice path.
+- **Reason:** Step rewinds stay scoped to the turn's changed files and share one
+  permission pipeline, one snapshot store and one restore mechanism. Failed step
+  capture is best effort and never stops a tool or invalidates the turn's Undo.
+  Each step still re-scans file metadata (within the existing file, size and time
+  bounds), so a very large workspace with many mutating tools pays a repeated
+  scan; only changed bytes enter the private object store.
 
 ### First-party prices are built in, approximate and overridable
 
@@ -836,6 +863,131 @@ must respect. Don't log routine changes here; they belong in git history and
 - **Scope:** One page per thread, not per turn or message; the panel shows one
   page at a time. The real-Chromium isolation path is the opt-in browser test;
   the packaged desktop thread-switch interaction is unrun.
+
+### A thread's shell keeps its directory and toolchain environment
+
+- **Date:** 2026-11-16
+- **Decision:** The host keeps one `ShellState` per live session. After each
+  foreground `bash` call, an `EXIT` trap writes the final `$PWD` and an
+  allowlisted set of toolchain variables to a private temp marker; the host
+  reads and deletes it, keeps the directory only when it is a real directory
+  inside the thread's workspace, and stores the variables. The next call
+  spawns in that directory and merges the stored variables into the sandboxed
+  child environment. The allowlist covers PATH, virtualenv/conda,
+  pyenv/rbenv/asdf/mise, nvm, and Python/Node/Ruby/Go/Java/Cargo/.NET/Bun roots;
+  credentials, loader hooks and shell start-up variables are excluded.
+- **Security:** The state can contain only allowlisted keys. `extraEnv` is
+  merged after the credential scrub, and the spawn filter still drops
+  `NODE_OPTIONS` and loader hooks. A directory outside the workspace, a deleted
+  directory or an unreadable marker is ignored. The marker lives in a private
+  temp directory and is deleted after each read.
+- **Scope:** Foreground calls update the state; background shells start from it
+  but do not update it. The state is in-memory for this app run — a restart
+  starts at the workspace root — and is dropped when the session closes or is
+  deleted. Shell aliases/functions and variables outside the allowlist do not
+  persist. File tools stay workspace-relative. The packaged desktop interaction
+  is unrun.
+
+### A side chat is a hidden, read-only fork
+
+- **Date:** 2026-11-16
+- **Decision:** "Side chat" in a thread's menu forks the thread's conversation
+  into a session marked `sideChat` and opens it like a thread, but the session
+  list omits it. The fork starts in Plan mode regardless of the source mode,
+  uses the source's model and effort without Orchestrator, shares the source
+  worktree, and clones the conversation up to now; the source and the side chat
+  then diverge. Closing confirms, deletes the side session and its log, and
+  returns to the source; the source is never changed.
+- **Safety:** Plan mode already refuses edits and shell commands, and the host's
+  `setMode` refuses any non-plan mode for a side chat, so a client cannot turn
+  it into a writer. Fork authorization is unchanged: the source session's grant
+  authorizes the clone and the new session binds to it. A side chat never
+  appears in `listSessions`, so a restart cannot restore it.
+- **Residuals:** A crash before Close leaves a hidden log; it is not listed and
+  is not reaped automatically. The side chat shares the source worktree, and
+  Plan mode is what protects the files. The packaged desktop interaction is
+  unrun.
+
+### A thread's spend cap is a client-side estimate
+
+- **Date:** 2026-11-16
+- **Decision:** Settings → Permissions' Run limits has a whole-dollar "Thread
+  spend cap" (0 turns it off, at most 1000). The desktop app stops a running
+  thread once its cumulative estimated USD spend reaches the cap: reported
+  cumulative usage priced at the thread model's catalog rates, cached legs
+  included, from a live listing, the built-in family table or a user price. The
+  stop drains queued turns like Stop, leaves a notice naming the estimate, and
+  the next send is refused until the cap is raised or a new thread starts. The
+  cap is saved with settings and applies per thread.
+- **Limits:** This is an estimate, not a bill and not a hard guarantee. Unpriced
+  or non-USD models are not counted, a single call can overshoot before the
+  stop, and the CLI/headless runs are not capped. Delegated child tokens reach
+  the cap through the parent's usage totals but are priced at the parent
+  model's rates. Fallback chains remain open (D4.6).
+
+### An MCP server's tool list may change mid-session
+
+- **Date:** 2026-11-16
+- **Decision:** A stdio MCP server's
+  `notifications/tools/list_changed` makes the harness read that server's tools
+  again and update the live MCP generation in place. A running turn keeps the
+  tool snapshot it started with; the next turn offers the new set. The thread
+  receives an info notice, and the Extensions view shows the new count on its
+  next status read. A tool update that would introduce a duplicate model-facing
+  name is refused whole, leaving the server's previous tools, and the reason is
+  reported.
+- **Tool-result media:** Image content in a tool result is passed to the model as
+  an image part for PNG, JPEG, GIF and WebP, at most four per result; other
+  types and excess images remain a text placeholder. This uses the existing
+  tool-image path and its request bounds.
+- **Scope:** stdio only; the non-streaming HTTP transport has no notification
+  channel, so legacy SSE and HTTP change notifications remain open (D4.3). No
+  server restart is needed for a tool change. Other MCP gaps — session
+  re-initialise, server-side cancel, provider-side schema validation and OAuth —
+  remain open.
+
+### A transient model failure may continue on a fallback
+
+- **Date:** 2026-11-16
+- **Decision:** Settings → Models & providers keeps an ordered chain of at most
+  five fallback models. In a manual top-level thread, when a call fails with a
+  transient provider error after its retries, the host resolves the next
+  fallback whose provider has a key and whose known capabilities cover the
+  request's tools and images, tells the thread, and uses it for the rest of the
+  turn. The thread's saved model and composer choice do not change; the next
+  turn tries the primary again. A successful fallback is sticky within the
+  turn, and a model that already failed is not retried that turn. The app sends
+  the chain through `harnessFallbacks` like rules/limits/hooks, and the CLI
+  reads the same setting.
+- **Truthfulness:** The request, usage and cost are attributed to the model that
+  actually ran (`modelCall` events), and the notice names the switch. Only
+  transient errors — the same set the retry loop retries — fail over; malformed
+  requests, context overflow and credential/configuration errors stop as
+  before.
+- **Limits:** Manual top-level threads only; Orchestrator role calls and
+  delegated children keep their own models. Capability checks use catalog and
+  family evidence and skip a model known to reject tools or images; an unknown
+  capability is attempted. If every fallback fails, the original error is
+  surfaced.
+
+### Glitter ships for macOS only, for now
+
+- **Date:** 2026-11-16
+- **Decision:** This release line supports macOS 13 or later only. Windows and
+  Linux builds, installers, CI and support claims stay out of scope.
+  Platform-specific source paths may remain, but they are not built, tested or
+  presented as support.
+- **Rationale:** The agent's trust boundary is the macOS seatbelt sandbox; a
+  second platform needs an equivalent OS sandbox (bubblewrap/Landlock on Linux,
+  AppContainer or Job objects on Windows) before any agent process may run, not
+  just a build. The release path would also need signed artifacts, a platform
+  matrix and on-call capacity, and there is one maintainer and no signed macOS
+  build yet (D3.1). Shipping unverified platform builds would weaken the
+  security posture the audit fixed.
+- **Revisit when:** a signed, notarized macOS release ships; a second maintainer
+  or CI capacity exists; and there is concrete demand. The first step would be
+  the sandbox design and tests for the new platform, followed by builds,
+  packaging and a support matrix — not a build-only port.
 
 ### Orchestrator separates judgement from execution in the built-in harness
 
@@ -1859,6 +2011,31 @@ must respect. Don't log routine changes here; they belong in git history and
   mode added on 2026-10-22 ("Autonomous is the harness's guarded mode") is the
   one that stops at them.
 
+### Workspace permission rules add to global rules
+
+- **Date:** 2026-11-16
+- **Decision:** Settings → Permissions → Rules for selects All workspaces or a
+  named workspace. Global `harnessRules` stay unchanged; `workspaceHarnessRules`
+  stores additional lists keyed by the workspace's canonical path in the app
+  settings file. No repository file can supply permission grants.
+- **Precedence:** Allows from both scopes are ordinary grants, never exemptions
+  from Plan, Read only, danger checks or protected files. A deny in either scope
+  wins in every mode, is rechecked after approval and immediately before execution,
+  and Read denies also filter search results. Protected files remain global.
+- **Identity:** Scoped updates carry a grant id through the existing `harnessRules`
+  method; Rust resolves its canonical root. Rust also supplies the source workspace
+  when starting or resuming an app-managed worktree thread. The host selects rules
+  from that live identity, not the currently selected UI workspace or saved session
+  metadata. Delegated runs inherit the visible parent's scope; Orchestrator stages
+  retain their thread's scope. Unrelated open threads remain independent.
+- **Persistence:** Updates use the existing serialized rules pipeline, including
+  clearing a removed list, restart invalidation and refusing a new send after a
+  failed sync. A running tool is not cancelled retroactively. Moving a workspace
+  to a different path does not copy its grants. The CLI reads the same global and
+  canonical-root lists; app-managed worktrees use the native store's hashed-root
+  layout, including the existing legacy store, without reading repository Git
+  configuration. Arbitrary nested folders and external worktrees are separate scopes.
+
 ### Harness skills are folders it discovers each turn
 
 - **Date:** 2026-10-21
@@ -2103,6 +2280,46 @@ must respect. Don't log routine changes here; they belong in git history and
   logs are complete (muted only suppresses live events), so a crash and resume
   behaves like any other harness session. A thread's mode and permission mode
   are immutable while it is a child; an attempt to change either explains why.
+
+### Parallel children are read-only until each has its own worktree
+
+- **Date:** 2026-11-16
+- **Context:** D4.1 asks for concurrent children, but worktrees share the common
+  object store and ref namespace and a sibling worktree's index and `HEAD` are
+  not sandbox-denied (the accepted F2.7 residual). Two writing children in one
+  workspace cannot be separated, and no D1 task-level baseline justifies the
+  complexity yet.
+- **Decision:** The initial parallel form is an `explore` tool that fans out
+  several independent read-only children in one turn. Each child uses a
+  `delegate-readonly` profile — workspace reads and search only, no shell,
+  writes, MCP, questions or further delegation — and may share the parent's
+  workspace or worktree because it cannot change files. The children overlap
+  inside one fan-out, while the tool itself is exclusive so a parent write never
+  runs against readers that are still settling. The host bounds how many tasks one call may
+  start and how many delegated children may be live, fans the turn's abort
+  signal out to every child, and reports each child's result, failure, stop or
+  cap as its own subagent card. Usage still reaches the visible parent for the
+  thread's spend cap. The existing read-only drill-down and child fork are
+  reused; no new bridge verb or native command is needed.
+- **Read-only enforcement (2026-11-17):** The stored profile and delegated step
+  budget apply to resumed turns as well as initial execution. Read-only children
+  cannot launch user shell hooks or spill large listings into workspace output
+  files; transcripts still persist in the session store. Slots are reserved
+  before storage admission (four by default, shared with sequential and restored
+  children), and each child's work and cleanup are awaited even if a sibling
+  cannot start. Parent close and shutdown cancel and drain admission too. These
+  are live reads, not a workspace snapshot: another thread or an external tool
+  may still change the files.
+- **Writers remain deferred:** Concurrent writing children require one native
+  derived worktree and grant per child, disjoint write roots, their own writer
+  leases and a conflict-aware merge before results return to the parent. That
+  work waits for D1 evidence and the merge strategy in D6.5. Until then a
+  writing child stays sequential, as it is today.
+- **Reason:** Read-only exploration is the case that benefits most from
+  parallelism and the only one that cannot create workspace write conflicts.
+  The decision keeps one permission pipeline, one session store and the existing
+  worktree grants, without claiming a measured task-level win that D1 has not
+  produced.
 
 ### Cline CLI's reasoning level is a launch flag
 

@@ -12,7 +12,7 @@ const rules: PermissionRule[] = [
 
 function mount(props: Partial<Parameters<typeof PermissionRulesCard>[0]> = {}) {
   const onChange = vi.fn();
-  const view = render(<PermissionRulesCard rules={rules} onChange={onChange} problems={[]} {...props} />);
+  const view = render(<PermissionRulesCard rules={rules} onChange={onChange} workspaces={[]} workspaceRules={{}} onWorkspaceChange={vi.fn()} problems={[]} {...props} />);
   return { onChange, view };
 }
 
@@ -83,6 +83,24 @@ describe("PermissionRulesCard", () => {
     mount();
     expect(screen.getByText(/Write a rule as Tool\(pattern\)/)).toHaveTextContent("A path — Edit(.env), Read(.env), Edit(src/**) — is deny-only: edits already run in Ask and Auto, and reads never ask.");
     expect(screen.getByText(/Skips the approval this rule names, for commands, web calls and MCP tools/)).toBeInTheDocument();
+  });
+
+  it("edits only the selected workspace and clears unfinished input when switching scope", () => {
+    const onWorkspaceChange = vi.fn();
+    const { onChange } = mount({ workspaces: [{ name: "Repo", path: "/repo" }], workspaceRules: { "/repo": [{ effect: "deny", rule: "Edit(local.txt)" }] }, onWorkspaceChange });
+    fireEvent.change(input("Always allow"), { target: { value: "Bash(global draft)" } });
+    fireEvent.click(screen.getByRole("button", { name: "Rules for" }));
+    fireEvent.click(screen.getByRole("option", { name: /Repo/ }));
+    expect(input("Always allow")).toHaveValue("");
+    expect(list("Always allow").queryByText("Bash(npm test)")).not.toBeInTheDocument();
+    expect(list("Never allow").getByText("Edit(local.txt)")).toBeInTheDocument();
+    expect(screen.getByText(/Global rules still apply/)).toBeInTheDocument();
+    add("Always allow", "Bash(npm run lint)");
+    expect(onWorkspaceChange).toHaveBeenCalledWith("/repo", [{ effect: "deny", rule: "Edit(local.txt)" }, { effect: "allow", rule: "Bash(npm run lint)" }]);
+    expect(onChange).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Rules for" }));
+    fireEvent.click(screen.getByRole("option", { name: /All workspaces/ }));
+    expect(list("Always allow").getByText("Bash(npm test)")).toBeInTheDocument();
   });
 
   it("offers a retry when the live rules could not be applied", () => {

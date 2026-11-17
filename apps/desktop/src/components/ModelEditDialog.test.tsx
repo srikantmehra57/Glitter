@@ -152,4 +152,13 @@ describe("model edit dialog", () => {
     expect(screen.getByLabelText("Model ID")).toHaveValue("");
     expect(screen.getByLabelText(/Context window/)).toHaveValue("");
   });
+
+  it("preserves manually typed metadata when fixing a typo in a custom Model ID", async () => {
+    seedStore({ fetchProviderModels: vi.fn(async () => []) });
+    render(<ModelEditDialog request={{ entry: null }} providers={PROVIDERS} onClose={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText("Model ID"), { target: { value: "my-modl" } });
+    fireEvent.change(screen.getByLabelText(/Context window/), { target: { value: "128000" } });
+    fireEvent.change(screen.getByLabelText("Model ID"), { target: { value: "my-model" } });
+    expect(screen.getByLabelText(/Context window/)).toHaveValue("128000");
+  });
 });

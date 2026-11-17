@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { build } from 'esbuild';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
+import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -98,7 +99,23 @@ test('app defaults come from the app settings file, and unusable ones are droppe
   assert.deepEqual(appDefaults(join(temporary, 'missing.json')), { rules: [] });
   await writeFile(file, JSON.stringify({ settings: { harnessLimits: { maxSteps: 12, retryElapsedMs: 0, approvalTtlMs: 'bad' } } }));
   assert.deepEqual(appDefaults(file), { rules: [], limits: { maxSteps: 12, retryElapsedMs: 0 } });
+  await writeFile(file, JSON.stringify({ settings: { harnessFallbacks: [' a/b ', 'a/b', 7, '', 'c/d', 'e/f', 'g/h', 'i/j'] } }));
+  assert.deepEqual(appDefaults(file).fallbacks, ['a/b', 'c/d', 'e/f', 'g/h', 'i/j'], 'the CLI reads the same bounded chain');
   assert.equal(appDataDir('/Users/me', 'darwin'), '/Users/me/Library/Application Support/com.glitter.desktop');
+});
+
+test('CLI adds only the exact workspace rules to global permissions', async () => {
+  const file = join(temporary, 'workspace-rules.json');
+  const global = { effect: 'deny', rule: 'Bash(git push *)' };
+  const local = { effect: 'allow', rule: 'Bash(npm test)' };
+  await writeFile(file, JSON.stringify({ settings: { harnessRules: [global], workspaceHarnessRules: { '/repo': [local], '/other': [{ effect: 'deny', rule: 'Read(local.txt)' }] } } }));
+  assert.deepEqual(appDefaults(file, '/repo').rules, [global, local]);
+  assert.deepEqual(appDefaults(file, '/repo/subfolder').rules, [global]);
+  assert.deepEqual(appDefaults(file, '/unrelated').rules, [global]);
+  assert.deepEqual(appDefaults(file).rules, [global]);
+  const worktree = join(temporary, 'worktrees', createHash('sha256').update('/repo').digest('hex').slice(0, 16), 'thread');
+  await mkdir(worktree, { recursive: true });
+  assert.deepEqual(appDefaults(file, await realpath(worktree)).rules, [global, local], 'app-managed worktrees inherit without reading .git');
 });
 
 test('CLI reads both retired hide keys and the acknowledged migration receipt', async () => {

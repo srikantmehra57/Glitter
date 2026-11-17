@@ -15,6 +15,56 @@ superseded, including the retired Muse and ACP integrations.
 
 ### Added
 
+- **Parallel read-only exploration.** The `explore` tool investigates several
+  independent questions at once in separate read-only children. Each child has
+  its own session and step limit, the number of live children is bounded, and a
+  stop cancels all of them. A child that fails or hits its limit reports its own
+  result without losing its siblings' answers; the visible thread shows one card
+  per child. Read-only restrictions and delegated step limits survive resume;
+  children cannot launch user shell hooks or write saved-output files. Parent
+  close and shutdown also drain children still starting. Writing work still runs
+  as a single, sequential delegated task.
+- **Rewind files to a tool call.** Mutating tool calls now save their own file
+  checkpoint inside a turn. Tool rows with a saved step offer "Rewind files to
+  here", which restores files to that point and undoes later file changes in the
+  turn while keeping earlier work and the conversation. Every affected file must
+  still match its saved state; otherwise nothing is restored.
+- **Workspace permission rules.** Settings → Permissions → Rules for can keep
+  separate allow and deny lists for each workspace, alongside the global lists.
+  A deny in either scope wins, worktree and delegated threads inherit the source
+  workspace's rules, and switching workspaces never changes another thread's
+  permissions. Rules stay in app settings, not repository files; the CLI reads
+  the same scoped rules, including app-managed worktree inheritance.
+- **MCP tool images reach the model.** Image output from an MCP tool (PNG, JPEG,
+  GIF or WebP) is attached to the tool result instead of being reduced to a text
+  placeholder, with at most four images per result. Other content types still
+  read as text.
+- **MCP servers can change their tools mid-session.** A stdio server that adds or
+  removes tools now updates the harness without a restart or config change. The
+  thread is told, the next turn offers the new tools, and an update that would
+  duplicate a tool name is refused while the previous tools stay available.
+- **Fallback models.** Settings → Models & providers can keep an ordered chain
+  of models to try when a manual thread's call fails with a rate limit or
+  outage after retries. The turn continues on the fallback (with a notice), the
+  thread's saved model is unchanged, and the next turn tries it again. The CLI
+  reads the same chain.
+- **Thread spend cap.** Settings → Permissions can stop a thread once its
+  estimated spend reaches a set number of US dollars, using catalog prices and
+  reported tokens. The stopping turn is cancelled, queued turns are drained, and
+  the next send asks you to raise the cap or start a new thread. It is an
+  estimate: unpriced models and the CLI are not counted.
+- **Side chats.** A thread's menu can open a temporary, read-only side chat that
+  forks the thread's conversation, so you can ask a question without adding to
+  the thread. It runs in Plan mode (no edits or commands), is hidden from the
+  sidebar and session lists, and closing it deletes its conversation and returns
+  to the original thread.
+- **Shell state persists per thread.** A `bash` call's working directory and
+  toolchain environment (PATH, virtualenv/conda, pyenv/rbenv/asdf/mise, nvm,
+  language roots and similar) carry to the next call in the thread, so
+  `cd`-then-command workflows and activated environments stay usable. Only an
+  allowlisted set of variables persists — never credentials, loader hooks or
+  shell start-up variables — and a directory outside the workspace is ignored.
+  Background shells start from the stored state.
 - **Fork a thread.** The thread menu can fork a conversation into a new thread
   that keeps the model history and transcript, shares the source's worktree, and
   is labelled "Fork of …". The source is unchanged and no files are restored.
