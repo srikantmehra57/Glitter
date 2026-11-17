@@ -1315,7 +1315,7 @@ trust a published task-success baseline.
 
 ## Phase D4 — Competitive parity (good to have)
 
-**Status:** in progress (D4.2, D4.6, D4.10, D4.13, D4.15 and D4.16 done; D4.1's read-only parallel exploration implemented with concurrent writers deferred; D4.3's `tools/list_changed`, result images, schema validation and server-side cancel done, MCP depth remains open; D4.15 is independent of the D1 baseline) · **Depends on:** D1–D3 · **Gate for:** feature-count
+**Status:** in progress (D4.2, D4.6, D4.10, D4.13, D4.15 and D4.16 done; D4.1's read-only parallel exploration implemented with concurrent writers deferred; D4.3's `tools/list_changed`, result images, schema validation, server-side cancel and session re-initialise done, MCP depth remains open; D4.15 is independent of the D1 baseline) · **Depends on:** D1–D3 · **Gate for:** feature-count
 parity with the leaders.
 
 - [ ] **D4.1 Parallel subagents on existing worktrees.** Former upgrade Phase
@@ -1422,8 +1422,17 @@ parity with the leaders.
       fixture and a local HTTP server each record the notification and assert
       it names the aborted call). Gates: `npm run typecheck -w
       @glitter/harness` and the focused Node test.
-      **Still open:** legacy SSE, HTTP change notifications, session
-      re-initialise, OAuth, resources/prompts and cross-turn activated tools.
+      **Session re-initialise done 2026-11-17** (decision: "An expired HTTP MCP
+      session is re-initialized once" in DECISIONS.md). A 404 while holding a
+      negotiated session id clears that id, re-runs `initialize`, refreshes the
+      server's tool list for the next turn and retries the call once; concurrent
+      calls share the one re-initialization. A wrong URL is still an ordinary
+      HTTP error. Evidence: `tests/harness.test.mjs` (a local HTTP server
+      forgets the session out of band, then sees a second initialize, a retry
+      with the new id and a second tools/list). Gates: `npm run typecheck -w
+      @glitter/harness`, the focused Node test and the 27 MCP tests.
+      **Still open:** legacy SSE, HTTP change notifications, OAuth,
+      resources/prompts and cross-turn activated tools.
 - [ ] **D4.4 Durable cross-session memory.** A memory substrate that survives
       restarts and projects — the dimension models still handle badly (Letta's
       Terminal-Bench win over Claude Code is the evidence).

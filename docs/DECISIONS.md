@@ -951,9 +951,9 @@ must respect. Don't log routine changes here; they belong in git history and
   tool-image path and its request bounds.
 - **Scope:** stdio only; the non-streaming HTTP transport has no notification
   channel, so legacy SSE and HTTP change notifications remain open (D4.3). No
-  server restart is needed for a tool change. Other MCP gaps — session
-  re-initialise and OAuth — remain open; argument schemas are validated and
-  stopped calls are cancelled separately below.
+  server restart is needed for a tool change. Other MCP gaps — OAuth and the
+  rest of the protocol depth — remain open; argument schemas are validated,
+  stopped calls are cancelled and expired sessions are restarted below.
 
 ### MCP argument schemas are bounded before they reach a provider
 
@@ -973,8 +973,8 @@ must respect. Don't log routine changes here; they belong in git history and
   The notice names at most five tools so a hostile server cannot flood the
   thread. No renderer or native change: `parseTool` in `harness/mcp.ts` is the
   single funnel for both stdio and HTTP servers.
-- **Scope:** Legacy SSE, HTTP change notifications, session re-initialise,
-  OAuth, resources/prompts and cross-turn activated tools remain open (D4.3).
+- **Scope:** Legacy SSE, HTTP change notifications, OAuth, resources/prompts and
+  cross-turn activated tools remain open (D4.3).
 
 ### A stopped MCP call is cancelled at the server
 
@@ -992,6 +992,25 @@ must respect. Don't log routine changes here; they belong in git history and
   because the original fetch is already aborted. No renderer or native change.
 - **Scope:** Server-initiated cancellation and the remaining MCP protocol gaps
   in D4.3 are still open.
+
+### An expired HTTP MCP session is re-initialized once
+
+- **Date:** 2026-11-17
+- **Decision:** When a streamable-HTTP server answers a request with 404 while
+  the client holds a negotiated `mcp-session-id`, the harness treats the session
+  as discarded: it clears the id, re-runs `initialize`, refreshes that server's
+  tool list for the next turn, and retries the original request once. Concurrent
+  calls share the one re-initialization. A second 404 fails the call with a
+  message pointing to Settings → Extensions. A 404 before any session was
+  negotiated stays an ordinary HTTP error, so a wrong URL is not disguised as
+  an expiry.
+- **Trust boundary:** The session id is a bearer-like value: the retry uses the
+  newly negotiated id, re-initialization sends no stale id, and the id is never
+  logged (the existing redaction covers configured header values). Only one
+  retry per call and one re-initialization in flight bound the work a server
+  can cause. No renderer or native change.
+- **Scope:** 401/403 authentication expiry, OAuth and legacy SSE remain open
+  (D4.3).
 
 ### A transient model failure may continue on a fallback
 

@@ -15,6 +15,11 @@ superseded, including the retired Muse and ACP integrations.
 
 ### Added
 
+- **Expired MCP sessions recover on their own.** If a streamable-HTTP MCP
+  server forgets the session it negotiated with the app, the agent starts a new
+  one and retries the call once, then reloads that server's tools for the next
+  turn. A server that keeps rejecting the new session reports where to refresh
+  it.
 - **Hook output reaches the agent.** A post-tool hook's bounded output is added
   to the tool result the model sees, labelled as information rather than
   instructions. The hook command itself is never sent to the model, since it

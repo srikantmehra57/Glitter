@@ -109,6 +109,9 @@ const isRecord = (value: unknown): value is Json => Boolean(value) && typeof val
 const str = (value: unknown) => (typeof value === "string" ? value : "");
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
+/** The server no longer knows the session id we negotiated; re-initialize before retrying once. */
+class McpSessionExpired extends Error {}
+
 /** A result cut on a line boundary, so a huge tool result never floods the context. */
 function bounded(text: string, max = OUTPUT_CHARS): string {
   if (text.length <= max) return text;
@@ -604,11 +607,13 @@ class HttpExchange implements Exchange {
   private protocol = PROTOCOL_VERSION;
   private nextId = 1;
   private closed = false;
+  /** One re-initialize at a time, shared by calls that hit an expired session together. */
+  private reinitializing?: Promise<void>;
 
-  private constructor(private readonly config: McpServerConfig) {}
+  private constructor(private readonly config: McpServerConfig, private readonly onReinit?: () => void) {}
 
-  static async start(config: McpServerConfig): Promise<HttpExchange> {
-    const exchange = new HttpExchange(config);
+  static async start(config: McpServerConfig, onReinit?: () => void): Promise<HttpExchange> {
+    const exchange = new HttpExchange(config, onReinit);
     try {
       await exchange.initialize();
       return exchange;
@@ -640,6 +645,12 @@ class HttpExchange implements Exchange {
       throw new Error(`Could not reach ${this.config.name}: ${messageOf(error)}`);
     }
     if (!response.ok) {
+      // A 404 on a request that carries a negotiated session id means the
+      // server discarded that session, not that the configured URL is wrong.
+      if (response.status === 404 && this.sessionId) {
+        await response.body?.cancel().catch(() => {});
+        throw new McpSessionExpired(`${this.config.name} session is no longer valid.`);
+      }
       const hint = response.status === 401 || response.status === 403 ? ` Add an Authorization header to ${this.config.name}.headers if the server needs one.` : "";
       const detail = bounded(await readBoundedResponse(response, this.config.name), 500).trim();
       throw new Error(`${this.config.name} returned HTTP ${response.status}${detail ? `: ${detail}` : "."}${hint}`);
@@ -651,16 +662,36 @@ class HttpExchange implements Exchange {
     const params = (version: string) => ({ protocolVersion: version, capabilities: {}, clientInfo: { name: "Glitter Harness", version: "0.1.0" } });
     let result: Json;
     try {
-      result = await this.rpc("initialize", params(PROTOCOL_VERSION), CONNECT_TIMEOUT_MS) as Json;
+      result = await this.rpcOnce("initialize", params(PROTOCOL_VERSION), CONNECT_TIMEOUT_MS) as Json;
     } catch (error) {
       if (!/protocol|version/i.test(messageOf(error))) throw error;
-      result = await this.rpc("initialize", params(FALLBACK_PROTOCOL_VERSION), CONNECT_TIMEOUT_MS) as Json;
+      result = await this.rpcOnce("initialize", params(FALLBACK_PROTOCOL_VERSION), CONNECT_TIMEOUT_MS) as Json;
     }
     this.protocol = typeof result?.protocolVersion === "string" ? result.protocolVersion : FALLBACK_PROTOCOL_VERSION;
     await this.notify("notifications/initialized");
   }
 
+  /** Retry once on a discarded session: re-initialize, refresh tools, then repeat the original call. */
   private async rpc(method: string, params: Json, timeoutMs: number, signal?: AbortSignal): Promise<unknown> {
+    try {
+      return await this.rpcOnce(method, params, timeoutMs, signal);
+    } catch (error) {
+      if (!(error instanceof McpSessionExpired) || !this.sessionId) throw error;
+      if (!this.reinitializing) {
+        this.reinitializing = (async () => {
+          this.sessionId = undefined;
+          try { await this.initialize(); }
+          catch (cause) { throw new Error(`${this.config.name} session expired and could not be restarted (${messageOf(cause)}). Refresh MCP in Settings → Extensions.`); }
+        })().finally(() => { this.reinitializing = undefined; });
+      }
+      await this.reinitializing;
+      this.onReinit?.();
+      // One retry only: a server that expires the new session too fails the call.
+      return await this.rpcOnce(method, params, timeoutMs, signal);
+    }
+  }
+
+  private async rpcOnce(method: string, params: Json, timeoutMs: number, signal?: AbortSignal): Promise<unknown> {
     if (this.closed) throw new Error(`The ${this.config.name} MCP server is closed.`);
     const id = this.nextId++;
     const cancel = () => { void this.notify("notifications/cancelled", { requestId: id, reason: CANCEL_REASON }, CANCEL_NOTIFY_TIMEOUT_MS); };
@@ -1171,7 +1202,8 @@ export class McpManager {
         const begin = () => StdioExchange.start(config, workspaceRoot, this.protectedPaths, changed);
         exchange = new RestartingExchange(await begin(), config.name, begin, { restartBaseMs: this.tuning.restartBaseMs ?? RESTART_BASE_MS, maxRestarts: this.tuning.maxRestarts ?? MAX_RESTARTS });
       } else {
-        exchange = await HttpExchange.start(config);
+        const changed = () => { void this.refreshServerTools(sessionId, config.name); };
+        exchange = await HttpExchange.start(config, changed);
       }
       built.push(exchange);
       const tools = await exchange.listTools(undefined, (name, reason) => { skippedTools.push({ server: config.name, name, reason }); });

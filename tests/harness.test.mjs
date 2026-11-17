@@ -7194,6 +7194,64 @@ test('an HTTP MCP server is reached with its configured headers and session', as
   }
 });
 
+test('D4.3: an HTTP MCP server re-initializes after its session expires', async () => {
+  const root = await workspace();
+  const home = await mkdtemp(join(temporary, 'home-'));
+  await mkdir(join(root, '.glitter'));
+  const seen = [];
+  let generation = 0;
+  const http = createServer(async (req, res) => {
+    if (req.url === '/expire') { generation += 1; res.writeHead(204).end(); return; }
+    let text = '';
+    for await (const chunk of req) text += chunk;
+    const body = text ? JSON.parse(text) : {};
+    const row = { method: body.method, session: req.headers['mcp-session-id'] };
+    seen.push(row);
+    if (body.method === 'initialize') {
+      generation += 1;
+      row.issued = `s-${generation}`;
+      res.writeHead(200, { 'content-type': 'application/json', 'mcp-session-id': row.issued });
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'remote', version: '1.0.0' } } }));
+      return;
+    }
+    if (req.headers['mcp-session-id'] !== `s-${generation}`) { res.writeHead(404).end('session not found'); return; }
+    if (body.id == null) { res.writeHead(202).end(); return; }
+    const result = body.method === 'tools/list'
+      ? { tools: [{ name: 'lookup', description: 'Look something up.', inputSchema: { type: 'object', properties: { q: { type: 'string' } } } }] }
+      : { content: [{ type: 'text', text: 'found' }] };
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result }));
+  });
+  await new Promise((done) => http.listen(0, '127.0.0.1', done));
+  try {
+    const { port } = http.address();
+    await writeFile(join(root, '.glitter', 'mcp.json'), JSON.stringify({ mcpServers: { remote: { type: 'http', url: `http://127.0.0.1:${port}/rpc` } } }));
+    const manager = new McpManager(home, () => {});
+    const turn = { sessionId: 'reinit', turnId: 't', workspaceRoot: root, mode: 'build' };
+    try {
+      await manager.ensure(root, await authorization(root, home), 'reinit');
+      assert.equal(manager.status('reinit').servers[0].tools, 1);
+      const definition = manager.acquire(turn).byName.get(mcpToolName('remote', 'lookup')).definition;
+      await fetch(`http://127.0.0.1:${port}/expire`); // the server forgets s-1 out of band
+      const produced = await definition.run(root, { q: 'cats' });
+      assert.deepEqual(produced.value, { kind: 'mcp', server: 'remote', tool: 'lookup', text: 'found' });
+      const inits = seen.filter((row) => row.method === 'initialize');
+      const calls = seen.filter((row) => row.method === 'tools/call');
+      assert.equal(inits.length, 2, 'one extra initialize');
+      assert.equal(calls.length, 2, 'the original call was retried once');
+      assert.equal(calls[0].session, inits[0].issued);
+      assert.equal(calls[1].session, inits[1].issued, 'the retry uses the new session');
+      for (let n = 0; n < 400 && seen.filter((row) => row.method === 'tools/list').length < 2; n += 1) await new Promise((r) => setTimeout(r, 10));
+      assert.ok(seen.filter((row) => row.method === 'tools/list').length >= 2, 'tools are listed again after re-initialize');
+    } finally {
+      manager.release(turn);
+      await manager.close();
+    }
+  } finally {
+    await new Promise((done) => { http.closeAllConnections(); http.close(done); });
+  }
+});
+
 test('oversized HTTP MCP JSON and error bodies are rejected at the byte limit', async () => {
   const padding = 'x'.repeat(2 * 1024 * 1024);
   const http = createServer(async (req, res) => {
