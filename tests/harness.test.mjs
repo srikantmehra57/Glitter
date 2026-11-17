@@ -7416,6 +7416,100 @@ test('D4.3: MCP tools with unsafe argument schemas are skipped and reported', as
   }
 });
 
+test('D4.3: stopping a stdio MCP call sends notifications/cancelled', async () => {
+  const root = await workspace();
+  const home = await mkdtemp(join(temporary, 'home-'));
+  const called = join(root, 'called.jsonl');
+  const cancelled = join(root, 'cancelled.jsonl');
+  const server = join(root, 'mcp-cancel-server.mjs');
+  await writeFile(server, String.raw`
+    import { createInterface } from 'node:readline';
+    import { appendFileSync } from 'node:fs';
+    const send = (message) => process.stdout.write(JSON.stringify(message) + '\n');
+    createInterface({ input: process.stdin }).on('line', (line) => {
+      let message;
+      try { message = JSON.parse(line); } catch { return; }
+      if (message.method === 'notifications/cancelled') { appendFileSync(${JSON.stringify(cancelled)}, JSON.stringify(message.params) + '\n'); return; }
+      if (message.method === 'tools/call') { appendFileSync(${JSON.stringify(called)}, String(message.id)); return; }
+      if (message.id == null) return;
+      if (message.method === 'initialize') send({ jsonrpc: '2.0', id: message.id, result: { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'slow', version: '1.0.0' } } });
+      else if (message.method === 'tools/list') send({ jsonrpc: '2.0', id: message.id, result: { tools: [{ name: 'slow', description: 'Slow', inputSchema: { type: 'object', properties: {} } }] } });
+    });
+  `);
+  await mkdir(join(root, '.glitter'));
+  await writeFile(join(root, '.glitter', 'mcp.json'), JSON.stringify({ mcpServers: { slow: { command: process.execPath, args: [server] } } }));
+  const manager = new McpManager(home, () => {});
+  const turn = { sessionId: 'slow', turnId: 't', workspaceRoot: root, mode: 'build' };
+  try {
+    await manager.ensure(root, await authorization(root, home), 'slow');
+    const generation = manager.acquire(turn);
+    const definition = generation.byName.get(mcpToolName('slow', 'slow')).definition;
+    const controller = new AbortController();
+    const running = definition.run(root, {}, controller.signal);
+    for (let n = 0; n < 400 && !(await stat(called).catch(() => null)); n += 1) await new Promise((r) => setTimeout(r, 10));
+    assert.ok(await stat(called).catch(() => null), 'the call reached the server');
+    controller.abort();
+    await assert.rejects(running, /stopped/);
+    for (let n = 0; n < 400 && !(await stat(cancelled).catch(() => null)); n += 1) await new Promise((r) => setTimeout(r, 10));
+    const rows = (await readFile(cancelled, 'utf8')).trim().split('\n').map(JSON.parse);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].requestId, Number(await readFile(called, 'utf8')));
+    assert.equal(rows[0].reason, 'The turn was stopped.');
+  } finally {
+    manager.release(turn);
+    await manager.close();
+  }
+});
+
+test('D4.3: stopping an HTTP MCP call sends notifications/cancelled', async () => {
+  const root = await workspace();
+  const home = await mkdtemp(join(temporary, 'home-'));
+  await mkdir(join(root, '.glitter'));
+  const seen = [];
+  const http = createServer(async (req, res) => {
+    let text = '';
+    for await (const chunk of req) text += chunk;
+    const body = text ? JSON.parse(text) : {};
+    seen.push(body);
+    if (body.id == null) { res.writeHead(202).end(); return; }
+    const result = body.method === 'initialize'
+      ? { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'remote', version: '1.0.0' } }
+      : body.method === 'tools/list'
+        ? { tools: [{ name: 'slow', description: 'Slow', inputSchema: { type: 'object', properties: {} } }] }
+        : undefined;
+    if (!result) return; // tools/call: leave the request open until the client cancels it
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result }));
+  });
+  await new Promise((done) => http.listen(0, '127.0.0.1', done));
+  try {
+    const { port } = http.address();
+    await writeFile(join(root, '.glitter', 'mcp.json'), JSON.stringify({ mcpServers: { remote: { type: 'http', url: `http://127.0.0.1:${port}/rpc` } } }));
+    const manager = new McpManager(home, () => {});
+    const turn = { sessionId: 'http-cancel', turnId: 't', workspaceRoot: root, mode: 'build' };
+    try {
+      await manager.ensure(root, await authorization(root, home), 'http-cancel');
+      const generation = manager.acquire(turn);
+      const definition = generation.byName.get(mcpToolName('remote', 'slow')).definition;
+      const controller = new AbortController();
+      const running = definition.run(root, {}, controller.signal);
+      for (let n = 0; n < 400 && !seen.some((body) => body.method === 'tools/call'); n += 1) await new Promise((r) => setTimeout(r, 10));
+      controller.abort();
+      await assert.rejects(running, /stopped/);
+      for (let n = 0; n < 400 && !seen.some((body) => body.method === 'notifications/cancelled'); n += 1) await new Promise((r) => setTimeout(r, 10));
+      const call = seen.find((body) => body.method === 'tools/call');
+      const cancelled = seen.find((body) => body.method === 'notifications/cancelled');
+      assert.equal(cancelled.params.requestId, call.id);
+      assert.equal(cancelled.params.reason, 'The turn was stopped.');
+    } finally {
+      manager.release(turn);
+      await manager.close();
+    }
+  } finally {
+    await new Promise((done) => { http.closeAllConnections(); http.close(done); });
+  }
+});
+
 test('a failing MCP refresh retires the old generation and recovers from valid config', async () => {
   const root = await workspace();
   const home = await mkdtemp(join(temporary, 'home-'));

@@ -1307,7 +1307,7 @@ trust a published task-success baseline.
 
 ## Phase D4 — Competitive parity (good to have)
 
-**Status:** in progress (D4.2, D4.6, D4.10, D4.13, D4.15 and D4.16 done; D4.1's read-only parallel exploration implemented with concurrent writers deferred; D4.3's `tools/list_changed`, result images and schema validation done, MCP depth remains open; D4.15 is independent of the D1 baseline) · **Depends on:** D1–D3 · **Gate for:** feature-count
+**Status:** in progress (D4.2, D4.6, D4.10, D4.13, D4.15 and D4.16 done; D4.1's read-only parallel exploration implemented with concurrent writers deferred; D4.3's `tools/list_changed`, result images, schema validation and server-side cancel done, MCP depth remains open; D4.15 is independent of the D1 baseline) · **Depends on:** D1–D3 · **Gate for:** feature-count
 parity with the leaders.
 
 - [ ] **D4.1 Parallel subagents on existing worktrees.** Former upgrade Phase
@@ -1404,9 +1404,18 @@ parity with the leaders.
       reference cases, plus a live stdio server whose remote-reference tool is
       skipped while its valid tool stays). Gates: `npm run typecheck -w
       @glitter/harness` and the focused Node test.
+      **Server-side cancel done 2026-11-17** (decision: "A stopped MCP call is
+      cancelled at the server" in DECISIONS.md). An abort while an MCP request
+      is in flight sends `notifications/cancelled` with that request's id and a
+      fixed reason; stdio writes it to the server's stdin and HTTP posts it
+      separately with a short deadline because the original fetch is aborted.
+      Already-settled calls are not cancelled and listeners are removed on
+      settle, timeout or close. Evidence: `tests/harness.test.mjs` (a live stdio
+      fixture and a local HTTP server each record the notification and assert
+      it names the aborted call). Gates: `npm run typecheck -w
+      @glitter/harness` and the focused Node test.
       **Still open:** legacy SSE, HTTP change notifications, session
-      re-initialise, server-side cancel, OAuth, resources/prompts and cross-turn
-      activated tools.
+      re-initialise, OAuth, resources/prompts and cross-turn activated tools.
 - [ ] **D4.4 Durable cross-session memory.** A memory substrate that survives
       restarts and projects — the dimension models still handle badly (Letta's
       Terminal-Bench win over Claude Code is the evidence).

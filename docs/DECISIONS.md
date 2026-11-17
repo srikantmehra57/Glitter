@@ -943,8 +943,8 @@ must respect. Don't log routine changes here; they belong in git history and
 - **Scope:** stdio only; the non-streaming HTTP transport has no notification
   channel, so legacy SSE and HTTP change notifications remain open (D4.3). No
   server restart is needed for a tool change. Other MCP gaps — session
-  re-initialise, server-side cancel and OAuth — remain open; argument schemas
-  are validated separately below.
+  re-initialise and OAuth — remain open; argument schemas are validated and
+  stopped calls are cancelled separately below.
 
 ### MCP argument schemas are bounded before they reach a provider
 
@@ -965,8 +965,24 @@ must respect. Don't log routine changes here; they belong in git history and
   thread. No renderer or native change: `parseTool` in `harness/mcp.ts` is the
   single funnel for both stdio and HTTP servers.
 - **Scope:** Legacy SSE, HTTP change notifications, session re-initialise,
-  server-side cancel, OAuth, resources/prompts and cross-turn activated tools
-  remain open (D4.3).
+  OAuth, resources/prompts and cross-turn activated tools remain open (D4.3).
+
+### A stopped MCP call is cancelled at the server
+
+- **Date:** 2026-11-17
+- **Decision:** When a turn's abort signal fires while an MCP request is in
+  flight, the harness sends a `notifications/cancelled` message with that
+  request's id and the fixed reason "The turn was stopped." Both stdio and
+  streamable-HTTP servers receive it. The local call still rejects immediately;
+  the notification is advisory and its failure never changes the outcome. A
+  request that already settled is not cancelled, and the abort listener is
+  removed on settle, timeout or close.
+- **Trust boundary:** The notification carries no user text or credentials —
+  only the per-exchange numeric request id, so one thread cannot cancel
+  another's call. For HTTP it is a separate POST with its own short deadline,
+  because the original fetch is already aborted. No renderer or native change.
+- **Scope:** Server-initiated cancellation and the remaining MCP protocol gaps
+  in D4.3 are still open.
 
 ### A transient model failure may continue on a fallback
 

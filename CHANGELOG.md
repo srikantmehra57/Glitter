@@ -15,6 +15,11 @@ superseded, including the retired Muse and ACP integrations.
 
 ### Added
 
+- **Stopped MCP calls are cancelled at the server.** When a turn is stopped
+  during an MCP tool call, the harness sends the server a cancellation notice
+  naming that call, over both stdio and HTTP, so it can abandon work already
+  started. The notice contains no user text, and a failed notice never changes
+  the result of the stop.
 - **MCP tool schemas are validated.** An MCP server's argument schema is bounded
   and checked before it reaches a provider: remote references, rebasing keywords
   and oversized or deeply nested schemas are refused. A tool with a bad schema

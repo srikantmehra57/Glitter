@@ -45,6 +45,9 @@ const MAX_SCHEMA_KEYS = 40;
 const MAX_SCHEMA_ITEMS = 100;
 const MAX_SCHEMA_STRING = 2_000;
 const JSON_TYPES = new Set(["object", "array", "string", "number", "integer", "boolean", "null"]);
+/** A stopped turn tells the server which request to abandon, without sending it private text. */
+const CANCEL_REASON = "The turn was stopped.";
+const CANCEL_NOTIFY_TIMEOUT_MS = 2_000;
 const PROTOCOL_VERSION = "2025-06-18";
 const FALLBACK_PROTOCOL_VERSION = "2024-11-05";
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -524,27 +527,31 @@ class StdioExchange implements Exchange {
     if (signal?.aborted) return Promise.reject(new Error("The turn was stopped."));
     return new Promise((resolve, reject) => {
       const id = this.nextId++;
+      const cleanup = () => { clearTimeout(timer); signal?.removeEventListener("abort", abort); };
+      const abort = () => {
+        if (!this.pending.delete(id)) return;
+        cleanup();
+        // The server may have started work already. Tell it which call to drop;
+        // a fixed reason keeps the user's text out of the notification.
+        try { this.send({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: id, reason: CANCEL_REASON } }); } catch { /* closing */ }
+        reject(new Error("The turn was stopped."));
+      };
       const timer = setTimeout(() => {
         if (!this.pending.delete(id)) return;
+        cleanup();
         reject(new Error(`${this.config.name} did not answer ${method} in ${Math.round(timeoutMs / 1000)}s.`));
       }, timeoutMs);
       timer.unref?.();
-      const abort = () => {
-        if (!this.pending.delete(id)) return;
-        clearTimeout(timer);
-        reject(new Error("The turn was stopped."));
-      };
       signal?.addEventListener("abort", abort, { once: true });
       this.pending.set(id, {
-        resolve: (result) => { signal?.removeEventListener("abort", abort); resolve(result); },
-        reject: (error) => { signal?.removeEventListener("abort", abort); reject(error); },
+        resolve: (result) => { cleanup(); resolve(result); },
+        reject: (error) => { cleanup(); reject(error); },
         timer,
       });
       try { this.send({ jsonrpc: "2.0", id, method, params }); }
       catch (error) {
         this.pending.delete(id);
-        clearTimeout(timer);
-        signal?.removeEventListener("abort", abort);
+        cleanup();
         reject(error instanceof Error ? error : new Error(String(error)));
       }
     });
@@ -656,26 +663,32 @@ class HttpExchange implements Exchange {
   private async rpc(method: string, params: Json, timeoutMs: number, signal?: AbortSignal): Promise<unknown> {
     if (this.closed) throw new Error(`The ${this.config.name} MCP server is closed.`);
     const id = this.nextId++;
-    const response = await this.post({ jsonrpc: "2.0", id, method, params }, timeoutMs, signal);
+    const cancel = () => { void this.notify("notifications/cancelled", { requestId: id, reason: CANCEL_REASON }, CANCEL_NOTIFY_TIMEOUT_MS); };
+    signal?.addEventListener("abort", cancel, { once: true });
     try {
-      const session = response.headers.get("mcp-session-id");
-      if (session) this.sessionId = session;
-      const type = response.headers.get("content-type") ?? "";
-      let message: JsonRpc | undefined;
-      if (type.includes("text/event-stream")) message = await this.readEvent(response, id);
-      else {
-        const text = await readBoundedResponse(response, this.config.name);
-        let body: unknown = null;
-        try { body = JSON.parse(text); } catch { /* answered with no JSON message */ }
-        const rows = Array.isArray(body) ? body : [body];
-        message = rows.find((row): row is JsonRpc => isRecord(row) && Number(row.id) === id);
+      const response = await this.post({ jsonrpc: "2.0", id, method, params }, timeoutMs, signal);
+      try {
+        const session = response.headers.get("mcp-session-id");
+        if (session) this.sessionId = session;
+        const type = response.headers.get("content-type") ?? "";
+        let message: JsonRpc | undefined;
+        if (type.includes("text/event-stream")) message = await this.readEvent(response, id);
+        else {
+          const text = await readBoundedResponse(response, this.config.name);
+          let body: unknown = null;
+          try { body = JSON.parse(text); } catch { /* answered with no JSON message */ }
+          const rows = Array.isArray(body) ? body : [body];
+          message = rows.find((row): row is JsonRpc => isRecord(row) && Number(row.id) === id);
+        }
+        if (!message) throw new Error(`${this.config.name} closed the response before answering ${method}.`);
+        if (message.error) throw new Error(`${this.config.name}: ${message.error.message ?? "the MCP server returned an error"}`);
+        return message.result;
+      } catch (error) {
+        if (signal?.aborted) throw new Error("The turn was stopped.");
+        throw error;
       }
-      if (!message) throw new Error(`${this.config.name} closed the response before answering ${method}.`);
-      if (message.error) throw new Error(`${this.config.name}: ${message.error.message ?? "the MCP server returned an error"}`);
-      return message.result;
-    } catch (error) {
-      if (signal?.aborted) throw new Error("The turn was stopped.");
-      throw error;
+    } finally {
+      signal?.removeEventListener("abort", cancel);
     }
   }
 
@@ -715,8 +728,8 @@ class HttpExchange implements Exchange {
     return undefined;
   }
 
-  private async notify(method: string, params?: Json) {
-    try { await this.post({ jsonrpc: "2.0", method, ...(params ? { params } : {}) }, CONNECT_TIMEOUT_MS); } catch { /* initialized is advisory */ }
+  private async notify(method: string, params?: Json, timeoutMs = CONNECT_TIMEOUT_MS) {
+    try { await this.post({ jsonrpc: "2.0", method, ...(params ? { params } : {}) }, timeoutMs); } catch { /* notifications are advisory */ }
   }
 
   async listTools(signal?: AbortSignal, onSkipped?: (name: string, reason: string) => void): Promise<McpTool[]> {
