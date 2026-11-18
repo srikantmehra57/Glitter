@@ -5,7 +5,7 @@ import { build } from 'esbuild';
 import { mkdtemp } from 'node:fs/promises';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const temporary = await mkdtemp(join(tmpdir(), 'glitter-isolation-'));
@@ -13,7 +13,7 @@ const outfile = join(temporary, 'isolation.mjs');
 await build({ entryPoints: [resolve('packages/glitter-harness/src/isolation.ts')], bundle: true, platform: 'node', format: 'esm', outfile, logLevel: 'silent' });
 const {
   filterChildEnv, confinedCwd, approvalAlive, approvalExpiry, approvalExpiryMono, describeIsolation, HOST_QUEUE_LIMIT,
-  buildSeatbeltProfile, wrapSandboxedCommand, sandboxBackend, spawnIsolated, terminateTree, credentialRoots, sessionLogRoots, packageCacheRules,
+  buildSeatbeltProfile, wrapSandboxedCommand, sandboxBackend, spawnIsolated, terminateTree, credentialRoots, sessionLogRoots, packageCacheRules, gitMetadataRoots,
 } = await import(pathToFileURL(outfile).href);
 
 test('an offline profile keeps outbound traffic on this Mac, and the default stays online', () => {
@@ -267,6 +267,37 @@ test('C1: the seatbelt denies writes to the workspace git control files after al
   assert.ok(profile.includes(String.raw`(regex #"^\/work\/repo\/\.git\/worktrees/[^/]+/(config\.worktree|commondir|gitdir)$")`), profile);
   assert.doesNotMatch(profile, /\/tmp\/\.git/, 'temp and cache roots get no git rules');
   assert.doesNotMatch(buildSeatbeltProfile([]), /\.git/);
+});
+
+test('F2.7: linked worktree metadata is writable while git control files stay denied', () => {
+  const root = mkdtempSync(join(tmpdir(), 'glitter-worktree-'));
+  const gitdir = join(root, 'main.git', 'worktrees', 'thread');
+  const commondir = join(root, 'main.git');
+  for (const dir of [gitdir, join(commondir, 'hooks')]) mkdirSync(dir, { recursive: true });
+  for (const path of [join(gitdir, 'HEAD'), join(gitdir, 'index'), join(commondir, 'refs')]) {
+    mkdirSync(dirname(path), { recursive: true });
+    if (basename(path) !== 'refs') writeFileSync(path, 'ref: refs/heads/test\n');
+    else mkdirSync(path, { recursive: true });
+  }
+  writeFileSync(join(gitdir, 'commondir'), '../..\n');
+  writeFileSync(join(gitdir, 'gitdir'), join(root, 'worktree', '.git') + '\n');
+  const worktree = join(root, 'worktree');
+  mkdirSync(worktree);
+  writeFileSync(join(worktree, '.git'), `gitdir: ${gitdir}\n`);
+  writeFileSync(join(commondir, 'config'), '[core]\n');
+  writeFileSync(join(commondir, 'hooks', 'pre-commit'), '#!/bin/sh\n');
+
+  const metadata = gitMetadataRoots(worktree);
+  assert.ok(metadata.includes(realpathSync(gitdir)));
+  assert.ok(metadata.includes(realpathSync(commondir)));
+  const profile = buildSeatbeltProfile([worktree], [], true, undefined, metadata);
+  for (const path of metadata) assert.match(profile, new RegExp(`subpath "${path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"`));
+  const canonicalCommon = realpathSync(commondir);
+  const canonicalGitdir = realpathSync(gitdir);
+  assert.match(profile, new RegExp(`literal "${join(canonicalCommon, 'config').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"`));
+  assert.match(profile, new RegExp(`subpath "${join(canonicalCommon, 'hooks').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"`));
+  assert.match(profile, new RegExp(`literal "${join(canonicalGitdir, 'commondir').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"`));
+  rmSync(root, { recursive: true, force: true });
 });
 
 test('H8: the seatbelt denies protected paths after the workspace allow, gives node_modules back, and keeps git rules last', () => {

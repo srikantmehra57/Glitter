@@ -76,7 +76,6 @@ assert.ok(mocked.has('sendTurn') && mocked.has('detect'), 'the scan found the mo
  * lands on the fallback fails the parity test until it is answered or listed.
  */
 const PREVIEW_FALLBACK = new Set([
-  'closeSession',     // fire-and-forget `.catch(() => {})` on thread/workspace removal
   'compactSession',   // compactThread early-returns on preview
   'respondUserInput', // the respond call is `!preview`-guarded
   'resumeSession',    // selectThread early-returns on preview

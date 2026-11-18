@@ -852,9 +852,40 @@ must respect. Don't log routine changes here; they belong in git history and
 - **Limits:** A worktree starts from a commit, so uncommitted changes in the
   workspace folder do not come along, and the repository needs at least one
   commit. Ignored files (dependencies, build output, `.env`) are not copied.
+  A sandboxed shell discovers a linked worktree's `gitdir` and `commondir`
+  from its `.git` file and grants writes only to those Git metadata
+  directories. The worktree's own working files remain the workspace grant;
+  the main checkout's working files are not added. Git config, hooks,
+  `commondir`, `gitdir` and per-worktree control files remain write-denied.
+  Dependencies and secrets stay absent until the user or agent creates them
+  explicitly in the worktree.
   Workspace trust is a host-wide setting and is not re-prompted per worktree.
   Handoff applies changes as a patch, not a merge, so the worktree's commit
   history stays on its branch.
+
+### Thread deletion is permanent and scoped
+
+- **Date:** 2026-11-18
+- **Decision:** Archiving hides a thread but keeps its session. Deleting a thread
+  is permanent: `deleteSession` is a session-authorized bridge verb separate
+  from `closeSession`; it stops the turn, shells and MCP state, cancels waiting
+  approvals, removes the JSONL/index entry and removes delegated child sessions
+  recursively. Native session ownership, not the renderer, is the gate.
+- **Why:** A deleted thread must not retain resumable history or continue
+  spending work invisibly. Closing for workspace removal or app shutdown does
+  not delete data and may resume the session later.
+
+### A session has one live writer
+
+- **Date:** 2026-11-18
+- **Decision:** Opening, resuming or sending to a Harness session acquires a
+  nonce-bearing lease under `harness/leases/<session>.json`. The lease is
+  renewed by the owning store and removed on close, delete or process stop.
+  A live lease owned by another process/owner refuses the operation with that
+  process PID. A lease whose process is dead is reclaimed.
+- **Why:** The app agent process and `glitter` CLI share the same JSONL/index,
+  so process-level in-memory serialization is insufficient. The lease turns
+  concurrent writes into an explicit conflict instead of divergent histories.
 
 ### Review scopes are separate from working-tree mutations
 
@@ -936,10 +967,10 @@ must respect. Don't log routine changes here; they belong in git history and
   relaunch; mixed states disable restoration and retain the saved objects for
   inspection. Disk failures and process termination cannot guarantee atomic
   writes across several filesystem paths.
-- **Bounds:** 2,000 files, 2 MiB per file, 32 MiB per tree, an 8-second scan
-  budget checked between files, 10 seconds per Git subprocess and 1 MiB of
-  metadata per record. Git workspaces
-  include tracked and non-ignored untracked paths; non-git scans include
+- **Bounds:** An 8-second capture budget checked between candidates, 10 seconds
+  per Git subprocess and 1 MiB of metadata per record. Git workspaces hash only
+  modified, deleted and non-ignored untracked paths plus any prior candidates,
+  so clean files do not become snapshot data. Non-git scans include
   dotfiles and skip `.git` and the file index's build/dependency directories.
   Symlinks, submodules, special files, non-UTF-8 paths and backslash filenames
   disable Undo. Snapshot metadata returns when a thread opens; saved contents

@@ -9,7 +9,7 @@
 
 import { DEFAULT_PROTECTED_PATHS, protectedSeatbeltRules } from "./harness/permission/protected.js";
 import { execFile, spawn, type ChildProcess, type ChildProcessWithoutNullStreams, type SpawnOptions } from "node:child_process";
-import { existsSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, sep } from "node:path";
 
@@ -225,6 +225,54 @@ export function gitControlRules(roots: string[]): string {
   return rules.length ? `(deny file-write* ${rules.join(" ")})\n` : "";
 }
 
+function gitMetadataControlRules(roots: string[]): string {
+  const rules: string[] = [];
+  for (const root of canonicalRoots(roots)) {
+    rules.push(`(literal ${seatbeltString(join(root, "config"))})`);
+    rules.push(`(literal ${seatbeltString(join(root, "config.worktree"))})`);
+    rules.push(`(literal ${seatbeltString(join(root, "commondir"))})`);
+    rules.push(`(literal ${seatbeltString(join(root, "gitdir"))})`);
+    rules.push(`(subpath ${seatbeltString(join(root, "hooks"))})`);
+  }
+  return rules.length ? `(deny file-write* ${rules.join(" ")})\n` : "";
+}
+
+/**
+ * A linked worktree has a `.git` file, not a `.git` directory. Git stores this
+ * worktree's HEAD/index and per-worktree metadata under gitdir, and objects/
+ * refs under commondir. Discover both through Git's own text indirection:
+ * exposing these directories lets git add/commit run without exposing the main
+ * checkout's working files.
+ */
+export function gitMetadataRoots(workspace: string): string[] {
+  if (!workspace) return [];
+  let workspacePath: string;
+  try { workspacePath = realpathSync(workspace); } catch { return []; }
+  const dotGit = join(workspacePath, ".git");
+  let gitdirText: string;
+  try {
+    const stat = statSync(dotGit);
+    if (stat.isDirectory()) return [];
+  } catch {
+    return [];
+  }
+  try { gitdirText = readFileSync(dotGit, "utf8").trim(); } catch { return []; }
+  if (!gitdirText.startsWith("gitdir: ")) return [];
+  const declared = gitdirText.slice("gitdir: ".length).trim();
+  if (!declared) return [];
+  let gitdir: string;
+  try { gitdir = realpathSync(declared.startsWith(sep) ? declared : join(workspacePath, declared)); } catch { return []; }
+  if (!existsSync(gitdir)) return [];
+
+  let commondir = gitdir;
+  try {
+    const commondirText = readFileSync(join(gitdir, "commondir"), "utf8").trim();
+    if (commondirText) commondir = realpathSync(commondirText.startsWith(sep) ? commondirText : join(gitdir, commondirText));
+  } catch { /* a malformed worktree remains gitdir-only */ }
+
+  return [...new Set([gitdir, commondir].filter((path) => existsSync(path)))];
+}
+
 /**
  * Writes are allowed only under the extra roots (the workspace) and temp/cache
  * folders and package caches, except the workspace's protected paths (Settings → Permissions;
@@ -232,13 +280,13 @@ export function gitControlRules(roots: string[]): string {
  * applies the last matching rule, so each deny comes after the allow it
  * narrows, and the git rules come last so nothing gives them back.
  */
-export function buildSeatbeltProfile(extraRoots: string[] = [], denyReadRoots: string[] = [], network = true, protectedPaths: readonly string[] = DEFAULT_PROTECTED_PATHS): string {
+export function buildSeatbeltProfile(extraRoots: string[] = [], denyReadRoots: string[] = [], network = true, protectedPaths: readonly string[] = DEFAULT_PROTECTED_PATHS, gitMetadataRoots: string[] = []): string {
   const socketRoots = canonicalRoots([...writeRoots(extraRoots), join(homedir(), ".gnupg")]);
   const networkRule = network ? "" : networkOff(socketRoots);
   const readDeny = canonicalRoots(denyReadRoots.filter(safeDenyRoot)).map(seatbeltPath).join(" ");
   const readRule = readDeny ? `(deny file-read-data ${readDeny})\n` : "";
-  const writes = canonicalRoots(writeRoots(extraRoots)).map(seatbeltPath).join(" ");
-  return `(version 1)\n(allow default)\n(deny file-write*)\n(allow file-write-data (regex #"^/dev/"))\n(allow file-write* ${writes})\n${packageCacheRules()}${protectedSeatbeltRules(canonicalRoots(extraRoots), protectedPaths)}${gitControlRules(extraRoots)}${readRule}${networkRule}`;
+  const writes = canonicalRoots(writeRoots([...extraRoots, ...gitMetadataRoots])).map(seatbeltPath).join(" ");
+  return `(version 1)\n(allow default)\n(deny file-write*)\n(allow file-write-data (regex #"^/dev/"))\n(allow file-write* ${writes})\n${packageCacheRules()}${protectedSeatbeltRules(canonicalRoots(extraRoots), protectedPaths)}${gitControlRules(extraRoots)}${gitMetadataControlRules(gitMetadataRoots)}${readRule}${networkRule}`;
 }
 
 export type WrappedCommand = { command: string; args: string[]; sandboxed: boolean };
@@ -247,14 +295,20 @@ export type WrappedCommand = { command: string; args: string[]; sandboxed: boole
 export function wrapSandboxedCommand(
   bin: string,
   args: string[],
-  options: { extraRoots?: string[]; denyReadRoots?: string[]; backend?: SandboxBackend; network?: boolean; protectedPaths?: readonly string[] } = {},
+  options: { extraRoots?: string[]; extraGitRoots?: string[]; denyReadRoots?: string[]; backend?: SandboxBackend; network?: boolean; protectedPaths?: readonly string[] } = {},
 ): WrappedCommand {
   const backend = options.backend ?? sandboxBackend();
   if (backend === "seatbelt") {
     return {
       command: "/usr/bin/sandbox-exec",
       // Every sandboxed child, the shell and a stdio MCP server alike, is kept out of the saved threads.
-      args: ["-p", buildSeatbeltProfile(options.extraRoots ?? [], [...sessionLogRoots(), ...(options.denyReadRoots ?? [])], options.network !== false, options.protectedPaths), bin, ...args],
+      args: ["-p", buildSeatbeltProfile(
+        [...(options.extraRoots ?? []), ...(options.extraGitRoots ?? [])],
+        [...sessionLogRoots(), ...(options.denyReadRoots ?? [])],
+        options.network !== false,
+        options.protectedPaths,
+        options.extraGitRoots ?? [],
+      ), bin, ...args],
       sandboxed: true,
     };
   }
@@ -302,11 +356,13 @@ export function spawnIsolated(
     if (key !== "NODE_OPTIONS" && typeof value === "string" && value !== "") extra[key] = value;
   }
   const env = { ...filterChildEnv(options.env ?? process.env), ...extra, NODE_NO_WARNINGS: "1" };
+  const extraGitRoots = options.workspace ? gitMetadataRoots(options.workspace) : [];
   // Sandboxed even without a workspace: writes are then confined to temp and
   // cache roots, never the whole user account.
   const wrapped = options.sandbox !== false
     ? wrapSandboxedCommand(bin, args, {
       extraRoots: options.workspace ? [options.workspace] : [],
+      extraGitRoots,
       denyReadRoots: options.denyReadRoots,
       network: options.network,
       protectedPaths: options.protectedPaths,

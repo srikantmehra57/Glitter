@@ -257,6 +257,10 @@ function mockBridge(method: string, params: Record<string, unknown>): unknown {
     case "cancelTurn":
     case "stopHost":
       return { ok: true };
+    case "closeSession":
+      return { closed: true };
+    case "deleteSession":
+      return { deleted: true, sessionIds: [String(params.sessionId ?? "")] };
     case "readChildSession":
       return {
         session: { sessionId: params.sessionId },

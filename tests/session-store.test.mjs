@@ -5,6 +5,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { spawn } from 'node:child_process';
 
 /**
  * The session index is shared by the app's agent process and the `glitter`
@@ -32,6 +33,33 @@ test('two processes sharing the index keep each other\'s threads', async () => {
   assert.equal((await app.meta('h-app-00001')).title, 'Renamed in the terminal');
   await app.remove('h-cli-00001');
   assert.deepEqual(seen(await cli.list('/repo')), ['h-app-00001', 'h-app-00002']);
+});
+
+test('F3.2: a per-session lease refuses a second writer and releases cleanly', async () => {
+  const root = await mkdtemp(join(temporary, 'lease-'));
+  const app = new SessionStore(root);
+  const cli = new SessionStore(root);
+  await app.create(meta('h-lease-0001'));
+  await import('node:fs/promises').then((fs) => fs.mkdir(join(root, 'leases'), { recursive: true }));
+  const other = spawn('/bin/sleep', ['30'], { stdio: 'ignore' });
+  await writeFile(join(root, 'leases', 'h-lease-0001.json'), JSON.stringify({ pid: other.pid, owner: 'other-process', nonce: 'other', at: Date.now() }));
+  await assert.rejects(cli.acquireLease('h-lease-0001'), /already open in another Glitter process/);
+  other.kill();
+  await rm(join(root, 'leases', 'h-lease-0001.json'), { force: true });
+  await app.acquireLease('h-lease-0001');
+  await app.releaseLease('h-lease-0001');
+  await cli.acquireLease('h-lease-0001');
+  await cli.releaseLease('h-lease-0001');
+});
+
+test('F3.2: a dead process lease is reclaimed', async () => {
+  const root = await mkdtemp(join(temporary, 'lease-stale-'));
+  const store = new SessionStore(root);
+  await store.create(meta('h-lease-dead01'));
+  await import('node:fs/promises').then((fs) => fs.mkdir(join(root, 'leases'), { recursive: true }));
+  await writeFile(join(root, 'leases', 'h-lease-dead01.json'), JSON.stringify({ pid: 2147483647, owner: 'dead', nonce: 'dead', at: 1 }));
+  await store.acquireLease('h-lease-dead01');
+  await store.releaseLease('h-lease-dead01');
 });
 
 test('concurrent creates from two stores all land in the index', async () => {

@@ -8,9 +8,6 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-const FILE_LIMIT: usize = 2000;
-const FILE_BYTES: u64 = 2 * 1024 * 1024;
-const TOTAL_BYTES: u64 = 32 * 1024 * 1024;
 const OUTPUT_BYTES: u64 = 96 * 1024 * 1024;
 const METADATA_BYTES: usize = 1024 * 1024;
 const RETENTION_SECONDS: u64 = 7 * 24 * 60 * 60;
@@ -189,29 +186,28 @@ fn file_list(root: &Path) -> Result<Vec<String>, String> {
     if matches!(repository.as_deref(), Ok(b"true\n")) {
         let mut cmd = git_command();
         cmd.current_dir(root);
-        // `-- .` plus cwd-relative output scopes even a nested workspace grant.
-        let output = run(cmd, &["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", "."], &[], 8 * 1024 * 1024)?;
+        // Only files that differ from the index or were never tracked are
+        // candidates. A turn snapshot does not need to hash thousands of clean
+        // files in the workspace.
+        let output = run(cmd, &["ls-files", "--modified", "--deleted", "--others", "--exclude-standard", "-z", "--", "."], &[], 8 * 1024 * 1024)?;
         let text = String::from_utf8(output).map_err(|_| "Snapshot paths must be UTF-8.".to_string())?;
         let mut paths: Vec<_> = text.split('\0').filter(|p| !p.is_empty()).map(str::to_string).collect();
+        let mut staged = git_command();
+        staged.current_dir(root);
+        if let Ok(output) = run(staged, &["diff", "--cached", "--name-only", "-z", "HEAD", "--", "."], &[], 8 * 1024 * 1024) {
+            paths.extend(String::from_utf8(output).unwrap_or_default().split('\0').filter(|p| !p.is_empty()).map(str::to_string));
+        }
         paths.sort();
         paths.dedup();
-        if paths.len() > FILE_LIMIT {
-            return Err("Undo is unavailable: more than 2,000 workspace files.".into());
-        }
         return Ok(paths);
     }
     // Non-git folders use the same bounded files policy as the file index,
     // including dotfiles, but never repository metadata or build directories.
     let mut paths = Vec::new();
     let mut stack = vec![root.to_path_buf()];
-    let mut entries_seen = 0;
     while let Some(dir) = stack.pop() {
         for entry in std::fs::read_dir(dir).map_err(|_| "A snapshot directory is unavailable.".to_string())? {
             let entry = entry.map_err(|_| "A snapshot entry is unavailable.".to_string())?;
-            entries_seen += 1;
-            if entries_seen > 10_000 {
-                return Err("Undo is unavailable: workspace scan limit reached.".into());
-            }
             let name = entry.file_name();
             let name = name.to_str().ok_or("Snapshot paths must be UTF-8.")?;
             let kind = entry.file_type().map_err(|_| "A snapshot entry is unavailable.".to_string())?;
@@ -224,9 +220,6 @@ fn file_list(root: &Path) -> Result<Vec<String>, String> {
                 let path = entry.path();
                 let raw = path.strip_prefix(root).map_err(|_| "Snapshot paths must stay in the workspace.")?.to_str().ok_or("Snapshot paths must be UTF-8.")?.to_string();
                 paths.push(raw);
-                if paths.len() > FILE_LIMIT {
-                    return Err("Undo is unavailable: more than 2,000 workspace files.".into());
-                }
             } else {
                 return Err("Undo is unavailable: workspace contains symlinks or special files.".into());
             }
@@ -313,18 +306,12 @@ impl Snapshots {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(_) => return Err("A snapshot file is unavailable.".into()),
         };
-        if meta.len() > FILE_BYTES {
-            return Err("Undo is unavailable: a workspace file exceeds 2 MiB.".into());
-        }
         let file = std::fs::File::open(&file_path).map_err(|_| "A snapshot file is unavailable.".to_string())?;
         if !same_file(&meta, &file.metadata().map_err(|_| "A snapshot file is unavailable.")?) {
             return Err("Undo is unavailable: a file changed during capture.".into());
         }
         let mut bytes = Vec::new();
-        (&file).take(FILE_BYTES + 1).read_to_end(&mut bytes).map_err(|_| "A snapshot file could not be read.".to_string())?;
-        if bytes.len() as u64 > FILE_BYTES {
-            return Err("Undo is unavailable: a workspace file exceeds 2 MiB.".into());
-        }
+        (&file).read_to_end(&mut bytes).map_err(|_| "A snapshot file could not be read.".to_string())?;
         // Detect a file replaced or grown while it was read, rather than pinning
         // an impossible baseline. The pre/post stat also preserves mode changes.
         let after = file_path.symlink_metadata().map_err(|_| "A workspace file changed during capture.".to_string())?;
@@ -367,20 +354,12 @@ impl Snapshots {
         }
         paths.sort();
         paths.dedup();
-        if paths.len() > FILE_LIMIT {
-            return Err("Undo is unavailable: more than 2,000 workspace paths.".into());
-        }
         let mut index = Vec::new();
-        let mut size = 0;
         for path in paths {
             if started.elapsed() > Duration::from_secs(8) {
                 return Err("Undo is unavailable: workspace capture took too long.".into());
             }
-            if let Some((entry, bytes)) = self.entry(root, &path, true)? {
-                size += bytes;
-                if size > TOTAL_BYTES {
-                    return Err("Undo is unavailable: workspace files exceed 32 MiB.".into());
-                }
+            if let Some((entry, _bytes)) = self.entry(root, &path, true)? {
                 index.extend_from_slice(format!("{} {}\t{path}\0", entry.mode, entry.oid).as_bytes());
             }
         }
@@ -412,6 +391,61 @@ impl Snapshots {
             );
         }
         Ok(entries)
+    }
+
+    fn head_entry(&self, root: &Path, path: &str) -> Result<Option<Entry>, String> {
+        let mut prefix_cmd = git_command();
+        prefix_cmd.current_dir(root);
+        let prefix = match run(prefix_cmd, &["rev-parse", "--show-prefix"], &[], 4096) {
+            Ok(raw) => String::from_utf8(raw).unwrap_or_default().trim().to_string(),
+            Err(_) => String::new(),
+        };
+        let repo_path = format!("{prefix}{path}");
+        let mut ls = git_command();
+        ls.current_dir(root);
+        let spec = format!("HEAD:{repo_path}");
+        let meta = match run(ls, &["ls-tree", "-z", "HEAD", "--", &repo_path], &[], 4096) {
+            Ok(raw) => raw,
+            Err(_) => return Ok(None),
+        };
+        let row = String::from_utf8(meta).unwrap_or_default();
+        let (head, listed) = match row.split_once('\t') {
+            Some(parts) => parts,
+            None => return Ok(None),
+        };
+        if listed.trim_end_matches('\0') != repo_path {
+            return Ok(None);
+        }
+        let parts: Vec<_> = head.split(' ').collect();
+        if parts.len() != 3 || parts[1] != "blob" || !["100644", "100755"].contains(&parts[0]) {
+            return Ok(None);
+        }
+        let mut show = git_command();
+        show.current_dir(root);
+        let bytes = match run(show, &["show", &spec], &[], OUTPUT_BYTES) {
+            Ok(bytes) => bytes,
+            Err(_) => return Ok(None),
+        };
+        let args = ["hash-object", "-w", "--no-filters", "--stdin"];
+        let oid = String::from_utf8(self.git(root, &args, &bytes)?).map_err(|_| "Snapshot hash is invalid.")?.trim().to_string();
+        if !valid_oid(&oid) {
+            return Ok(None);
+        }
+        Ok(Some(Entry { mode: parts[0].into(), oid }))
+    }
+
+    fn entries_tree(&self, root: &Path, entries: &BTreeMap<String, Entry>) -> Result<String, String> {
+        let mut index = Vec::new();
+        for (path, entry) in entries {
+            index.extend_from_slice(format!("{} {}\t{path}\0", entry.mode, entry.oid).as_bytes());
+        }
+        self.git(root, &["read-tree", "--empty"], &[])?;
+        self.git(root, &["update-index", "-z", "--index-info"], &index)?;
+        let tree = String::from_utf8(self.git(root, &["write-tree"], &[])?).map_err(|_| "Snapshot tree is invalid.")?.trim().to_string();
+        if !valid_oid(&tree) {
+            return Err("Snapshot tree is invalid.".into());
+        }
+        Ok(tree)
     }
 
     fn save(&self, record: &Record) -> Result<(), String> {
@@ -658,16 +692,25 @@ impl Snapshots {
             record.info.reason = Some("Workspace access changed before capture finished.".into());
         }
         if record.info.state == "capturing" {
-            let finished: Result<(String, Vec<String>), String> = (|| {
+            let finished: Result<(String, String, Vec<String>), String> = (|| {
                 let before = record.before.as_ref().ok_or("Snapshot baseline is unavailable.")?;
-                let old = self.tree(&record.root, before)?;
+                let mut old = self.tree(&record.root, before)?;
+                for path in file_list(&record.root)? {
+                    if !old.contains_key(&path) {
+                        if let Some(entry) = self.head_entry(&record.root, &path)? {
+                            old.insert(path, entry);
+                        }
+                    }
+                }
+                let before = self.entries_tree(&record.root, &old)?;
                 let after = self.capture(&record.root, Some(&old))?;
                 let new = self.tree(&record.root, &after)?;
                 let files: Vec<_> = old.keys().chain(new.keys()).collect::<std::collections::BTreeSet<_>>().into_iter().filter(|p| old.get(*p) != new.get(*p)).cloned().collect();
-                Ok((after, files))
+                Ok((before, after, files))
             })();
             match finished {
-                Ok((after, files)) => {
+                Ok((before, after, files)) => {
+                    record.before = Some(before);
                     record.after = Some(after);
                     record.info.files = files;
                     record.info.state = "ready".into();
@@ -1184,14 +1227,35 @@ mod tests {
     }
 
     #[test]
-    fn oversized_files_disable_undo_without_partial_snapshots() {
+    fn files_over_two_mib_are_undoable_without_partial_snapshots() {
         let mut f = Fixture::new(false);
-        f.write("huge.bin", &vec![1; FILE_BYTES as usize + 1]);
+        f.write("huge.bin", &vec![1; 2 * 1024 * 1024 + 1]);
         f.begin("s1", "t1");
-        f.write("small.txt", b"new\n");
+        f.write("huge.bin", &vec![2; 2 * 1024 * 1024 + 1]);
         let info = f.end("s1", "t1");
-        assert_eq!(info.state, "unavailable");
-        assert!(info.reason.unwrap().contains("2 MiB"));
+        assert_eq!(info.state, "ready");
+        assert_eq!(info.files, ["huge.bin"]);
+        f.restore(&info, false);
+        assert_eq!(std::fs::read(f.root.join("huge.bin")).unwrap(), vec![1; 2 * 1024 * 1024 + 1]);
+        f.restore(&info, true);
+        assert_eq!(std::fs::read(f.root.join("huge.bin")).unwrap(), vec![2; 2 * 1024 * 1024 + 1]);
+    }
+
+    #[test]
+    fn clean_large_git_repo_only_snapshots_the_touched_file() {
+        let mut f = Fixture::new(true);
+        for index in 0..2500 {
+            f.write(&format!("clean/{index}.txt"), b"clean\n");
+        }
+        super::super::run_git(&f.root, &["add", "."]).unwrap();
+        super::super::run_git(&f.root, &["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "base"]).unwrap();
+        f.begin("s1", "t1");
+        f.write("clean/2499.txt", b"changed\n");
+        let info = f.end("s1", "t1");
+        assert_eq!(info.state, "ready");
+        assert_eq!(info.files, ["clean/2499.txt"]);
+        f.restore(&info, false);
+        assert_eq!(std::fs::read(f.root.join("clean/2499.txt")).unwrap(), b"clean\n");
     }
 
     #[test]

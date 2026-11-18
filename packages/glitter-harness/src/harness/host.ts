@@ -106,8 +106,8 @@ const RETRIES = 3;
 const RETRY_ELAPSED_MS = 120_000;
 
 /** Whether another attempt is still inside the attempt count and the elapsed cap. */
-export function retryBudgetOpen(elapsedMs: number, attempt: number, cap = RETRY_ELAPSED_MS): boolean {
-  return attempt <= RETRIES && elapsedMs < cap;
+export function retryBudgetOpen(elapsedMs: number, attempt: number, cap = RETRY_ELAPSED_MS, retries = RETRIES): boolean {
+  return attempt <= retries && elapsedMs < cap;
 }
 
 /** Changed-line counts from a common prefix and suffix; a bounded work estimate, not a real diff. */
@@ -375,6 +375,10 @@ type HostLimits = {
   /** How long a Stop waits for the turn to end before answering `stopping`. */
   cancelWaitMs?: number;
   retryElapsedMs?: number;
+  retryAttempts?: number;
+  maxSteps?: number;
+  maxDelegatedSteps?: number;
+  approvalTtlMs?: number;
   /** Test seam: invoked after a call is approved and before it runs. Production leaves it unset. */
   beforeTool?: (name: string) => Promise<void> | void;
   /** False when nothing can answer an approval (a headless run): every request is refused as unavailable. */
@@ -417,7 +421,7 @@ export class HarnessHost {
   /** Tools, prompt sections and hooks. Each turn works from a snapshot taken when it starts. */
   readonly registry = new ExtensionRegistry();
 
-  constructor(emit: Emit, private readonly store = new SessionStore(), private readonly fetchImpl: typeof fetch = fetch, private readonly limits: HostLimits = {}, private readonly authorization: (sessionId: string) => McpAuthorization | undefined = () => undefined) {
+  constructor(emit: Emit, private readonly store = new SessionStore(), private readonly fetchImpl: typeof fetch = fetch, private limits: HostLimits = {}, private readonly authorization: (sessionId: string) => McpAuthorization | undefined = () => undefined) {
     this.emit = emit;
     store.onRepair = (message) => this.emit("agentNotice", { level: "warning", message });
     this.tuning = resolveOrchestratorTuning(this.limits.tuning);
@@ -435,6 +439,11 @@ export class HarnessHost {
       tools: [ASK_USER_TOOL, (context) => (context.mode === "plan" ? EXIT_PLAN_TOOL : undefined)],
       prompt: [{ placement: "volatile", text: (context) => (context.mode === "plan" && context.delegationDepth === 0 ? "When the plan is ready, present it with exit_plan_mode. Build mode starts only when the user approves it there." : undefined) }],
     });
+  }
+
+  /** Replace runtime limits before a host start or after a Settings change. */
+  setLimits(limits: HostLimits): void {
+    this.limits = { ...this.limits, ...limits };
   }
 
   /** The native shell injects the keychain's provider keys into every harness request. */
@@ -472,6 +481,7 @@ export class HarnessHost {
       if (live.usageTimer) this.flushUsage(live);
     }
     await this.store.settled();
+    await this.store.releaseAllLeases();
     this.sessions.clear();
     await stopAllShells();
     await this.mcp.close();
@@ -793,6 +803,7 @@ export class HarnessHost {
       ...(orchestrator ? { orchestrator } : {}),
     };
     await this.store.create(meta);
+    await this.store.acquireLease(meta.sessionId);
     const live = this.track(meta, [], options.approvalMode);
     live.mcpAuthorization = options.mcpAuthorization ?? this.authorization(live.meta.sessionId) ?? { workspaceTrusted: false };
     return { sessionId: meta.sessionId, opening: { result: { session: { sessionId: meta.sessionId, workspaceRoot: meta.workspaceRoot, modelId: modelId ?? null, providerId: modelId ? splitModelId(modelId).providerId : null } } }, agentConfig: this.config(live) };
@@ -810,6 +821,7 @@ export class HarnessHost {
     const meta = await this.store.meta(options.sessionId);
     if (!meta) throw new Error("This thread's history is no longer on this device.");
     if (meta.workspaceRoot !== options.workspaceRoot) throw new Error("That thread belongs to another workspace.");
+    await this.store.acquireLease(options.sessionId);
     const { messages, items, workspaceRestoreIds, steering, question, delegation, routes, leadMessages, builder, checkpoint, damaged } = await this.store.read(options.sessionId);
     const openedTurn = checkpoint.turn?.state === "open" ? checkpoint.turn : undefined;
     // A crash can leave the last assistant's tool calls without results. Settle
@@ -909,10 +921,38 @@ export class HarnessHost {
     live?.compactionController?.abort();
     if (live?.usageTimer) this.flushUsage(live);
     this.sessions.delete(options.sessionId);
+    await this.store.releaseLease(options.sessionId);
     // A thread's dev servers and watchers stop with it.
     await stopSessionShells(options.sessionId);
     await this.mcp.closeSession(options.sessionId);
     return { closed: true };
+  }
+
+  async deleteSession(options: { sessionId: string }) {
+    const sessions = await this.store.list();
+    const remove = new Set<string>([options.sessionId]);
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const session of sessions) {
+        if (!remove.has(session.sessionId) && session.delegation?.parentSessionId && remove.has(session.delegation.parentSessionId)) {
+          remove.add(session.sessionId);
+          changed = true;
+        }
+      }
+    }
+    this.approvals.forEach((approval, approvalId) => {
+      if (remove.has(approval.sessionId)) {
+        approval.resolve({ kind: "cancelled" });
+        this.approvals.delete(approvalId);
+      }
+    });
+    await this.closeSession(options);
+    for (const sessionId of remove) {
+      if (sessionId !== options.sessionId) await this.closeSession({ sessionId });
+    }
+    for (const sessionId of remove) await this.store.remove(sessionId);
+    return { deleted: true, sessionIds: [...remove] };
   }
 
   /**
@@ -1106,6 +1146,7 @@ export class HarnessHost {
       delegation,
     };
     await this.store.create(meta);
+    await this.store.acquireLease(meta.sessionId);
     await this.store.append(childSessionId, [{ type: "delegation", delegation }]);
     const child = this.track(meta, [], delegation.approvalMode);
     child.muted = true;
@@ -1123,7 +1164,7 @@ export class HarnessHost {
     child.prompting = true;
     let run: { outcome: Json; text: string; capped: boolean };
     try {
-      run = await this.runTurn(child, turnId, { stepCap: MAX_DELEGATED_STEPS, profileId: profile, signal });
+      run = await this.runTurn(child, turnId, { stepCap: this.limits.maxDelegatedSteps ?? MAX_DELEGATED_STEPS, profileId: profile, signal });
     } finally {
       this.sessions.delete(childSessionId);
     }
@@ -1375,6 +1416,7 @@ export class HarnessHost {
 
   async sendTurn(options: { sessionId: string; text: string; reasoningEffort?: string; images?: Array<{ mediaType: string; base64Data: string }>; ifBusy?: "queue" | "steer" | "replace"; skill?: SkillInvocation; forcedShape?: OrchestratorShape; workspaceRestores?: WorkspaceRestore[] }) {
     const live = this.requireLive(options.sessionId);
+    await this.store.acquireLease(options.sessionId);
     // Waiting here would hold the session's bridge queue and prevent Stop from
     // reaching it. The composer restores an unaccepted draft for a retry.
     if (live.compacting) throw new Error("Context is still being compacted. Wait for it to finish before sending.");
@@ -1957,7 +1999,8 @@ export class HarnessHost {
         // The decision is on disk before the tool is allowed to start. A failed write still unblocks the turn.
         void this.store.append(live.meta.sessionId, [{ type: "checkpoint", checkpoint: { kind: "approval", turnId: live.turnId, callId: call.id, state } }]).then(() => resolve(outcome), () => resolve(outcome));
       };
-      this.approvals.set(approvalId, { sessionId: owner.meta.sessionId, turnId: owner.turnId, choices: outcomes, expiresAtMono: approvalExpiryMono(), resolve: finish });
+      const approvalTtlMs = this.limits.approvalTtlMs ?? APPROVAL_TTL_MS;
+      this.approvals.set(approvalId, { sessionId: owner.meta.sessionId, turnId: owner.turnId, choices: outcomes, expiresAtMono: approvalExpiryMono(performance.now(), approvalTtlMs), resolve: finish });
       expiry = setTimeout(() => {
         const approval = this.approvals.get(approvalId);
         if (!approval) return;
@@ -1965,7 +2008,7 @@ export class HarnessHost {
         this.emit("approvalResolved", { approvalId, sessionId: owner.meta.sessionId });
         this.emit("approvalAudit", { approvalId, sessionId: owner.meta.sessionId, turnId: owner.turnId, choiceId: null, outcome: "expired" });
         finish({ kind: "expired" });
-      }, APPROVAL_TTL_MS);
+      }, approvalTtlMs);
       expiry.unref?.();
       signal.addEventListener("abort", cancel, { once: true });
       if (signal.aborted) { cancel(); return; }
@@ -1981,7 +2024,7 @@ export class HarnessHost {
           : subject.kind === "browser"
             ? { kind: "browser", path: subject.origin || "this page", origin: subject.origin, ...(verdict.risk ? { risk: verdict.risk } : {}) }
             : { kind: kind === "shell" ? "command" : "edit", ...(verdict.risk ? { risk: verdict.risk } : {}) },
-        expiresAt: approvalExpiry(),
+        expiresAt: approvalExpiry(Date.now(), approvalTtlMs),
         availableChoices: choices,
       });
     });
@@ -2023,7 +2066,7 @@ export class HarnessHost {
     }
     live.controller = controller;
     const sessionId = live.meta.sessionId;
-    const stepCap = options.stepCap ?? MAX_STEPS;
+    const stepCap = options.stepCap ?? this.limits.maxSteps ?? MAX_STEPS;
     let outcome: Json = { kind: "completed", params: { terminal: "completed" } };
     const cancelled = () => { outcome = { kind: "completed", params: { terminal: "cancelled" } }; };
     let turn: TurnContributions | undefined;
@@ -3427,8 +3470,8 @@ export class HarnessHost {
         // A provider that names its own wait is honored up to the retry budget (the check below declines one that does not fit);
         // the doubling backoff, which nobody asked for, stays short.
         const wait = error instanceof ProviderError && error.retryAfterMs != null ? error.retryAfterMs : Math.min(20_000, 1500 * 2 ** (attempt - 1));
-        if (transient && retryBudgetOpen(elapsed, attempt, cap) && elapsed + wait <= cap) {
-          if (!live.muted) this.emit("agentNotice", { sessionId: live.meta.sessionId, level: "warning", message: `${message} Retrying in ${Math.round(wait / 1000)}s (attempt ${attempt + 1} of ${RETRIES + 1}).` });
+        if (transient && retryBudgetOpen(elapsed, attempt, cap, this.limits.retryAttempts ?? RETRIES) && elapsed + wait <= cap) {
+          if (!live.muted) this.emit("agentNotice", { sessionId: live.meta.sessionId, level: "warning", message: `${message} Retrying in ${Math.round(wait / 1000)}s (attempt ${attempt + 1} of ${(this.limits.retryAttempts ?? RETRIES) + 1}).` });
           await new Promise((resolve, reject) => {
             const timer = setTimeout(resolve, wait);
             signal.addEventListener("abort", () => { clearTimeout(timer); reject(new Error("cancelled")); }, { once: true });

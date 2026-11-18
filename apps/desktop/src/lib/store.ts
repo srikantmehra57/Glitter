@@ -1507,7 +1507,15 @@ export const useAppStore = create<AppStore>((set, get) => ({
     // hears about every exit (`bridgeExit`), so what it holds is current.
     if (!restart && get().hostInfo) return;
     if (!hostStart) hostStart = (async (): Promise<boolean> => {
-      const started = await bridge<HostInfo>("startHost", { agentId: "harness" });
+      const settings = get();
+      const started = await bridge<HostInfo>("startHost", {
+        agentId: "harness",
+        maxTurnSteps: settings.maxTurnSteps ?? 80,
+        maxDelegatedSteps: settings.maxDelegatedSteps ?? 24,
+        approvalTtlMinutes: settings.approvalTtlMinutes ?? 10,
+        retryAttempts: settings.retryAttempts ?? 3,
+        retryBudgetSeconds: settings.retryBudgetSeconds ?? 120,
+      });
       set({ hostInfo: { isolation: started.isolation ?? null } });
       return true;
     })().finally(() => { hostStart = null; });
@@ -1716,7 +1724,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const stopped = cancelThreadTurns(removed ? [removed] : []);
     const owner = threadScope(get(), removed);
     const forgotten = owner?.grantId && !get().preview ? forgetTurnSnapshots(owner.grantId, sessionId).catch(() => {}) : Promise.resolve();
-    releaseThreadSessions([sessionId], stopped);
+    releaseThreadSessions([sessionId], stopped, true);
     // A worktree goes with its last thread. Forks share their source's worktree,
     // so it stays while any other thread still lives there. Removal waits for
     // the stop and the snapshot cleanup, which both still need the grant.
@@ -3491,9 +3499,9 @@ function cancelThreadTurns(threads: Thread[]): Promise<unknown> {
  * nothing else ever drops it, so deleting threads would otherwise grow its session maps
  * for the process's lifetime. Reopening the thread resumes it again.
  */
-function releaseThreadSessions(sessionIds: string[], stopped: Promise<unknown> = Promise.resolve()) {
+function releaseThreadSessions(sessionIds: string[], stopped: Promise<unknown> = Promise.resolve(), permanent = false) {
   void stopped.finally(() => {
-    for (const sessionId of sessionIds) void bridge("closeSession", { sessionId }).catch(() => {});
+    for (const sessionId of sessionIds) void bridge(permanent ? "deleteSession" : "closeSession", { sessionId }).catch(() => {});
   });
 }
 

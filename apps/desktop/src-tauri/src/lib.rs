@@ -161,6 +161,7 @@ const BRIDGE_METHODS: &[&str] = &[
     "resumeSession",
     "compactSession",
     "closeSession",
+    "deleteSession",
     "readChildSession",
     "listSkills",
     "harnessMcp",
@@ -1084,7 +1085,7 @@ fn bridge_request_impl<R: Runtime>(state: &AppState, app: &AppHandle<R>, id: Str
     }
     if matches!(
         method.as_str(),
-        "compactSession" | "closeSession" | "readChildSession" | "listSkills" | "harnessMcp" | "harnessMcpConfig" | "harnessMcpAddServer" | "harnessMcpRemoveServer" | "sendTurn" | "steerTurn" | "unqueueTurn" | "cancelTurn" | "respondUserInput" | "setApprovalMode" | "setModel" | "setOrchestrator" | "setSessionOption"
+        "compactSession" | "closeSession" | "deleteSession" | "readChildSession" | "listSkills" | "harnessMcp" | "harnessMcpConfig" | "harnessMcpAddServer" | "harnessMcpRemoveServer" | "sendTurn" | "steerTurn" | "unqueueTurn" | "cancelTurn" | "respondUserInput" | "setApprovalMode" | "setModel" | "setOrchestrator" | "setSessionOption"
     ) {
         let session_id = params.get("sessionId").and_then(Value::as_str).unwrap_or("");
         require_session(state, session_id)?;
@@ -6048,6 +6049,7 @@ mod tests {
         // reaches the bridge, or a renderer could close another workspace's
         // session.
         assert!(BRIDGE_METHODS.contains(&"closeSession"));
+        assert!(BRIDGE_METHODS.contains(&"deleteSession"));
         let state = AppState::new();
         let id = mint_grant_id();
         state.grants.lock().unwrap().insert(id.clone(), PathBuf::from("/tmp"));

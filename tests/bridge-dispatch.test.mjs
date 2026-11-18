@@ -22,6 +22,7 @@ export const HARNESS_NAME = 'Harness';
 export class HarnessHost {
   constructor() { this.spec = { id: HARNESS_ID, name: HARNESS_NAME }; this.registry = { register() {} }; this.sessions = new Set(); }
   setCredentials(credentials) { this.credentials = credentials; }
+  setLimits(limits) { this.limits = limits; }
   async start() {}
   isolation() { return { env: 'minimal', osSandbox: 'enforced', platform: 'test', cwd: '/tmp', consentRequired: false }; }
   async stop() {}
@@ -34,6 +35,11 @@ export class HarnessHost {
     if (options.sessionId && !this.sessions.has(options.sessionId) && options.sessionId !== 'never-opened') throw new Error('Unknown session');
     this.sessions.delete(options.sessionId);
     return { closed: true };
+  }
+  async deleteSession(options) {
+    if (options.sessionId && !this.sessions.has(options.sessionId) && options.sessionId !== 'never-opened') throw new Error('Unknown session');
+    this.sessions.delete(options.sessionId);
+    return { deleted: true, sessionIds: [options.sessionId] };
   }
   async sendTurn(options) {
     if (process.env.GLITTER_TEST_HANG_SUBMIT) return new Promise(() => {});
@@ -445,5 +451,15 @@ test('closeSession releases the session and can be resumed afterwards', async ()
     assert.equal(resumed.ok, true, 'a released session can be resumed again');
     assert.equal((await bridge.request('closeSession', { sessionId: 'never-opened' })).ok, true, 'closing an unknown session is a no-op');
     assert.equal((await bridge.request('closeSession', { sessionId: 'someone-else' })).ok, false);
+  });
+});
+
+test('deleteSession permanently releases and removes a session', async () => {
+  await withBridge(async (bridge) => {
+    const started = await bridge.request('startSession', { workspaceRoot: '/ws-a' });
+    const sessionId = started.result.sessionId;
+    const deleted = await bridge.request('deleteSession', { sessionId });
+    assert.deepEqual(deleted.result, { deleted: true, sessionIds: [sessionId] });
+    assert.deepEqual((await bridge.request('listSessions', {})).result, { sessions: [] });
   });
 });

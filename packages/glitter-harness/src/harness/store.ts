@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { appendFile, copyFile, mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { PendingQuestion } from "./questions.js";
@@ -138,6 +139,9 @@ export class SessionStore {
   /** True while this process holds the index lock. */
   private holdingLock = false;
   private writes: Promise<unknown> = Promise.resolve();
+  /** Process-owned per-session writer leases; one process cannot write two threads with the same lease. */
+  private leases = new Map<string, string>();
+  private readonly owner = randomUUID();
   /** True while the index in memory came from the backup because the file on disk was unreadable; the next write replaces the file. */
   private restored = false;
   /** Told when the index had to be restored, so the person sees it instead of finding threads missing. */
@@ -166,6 +170,76 @@ export class SessionStore {
 
   private get lockFile() { return `${this.indexFile}.lock`; }
   private get backupFile() { return `${this.indexFile}.bak`; }
+  private leaseFile(sessionId: string) { return join(this.root, "leases", `${sessionId}.json`); }
+
+  /** Claim exclusive writes for one session. The second writer gets a clear conflict. */
+  async acquireLease(sessionId: string): Promise<void> {
+    if (!SESSION_ID.test(sessionId)) throw new Error("Invalid session id.");
+    const path = this.leaseFile(sessionId);
+    await mkdir(join(this.root, "leases"), { recursive: true, mode: 0o700 });
+    const existing = this.leases.get(sessionId);
+    if (existing) {
+      await writeFile(path, JSON.stringify({ pid: process.pid, owner: this.owner, nonce: existing, at: Date.now() }), { mode: 0o600 });
+      return;
+    }
+    try {
+      const raw = await readFile(path, "utf8");
+      const lease = JSON.parse(raw) as { pid?: unknown; owner?: unknown; nonce?: unknown; at?: unknown };
+      if (lease.owner === this.owner) {
+        if (typeof lease.nonce === "string") this.leases.set(sessionId, lease.nonce);
+        await writeFile(path, JSON.stringify({ pid: process.pid, owner: this.owner, nonce: lease.nonce, at: Date.now() }), { mode: 0o600 });
+        return;
+      }
+      if (typeof lease.pid === "number") {
+        if (lease.pid === process.pid) {
+          await rm(path, { force: true });
+        } else {
+        let alive = true;
+          try { process.kill(lease.pid, 0); } catch (error) {
+            alive = (error as NodeJS.ErrnoException).code !== "ESRCH";
+          }
+          if (alive) throw new Error(`Thread ${sessionId} is already open in another Glitter process (PID ${lease.pid}). Close it there before continuing.`);
+          await rm(path, { force: true });
+        }
+      } else {
+        await rm(path, { force: true });
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        if (error instanceof SyntaxError) await rm(path, { force: true });
+        else throw error;
+      }
+    }
+    const nonce = randomUUID();
+    try {
+      await open(path, "wx", 0o600).then(async (handle) => {
+        await handle.writeFile(JSON.stringify({ pid: process.pid, owner: this.owner, nonce, at: Date.now() }));
+        await handle.close();
+      });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new Error(`Thread ${sessionId} is already open in another Glitter process. Close it there before continuing.`);
+      throw error;
+    }
+    this.leases.set(sessionId, nonce);
+  }
+
+  async releaseLease(sessionId: string): Promise<void> {
+    const nonce = this.leases.get(sessionId);
+    if (!nonce) return;
+    const path = this.leaseFile(sessionId);
+    try {
+      const lease = JSON.parse(await readFile(path, "utf8")) as { owner?: unknown; nonce?: unknown };
+      if (lease.owner === this.owner && lease.nonce === nonce) await rm(path, { force: true });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT" && !(error instanceof SyntaxError)) throw error;
+    } finally {
+      this.leases.delete(sessionId);
+    }
+  }
+
+  async releaseAllLeases(): Promise<void> {
+    await Promise.all([...this.leases.keys()].map((sessionId) => this.releaseLease(sessionId)));
+  }
 
   private async stampOf(): Promise<string> {
     try {

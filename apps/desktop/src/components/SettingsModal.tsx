@@ -354,6 +354,24 @@ function PermissionsPanel({ draft, onChange }: { draft: Settings; onChange: (pat
       </button>)}
     </div>
     <p className="settings-note">The default for new threads. Full access is chosen on a thread, from the composer.</p>
+    <SectionHead title="Run limits" help="Bound unattended work and provider retries. Changes apply the next time the agent starts." />
+    <section className="settings-card" aria-label="Run limits">
+      <SettingRow label={<label htmlFor="max-turn-steps">Main-agent steps</label>} help="Maximum tool rounds in each turn. Default 80.">
+        <input id="max-turn-steps" className="text-input compact-number" type="number" min={1} max={500} value={draft.maxTurnSteps ?? 80} onChange={(event) => onChange({ maxTurnSteps: Number(event.target.value) })} />
+      </SettingRow>
+      <SettingRow label={<label htmlFor="max-delegated-steps">Delegated-agent steps</label>} help="Maximum tool rounds in each child turn. Default 24.">
+        <input id="max-delegated-steps" className="text-input compact-number" type="number" min={1} max={100} value={draft.maxDelegatedSteps ?? 24} onChange={(event) => onChange({ maxDelegatedSteps: Number(event.target.value) })} />
+      </SettingRow>
+      <SettingRow label={<label htmlFor="approval-ttl-minutes">Approval expiry</label>} help="Minutes before an unanswered approval expires. Default 10.">
+        <input id="approval-ttl-minutes" className="text-input compact-number" type="number" min={1} max={60} value={draft.approvalTtlMinutes ?? 10} onChange={(event) => onChange({ approvalTtlMinutes: Number(event.target.value) })} />
+      </SettingRow>
+      <SettingRow label={<label htmlFor="retry-attempts">Provider retries</label>} help="Additional attempts after the first provider call. Default 3.">
+        <input id="retry-attempts" className="text-input compact-number" type="number" min={0} max={10} value={draft.retryAttempts ?? 3} onChange={(event) => onChange({ retryAttempts: Number(event.target.value) })} />
+      </SettingRow>
+      <SettingRow label={<label htmlFor="retry-budget-seconds">Retry budget</label>} help="Seconds after the first provider attempt. Default 120.">
+        <input id="retry-budget-seconds" className="text-input compact-number" type="number" min={5} max={3600} value={draft.retryBudgetSeconds ?? 120} onChange={(event) => onChange({ retryBudgetSeconds: Number(event.target.value) })} />
+      </SettingRow>
+    </section>
     <SectionHead title="Terminal" />
     <section className="settings-card" aria-label="Terminal">
       <SettingRow label={<span id="disable-terminal-label" className="setting-label">Disable Terminal pane</span>} help="Keep the integrated terminal off. Agent commands still follow the permission rules above.">

@@ -128,6 +128,16 @@ struct SuggestParams {
 struct StartHostParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     agent_id: Option<AgentId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    max_turn_steps: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    max_delegated_steps: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    approval_ttl_minutes: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    retry_attempts: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    retry_budget_seconds: Option<u32>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -244,6 +254,14 @@ struct CompactSessionParams {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CloseSessionParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agent_id: Option<AgentId>,
+    session_id: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DeleteSessionParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     agent_id: Option<AgentId>,
     session_id: String,
@@ -983,6 +1001,11 @@ pub fn validate_params(method: &str, params: &Value) -> Result<Value, String> {
         }
         "startHost" => {
             let parsed: StartHostParams = parse(method, body)?;
+            if let Some(value) = parsed.max_turn_steps { if !(1..=500).contains(&value) { return Err(format!("Invalid {method} parameters: maxTurnSteps must be 1 to 500.")); } }
+            if let Some(value) = parsed.max_delegated_steps { if !(1..=100).contains(&value) { return Err(format!("Invalid {method} parameters: maxDelegatedSteps must be 1 to 100.")); } }
+            if let Some(value) = parsed.approval_ttl_minutes { if !(1..=60).contains(&value) { return Err(format!("Invalid {method} parameters: approvalTtlMinutes must be 1 to 60.")); } }
+            if let Some(value) = parsed.retry_attempts { if value > 10 { return Err(format!("Invalid {method} parameters: retryAttempts must be 0 to 10.")); } }
+            if let Some(value) = parsed.retry_budget_seconds { if !(5..=3600).contains(&value) { return Err(format!("Invalid {method} parameters: retryBudgetSeconds must be 5 to 3600.")); } }
             emit(method, &parsed)
         }
         "suggest" => {
@@ -1102,6 +1125,11 @@ pub fn validate_params(method: &str, params: &Value) -> Result<Value, String> {
         }
         "closeSession" => {
             let parsed: CloseSessionParams = parse(method, body)?;
+            check_id(method, "sessionId", &parsed.session_id)?;
+            emit(method, &parsed)
+        }
+        "deleteSession" => {
+            let parsed: DeleteSessionParams = parse(method, body)?;
             check_id(method, "sessionId", &parsed.session_id)?;
             emit(method, &parsed)
         }
@@ -1350,6 +1378,7 @@ mod tests {
             ("detect", json!({})),
             ("startHost", json!({})),
             ("startHost", json!({ "agentId": "harness" })),
+            ("startHost", json!({ "agentId": "harness", "maxTurnSteps": 80, "maxDelegatedSteps": 24, "approvalTtlMinutes": 10, "retryAttempts": 3, "retryBudgetSeconds": 120 })),
             ("stopHost", json!({})),
             ("listSessions", json!({ "agentId": "harness", "grantId": "wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "cursor": "c", "limit": 5 })),
             ("listSessions", json!({ "agentId": "harness", "limit": 200, "updatedAfter": "2026-09-01T00:00:00Z" })),
@@ -1376,6 +1405,7 @@ mod tests {
             ("resumeSession", json!({ "agentId": "harness", "sessionId": "s-1", "cursor": null })),
             ("compactSession", json!({ "sessionId": "s-1" })),
             ("closeSession", json!({ "sessionId": "s-1" })),
+            ("deleteSession", json!({ "sessionId": "s-1" })),
             ("readChildSession", json!({ "sessionId": "h-1", "childSessionId": "h-2" })),
             ("readChildSession", json!({ "agentId": "harness", "sessionId": "h-1", "childSessionId": "h-2", "excludeItems": false })),
             ("browserOpen", json!({ "grantId": "wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "url": "http://localhost:3000", "width": 1100, "height": 760 })),
@@ -1535,6 +1565,7 @@ mod tests {
         assert!(validate_params("unqueueTurn", &json!({ "sessionId": "s" })).is_err());
         assert!(validate_params("compactSession", &json!({ "sessionId": "s", "turnId": "t" })).is_err());
         assert!(validate_params("closeSession", &json!({ "sessionId": "s", "turnId": "t" })).is_err());
+        assert!(validate_params("deleteSession", &json!({ "sessionId": "s", "turnId": "t" })).is_err());
         assert!(validate_params("readChildSession", &json!({ "sessionId": "h-1" })).is_err());
         assert!(validate_params("readChildSession", &json!({ "sessionId": "h-1", "childSessionId": "h-2", "excludeItems": "no" })).is_err());
         for agent in ["muse", "opencode", "grok", "gemini", "qwen", "goose", "cline", "chatgpt"] {

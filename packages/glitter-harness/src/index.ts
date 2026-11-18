@@ -326,6 +326,13 @@ async function dispatchHarness(method: string, params: Record<string, unknown>) 
   const workspaceRoot = typeof params.workspaceRoot === "string" ? params.workspaceRoot : "";
   switch (method) {
     case "startHost":
+      harness.setLimits({
+        maxSteps: typeof params.maxTurnSteps === "number" ? params.maxTurnSteps : undefined,
+        maxDelegatedSteps: typeof params.maxDelegatedSteps === "number" ? params.maxDelegatedSteps : undefined,
+        approvalTtlMs: typeof params.approvalTtlMinutes === "number" ? params.approvalTtlMinutes * 60_000 : undefined,
+        retryAttempts: typeof params.retryAttempts === "number" ? params.retryAttempts : undefined,
+        retryElapsedMs: typeof params.retryBudgetSeconds === "number" ? params.retryBudgetSeconds * 1000 : undefined,
+      });
       await harness.start();
       return { started: true, agentId: HARNESS_ID, isolation: harness.isolation() };
     case "stopHost":
@@ -446,6 +453,11 @@ async function dispatchHarness(method: string, params: Record<string, unknown>) 
       const closed = await harness.closeSession({ sessionId });
       if (sessionId) harnessAuthorizations.delete(sessionId);
       return closed;
+    }
+    case "deleteSession": {
+      const deleted = await harness.deleteSession({ sessionId });
+      if (sessionId) harnessAuthorizations.delete(sessionId);
+      return deleted;
     }
     case "readChildSession":
       return harness.readChildSession({

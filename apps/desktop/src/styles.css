@@ -3112,6 +3112,19 @@ dialog[data-closing]:not([open]) {
 }
 .field textarea { height: auto; padding: 8px 10px; }
 .field input:focus, .field textarea:focus { border-color: color-mix(in oklab, var(--accent) 70%, transparent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.compact-number {
+  width: 84px;
+  height: 34px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--well);
+  color: var(--ink);
+  outline: none;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.compact-number:focus { border-color: color-mix(in oklab, var(--accent) 70%, transparent); box-shadow: 0 0 0 3px var(--accent-soft); }
 .input-with-action { position: relative; display: flex; align-items: center; }
 .input-with-action input { padding-right: 36px; }
 .input-action { position: absolute; right: 4px; }

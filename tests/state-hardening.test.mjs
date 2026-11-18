@@ -643,7 +643,7 @@ test('deleting a thread with a running turn stops the turn instead of orphaning 
   assert.equal(calls.filter(([method]) => method === 'cancelTurn').length, 0, 'nothing was running, so nothing is cancelled');
 });
 
-test('deleting during the send acknowledgement cancels before closing the session', async () => {
+test('deleting during the send acknowledgement cancels before deleting the session', async () => {
   const store = await frontendStore();
   workspace(store);
   const calls = [];
@@ -654,7 +654,7 @@ test('deleting during the send acknowledgement cancels before closing the sessio
   });
   store.getState().deleteThread('pending');
   await sleep(20);
-  assert.deepEqual(calls.map(([method]) => method), ['cancelTurn', 'closeSession']);
+  assert.deepEqual(calls.map(([method]) => method), ['cancelTurn', 'deleteSession']);
   assert.equal(calls[0][1].sessionId, 'pending');
   assert.equal(calls[0][1].turnId, undefined, 'cancel does not need the missing acknowledgement id');
   assert.equal(store.getState().threads.length, 0);
@@ -684,7 +684,7 @@ test('removing a workspace stops every running turn it owned', async () => {
 // The bridge holds one SDK session per open thread and nothing else ever drops
 // one, so deleting threads (or a whole workspace) grew its session maps for the
 // bridge's lifetime. `closeSession` is the verb that ends a session's life.
-test('deleting a thread releases its session from the bridge', async () => {
+test('deleting a thread permanently releases its session from the bridge', async () => {
   const store = await frontendStore();
   workspace(store);
   const calls = [];
@@ -700,7 +700,7 @@ test('deleting a thread releases its session from the bridge', async () => {
   store.getState().deleteThread('s1');
   await sleep(20);
 
-  assert.deepEqual(calls, [['closeSession', { sessionId: 's1' }]], 'exactly the deleted session is released');
+  assert.deepEqual(calls, [['deleteSession', { sessionId: 's1' }]], 'exactly the deleted session is permanently removed');
 });
 
 test('removing a workspace releases every session it owned', async () => {

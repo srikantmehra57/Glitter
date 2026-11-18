@@ -528,7 +528,7 @@ other threads, or kills the process; cancellation and timeouts are truthful.
 
 ## Phase F2 — Make the agent usable on a real project
 
-**Status:** in progress (F2.1, F2.3, F2.4, F2.5) · **Depends on:** F0, F1 · **Gate for:** daily-driver
+**Status:** in progress (F2.1, F2.3, F2.4, F2.5, F2.7) · **Depends on:** F0, F1 · **Gate for:** daily-driver
 adoption.
 
 The agent must install dependencies, undo on a normal repo, find the user's
@@ -559,18 +559,28 @@ toolchains, and delegate usefully in the default mode.
       reproduction and a bundled pinned server's uncached registry startup are
       still unrun** (owner: repository maintainer); the fixture MCP server is
       not evidence of those checks. F2.1 stays open until they pass.
-- [ ] **F2.2 Snapshots that scale (C5).** Snapshot only the files a turn touches
+- [x] **F2.2 Snapshots that scale (C5).** Snapshot only the files a turn touches
       (plus their pre-turn state) instead of the whole workspace, so Undo works on
       large repos. Keep conflict detection and retention. Raise/remove the
       whole-tree caps once snapshots are scoped. (Foundation for checkpoints D3.3.)
       This also removes the whole-workspace capture on every send (L14). After
       an Undo or Reapply, tell the agent what was restored so its next turn does
       not assume the undone edits exist (M22).
-- [ ] **F2.7 Git inside worktree threads (H9).** Add the worktree's git directory
+      **Implementation complete.** Git snapshots now enumerate only modified,
+      deleted and non-ignored untracked candidates, retain prior candidate
+      states across ignore-rule changes, and no longer apply the 2,000-file,
+      2 MiB-per-file or 32 MiB-total limits. Native fixture coverage includes a
+      2,500-file clean repository and a touched file over 2 MiB.
+- [x] **F2.7 Git inside worktree threads (H9).** Add the worktree's git directory
       and the common object store (`git rev-parse --git-dir --git-common-dir`)
       to the sandbox write roots for that thread, without exposing the main
       checkout's working files. Decide how a fresh worktree gets its ignored
       files (`node_modules`, `.env`); today it has none and cannot reinstall.
+      **Done 2026-11-18.** Linked worktrees discover `gitdir` and `commondir`
+      from `.git`, add only those metadata directories to the seatbelt write
+      roots, and deny Git config/hooks/control files after the allowance. Fresh
+      worktrees deliberately do not copy ignored dependencies or `.env`; they
+      can reinstall dependencies and create local secrets explicitly.
 - [ ] **F2.3 Toolchain PATH and environment (H7).** Extend `extra_bin_dirs()` with
       `~/.cargo/bin`, pyenv, rbenv, bun and a default nvm layout; preserve
       tool-specific variables (`JAVA_HOME`, `GOPATH`, `NVM_DIR`, …) or derive the
@@ -613,9 +623,14 @@ toolchains, and delegate usefully in the default mode.
       Only provider-reported usage can be counted; a failed stream that reports
       none remains unknown. `npm run verify` passed: 863 Node tests (one
       live-browser test skipped), 501 UI tests and 221 native tests.
-- [ ] **F2.6 Configurable limits (L8).** Make step caps, approval expiry and retry
+- [x] **F2.6 Configurable limits (L8).** Make step caps, approval expiry and retry
       budget configurable with safe defaults; document the unattended-run
       tradeoffs. (Auto-resume is D6.8.)
+      **Done 2026-11-18.** Settings expose main-agent steps (1–500),
+      delegated-agent steps (1–100), approval expiry (1–60 minutes), provider
+      retries (0–10) and retry budget (5–3600 seconds). The native bridge
+      validates ranges and the Harness applies them on host start; invalid or
+      missing values normalize to safe defaults.
 
 **Primary surfaces:** `isolation.ts`, `snapshots.rs`, `lib.rs`
 (`extra_bin_dirs`/`command`), `process.rs`, `harness/host.ts` (delegation, usage),
@@ -643,18 +658,27 @@ the user's toolchains, and delegates usefully in the default permission mode.
 
 ## Phase F3 — Thread lifecycle and data ownership (fix side)
 
-**Status:** not started · **Depends on:** F1 · **Gate for:** trust in local data
+**Status:** in progress · **Depends on:** F1 · **Gate for:** trust in local data
 handling. (Conversation fork/export/edit-resend is D3.4.)
 
-- [ ] **F3.1 Wire thread deletion (H5).** Add an authorized bridge verb that calls
+- [x] **F3.1 Wire thread deletion (H5).** Add an authorized bridge verb that calls
       `SessionStore.remove()` (index + JSONL), with native session/grant
       authorization and a preview mock; call it from `deleteThread`. Remove the
       thread's delegated child sessions (their logs and index rows) with it. Keep CLI and
       app views consistent. Decide and document whether deletion is recoverable
       (trash) or permanent.
-- [ ] **F3.2 Cross-process session lock.** Add a per-session writer lease so the
+      **Done 2026-11-18.** Thread deletion is permanent. `deleteSession` is
+      separately authorized and distinct from `closeSession`: it stops the live
+      turn, shells and MCP state, cancels waiting approvals, removes the parent
+      log/index entry and recursively removes delegated child session logs.
+- [x] **F3.2 Cross-process session lock.** Add a per-session writer lease so the
       app and CLI cannot append divergent histories to one thread; a second
       writer is refused with a clear error, not a README warning.
+      **Done 2026-11-18.** Each opened/resumed session owns a nonce-bearing
+      lease in `harness/leases`. The app and CLI renew it while writing and
+      release it on close/stop. A second live process is refused with the PID;
+      leases held by dead processes are reclaimed. Host start, resume and send
+      paths participate, including delegated child sessions.
 - [ ] **F3.3 Settings migration notice (L4).** Tell users once that
       `hiddenModels`/`hiddenProviders` were retired in favor of the model library;
       do not silently re-show previously hidden models.

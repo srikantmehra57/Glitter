@@ -27,7 +27,7 @@ await build({
   format: 'esm',
   logLevel: 'silent',
 });
-const [{ runTool, spawnShell }, { McpManager, mcpToolName }, { mcpConfigFingerprints }, { sandboxBackend, buildSeatbeltProfile, packageCacheRules, filterChildEnv }] = await Promise.all(
+const [{ runTool, spawnShell }, { McpManager, mcpToolName }, { mcpConfigFingerprints }, { sandboxBackend, buildSeatbeltProfile, packageCacheRules, filterChildEnv, gitMetadataRoots }] = await Promise.all(
   ['tools', 'mcp', 'mcp-config', 'isolation'].map((name) => import(pathToFileURL(join(outdir, `${name}.js`)).href)),
 );
 
@@ -110,6 +110,34 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   await exec('/usr/bin/tar', ['-czf', tarball, 'package'], { cwd: root, env: { ...process.env, COPYFILE_DISABLE: '1' } });
   return tarball;
 }
+
+test('macOS seatbelt integration: F2.7 git add and commit work inside a linked worktree', integration, async () => {
+  const repo = await workspace();
+  const worktree = await workspace();
+  await exec('/usr/bin/git', ['init', '-q'], { cwd: repo });
+  await writeFile(join(repo, 'tracked.txt'), 'base\n');
+  await exec('/usr/bin/git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'add', 'tracked.txt'], { cwd: repo });
+  await exec('/usr/bin/git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'base'], { cwd: repo });
+  await exec('/usr/bin/git', ['worktree', 'add', '-q', '-b', 'glitter-fixture', worktree, 'HEAD'], { cwd: repo });
+  await writeFile(join(worktree, 'agent.txt'), 'agent change\n');
+
+  const metadata = gitMetadataRoots(worktree);
+  assert.ok(metadata.length >= 2, 'linked worktree exposes gitdir and commondir');
+  const profile = buildSeatbeltProfile([worktree], [], true, undefined, metadata);
+  const env = {
+    ...filterChildEnv(process.env),
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: '/dev/null',
+  };
+  await exec('/usr/bin/sandbox-exec', ['-p', profile, '/usr/bin/git', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', 'add', 'agent.txt'], { cwd: worktree, env });
+  await exec('/usr/bin/sandbox-exec', ['-p', profile, '/usr/bin/git', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'agent'], { cwd: worktree, env });
+
+  const revision = await exec('/usr/bin/git', ['rev-parse', '--verify', 'HEAD'], { cwd: worktree });
+  assert.match(revision.stdout.trim(), /^[0-9a-f]{40}$/);
+  assert.equal(existsSync(join(worktree, 'node_modules')), false, 'fresh worktrees do not copy ignored dependency folders');
+  await rm(repo, { recursive: true, force: true });
+  await rm(worktree, { recursive: true, force: true });
+});
 
 test('macOS seatbelt integration: F2.1 npm installs a tarball with an empty home cache', integration, async () => {
   const root = await workspace();

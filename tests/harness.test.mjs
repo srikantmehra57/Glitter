@@ -3357,6 +3357,8 @@ test('a follow-up can queue, steer, or replace a running turn', async () => {
   assert.equal(retryBudgetOpen(0, 1), true);
   assert.equal(retryBudgetOpen(120_000, 1), false);
   assert.equal(retryBudgetOpen(0, 4), false);
+  assert.equal(retryBudgetOpen(0, 2, 120_000, 1), false);
+  assert.equal(retryBudgetOpen(0, 1, 120_000, 1), true);
 });
 
 test('a steered message is folded in after the tool result, not between the call and its result', async () => {
@@ -3539,6 +3541,24 @@ test('an interrupted read-only call is safe to retry; other started calls stay u
   assert.match(results.find((result) => result.id === 'b1').output, /outcome is unknown/);
   assert.match(results.find((result) => result.id === 'g1').output, /interrupted before it started/);
   assert.match(interruptedOutput({ id: 'x', name: 'read_file', input: {}, started: true, replaySafe: true }), /safe to call again/);
+});
+
+test('F3.1: deleting a parent removes its own log and delegated child logs', async () => {
+  const root = await workspace();
+  const store = new SessionStore(await seededStore());
+  const now = new Date().toISOString();
+  const child = { parentSessionId: 'h-delete-parent', depth: 1, profile: 'delegate', approvalMode: 'promptUnmatched', planMode: false };
+  await store.create({ sessionId: 'h-delete-parent', workspaceRoot: root, title: 'Parent', createdAt: now, updatedAt: now });
+  await store.create({ sessionId: 'h-delete-child', workspaceRoot: root, title: 'Child', createdAt: now, updatedAt: now, delegation: child });
+  await store.append('h-delete-parent', [{ type: 'message', message: { role: 'user', content: [{ type: 'text', text: 'parent secret' }] } }]);
+  await store.append('h-delete-child', [{ type: 'delegation', delegation: child }, { type: 'message', message: { role: 'assistant', text: 'child secret' } }]);
+  const { instance } = host(anthropicStub([]).fetchImpl, store);
+  const deleted = await instance.deleteSession({ sessionId: 'h-delete-parent' });
+  assert.deepEqual(deleted.sessionIds.sort(), ['h-delete-child', 'h-delete-parent']);
+  assert.equal(await store.meta('h-delete-parent'), undefined);
+  assert.equal(await store.meta('h-delete-child'), undefined);
+  await assert.rejects(stat(join(store.root, 'sessions', 'h-delete-parent.jsonl')), { code: 'ENOENT' });
+  await assert.rejects(stat(join(store.root, 'sessions', 'h-delete-child.jsonl')), { code: 'ENOENT' });
 });
 
 test('the store records which interrupted calls are safe to replay', async () => {

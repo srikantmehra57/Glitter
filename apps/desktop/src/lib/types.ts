@@ -734,6 +734,16 @@ export type Settings = {
   defaultProviderId?: string;
   defaultEffort: ReasoningEffort | undefined;
   defaultApprovalMode: ApprovalMode | undefined;
+  /** Maximum tool rounds in one Harness turn. Safe default: 80. */
+  maxTurnSteps?: number;
+  /** Maximum tool rounds in each delegated child turn. Safe default: 24. */
+  maxDelegatedSteps?: number;
+  /** Approval card lifetime in minutes. Safe default: 10. */
+  approvalTtlMinutes?: number;
+  /** Maximum provider retry attempts after the first call. Safe default: 3. */
+  retryAttempts?: number;
+  /** Maximum provider retry window in seconds. Safe default: 120. */
+  retryBudgetSeconds?: number;
   /** Persistent allow and deny rules for every built-in agent thread. Syntax is checked by the harness. */
   harnessRules?: PermissionRule[];
   /** Files the built-in agent's edits ask about in every mode and its shell cannot write. Absent means the defaults. */
@@ -774,6 +784,11 @@ export const DEFAULT_SETTINGS: Settings = {
   defaultProviderId: undefined,
   defaultEffort: undefined,
   defaultApprovalMode: "onRequest",
+  maxTurnSteps: 80,
+  maxDelegatedSteps: 24,
+  approvalTtlMinutes: 10,
+  retryAttempts: 3,
+  retryBudgetSeconds: 120,
   harnessRules: [],
   disableTerminal: false,
   notifications: true,

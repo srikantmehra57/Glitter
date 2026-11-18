@@ -15,6 +15,26 @@ superseded, including the retired Muse and ACP integrations.
 
 ### Changed
 
+- **Opening a thread excludes other live writers.** The app and CLI now acquire
+  a per-session writer lease, so concurrent processes cannot append divergent
+  history to the same thread. A conflict names the owning process; leases from
+  dead processes are reclaimed.
+- **Deleting a thread removes its local session data.** Thread deletion now
+  removes the JSONL log and session index entry, including delegated child
+  sessions. Closing a workspace or process remains separate and preserves
+  sessions for later resume.
+- **Run limits are configurable.** Settings now control main and delegated tool
+  step caps, approval expiry, provider retry count and retry budget, with
+  bounded native validation and safe defaults.
+- **Git commands work inside linked worktree threads.** The macOS sandbox now
+  grants linked-worktree Git metadata directories for `git add`, `git commit`
+  and related commands while denying repository config, hooks and control
+  files; ignored dependencies and `.env` files are not copied into fresh
+  worktrees.
+- **Turn Undo scales beyond whole-workspace limits.** Snapshots for Git
+  workspaces now capture only modified, deleted and non-ignored untracked
+  candidates instead of hashing every clean file, and remove the 2,000-file,
+  2 MiB-per-file and 32 MiB total snapshot caps.
 - **Failed model calls keep their reported usage.** Tokens reported before an
   interrupted response now count for the Orchestrator's Router as well as
   retried agent calls, so the usage ledger includes them when available.
