@@ -3,6 +3,17 @@ import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { LineFrames } from "../framing.js";
 import { mcpConfigFingerprints, readMcpConfigBytes } from "./mcp-config.js";
+import {
+  McpOAuthInvalidGrant,
+  McpOAuthManager,
+  McpOAuthRequired,
+  canonicalMcpResourceUrl,
+  refreshMcpOAuthToken,
+  safeOAuthUrl,
+  type McpOAuthConfig,
+  type McpOAuthCredential,
+  type McpOAuthCredentials,
+} from "./mcp-oauth.js";
 import { spawnIsolated, terminateTree } from "../isolation.js";
 import { diagnostics } from "../redaction.js";
 import type { Extension, TurnContext } from "./registry.js";
@@ -30,8 +41,12 @@ const MAX_MAP_ENTRIES = 64;
 const MAX_MAP_KEY = 128;
 const MAX_MAP_VALUE = 4_096;
 const MAX_TOOLS_PER_SERVER = 200;
+const MAX_RESOURCES_PER_SERVER = 200;
+const MAX_PROMPTS_PER_SERVER = 200;
 const MAX_TOOL_PAGES = 20;
 const MAX_TOOL_DESCRIPTION = 2_000;
+const MAX_RESOURCE_DESCRIPTION = 1_000;
+const MAX_PROMPT_ARGS = 32;
 const MAX_PROMPT_NAMES = 12;
 const MAX_SEARCH_RESULTS = 8;
 const OUTPUT_CHARS = 24 * 1024;
@@ -64,13 +79,17 @@ export type McpServerConfig = Readonly<{
   env: Readonly<Record<string, string>>;
   url?: string;
   headers: Readonly<Record<string, string>>;
+  oauth?: McpOAuthConfig;
   timeoutMs: number;
 }>;
 
 export type McpTool = Readonly<{ name: string; description: string; inputSchema: Record<string, unknown> }>;
+export type McpResource = Readonly<{ uri: string; name: string; description: string; mimeType?: string }>;
+export type McpPromptArgument = Readonly<{ name: string; description: string; required?: boolean }>;
+export type McpPrompt = Readonly<{ name: string; description: string; arguments: readonly McpPromptArgument[] }>;
 
-export type McpServerInfo = Readonly<{ name: string; transport: McpTransport; tools: number; skipped?: boolean; reason?: string }>;
-export type McpStatus = Readonly<{ servers: McpServerInfo[]; error: string | null }>;
+export type McpServerInfo = Readonly<{ name: string; transport: McpTransport; tools: number; resources?: number; prompts?: number; skipped?: boolean; reason?: string }>;
+export type McpStatus = Readonly<{ servers: McpServerInfo[]; error: string | null; authRequired?: string[] }>;
 
 /** Which `.glitter/mcp.json` a server is written to. The workspace file wins a duplicate name. */
 export type McpScope = "workspace" | "home";
@@ -97,6 +116,7 @@ export type McpConfigRow = Readonly<{
   args: number;
   envKeys: readonly string[];
   headerKeys: readonly string[];
+  oauthConfigured?: boolean;
   error?: string;
 }>;
 
@@ -111,6 +131,13 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
 
 /** The server no longer knows the session id we negotiated; re-initialize before retrying once. */
 class McpSessionExpired extends Error {}
+
+/** An unauthenticated 404/405 on the first POST may be a legacy 2024-11-05 HTTP+SSE server expecting GET on its stream URL. */
+class McpLegacySseCandidate extends Error {
+  constructor(readonly originalError: Error) {
+    super(originalError.message);
+  }
+}
 
 /** A result cut on a line boundary, so a huge tool result never floods the context. */
 function bounded(text: string, max = OUTPUT_CHARS): string {
@@ -136,7 +163,7 @@ function stringMap(value: unknown, label: string, keyPattern: RegExp): Record<st
 
 function transportOf(raw: Json): McpTransport {
   const declared = str(raw.transport || raw.type).toLowerCase();
-  return declared === "http" || declared === "streamablehttp" || declared === "streamable-http" || (!declared && str(raw.url || raw.endpoint)) ? "http" : "stdio";
+  return declared === "http" || declared === "sse" || declared === "streamablehttp" || declared === "streamable-http" || (!declared && str(raw.url || raw.endpoint)) ? "http" : "stdio";
 }
 
 function parseServer(file: string, name: string, raw: unknown): McpServerConfig {
@@ -161,7 +188,33 @@ function parseServer(file: string, name: string, raw: unknown): McpServerConfig 
   let parsed: URL;
   try { parsed = new URL(url); } catch { throw new Error(`${file}: server "${name}" needs a valid url.`); }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") throw new Error(`${file}: ${name}.url must be http or https.`);
-  return Object.freeze({ name, transport, args: Object.freeze(args as string[]), env: Object.freeze(env), url: parsed.toString(), headers: Object.freeze(headers), timeoutMs: timeout });
+  let oauth: McpOAuthConfig | undefined;
+  if (raw.oauth != null) {
+    if (!isRecord(raw.oauth)) throw new Error(`${file}: ${name}.oauth must be an object.`);
+    const clientId = str(raw.oauth.clientId).trim() || undefined;
+    const clientSecret = str(raw.oauth.clientSecret).trim() || undefined;
+    const authServerRaw = str(raw.oauth.authorizationServer).trim() || undefined;
+    if (clientId && clientId.length > 512) throw new Error(`${file}: ${name}.oauth.clientId is too long.`);
+    if (clientSecret && (clientSecret.length > MAX_MAP_VALUE || /[\r\n]/.test(clientSecret))) throw new Error(`${file}: ${name}.oauth.clientSecret is invalid.`);
+    let authorizationServer: string | undefined;
+    if (authServerRaw) {
+      try { authorizationServer = safeOAuthUrl(authServerRaw); } catch (error) { throw new Error(`${file}: ${name}.oauth.authorizationServer: ${messageOf(error)}`); }
+    }
+    let scopes: string[] | undefined;
+    if (raw.oauth.scopes != null) {
+      if (!Array.isArray(raw.oauth.scopes) || raw.oauth.scopes.length > 32 || raw.oauth.scopes.some((s) => typeof s !== "string" || !s.trim() || s.length > 256 || /[\r\n]/.test(s))) {
+        throw new Error(`${file}: ${name}.oauth.scopes must be an array of up to 32 scope strings.`);
+      }
+      scopes = (raw.oauth.scopes as string[]).map((s) => s.trim());
+    }
+    oauth = Object.freeze({
+      ...(clientId ? { clientId } : {}),
+      ...(clientSecret ? { clientSecret } : {}),
+      ...(scopes?.length ? { scopes: Object.freeze(scopes) } : {}),
+      ...(authorizationServer ? { authorizationServer } : {}),
+    });
+  }
+  return Object.freeze({ name, transport, args: Object.freeze(args as string[]), env: Object.freeze(env), url: parsed.toString(), headers: Object.freeze(headers), ...(oauth ? { oauth } : {}), timeoutMs: timeout });
 }
 
 /**
@@ -218,6 +271,7 @@ function rowFor(source: McpScope, config: McpServerConfig): McpConfigRow {
     args: config.args.length,
     envKeys: Object.keys(config.env).sort(),
     headerKeys: Object.keys(config.headers).sort(),
+    ...(config.oauth ? { oauthConfigured: true } : {}),
   };
 }
 
@@ -409,6 +463,85 @@ export function mcpToolResult(result: unknown): { text: string; isError: boolean
   return { text: bounded(parts.join("\n") || "(no output)"), isError: record.isError === true, ...(images.length ? { images } : {}) };
 }
 
+export function mcpResourceResult(result: unknown): { text: string; isError: boolean; images?: ImagePart[] } {
+  const record = isRecord(result) ? result : {};
+  const contents = Array.isArray(record.contents) ? record.contents.filter(isRecord) : [];
+  const parts: string[] = [];
+  const images: ImagePart[] = [];
+  for (const item of contents) {
+    const uri = str(item.uri).trim();
+    const mimeType = str(item.mimeType).trim().toLowerCase();
+    const header = contents.length > 1 && uri ? `[${uri}] ` : "";
+    if (typeof item.text === "string") {
+      parts.push(`${header}${item.text}`);
+      continue;
+    }
+    if (typeof item.blob === "string" && item.blob) {
+      if (MCP_IMAGE_TYPES.has(mimeType) && images.length < MAX_MCP_IMAGES) {
+        images.push({ type: "image", mediaType: mimeType, data: item.blob });
+        parts.push(`${header}[image ${mimeType}]`);
+      } else {
+        parts.push(`${header}[binary resource ${mimeType || "application/octet-stream"}]`);
+      }
+      continue;
+    }
+    if (uri) parts.push(`[resource ${uri}${mimeType ? ` ${mimeType}` : ""}]`);
+  }
+  return { text: bounded(parts.join("\n\n") || "(empty resource)"), isError: false, ...(images.length ? { images } : {}) };
+}
+
+export function mcpPromptResult(result: unknown): { text: string; isError: boolean; images?: ImagePart[] } {
+  const record = isRecord(result) ? result : {};
+  const description = str(record.description).trim();
+  const messages = Array.isArray(record.messages) ? record.messages.filter(isRecord) : [];
+  const lines: string[] = [];
+  const images: ImagePart[] = [];
+  for (const message of messages) {
+    const role = str(message.role).trim() || "user";
+    const items = Array.isArray(message.content) ? message.content : [message.content];
+    const chunks: string[] = [];
+    for (const part of items) {
+      if (!isRecord(part)) continue;
+      if (typeof part.text === "string") { chunks.push(part.text); continue; }
+      if (part.type === "image") {
+        const mediaType = str(part.mimeType).trim().toLowerCase();
+        const data = str(part.data);
+        if (MCP_IMAGE_TYPES.has(mediaType) && data && images.length < MAX_MCP_IMAGES) {
+          images.push({ type: "image", mediaType, data });
+          chunks.push(`[image ${mediaType}]`);
+        } else {
+          chunks.push(`[image ${mediaType || "unknown"} omitted]`);
+        }
+        continue;
+      }
+      if (part.type === "resource" && isRecord(part.resource)) {
+        const resource = part.resource;
+        const uri = str(resource.uri).trim();
+        if (typeof resource.text === "string") {
+          chunks.push(uri ? `[${uri}]\n${resource.text}` : resource.text);
+        } else if (typeof resource.blob === "string" && resource.blob) {
+          const mimeType = str(resource.mimeType).trim().toLowerCase();
+          if (MCP_IMAGE_TYPES.has(mimeType) && images.length < MAX_MCP_IMAGES) {
+            images.push({ type: "image", mediaType: mimeType, data: resource.blob });
+            chunks.push(`[image ${mimeType}]`);
+          } else {
+            chunks.push(`[resource ${uri || "blob"}${mimeType ? ` ${mimeType}` : ""}]`);
+          }
+        }
+      }
+    }
+    if (chunks.length) lines.push(`${role}: ${chunks.join("\n")}`);
+  }
+  const combined = [description, ...lines].filter(Boolean).join("\n\n");
+  return { text: bounded(combined || "(empty prompt)"), isError: false, ...(images.length ? { images } : {}) };
+}
+
+function isCatalogChangedNotification(method?: string): boolean {
+  return method === "notifications/tools/list_changed"
+    || method === "notifications/resources/list_changed"
+    || method === "notifications/prompts/list_changed";
+}
+
 function messageTooLarge(name: string, kind: "frame" | "response"): Error {
   return new Error(`The ${name} MCP server sent a ${kind} that exceeds the ${MAX_MCP_MESSAGE_BYTES}-byte limit.`);
 }
@@ -438,10 +571,19 @@ async function readBoundedResponse(response: Response, name: string): Promise<st
   }
 }
 
-type Exchange = { listTools(signal?: AbortSignal, onSkipped?: (name: string, reason: string) => void): Promise<McpTool[]>; callTool(name: string, input: Record<string, unknown>, signal?: AbortSignal): Promise<{ text: string; isError: boolean; images?: ImagePart[] }>; close(): Promise<void> };
+type Exchange = {
+  listTools(signal?: AbortSignal, onSkipped?: (name: string, reason: string) => void): Promise<McpTool[]>;
+  callTool(name: string, input: Record<string, unknown>, signal?: AbortSignal): Promise<{ text: string; isError: boolean; images?: ImagePart[] }>;
+  listResources(signal?: AbortSignal): Promise<McpResource[]>;
+  readResource(uri: string, signal?: AbortSignal): Promise<{ text: string; isError: boolean; images?: ImagePart[] }>;
+  listPrompts(signal?: AbortSignal): Promise<McpPrompt[]>;
+  getPrompt(name: string, args: Record<string, string>, signal?: AbortSignal): Promise<{ text: string; isError: boolean; images?: ImagePart[] }>;
+  close(): Promise<void>;
+};
 
 class StdioExchange implements Exchange {
   private nextId = 1;
+  private serverCapabilities: Json = {};
   private readonly frames = new LineFrames(MAX_MCP_MESSAGE_BYTES);
   private readonly pending = new Map<number, { resolve: (result: unknown) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>();
   private readonly stderr: string[] = [];
@@ -499,9 +641,9 @@ class StdioExchange implements Exchange {
     // A server request (roots, sampling) is outside what we offer. Answer it
     // so the server does not wait forever; notifications need no answer.
     if (message.method && message.id == null) {
-      // A server may add or remove tools mid-session; refresh its list on the
-      // next read rather than requiring a config change or a restart.
-      if (message.method === "notifications/tools/list_changed") this.onToolsChanged?.();
+      // A server may add or remove tools, resources or prompts mid-session;
+      // refresh its catalog on the next read rather than requiring a restart.
+      if (isCatalogChangedNotification(message.method)) this.onToolsChanged?.();
       return;
     }
     if (message.method && message.id != null) {
@@ -562,16 +704,30 @@ class StdioExchange implements Exchange {
 
   private async initialize() {
     const params = (version: string) => ({ protocolVersion: version, capabilities: {}, clientInfo: { name: "Glitter Harness", version: "0.1.0" } });
+    let result: unknown;
     try {
-      await this.request("initialize", params(PROTOCOL_VERSION), CONNECT_TIMEOUT_MS);
+      result = await this.request("initialize", params(PROTOCOL_VERSION), CONNECT_TIMEOUT_MS);
     } catch (error) {
       if (!/protocol|version/i.test(messageOf(error))) throw error;
-      await this.request("initialize", params(FALLBACK_PROTOCOL_VERSION), CONNECT_TIMEOUT_MS);
+      result = await this.request("initialize", params(FALLBACK_PROTOCOL_VERSION), CONNECT_TIMEOUT_MS);
     }
+    this.serverCapabilities = isRecord(result) && isRecord(result.capabilities) ? result.capabilities : {};
     this.send({ jsonrpc: "2.0", method: "notifications/initialized" });
   }
 
   async listTools(signal?: AbortSignal, onSkipped?: (name: string, reason: string) => void): Promise<McpTool[]> {
+    if (!isRecord(this.serverCapabilities.tools) && (isRecord(this.serverCapabilities.resources) || isRecord(this.serverCapabilities.prompts))) {
+      try {
+        return await this.readToolPages(signal, onSkipped);
+      } catch (error) {
+        if (/method not found|-32601|not supported/i.test(messageOf(error))) return [];
+        throw error;
+      }
+    }
+    return this.readToolPages(signal, onSkipped);
+  }
+
+  private async readToolPages(signal?: AbortSignal, onSkipped?: (name: string, reason: string) => void): Promise<McpTool[]> {
     const tools: McpTool[] = [];
     let cursor: string | undefined;
     for (let page = 0; page < MAX_TOOL_PAGES && tools.length < MAX_TOOLS_PER_SERVER; page += 1) {
@@ -592,6 +748,60 @@ class StdioExchange implements Exchange {
     return mcpToolResult(result);
   }
 
+  async listResources(signal?: AbortSignal): Promise<McpResource[]> {
+    if (!isRecord(this.serverCapabilities.resources)) return [];
+    const resources: McpResource[] = [];
+    let cursor: string | undefined;
+    try {
+      for (let page = 0; page < MAX_TOOL_PAGES && resources.length < MAX_RESOURCES_PER_SERVER; page += 1) {
+        const result = await this.request("resources/list", cursor ? { cursor } : {}, CONNECT_TIMEOUT_MS, signal) as Json;
+        for (const row of Array.isArray(result?.resources) ? result.resources : []) {
+          if (resources.length >= MAX_RESOURCES_PER_SERVER) break;
+          const resource = parseResource(row);
+          if (resource) resources.push(resource);
+        }
+        cursor = typeof result?.nextCursor === "string" && result.nextCursor ? result.nextCursor : undefined;
+        if (!cursor) break;
+      }
+    } catch (error) {
+      if (/method not found|-32601|not supported/i.test(messageOf(error))) return [];
+      throw error;
+    }
+    return resources;
+  }
+
+  async readResource(uri: string, signal?: AbortSignal) {
+    const result = await this.request("resources/read", { uri }, this.config.timeoutMs, signal);
+    return mcpResourceResult(result);
+  }
+
+  async listPrompts(signal?: AbortSignal): Promise<McpPrompt[]> {
+    if (!isRecord(this.serverCapabilities.prompts)) return [];
+    const prompts: McpPrompt[] = [];
+    let cursor: string | undefined;
+    try {
+      for (let page = 0; page < MAX_TOOL_PAGES && prompts.length < MAX_PROMPTS_PER_SERVER; page += 1) {
+        const result = await this.request("prompts/list", cursor ? { cursor } : {}, CONNECT_TIMEOUT_MS, signal) as Json;
+        for (const row of Array.isArray(result?.prompts) ? result.prompts : []) {
+          if (prompts.length >= MAX_PROMPTS_PER_SERVER) break;
+          const prompt = parsePrompt(row);
+          if (prompt) prompts.push(prompt);
+        }
+        cursor = typeof result?.nextCursor === "string" && result.nextCursor ? result.nextCursor : undefined;
+        if (!cursor) break;
+      }
+    } catch (error) {
+      if (/method not found|-32601|not supported/i.test(messageOf(error))) return [];
+      throw error;
+    }
+    return prompts;
+  }
+
+  async getPrompt(name: string, args: Record<string, string>, signal?: AbortSignal) {
+    const result = await this.request("prompts/get", { name, ...(Object.keys(args).length ? { arguments: args } : {}) }, this.config.timeoutMs, signal);
+    return mcpPromptResult(result);
+  }
+
   async close() {
     if (!this.termination && !this.closed) {
       this.fail(`The ${this.config.name} MCP server was closed.`);
@@ -602,18 +812,37 @@ class StdioExchange implements Exchange {
   }
 }
 
+type HttpOAuthHooks = {
+  getCredential?: (serverUrl: string) => McpOAuthCredential | undefined;
+  onSave?: (serverUrl: string, credential: McpOAuthCredential) => Promise<void> | void;
+  onClear?: (serverUrl: string) => Promise<void> | void;
+};
+
 class HttpExchange implements Exchange {
   private sessionId?: string;
+  private sseEndpoint?: string;
+  private sseController?: AbortController;
+  private readonly ssePending = new Map<number, { resolve: (message: JsonRpc) => void; reject: (error: Error) => void }>();
+  private serverCapabilities: Json = {};
   private protocol = PROTOCOL_VERSION;
   private nextId = 1;
   private closed = false;
   /** One re-initialize at a time, shared by calls that hit an expired session together. */
   private reinitializing?: Promise<void>;
+  /** One OAuth token refresh at a time, shared by concurrent requests. */
+  private refreshingAuth?: Promise<McpOAuthCredential>;
+  private readonly resourceUrl: string;
 
-  private constructor(private readonly config: McpServerConfig, private readonly onReinit?: () => void) {}
+  private constructor(private readonly config: McpServerConfig, private readonly onReinit?: () => void, private readonly oauth?: HttpOAuthHooks) {
+    let resource = "";
+    if (config.url) {
+      try { resource = canonicalMcpResourceUrl(config.url); } catch { /* plain remote http:// never uses OAuth */ }
+    }
+    this.resourceUrl = resource;
+  }
 
-  static async start(config: McpServerConfig, onReinit?: () => void): Promise<HttpExchange> {
-    const exchange = new HttpExchange(config, onReinit);
+  static async start(config: McpServerConfig, onReinit?: () => void, oauth?: HttpOAuthHooks): Promise<HttpExchange> {
+    const exchange = new HttpExchange(config, onReinit, oauth);
     try {
       await exchange.initialize();
       return exchange;
@@ -623,8 +852,44 @@ class HttpExchange implements Exchange {
     }
   }
 
-  private headers(): Record<string, string> {
+  private hasStaticAuthHeader(): boolean {
+    return Object.keys(this.config.headers).some((key) => key.toLowerCase() === "authorization");
+  }
+
+  private async authorizationHeaders(forceRefresh = false): Promise<Record<string, string>> {
+    if (this.hasStaticAuthHeader() || !this.resourceUrl) return {};
+    const cred = this.oauth?.getCredential?.(this.resourceUrl);
+    if (!cred) return {};
+    const expiring = cred.expiresAt != null && cred.expiresAt - Date.now() < 60_000;
+    let active = cred;
+    if ((forceRefresh || expiring) && cred.refreshToken) {
+      if (!this.refreshingAuth) {
+        this.refreshingAuth = (async () => {
+          try {
+            const refreshed = await refreshMcpOAuthToken({ serverUrl: this.resourceUrl, credential: cred });
+            await this.oauth?.onSave?.(this.resourceUrl, refreshed);
+            return refreshed;
+          } catch (error) {
+            if (error instanceof McpOAuthInvalidGrant) {
+              await this.oauth?.onClear?.(this.resourceUrl);
+              throw new McpOAuthRequired(`${this.config.name} needs OAuth sign-in again. Sign in under Settings → Extensions → MCP servers.`, this.config.name, this.resourceUrl);
+            }
+            throw error;
+          }
+        })().finally(() => { this.refreshingAuth = undefined; });
+      }
+      active = await this.refreshingAuth;
+    } else if (forceRefresh) {
+      throw new McpOAuthRequired(`${this.config.name} requires OAuth sign-in. Sign in under Settings → Extensions → MCP servers.`, this.config.name, this.resourceUrl);
+    }
+    const scheme = active.tokenType || "Bearer";
+    return { authorization: `${scheme} ${active.accessToken}` };
+  }
+
+  private async headers(forceRefresh = false): Promise<Record<string, string>> {
+    const auth = await this.authorizationHeaders(forceRefresh);
     return {
+      ...auth,
       ...this.config.headers,
       "content-type": "application/json",
       accept: "application/json, text/event-stream",
@@ -633,18 +898,28 @@ class HttpExchange implements Exchange {
     };
   }
 
-  private async post(body: JsonRpc, timeoutMs: number, signal?: AbortSignal): Promise<Response> {
+  private async post(body: JsonRpc, timeoutMs: number, signal?: AbortSignal, retriedAuth = false): Promise<Response> {
     const timeout = AbortSignal.timeout(timeoutMs);
     const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    const targetUrl = this.sseEndpoint ?? this.config.url ?? "";
+    const headers = await this.headers(retriedAuth);
     let response: Response;
     try {
-      response = await fetch(this.config.url ?? "", { method: "POST", headers: this.headers(), body: JSON.stringify(body), signal: combined });
+      response = await fetch(targetUrl, { method: "POST", headers, body: JSON.stringify(body), signal: combined });
     } catch (error) {
       if (signal?.aborted) throw new Error("The turn was stopped.");
       if (timeout.aborted) throw new Error(`${this.config.name} did not answer in ${Math.round(timeoutMs / 1000)}s.`);
       throw new Error(`Could not reach ${this.config.name}: ${messageOf(error)}`);
     }
     if (!response.ok) {
+      if (response.status === 401 && !this.hasStaticAuthHeader() && this.resourceUrl) {
+        await response.body?.cancel().catch(() => {});
+        const cred = this.oauth?.getCredential?.(this.resourceUrl);
+        if (!retriedAuth && cred?.refreshToken) {
+          return this.post(body, timeoutMs, signal, true);
+        }
+        throw new McpOAuthRequired(`${this.config.name} requires OAuth sign-in. Sign in under Settings → Extensions → MCP servers.`, this.config.name, this.resourceUrl);
+      }
       // A 404 on a request that carries a negotiated session id means the
       // server discarded that session, not that the configured URL is wrong.
       if (response.status === 404 && this.sessionId) {
@@ -653,21 +928,171 @@ class HttpExchange implements Exchange {
       }
       const hint = response.status === 401 || response.status === 403 ? ` Add an Authorization header to ${this.config.name}.headers if the server needs one.` : "";
       const detail = bounded(await readBoundedResponse(response, this.config.name), 500).trim();
-      throw new Error(`${this.config.name} returned HTTP ${response.status}${detail ? `: ${detail}` : "."}${hint}`);
+      const failure = new Error(`${this.config.name} returned HTTP ${response.status}${detail ? `: ${detail}` : "."}${hint}`);
+      if ((response.status === 404 || response.status === 405) && !this.sessionId && !this.sseEndpoint) {
+        throw new McpLegacySseCandidate(failure);
+      }
+      throw failure;
     }
     return response;
   }
 
+  /**
+   * Legacy 2024-11-05 HTTP+SSE transport: open a GET event stream to the
+   * configured URL, wait for its same-origin `endpoint` event, and route
+   * JSON-RPC replies and notifications arriving on that stream.
+   */
+  private async connectLegacySse(timeoutMs: number, retriedAuth = false): Promise<void> {
+    this.sseController?.abort();
+    const controller = new AbortController();
+    this.sseController = controller;
+    const timeout = AbortSignal.timeout(timeoutMs);
+    const auth = await this.authorizationHeaders(retriedAuth);
+    const response = await fetch(this.config.url ?? "", {
+      method: "GET",
+      headers: { ...auth, ...this.config.headers, accept: "text/event-stream" },
+      signal: AbortSignal.any([controller.signal, timeout]),
+    });
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      if (response.status === 401 && !this.hasStaticAuthHeader() && this.resourceUrl) {
+        const cred = this.oauth?.getCredential?.(this.resourceUrl);
+        if (!retriedAuth && cred?.refreshToken) {
+          return this.connectLegacySse(timeoutMs, true);
+        }
+        throw new McpOAuthRequired(`${this.config.name} requires OAuth sign-in. Sign in under Settings → Extensions → MCP servers.`, this.config.name, this.resourceUrl);
+      }
+      throw new Error(`${this.config.name} returned HTTP ${response.status}.`);
+    }
+    const type = response.headers.get("content-type") ?? "";
+    if (!type.includes("text/event-stream") || !response.body) {
+      await response.body?.cancel().catch(() => {});
+      throw new Error(`${this.config.name} did not open an event stream.`);
+    }
+    const configuredOrigin = new URL(this.config.url ?? "").origin;
+    const reader = response.body.getReader();
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        controller.abort();
+        reject(new Error(`${this.config.name} did not send an SSE endpoint in ${Math.round(timeoutMs / 1000)}s.`));
+      }, timeoutMs);
+      timer.unref?.();
+      const finishHandshake = (error?: Error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (error) {
+          controller.abort();
+          reject(error);
+        } else {
+          resolve();
+        }
+      };
+      void (async () => {
+        const decoder = new TextDecoder();
+        let buffer = "";
+        try {
+          while (!this.closed && !controller.signal.aborted) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
+            if (buffer.length > MAX_MCP_MESSAGE_BYTES) throw messageTooLarge(this.config.name, "frame");
+            let boundary: number;
+            while ((boundary = buffer.indexOf("\n\n")) >= 0) {
+              const block = buffer.slice(0, boundary);
+              buffer = buffer.slice(boundary + 2);
+              let event = "message";
+              const dataLines: string[] = [];
+              for (const rawLine of block.split("\n")) {
+                const line = rawLine.replace(/\r$/, "");
+                if (line.startsWith("event:")) event = line.slice(6).trim();
+                else if (line.startsWith("data:")) dataLines.push(line.slice(5).replace(/^ /, ""));
+              }
+              const data = dataLines.join("\n").trim();
+              if (!data) continue;
+              if (event === "endpoint") {
+                let target: URL;
+                try { target = new URL(data, this.config.url); } catch {
+                  finishHandshake(new Error(`${this.config.name} sent an invalid SSE endpoint URL.`));
+                  return;
+                }
+                // Never forward configured headers (which can hold bearer tokens) to another origin.
+                if (target.origin !== configuredOrigin || (target.protocol !== "http:" && target.protocol !== "https:")) {
+                  finishHandshake(new Error(`${this.config.name} sent a cross-origin SSE endpoint (${target.origin}), which was refused.`));
+                  return;
+                }
+                this.sseEndpoint = target.toString();
+                finishHandshake();
+                continue;
+              }
+              if (event !== "message") continue;
+              let parsed: unknown;
+              try { parsed = JSON.parse(data); } catch { continue; }
+              const rows = Array.isArray(parsed) ? parsed : [parsed];
+              for (const row of rows) {
+                if (!isRecord(row)) continue;
+                const message = row as JsonRpc;
+                if (message.method && message.id == null) {
+                  if (isCatalogChangedNotification(message.method)) this.onReinit?.();
+                  continue;
+                }
+                if (message.method && message.id != null) {
+                  void this.post({ jsonrpc: "2.0", id: message.id, error: { code: -32601, message: "This client does not support server requests." } }, CANCEL_NOTIFY_TIMEOUT_MS).catch(() => {});
+                  continue;
+                }
+                if (message.id == null) continue;
+                const waiter = this.ssePending.get(Number(message.id));
+                if (!waiter) continue;
+                this.ssePending.delete(Number(message.id));
+                waiter.resolve(message);
+              }
+            }
+          }
+          finishHandshake(new Error(`${this.config.name} closed the SSE stream before sending an endpoint.`));
+        } catch (error) {
+          const failure = error instanceof Error ? error : new Error(String(error));
+          finishHandshake(failure);
+          for (const waiter of this.ssePending.values()) waiter.reject(failure);
+          this.ssePending.clear();
+          return;
+        } finally {
+          await reader.cancel().catch(() => {});
+        }
+        const closedError = new Error(`${this.config.name} closed the SSE stream.`);
+        for (const waiter of this.ssePending.values()) waiter.reject(closedError);
+        this.ssePending.clear();
+      })();
+    });
+  }
+
   private async initialize() {
     const params = (version: string) => ({ protocolVersion: version, capabilities: {}, clientInfo: { name: "Glitter Harness", version: "0.1.0" } });
+    const tryInit = async (): Promise<Json> => {
+      try {
+        return await this.rpcOnce("initialize", params(PROTOCOL_VERSION), CONNECT_TIMEOUT_MS) as Json;
+      } catch (error) {
+        if (!/protocol|version/i.test(messageOf(error))) throw error;
+        return await this.rpcOnce("initialize", params(FALLBACK_PROTOCOL_VERSION), CONNECT_TIMEOUT_MS) as Json;
+      }
+    };
     let result: Json;
     try {
-      result = await this.rpcOnce("initialize", params(PROTOCOL_VERSION), CONNECT_TIMEOUT_MS) as Json;
+      result = await tryInit();
     } catch (error) {
-      if (!/protocol|version/i.test(messageOf(error))) throw error;
-      result = await this.rpcOnce("initialize", params(FALLBACK_PROTOCOL_VERSION), CONNECT_TIMEOUT_MS) as Json;
+      if (!(error instanceof McpLegacySseCandidate)) throw error;
+      try {
+        await this.connectLegacySse(CONNECT_TIMEOUT_MS);
+      } catch (sseError) {
+        if (/cross-origin SSE endpoint|exceeds the .* limit/i.test(messageOf(sseError))) throw sseError;
+        throw error.originalError;
+      }
+      result = await tryInit();
     }
     this.protocol = typeof result?.protocolVersion === "string" ? result.protocolVersion : FALLBACK_PROTOCOL_VERSION;
+    this.serverCapabilities = isRecord(result?.capabilities) ? result.capabilities : {};
     await this.notify("notifications/initialized");
   }
 
@@ -696,6 +1121,28 @@ class HttpExchange implements Exchange {
     const id = this.nextId++;
     const cancel = () => { void this.notify("notifications/cancelled", { requestId: id, reason: CANCEL_REASON }, CANCEL_NOTIFY_TIMEOUT_MS); };
     signal?.addEventListener("abort", cancel, { once: true });
+    let sseReply: Promise<JsonRpc> | undefined;
+    if (this.sseEndpoint) {
+      sseReply = new Promise<JsonRpc>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          if (!this.ssePending.delete(id)) return;
+          reject(new Error(`${this.config.name} did not answer ${method} in ${Math.round(timeoutMs / 1000)}s.`));
+        }, timeoutMs);
+        timer.unref?.();
+        const onAbort = () => {
+          if (!this.ssePending.delete(id)) return;
+          clearTimeout(timer);
+          reject(new Error("The turn was stopped."));
+        };
+        signal?.addEventListener("abort", onAbort, { once: true });
+        this.ssePending.set(id, {
+          resolve: (msg) => { clearTimeout(timer); signal?.removeEventListener("abort", onAbort); resolve(msg); },
+          reject: (err) => { clearTimeout(timer); signal?.removeEventListener("abort", onAbort); reject(err); },
+        });
+      });
+      // Prevent unhandled rejection if the POST itself answers or throws first.
+      sseReply.catch(() => {});
+    }
     try {
       const response = await this.post({ jsonrpc: "2.0", id, method, params }, timeoutMs, signal);
       try {
@@ -709,8 +1156,12 @@ class HttpExchange implements Exchange {
           let body: unknown = null;
           try { body = JSON.parse(text); } catch { /* answered with no JSON message */ }
           const rows = Array.isArray(body) ? body : [body];
+          for (const row of rows) {
+            if (isRecord(row) && isCatalogChangedNotification(str(row.method)) && row.id == null) this.onReinit?.();
+          }
           message = rows.find((row): row is JsonRpc => isRecord(row) && Number(row.id) === id);
         }
+        if (!message && sseReply) message = await sseReply;
         if (!message) throw new Error(`${this.config.name} closed the response before answering ${method}.`);
         if (message.error) throw new Error(`${this.config.name}: ${message.error.message ?? "the MCP server returned an error"}`);
         return message.result;
@@ -719,6 +1170,7 @@ class HttpExchange implements Exchange {
         throw error;
       }
     } finally {
+      this.ssePending.delete(id);
       signal?.removeEventListener("abort", cancel);
     }
   }
@@ -747,9 +1199,16 @@ class HttpExchange implements Exchange {
           if (!data) continue;
           try {
             const parsed: unknown = JSON.parse(data);
-            if (!isRecord(parsed)) continue;
-            const message = parsed as JsonRpc;
-            if (Number(message.id) === id) return message;
+            const rows = Array.isArray(parsed) ? parsed : [parsed];
+            for (const row of rows) {
+              if (!isRecord(row)) continue;
+              const message = row as JsonRpc;
+              if (isCatalogChangedNotification(message.method) && message.id == null) {
+                this.onReinit?.();
+                continue;
+              }
+              if (Number(message.id) === id) return message;
+            }
           } catch { /* not a JSON frame */ }
         }
       }
@@ -764,6 +1223,18 @@ class HttpExchange implements Exchange {
   }
 
   async listTools(signal?: AbortSignal, onSkipped?: (name: string, reason: string) => void): Promise<McpTool[]> {
+    if (!isRecord(this.serverCapabilities.tools) && (isRecord(this.serverCapabilities.resources) || isRecord(this.serverCapabilities.prompts))) {
+      try {
+        return await this.readToolPages(signal, onSkipped);
+      } catch (error) {
+        if (/method not found|-32601|not supported/i.test(messageOf(error))) return [];
+        throw error;
+      }
+    }
+    return this.readToolPages(signal, onSkipped);
+  }
+
+  private async readToolPages(signal?: AbortSignal, onSkipped?: (name: string, reason: string) => void): Promise<McpTool[]> {
     const tools: McpTool[] = [];
     let cursor: string | undefined;
     for (let page = 0; page < MAX_TOOL_PAGES && tools.length < MAX_TOOLS_PER_SERVER; page += 1) {
@@ -784,8 +1255,66 @@ class HttpExchange implements Exchange {
     return mcpToolResult(result);
   }
 
+  async listResources(signal?: AbortSignal): Promise<McpResource[]> {
+    if (!isRecord(this.serverCapabilities.resources)) return [];
+    const resources: McpResource[] = [];
+    let cursor: string | undefined;
+    try {
+      for (let page = 0; page < MAX_TOOL_PAGES && resources.length < MAX_RESOURCES_PER_SERVER; page += 1) {
+        const result = await this.rpc("resources/list", cursor ? { cursor } : {}, CONNECT_TIMEOUT_MS, signal) as Json;
+        for (const row of Array.isArray(result?.resources) ? result.resources : []) {
+          if (resources.length >= MAX_RESOURCES_PER_SERVER) break;
+          const resource = parseResource(row);
+          if (resource) resources.push(resource);
+        }
+        cursor = typeof result?.nextCursor === "string" && result.nextCursor ? result.nextCursor : undefined;
+        if (!cursor) break;
+      }
+    } catch (error) {
+      if (/method not found|-32601|not supported/i.test(messageOf(error))) return [];
+      throw error;
+    }
+    return resources;
+  }
+
+  async readResource(uri: string, signal?: AbortSignal) {
+    const result = await this.rpc("resources/read", { uri }, this.config.timeoutMs, signal);
+    return mcpResourceResult(result);
+  }
+
+  async listPrompts(signal?: AbortSignal): Promise<McpPrompt[]> {
+    if (!isRecord(this.serverCapabilities.prompts)) return [];
+    const prompts: McpPrompt[] = [];
+    let cursor: string | undefined;
+    try {
+      for (let page = 0; page < MAX_TOOL_PAGES && prompts.length < MAX_PROMPTS_PER_SERVER; page += 1) {
+        const result = await this.rpc("prompts/list", cursor ? { cursor } : {}, CONNECT_TIMEOUT_MS, signal) as Json;
+        for (const row of Array.isArray(result?.prompts) ? result.prompts : []) {
+          if (prompts.length >= MAX_PROMPTS_PER_SERVER) break;
+          const prompt = parsePrompt(row);
+          if (prompt) prompts.push(prompt);
+        }
+        cursor = typeof result?.nextCursor === "string" && result.nextCursor ? result.nextCursor : undefined;
+        if (!cursor) break;
+      }
+    } catch (error) {
+      if (/method not found|-32601|not supported/i.test(messageOf(error))) return [];
+      throw error;
+    }
+    return prompts;
+  }
+
+  async getPrompt(name: string, args: Record<string, string>, signal?: AbortSignal) {
+    const result = await this.rpc("prompts/get", { name, ...(Object.keys(args).length ? { arguments: args } : {}) }, this.config.timeoutMs, signal);
+    return mcpPromptResult(result);
+  }
+
   async close() {
     this.closed = true;
+    this.sseController?.abort();
+    const closedError = new Error(`The ${this.config.name} MCP server was closed.`);
+    for (const waiter of this.ssePending.values()) waiter.reject(closedError);
+    this.ssePending.clear();
   }
 }
 
@@ -861,6 +1390,33 @@ function parseTool(row: unknown, onSkipped?: (name: string, reason: string) => v
   return Object.freeze({ name, description, inputSchema: schema as Json });
 }
 
+function parseResource(row: unknown): McpResource | undefined {
+  if (!isRecord(row)) return undefined;
+  const uri = str(row.uri).trim();
+  if (!uri || uri.length > 2_048 || !uri.includes(":") || /[\r\n]/.test(uri)) return undefined;
+  const name = (str(row.name).trim() || uri).slice(0, 256);
+  const description = str(row.description).trim().replace(/\s+/g, " ").slice(0, MAX_RESOURCE_DESCRIPTION);
+  const mimeType = str(row.mimeType).trim().slice(0, 128) || undefined;
+  return Object.freeze({ uri, name, description, ...(mimeType ? { mimeType } : {}) });
+}
+
+function parsePrompt(row: unknown): McpPrompt | undefined {
+  if (!isRecord(row)) return undefined;
+  const name = str(row.name).trim();
+  if (!name || name.length > 128) return undefined;
+  const description = str(row.description).trim().replace(/\s+/g, " ").slice(0, MAX_RESOURCE_DESCRIPTION);
+  const rawArgs = Array.isArray(row.arguments) ? row.arguments : [];
+  const args: McpPromptArgument[] = [];
+  for (const item of rawArgs) {
+    if (args.length >= MAX_PROMPT_ARGS || !isRecord(item)) continue;
+    const argName = str(item.name).trim().slice(0, 128);
+    if (!argName) continue;
+    const argDesc = str(item.description).trim().replace(/\s+/g, " ").slice(0, 500);
+    args.push(Object.freeze({ name: argName, description: argDesc, ...(item.required === true ? { required: true } : {}) }));
+  }
+  return Object.freeze({ name, description, arguments: Object.freeze(args) });
+}
+
 /** How many times a stdio server that died is started again in one generation, and the first wait; each wait doubles. */
 const MAX_RESTARTS = 3;
 const RESTART_BASE_MS = 250;
@@ -904,6 +1460,10 @@ class RestartingExchange implements Exchange {
 
   async listTools(signal?: AbortSignal, onSkipped?: (name: string, reason: string) => void): Promise<McpTool[]> { return (await this.alive(signal)).listTools(signal, onSkipped); }
   async callTool(name: string, input: Record<string, unknown>, signal?: AbortSignal) { return (await this.alive(signal)).callTool(name, input, signal); }
+  async listResources(signal?: AbortSignal): Promise<McpResource[]> { return (await this.alive(signal)).listResources(signal); }
+  async readResource(uri: string, signal?: AbortSignal) { return (await this.alive(signal)).readResource(uri, signal); }
+  async listPrompts(signal?: AbortSignal): Promise<McpPrompt[]> { return (await this.alive(signal)).listPrompts(signal); }
+  async getPrompt(name: string, args: Record<string, string>, signal?: AbortSignal) { return (await this.alive(signal)).getPrompt(name, args, signal); }
 
   async close(): Promise<void> {
     this.closedByUs = true;
@@ -911,7 +1471,13 @@ class RestartingExchange implements Exchange {
   }
 }
 
-type McpConnection = Readonly<{ config: McpServerConfig; exchange: Exchange; tools: McpTool[] }>;
+type McpConnection = Readonly<{
+  config: McpServerConfig;
+  exchange: Exchange;
+  tools: McpTool[];
+  resources: McpResource[];
+  prompts: McpPrompt[];
+}>;
 
 type Generation = {
   fingerprint: string;
@@ -923,6 +1489,112 @@ type Generation = {
   refs: number;
   retired: boolean;
 };
+
+function resourceReadTool(servers: readonly McpConnection[]): ToolDefinition {
+  const byServer = new Map(servers.map((row) => [row.config.name, row]));
+  return {
+    schema: {
+      name: "mcp_read_resource",
+      description: "Read a resource exposed by a connected MCP server by server name and resource URI.",
+      parameters: {
+        type: "object",
+        properties: {
+          server: { type: "string", description: "The MCP server name." },
+          uri: { type: "string", description: "The resource URI to read." },
+        },
+        required: ["server", "uri"],
+        additionalProperties: false,
+      },
+    },
+    kind: "mcp",
+    deferred: true,
+    validate: (_root, input) => {
+      const server = str(input.server).trim();
+      const uri = str(input.uri).trim();
+      if (!server) return "An MCP server name is required.";
+      if (!byServer.has(server)) return `No connected MCP server is named "${server}".`;
+      if (!uri || uri.length > 2_048 || /[\r\n]/.test(uri)) return "A valid resource URI is required.";
+      return undefined;
+    },
+    subject: (_root, input): Subject => ({
+      kind: "mcp",
+      server: str(input.server).trim(),
+      tool: `resource:${str(input.uri).trim().replace(/\//g, "_")}`,
+    }),
+    run: async (_root, input, signal): Promise<ToolProduced> => {
+      const server = str(input.server).trim();
+      const uri = str(input.uri).trim();
+      const connection = byServer.get(server);
+      if (!connection) throw new Error(`No connected MCP server is named "${server}".`);
+      const result = await connection.exchange.readResource(uri, signal);
+      return {
+        value: { kind: "mcp", server, tool: `resource:${uri}`, text: result.text, ...(result.isError ? { isError: true } : {}) },
+        ...(result.images?.length ? { images: result.images } : {}),
+      };
+    },
+  };
+}
+
+function promptGetTool(servers: readonly McpConnection[]): ToolDefinition {
+  const byServer = new Map(servers.map((row) => [row.config.name, row]));
+  return {
+    schema: {
+      name: "mcp_get_prompt",
+      description: "Render a prompt template exposed by a connected MCP server by server name, prompt name and optional string arguments.",
+      parameters: {
+        type: "object",
+        properties: {
+          server: { type: "string", description: "The MCP server name." },
+          name: { type: "string", description: "The prompt template name." },
+          arguments: { type: "object", description: "Optional string arguments for the prompt template.", additionalProperties: { type: "string" } },
+        },
+        required: ["server", "name"],
+        additionalProperties: false,
+      },
+    },
+    kind: "mcp",
+    deferred: true,
+    validate: (_root, input) => {
+      const server = str(input.server).trim();
+      const name = str(input.name).trim();
+      if (!server) return "An MCP server name is required.";
+      if (!byServer.has(server)) return `No connected MCP server is named "${server}".`;
+      if (!name || name.length > 128) return "A prompt name is required.";
+      if (input.arguments !== undefined) {
+        if (!isRecord(input.arguments)) return "Prompt arguments must be an object of strings.";
+        const entries = Object.entries(input.arguments);
+        if (entries.length > MAX_PROMPT_ARGS) return `At most ${MAX_PROMPT_ARGS} prompt arguments are allowed.`;
+        for (const [key, value] of entries) {
+          if (!key || key.length > MAX_MAP_KEY) return `Invalid prompt argument key: ${key}.`;
+          if (typeof value !== "string" || value.length > MAX_MAP_VALUE) return `Prompt argument ${key} must be a string up to ${MAX_MAP_VALUE} characters.`;
+        }
+      }
+      return undefined;
+    },
+    subject: (_root, input): Subject => ({
+      kind: "mcp",
+      server: str(input.server).trim(),
+      tool: `prompt:${str(input.name).trim().replace(/\//g, "_")}`,
+    }),
+    run: async (_root, input, signal): Promise<ToolProduced> => {
+      const server = str(input.server).trim();
+      const name = str(input.name).trim();
+      const connection = byServer.get(server);
+      if (!connection) throw new Error(`No connected MCP server is named "${server}".`);
+      const args: Record<string, string> = {};
+      if (isRecord(input.arguments)) {
+        for (const [key, value] of Object.entries(input.arguments)) {
+          if (typeof value === "string") args[key] = value;
+        }
+      }
+      const result = await connection.exchange.getPrompt(name, args, signal);
+      return {
+        value: { kind: "mcp", server, tool: `prompt:${name}`, text: result.text, ...(result.isError ? { isError: true } : {}) },
+        ...(result.images?.length ? { images: result.images } : {}),
+      };
+    },
+  };
+}
 
 /**
  * The model-facing tools of every connected server. A server whose tool names
@@ -965,6 +1637,22 @@ function generationTools(servers: McpConnection[]): { byName: Generation["byName
     for (const [name, row] of rows) byName.set(name, row);
     kept.push(connection);
   }
+  if (kept.some((row) => row.resources.length > 0)) {
+    const definition = resourceReadTool(kept);
+    byName.set(definition.schema.name, {
+      server: "*",
+      tool: { name: definition.schema.name, description: definition.schema.description, inputSchema: definition.schema.parameters },
+      definition,
+    });
+  }
+  if (kept.some((row) => row.prompts.length > 0)) {
+    const definition = promptGetTool(kept);
+    byName.set(definition.schema.name, {
+      server: "*",
+      tool: { name: definition.schema.name, description: definition.schema.description, inputSchema: definition.schema.parameters },
+      definition,
+    });
+  }
   return { byName, kept, excluded };
 }
 
@@ -972,8 +1660,8 @@ function searchTool(generation: Generation): ToolDefinition {
   return {
     schema: {
       name: "tool_search",
-      description: "Find MCP tools by what they do and load their argument schemas. Pass a query, a server name, or both. The matching tools become callable on your next step.",
-      parameters: { type: "object", properties: { query: { type: "string", description: "What you need to do, or words from a tool's name or description." }, server: { type: "string", description: "Only search this MCP server." } } },
+      description: "Find MCP tools, resources and prompt templates by what they do and load their schemas. Pass a query, a server name, or both. The matching tools become callable on your next step.",
+      parameters: { type: "object", properties: { query: { type: "string", description: "What you need to do, or words from a tool, resource or prompt's name or description." }, server: { type: "string", description: "Only search this MCP server." } } },
     },
     kind: "read",
     concurrencySafe: true,
@@ -981,32 +1669,87 @@ function searchTool(generation: Generation): ToolDefinition {
       const query = str(input.query).trim().toLowerCase();
       const server = str(input.server).trim();
       const words = query.split(/\s+/).filter(Boolean);
-      const all = [...generation.byName.entries()].map(([name, row]) => ({ name, ...row }));
+      const all = [...generation.byName.entries()]
+        .filter(([name]) => name !== "mcp_read_resource" && name !== "mcp_get_prompt")
+        .map(([name, row]) => ({ name, ...row }));
       const matches = all.filter((row) => (!server || row.server === server) && words.every((word) => `${row.name} ${row.tool.name} ${row.tool.description} ${row.server}`.toLowerCase().includes(word)));
+      const resourceMatches = generation.servers
+        .filter((row) => !server || row.config.name === server)
+        .flatMap((row) => row.resources.map((resource) => ({ server: row.config.name, resource })))
+        .filter(({ server: srv, resource }) => words.every((word) => `resource mcp_read_resource ${srv} ${resource.uri} ${resource.name} ${resource.description} ${resource.mimeType ?? ""}`.toLowerCase().includes(word)));
+      const promptMatches = generation.servers
+        .filter((row) => !server || row.config.name === server)
+        .flatMap((row) => row.prompts.map((prompt) => ({ server: row.config.name, prompt })))
+        .filter(({ server: srv, prompt }) => words.every((word) => `prompt mcp_get_prompt ${srv} ${prompt.name} ${prompt.description} ${prompt.arguments.map((arg) => `${arg.name} ${arg.description}`).join(" ")}`.toLowerCase().includes(word)));
+
       const picked = matches.slice(0, MAX_SEARCH_RESULTS);
-      const lines = picked.map((row) => {
-        const schema = bounded(JSON.stringify(row.tool.inputSchema), 4_000);
-        return `${row.name} — ${row.tool.description || row.tool.name} (MCP server ${row.server})\nArguments: ${schema}`;
-      });
-      const more = matches.length > picked.length ? `\n… ${matches.length - picked.length} more match; narrow the query.` : "";
+      const pickedResources = resourceMatches.slice(0, MAX_SEARCH_RESULTS);
+      const pickedPrompts = promptMatches.slice(0, MAX_SEARCH_RESULTS);
+      const lines = [
+        ...picked.map((row) => {
+          const schema = bounded(JSON.stringify(row.tool.inputSchema), 4_000);
+          return `${row.name} — ${row.tool.description || row.tool.name} (MCP server ${row.server})\nArguments: ${schema}`;
+        }),
+        ...pickedResources.map(({ server: srv, resource }) => (
+          `mcp_read_resource (${srv} › ${resource.uri}) — ${resource.description || resource.name}${resource.mimeType ? ` [${resource.mimeType}]` : ""}\nCall: mcp_read_resource({ "server": ${JSON.stringify(srv)}, "uri": ${JSON.stringify(resource.uri)} })`
+        )),
+        ...pickedPrompts.map(({ server: srv, prompt }) => {
+          const args = prompt.arguments.length ? prompt.arguments.map((arg) => `${arg.name}${arg.required ? "*" : ""}${arg.description ? `: ${arg.description}` : ""}`).join(", ") : "none";
+          return `mcp_get_prompt (${srv} › ${prompt.name}) — ${prompt.description || prompt.name}\nArguments: ${args}\nCall: mcp_get_prompt({ "server": ${JSON.stringify(srv)}, "name": ${JSON.stringify(prompt.name)} })`;
+        }),
+      ];
+      const extraCount = (matches.length - picked.length) + (resourceMatches.length - pickedResources.length) + (promptMatches.length - pickedPrompts.length);
+      const more = extraCount > 0 ? `\n… ${extraCount} more match; narrow the query.` : "";
+      const activate = [
+        ...picked.map((row) => row.name),
+        ...(pickedResources.length && generation.byName.has("mcp_read_resource") ? ["mcp_read_resource"] : []),
+        ...(pickedPrompts.length && generation.byName.has("mcp_get_prompt") ? ["mcp_get_prompt"] : []),
+      ];
       return {
         value: { kind: "read", path: "MCP tools", lines: `${lines.join("\n\n") || "No MCP tools match that query."}${more}`, offset: 1 },
-        activate: picked.map((row) => row.name),
+        activate,
       };
     },
   };
 }
 
+const MAX_GENERATION_PROMPT_CHARS = 12_000;
+const MAX_PROMPT_LABEL_CHARS = 120;
+const shortLabel = (value: string) => (value.length > MAX_PROMPT_LABEL_CHARS ? `${value.slice(0, MAX_PROMPT_LABEL_CHARS - 1)}…` : value);
+
 function generationPrompt(generation: Generation): string | undefined {
   if (!generation.servers.length) return undefined;
-  const rows = generation.servers.map(({ config, tools }) => {
-    const names = tools.slice(0, MAX_PROMPT_NAMES).map((tool) => tool.name);
-    return `- ${config.name} (${tools.length} tool${tools.length === 1 ? "" : "s"}): ${names.join(", ")}${tools.length > names.length ? ", …" : ""}`;
-  });
-  return [
-    "MCP servers are connected. Their tools are not loaded into this request: call tool_search with what you need (or a server name) to load a tool's arguments, then call the mcp__server__tool it names. This is the complete list of connected servers for this turn; it replaces any earlier MCP list.",
-    rows.join("\n"),
-  ].join("\n\n");
+  const header = "MCP servers are connected. Their tools are not loaded into this request: call tool_search with what you need (or a server name) to load a tool's arguments, then call the mcp__server__tool it names. This is the complete list of connected servers for this turn; it replaces any earlier MCP list.";
+  const rows: string[] = [];
+  let used = header.length;
+  for (const { config, tools, resources, prompts } of generation.servers) {
+    const counts = [
+      `${tools.length} tool${tools.length === 1 ? "" : "s"}`,
+      ...(resources.length ? [`${resources.length} resource${resources.length === 1 ? "" : "s"}`] : []),
+      ...(prompts.length ? [`${prompts.length} prompt${prompts.length === 1 ? "" : "s"}`] : []),
+    ].join(", ");
+    const summary = `- ${config.name} (${counts})`;
+    if (used + summary.length + 2 > MAX_GENERATION_PROMPT_CHARS) {
+      rows.push(`${summary} — call tool_search(server: ${JSON.stringify(config.name)})`);
+      continue;
+    }
+    const names = tools.slice(0, MAX_PROMPT_NAMES).map((tool) => shortLabel(tool.name));
+    const base = `- ${config.name} (${tools.length} tool${tools.length === 1 ? "" : "s"}): ${names.join(", ")}${tools.length > names.length ? ", …" : ""}`;
+    const extras: string[] = [];
+    if (resources.length) {
+      const uris = resources.slice(0, MAX_PROMPT_NAMES).map((resource) => shortLabel(resource.uri));
+      extras.push(`  resources (${resources.length}): ${uris.join(", ")}${resources.length > uris.length ? ", …" : ""}`);
+    }
+    if (prompts.length) {
+      const promptNames = prompts.slice(0, MAX_PROMPT_NAMES).map((prompt) => shortLabel(prompt.name));
+      extras.push(`  prompts (${prompts.length}): ${promptNames.join(", ")}${prompts.length > promptNames.length ? ", …" : ""}`);
+    }
+    const detailed = [base, ...extras].join("\n");
+    const chosen = used + detailed.length + 2 <= MAX_GENERATION_PROMPT_CHARS ? detailed : summary;
+    rows.push(chosen);
+    used += chosen.length + 2;
+  }
+  return [header, rows.join("\n")].join("\n\n");
 }
 
 /**
@@ -1065,14 +1808,55 @@ export class McpManager {
   /** `tools/list_changed` notices that arrived before the session's generation existed. */
   private readonly pendingChanges = new Set<string>();
   private readonly errors = new Map<string, string>();
+  private readonly authRequired = new Map<string, string[]>();
   private readonly acquired = new WeakMap<TurnContext, Generation | null>();
   /** Swapped-out generations still held by a running turn; `close()` reaps them too. */
   private readonly retired = new Set<Generation>();
+  private readonly oauth = new McpOAuthManager();
+  private oauthCredentials: McpOAuthCredentials = {};
 
   /** Settings → Permissions' protected paths, which a stdio server's sandbox cannot write. Servers started later use the new set. */
   protectedPaths?: readonly string[];
 
   constructor(private readonly homeDir: string, private readonly emit: Emit, private readonly tuning: { restartBaseMs?: number; maxRestarts?: number } = {}) {}
+
+  setOAuthCredentials(credentials: McpOAuthCredentials) {
+    this.oauthCredentials = { ...credentials };
+  }
+
+  private saveOAuthCredential(serverUrl: string, credential: McpOAuthCredential) {
+    this.oauthCredentials[serverUrl] = credential;
+    this.emit("mcpOAuthSave", { serverUrl, credential });
+  }
+
+  private clearOAuthCredential(serverUrl: string) {
+    delete this.oauthCredentials[serverUrl];
+    this.emit("mcpOAuthClear", { serverUrl });
+  }
+
+  async startOAuth(workspaceRoot: string, authorization: McpAuthorization, sessionId: string, serverName: string): Promise<{ authorizeUrl: string; serverUrl: string }> {
+    const read = await readMcpServers(workspaceRoot, this.homeDir, true);
+    const config = read.servers.find((row) => row.name === serverName);
+    if (!config) throw new Error(`No MCP server named "${serverName}" is configured.`);
+    if (read.sources[config.name] === "workspace" && !authorization.workspaceTrusted) {
+      throw new Error("Trust this workspace in Settings → Extensions before signing in to its MCP server.");
+    }
+    if (config.transport !== "http" || !config.url) {
+      throw new Error(`MCP server "${serverName}" is not an HTTP server.`);
+    }
+    return this.oauth.startFlow({
+      serverName: config.name,
+      serverUrl: config.url,
+      oauthConfig: config.oauth,
+      onTokenSaved: (serverUrl, credential) => {
+        this.saveOAuthCredential(serverUrl, credential);
+        this.emit("agentNotice", { sessionId, level: "info", message: `Signed in to MCP server ${config.name}.` });
+      },
+      onFlowFailed: (_name, message) => {
+        this.emit("agentNotice", { sessionId, level: "warning", message });
+      },
+    });
+  }
 
   /** The generation a turn is using, acquired once per turn context. */
   acquire(context: TurnContext): Generation | null {
@@ -1094,9 +1878,22 @@ export class McpManager {
 
   status(sessionId: string): McpStatus {
     const generation = this.generations.get(sessionId);
+    const authRequired = this.authRequired.get(sessionId);
     return {
-      servers: generation ? [...generation.servers.map(({ config, tools }) => ({ name: config.name, transport: config.transport, tools: tools.length })), ...generation.skipped] : [],
+      servers: generation
+        ? [
+            ...generation.servers.map(({ config, tools, resources, prompts }) => ({
+              name: config.name,
+              transport: config.transport,
+              tools: tools.length,
+              ...(resources.length ? { resources: resources.length } : {}),
+              ...(prompts.length ? { prompts: prompts.length } : {}),
+            })),
+            ...generation.skipped,
+          ]
+        : [],
       error: this.errors.get(sessionId) ?? null,
+      ...(authRequired?.length ? { authRequired: [...authRequired] } : {}),
     };
   }
 
@@ -1123,10 +1920,11 @@ export class McpManager {
   }
 
   /**
-   * A stdio server announced `tools/list_changed`. Read its tools again and
-   * update the live generation in place; a running turn keeps the snapshot it
-   * started with, and the next turn sees the new set. An update that would make
-   * a server's tool names collide is refused whole, leaving the previous tools.
+   * A server announced `tools/list_changed`, `resources/list_changed` or
+   * `prompts/list_changed`. Read its catalog again and update the live
+   * generation in place; a running turn keeps the snapshot it started with, and
+   * the next turn sees the new set. An update that would make a server's tool
+   * names collide is refused whole, leaving the previous tools.
    */
   private async refreshServerTools(sessionId: string, serverName: string) {
     const key = `${sessionId}\u0000${serverName}`;
@@ -1142,9 +1940,13 @@ export class McpManager {
     this.refreshing.add(key);
     try {
       const skippedTools: string[] = [];
-      const tools = await connection.exchange.listTools(undefined, (name, reason) => { skippedTools.push(`${name}: ${reason}`); });
+      const [tools, resources, prompts] = await Promise.all([
+        connection.exchange.listTools(undefined, (name, reason) => { skippedTools.push(`${name}: ${reason}`); }),
+        connection.exchange.listResources(),
+        connection.exchange.listPrompts(),
+      ]);
       if (this.generations.get(sessionId) !== generation || generation.retired) return;
-      const updated = generation.servers.map((row) => row === connection ? { ...row, tools } : row);
+      const updated = generation.servers.map((row) => row === connection ? { ...row, tools, resources, prompts } : row);
       const { byName, kept, excluded } = generationTools(updated);
       if (excluded.length) {
         this.emit("agentNotice", { sessionId, level: "warning", message: `MCP server ${serverName} refreshed its tools, but the update was refused: ${excluded.map((entry) => entry.reason).join(" ")} The previous tools stay available.` });
@@ -1162,7 +1964,8 @@ export class McpManager {
     }
   }
 
-  private async reconcile(workspaceRoot: string, authorization: McpAuthorization, sessionId: string, force = false) {    let servers: McpServerConfig[];
+  private async reconcile(workspaceRoot: string, authorization: McpAuthorization, sessionId: string, force = false) {
+    let servers: McpServerConfig[];
     let skipped: Generation["skipped"] = [];
     let configFingerprint: string;
     try {
@@ -1182,10 +1985,15 @@ export class McpManager {
       this.report(sessionId, messageOf(error));
       return;
     }
-    const fingerprint = createHash("sha256").update(JSON.stringify({ configFingerprint, workspaceTrusted: authorization.workspaceTrusted, configurationDigest: authorization.configurationDigest, homeConfigurationDigest: authorization.homeConfigurationDigest, servers, skipped })).digest("hex");
+    const oauthTokensForServers = servers.map((config) => {
+      if (config.transport !== "http" || !config.url) return "";
+      try { return this.oauthCredentials[canonicalMcpResourceUrl(config.url)]?.accessToken ?? ""; } catch { return ""; }
+    });
+    const fingerprint = createHash("sha256").update(JSON.stringify({ configFingerprint, workspaceTrusted: authorization.workspaceTrusted, configurationDigest: authorization.configurationDigest, homeConfigurationDigest: authorization.homeConfigurationDigest, servers, skipped, oauthTokensForServers })).digest("hex");
     const current = this.generations.get(sessionId);
     if (!force && current?.fingerprint === fingerprint) {
       this.errors.delete(sessionId);
+      this.authRequired.delete(sessionId);
       return;
     }
     // A changed config or authorization invalidates the old tools immediately.
@@ -1194,7 +2002,7 @@ export class McpManager {
     this.retire(sessionId);
     const built: Exchange[] = [];
     const skippedTools: Array<{ server: string; name: string; reason: string }> = [];
-    for (const config of servers) diagnostics.rememberValues([...Object.values(config.env), ...Object.values(config.headers)]);
+    for (const config of servers) diagnostics.rememberValues([...Object.values(config.env), ...Object.values(config.headers), ...(config.oauth?.clientSecret ? [config.oauth.clientSecret] : [])]);
     const starts = servers.map(async (config): Promise<McpConnection> => {
       let exchange: Exchange;
       if (config.transport === "stdio") {
@@ -1203,11 +2011,19 @@ export class McpManager {
         exchange = new RestartingExchange(await begin(), config.name, begin, { restartBaseMs: this.tuning.restartBaseMs ?? RESTART_BASE_MS, maxRestarts: this.tuning.maxRestarts ?? MAX_RESTARTS });
       } else {
         const changed = () => { void this.refreshServerTools(sessionId, config.name); };
-        exchange = await HttpExchange.start(config, changed);
+        exchange = await HttpExchange.start(config, changed, {
+          getCredential: (serverUrl) => this.oauthCredentials[serverUrl],
+          onSave: (serverUrl, credential) => this.saveOAuthCredential(serverUrl, credential),
+          onClear: (serverUrl) => this.clearOAuthCredential(serverUrl),
+        });
       }
       built.push(exchange);
-      const tools = await exchange.listTools(undefined, (name, reason) => { skippedTools.push({ server: config.name, name, reason }); });
-      return { config, exchange, tools };
+      const [tools, resources, prompts] = await Promise.all([
+        exchange.listTools(undefined, (name, reason) => { skippedTools.push({ server: config.name, name, reason }); }),
+        exchange.listResources(),
+        exchange.listPrompts(),
+      ]);
+      return { config, exchange, tools, resources, prompts };
     });
     try {
       const connections = await Promise.all(starts);
@@ -1233,6 +2049,7 @@ export class McpManager {
       };
       this.generations.set(sessionId, generation);
       this.errors.delete(sessionId);
+      this.authRequired.delete(sessionId);
       // A notice that arrived during startup now has a generation to refresh.
       const prefix = `${sessionId}\u0000`;
       for (const key of [...this.pendingChanges]) {
@@ -1244,7 +2061,12 @@ export class McpManager {
     } catch (error) {
       // A start that was still in flight when another failed has no generation
       // to belong to. Let every start settle, then close all that connected.
-      await Promise.allSettled(starts);
+      const settled = await Promise.allSettled(starts);
+      const needsAuth = settled
+        .filter((entry): entry is PromiseRejectedResult => entry.status === "rejected" && entry.reason instanceof McpOAuthRequired)
+        .map((entry) => (entry.reason as McpOAuthRequired).serverName);
+      if (needsAuth.length) this.authRequired.set(sessionId, needsAuth);
+      else this.authRequired.delete(sessionId);
       await Promise.allSettled(built.map((exchange) => exchange.close()));
       this.report(sessionId, messageOf(error));
     }
@@ -1272,9 +2094,11 @@ export class McpManager {
     await this.syncing.get(sessionId);
     this.retire(sessionId);
     this.errors.delete(sessionId);
+    this.authRequired.delete(sessionId);
   }
 
   async close() {
+    this.oauth.close();
     await Promise.allSettled([...this.generations.values(), ...this.retired].map((generation) => this.closeGeneration(generation)));
     this.generations.clear();
   }

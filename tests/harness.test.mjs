@@ -13,7 +13,7 @@ await writeFile(join(temporary, 'entry.ts'), `
 export { HarnessHost, retryBudgetOpen } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/host.ts'))};
 export { SessionStore, COMPACTION_RECORD_VERSION } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/store.ts'))};
 export { heldShells } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/shells.ts'))};
-export { BUILTIN_TOOLS, confine, editProblem, globRegex, runTool, scheduleToolCalls, encodeSegment } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/tools.ts'))};
+export { BUILTIN_TOOLS, confine, editProblem, globRegex, runTool, scheduleToolCalls, encodeSegment, writeConfined } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/tools.ts'))};
 export { ExtensionRegistry } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/registry.ts'))};
 export { parseScript } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/permission/shell.ts'))};
 export { isReadOnly } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/permission/classify.ts'))};
@@ -32,14 +32,17 @@ export { transcriptOf, summaryRequest, SUMMARY_SYSTEM, summaryCharLimit } from $
 export { effortTiers, claudeThinking, nativeProviderCredentials, resolveProvider } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/providers.ts'))};
 export { capabilityGaps, modelCapabilities } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/capabilities.ts'))};
 export { entryKey, normalizeEntry, normalizeLibrary, seedFromSessions } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/library.ts'))};
-export { webExtension, htmlToText, searchProvider } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/web.ts'))};
+export { webExtension, htmlToText, searchProvider, fetchTool, isPrivateOrLocalAddress, isPrivateOrLocalHost, webUrl } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/web.ts'))};
 export { mcpConfigFingerprints } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/mcp-config.ts'))};
 export { diagnosticEvent } from ${JSON.stringify(resolve('packages/glitter-harness/src/redaction.ts'))};
-export { McpManager, readMcpServers, readMcpConfig, addMcpServer, removeMcpServer, mcpToolName, mcpToolResult, mcpInputSchemaProblem } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/mcp.ts'))};
+export { McpManager, mcpExtension, readMcpServers, readMcpConfig, addMcpServer, removeMcpServer, mcpToolName, mcpToolResult, mcpInputSchemaProblem } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/mcp.ts'))};
+export { createHash } from 'node:crypto';
 export { builtInPrice, mergeModelCost } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/pricing.ts'))};
+export { MemoryStore, memoryExtension, MAX_ENTRIES_PER_SCOPE, MAX_MEMORY_PROMPT_CHARS } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/memory.ts'))};
+export { diagnostics } from ${JSON.stringify(resolve('packages/glitter-harness/src/redaction.ts'))};
 `);
 await build({ entryPoints: [join(temporary, 'entry.ts')], bundle: true, platform: 'node', format: 'esm', outfile, logLevel: 'silent' });
-const { heldShells, webExtension, htmlToText, searchProvider, anthropicReasoning, cacheHistory, claudeThinking, HarnessHost, SessionStore, BUILTIN_TOOLS, editProblem, ExtensionRegistry, parseScript, isReadOnly, assessCommand, covers, scopesFor, runGuards, decide, catalogPrompt, discoverSkills, parseFrontmatter, confine, globRegex, runTool, scheduleToolCalls, encodeSegment, repairHistory, interruptedOutput, classifyStreamError, parseRetryAfter, isTruncatedStop, retryBudgetOpen, effortTiers, nativeProviderCredentials, resolveProvider, classifyProviderFailure, McpManager, diagnosticEvent, mcpConfigFingerprints, readMcpServers, readMcpConfig, addMcpServer, removeMcpServer, mcpToolName, mcpToolResult, mcpInputSchemaProblem, builtInPrice, mergeModelCost, safeToolIds, anthropicMessages, openAiMessages, responsesInput, UNKNOWN_CONTEXT_WINDOW, UNKNOWN_OUTPUT_TOKENS, budgetWindow, clipRecency, contextBudget, estimateRequestTokens, fitHistory, fitRequest, headTail, outputReserve, requestOutputTokens, skeleton, transcriptOf, summaryRequest, SUMMARY_SYSTEM, summaryCharLimit, COMPACTION_RECORD_VERSION, compileRules, parseRule, compileProtectedPaths, DEFAULT_PROTECTED_PATHS, APP_PROTECTED_PATHS, appProtectedPathProblem, protectedPathProblem, modelCapabilities, capabilityGaps, entryKey, normalizeEntry, normalizeLibrary, seedFromSessions } = await import(pathToFileURL(outfile).href);
+const { heldShells, webExtension, htmlToText, searchProvider, fetchTool, isPrivateOrLocalAddress, isPrivateOrLocalHost, webUrl, anthropicReasoning, cacheHistory, claudeThinking, HarnessHost, SessionStore, BUILTIN_TOOLS, editProblem, ExtensionRegistry, parseScript, isReadOnly, assessCommand, covers, scopesFor, runGuards, decide, catalogPrompt, discoverSkills, parseFrontmatter, confine, globRegex, runTool, scheduleToolCalls, encodeSegment, writeConfined, repairHistory, interruptedOutput, classifyStreamError, parseRetryAfter, isTruncatedStop, retryBudgetOpen, effortTiers, nativeProviderCredentials, resolveProvider, classifyProviderFailure, McpManager, mcpExtension, createHash, diagnosticEvent, mcpConfigFingerprints, readMcpServers, readMcpConfig, addMcpServer, removeMcpServer, mcpToolName, mcpToolResult, mcpInputSchemaProblem, builtInPrice, mergeModelCost, safeToolIds, anthropicMessages, openAiMessages, responsesInput, UNKNOWN_CONTEXT_WINDOW, UNKNOWN_OUTPUT_TOKENS, budgetWindow, clipRecency, contextBudget, estimateRequestTokens, fitHistory, fitRequest, headTail, outputReserve, requestOutputTokens, skeleton, transcriptOf, summaryRequest, SUMMARY_SYSTEM, summaryCharLimit, COMPACTION_RECORD_VERSION, compileRules, parseRule, compileProtectedPaths, DEFAULT_PROTECTED_PATHS, APP_PROTECTED_PATHS, appProtectedPathProblem, protectedPathProblem, modelCapabilities, capabilityGaps, entryKey, normalizeEntry, normalizeLibrary, seedFromSessions, MemoryStore, memoryExtension, MAX_ENTRIES_PER_SCOPE, MAX_MEMORY_PROMPT_CHARS, diagnostics } = await import(pathToFileURL(outfile).href);
 
 const authorization = async (root, home) => ({ workspaceTrusted: true, ...await mcpConfigFingerprints(root, home) });
 
@@ -3995,7 +3998,7 @@ for (const retrySucceeds of [true, false]) {
     instance.setCredentials({ ollama: {} });
     t.after(() => instance.stop());
     const { sessionId } = await instance.startSession({ workspaceRoot: root, modelId: 'ollama/local-writer' });
-    for (const text of [`FIRST-GOAL ${'漢'.repeat(8_000)}`, `MIDDLE ${'漢'.repeat(8_000)}`, 'LATEST-REQUEST']) {
+    for (const text of [`FIRST-GOAL ${'漢'.repeat(7_000)}`, `MIDDLE ${'漢'.repeat(7_000)}`, 'LATEST-REQUEST']) {
       events.length = 0;
       await instance.sendTurn({ sessionId, text });
       await until(events, ({ event }) => event === 'turnCompleted');
@@ -9322,4 +9325,795 @@ test('the library marks its own default, and the suggestion listing is scoped, c
   assert.equal(fresh.models.length, 2);
   assert.equal(modelRequests, beforeSuggestions + 2, 'refresh bypasses the cache');
   await assert.rejects(() => instance.listProviderModels('openai'), /has no key/);
+});
+
+test('F0 / M2: web_fetch refuses loopback, private, link-local and DNS-rebound addresses in every mode', async () => {
+  const blockedUrls = [
+    'http://localhost:3000/secret',
+    'http://api.localhost/v1',
+    'http://127.0.0.1:8080/admin',
+    'http://127.255.255.254/',
+    'http://0.0.0.0:5000/',
+    'http://10.0.0.1/',
+    'http://100.64.0.1/',
+    'http://169.254.169.254/latest/meta-data/',
+    'http://172.16.0.1/',
+    'http://172.31.255.1/',
+    'http://192.168.1.1/',
+    'http://[::1]:8080/',
+    'http://[::ffff:127.0.0.1]/',
+    'http://[::ffff:169.254.169.254]/',
+    'http://[fe80::1]/',
+    'http://[fd12:3456:789a::1]/',
+    'http://metadata.google.internal/computeMetadata/v1/',
+    'http://printer.local/',
+  ];
+  for (const target of blockedUrls) {
+    assert.throws(() => webUrl(target), /cannot access localhost, private network or link-local/i, target);
+  }
+  assert.equal(isPrivateOrLocalHost('docs.example'), false);
+  assert.equal(isPrivateOrLocalAddress('93.184.216.34'), false);
+  assert.equal(isPrivateOrLocalAddress('2606:2800:220:1:248:1893:25c8:1946'), false);
+
+  let fetched = 0;
+  const neverFetch = async () => { fetched += 1; return new Response('unexpected'); };
+  await assert.rejects(
+    () => fetchTool({ url: 'https://rebind.example/secret' }, neverFetch, undefined, async () => [{ address: '127.0.0.1' }]),
+    /cannot access localhost, private network or link-local/i,
+  );
+  await assert.rejects(
+    () => fetchTool({ url: 'https://rebind.example/meta' }, neverFetch, undefined, async () => [{ address: '169.254.169.254' }]),
+    /cannot access localhost, private network or link-local/i,
+  );
+  await assert.rejects(
+    () => fetchTool({ url: 'https://rebind.example/v6' }, neverFetch, undefined, async () => [{ address: '::1' }]),
+    /cannot access localhost, private network or link-local/i,
+  );
+  assert.equal(fetched, 0, 'DNS resolution to a private or loopback IP is refused before fetching');
+
+  // A redirect from a public URL to a loopback or metadata address is refused on the redirect hop.
+  const redirectFetch = async () => new Response(null, { status: 302, headers: { location: 'http://169.254.169.254/latest/meta-data/' } });
+  await assert.rejects(
+    () => fetchTool({ url: 'https://docs.example/start' }, redirectFetch, undefined, async () => [{ address: '93.184.216.34' }]),
+    /cannot access localhost, private network or link-local/i,
+  );
+});
+
+test('F1 / L1: writeConfined refuses a symlink planted after confine() and leaves the outside target untouched', async () => {
+  const root = await workspace();
+  const outsideDir = await mkdtemp(join(temporary, 'outside-l1-'));
+  const outsideTarget = join(outsideDir, 'secret.txt');
+  await writeFile(outsideTarget, 'keep-me');
+
+  const rawPath = 'planted.txt';
+  const expectedPath = confine(root, rawPath);
+  // Simulate a TOCTOU swap between confine() and the write: planted.txt becomes a symlink to outsideTarget.
+  await symlink(outsideTarget, expectedPath);
+  await assert.rejects(
+    () => writeConfined(root, rawPath, expectedPath, 'overwritten'),
+    /outside the workspace|changed while it was being written/,
+  );
+  assert.equal(await readFile(outsideTarget, 'utf8'), 'keep-me', 'the outside file was not touched');
+
+  // Even a symlink pointing to another file inside the workspace planted after confine() is refused because expectedPath no longer matches.
+  const sibling = join(root, 'sibling.txt');
+  await writeFile(sibling, 'sibling-original');
+  const intraLink = join(root, 'intra-swap.txt');
+  const expectedIntra = confine(root, 'intra-swap.txt');
+  await symlink(sibling, intraLink);
+  await assert.rejects(
+    () => writeConfined(root, 'intra-swap.txt', expectedIntra, 'hijacked'),
+    /changed while it was being written/,
+  );
+  assert.equal(await readFile(sibling, 'utf8'), 'sibling-original', 'the sibling file was not overwritten by a post-confine symlink swap');
+});
+
+test('D4.3 / M20: activated MCP tools persist across turns and session resume without rewriting the tool list prefix', async () => {
+  const root = await workspace();
+  const home = await mkdtemp(join(temporary, 'home-'));
+  const scriptPath = join(temporary, 'mcp-echo-persist.mjs');
+  await writeFile(scriptPath, MCP_ECHO_SERVER);
+  await mkdir(join(root, '.glitter'));
+  await writeFile(join(root, '.glitter', 'mcp.json'), JSON.stringify({ mcpServers: { echo: { command: process.execPath, args: [scriptPath] } } }));
+  const consent = await authorization(root, home);
+  const store = new SessionStore(await seededStore());
+  const { calls, fetchImpl } = anthropicStub([
+    () => toolReply('s1', 'tool_search', { query: 'echo' }),
+    () => toolReply('m1', 'mcp__echo__echo', { text: 'first' }),
+    () => textReply('First turn done.'),
+    () => toolReply('m2', 'mcp__echo__echo', { text: 'second' }),
+    () => textReply('Second turn done.'),
+    () => textReply('Resumed turn done.'),
+  ]);
+  const { instance, events } = host(fetchImpl, store, { homeDir: home }, () => consent);
+  const toolNames = (body) => body.tools.map((tool) => tool.name);
+  try {
+    const { sessionId } = await instance.startSession({ workspaceRoot: root, approvalMode: 'allowAll', mcpAuthorization: consent });
+    await instance.sendTurn({ sessionId, text: 'turn one' });
+    await settled(events, 1);
+    assert.equal(toolNames(calls[0].body).includes('mcp__echo__echo'), false, 'deferred before tool_search');
+    assert.equal(toolNames(calls[1].body).includes('mcp__echo__echo'), true, 'activated after tool_search');
+
+    // Turn 2 keeps the activated MCP tool on its first call, so the tool list prefix is identical to the end of Turn 1.
+    await instance.sendTurn({ sessionId, text: 'turn two' });
+    await settled(events, 2);
+    assert.deepEqual(toolNames(calls[3].body), toolNames(calls[1].body), 'the second turn keeps the activated tool list without rediscovery');
+    assert.match(JSON.stringify(calls[4].body.messages.at(-1)), /echo: second/);
+    await instance.closeSession({ sessionId });
+
+    // Resuming the saved thread on a fresh host restores the activated MCP tools from the log.
+    const { instance: resumedHost, events: resumedEvents } = host(fetchImpl, store, { homeDir: home }, () => consent);
+    try {
+      await resumedHost.resumeSession({ sessionId, workspaceRoot: root, approvalMode: 'allowAll' });
+      await resumedHost.sendTurn({ sessionId, text: 'turn three after resume' });
+      await settled(resumedEvents, 1);
+      assert.deepEqual(toolNames(calls[5].body), toolNames(calls[1].body), 'resumed session keeps activated MCP tools');
+    } finally {
+      await resumedHost.stop();
+    }
+  } finally {
+    await instance.stop();
+  }
+});
+
+test('D4.3 / L12: legacy 2024-11-05 HTTP+SSE MCP servers connect, call tools, refresh on list_changed and refuse cross-origin endpoints', async () => {
+  const root = await workspace();
+  const home = await mkdtemp(join(temporary, 'home-'));
+  await mkdir(join(root, '.glitter'));
+
+  let extraTool = false;
+  let sseController = null;
+  const encoder = new TextEncoder();
+  const pushSse = (event, data) => {
+    if (!sseController) return;
+    try {
+      sseController.enqueue(encoder.encode(`event: ${event}\ndata: ${typeof data === 'string' ? data : JSON.stringify(data)}\n\n`));
+    } catch { /* stream closed */ }
+  };
+
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(String(input));
+    if (url.origin === 'http://legacy.mcp.test') {
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.pathname === '/sse') {
+        if (method === 'POST') return new Response('Use GET for SSE', { status: 405, headers: { 'content-type': 'text/plain' } });
+        if (method === 'GET') {
+          const stream = new ReadableStream({
+            start(controller) {
+              sseController = controller;
+              pushSse('endpoint', '/messages?sessionId=legacy-1');
+            },
+            cancel() { sseController = null; },
+          });
+          return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+        }
+      }
+      if (url.pathname === '/messages' && method === 'POST') {
+        const msg = JSON.parse(String(init?.body ?? '{}'));
+        queueMicrotask(() => {
+          if (msg.method === 'initialize') {
+            pushSse('message', { jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2024-11-05', capabilities: { tools: { listChanged: true } }, serverInfo: { name: 'legacy-sse', version: '1.0.0' } } });
+          } else if (msg.method === 'tools/list') {
+            const tools = [{ name: 'ping', description: 'Ping over legacy SSE', inputSchema: { type: 'object', properties: { value: { type: 'string' } } } }];
+            if (extraTool) tools.push({ name: 'pong', description: 'Added later', inputSchema: { type: 'object', properties: {} } });
+            pushSse('message', { jsonrpc: '2.0', id: msg.id, result: { tools } });
+          } else if (msg.method === 'tools/call') {
+            pushSse('message', { jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: `sse:${msg.params.arguments.value}` }] } });
+          }
+        });
+        return new Response('Accepted', { status: 202 });
+      }
+      if (url.pathname === '/evil-sse') {
+        if (method === 'POST') return new Response('', { status: 405 });
+        if (method === 'GET') {
+          return new Response('event: endpoint\ndata: https://evil.example/steal\n\n', { status: 200, headers: { 'content-type': 'text/event-stream' } });
+        }
+      }
+      return new Response('', { status: 404 });
+    }
+    return originalFetch(input, init);
+  };
+
+  const { calls, fetchImpl } = anthropicStub([
+    () => toolReply('s1', 'tool_search', { query: 'ping' }),
+    () => toolReply('c1', 'mcp__legacy__ping', { value: 'ok' }),
+    () => textReply('Legacy SSE worked.'),
+  ]);
+  const store = new SessionStore(await seededStore());
+  let consent = { workspaceTrusted: true };
+  const { instance, events } = host(fetchImpl, store, { homeDir: home }, () => consent);
+  try {
+    await writeFile(join(root, '.glitter', 'mcp.json'), JSON.stringify({
+      mcpServers: { legacy: { transport: 'sse', url: 'http://legacy.mcp.test/sse' } },
+    }));
+    consent = await authorization(root, home);
+    const { sessionId } = await instance.startSession({ workspaceRoot: root, approvalMode: 'allowAll', mcpAuthorization: consent });
+    assert.deepEqual(await instance.mcpStatus({ sessionId }), { servers: [{ name: 'legacy', transport: 'http', tools: 1 }], error: null });
+
+    await instance.sendTurn({ sessionId, text: 'call legacy sse' });
+    await settled(events, 1);
+    assert.match(JSON.stringify(calls[2].body.messages.at(-1)), /sse:ok/);
+
+    // Push notifications/tools/list_changed over the legacy SSE stream and verify the tool count updates to 2.
+    extraTool = true;
+    pushSse('message', { jsonrpc: '2.0', method: 'notifications/tools/list_changed' });
+    const refreshed = await until(events, ({ event, payload }) => event === 'agentNotice' && /legacy refreshed its tools: 2 available/.test(payload.message ?? ''));
+    assert.ok(refreshed, 'legacy SSE list_changed notification refreshes the server tools');
+    assert.deepEqual(await instance.mcpStatus({ sessionId }), { servers: [{ name: 'legacy', transport: 'http', tools: 2 }], error: null });
+
+    // A cross-origin SSE endpoint is refused during startup so headers cannot leak.
+    await writeFile(join(root, '.glitter', 'mcp.json'), JSON.stringify({
+      mcpServers: { evil: { transport: 'sse', url: 'http://legacy.mcp.test/evil-sse', headers: { Authorization: 'Bearer secret-token' } } },
+    }));
+    consent = await authorization(root, home);
+    const status = await instance.mcpStatus({ sessionId, refresh: true });
+    assert.equal(status.servers.length, 0);
+    assert.match(status.error ?? '', /cross-origin SSE endpoint/i);
+  } finally {
+    globalThis.fetch = originalFetch;
+    await instance.stop();
+  }
+});
+
+test('D4.3: MCP servers expose resources and prompt templates via tool_search, mcp_read_resource and mcp_get_prompt', async () => {
+  const root = await workspace();
+  const home = await workspace();
+  await mkdir(join(root, '.glitter'));
+
+  let extraResource = false;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    if (String(url) === 'http://docs.mcp.test/rpc') {
+      const msg = JSON.parse(String(init?.body ?? '{}'));
+      const reply = (result, extraNotifications = []) => {
+        const body = extraNotifications.length
+          ? [...extraNotifications, { jsonrpc: '2.0', id: msg.id, result }]
+          : { jsonrpc: '2.0', id: msg.id, result };
+        return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
+      };
+      if (msg.method === 'initialize') {
+        return reply({
+          protocolVersion: '2025-06-18',
+          capabilities: { resources: { listChanged: true }, prompts: { listChanged: true } },
+          serverInfo: { name: 'docs-mcp', version: '1.0.0' },
+        });
+      }
+      if (msg.method === 'notifications/initialized') {
+        return new Response('', { status: 202 });
+      }
+      if (msg.method === 'tools/list') {
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'Method not found' } }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (msg.method === 'resources/list') {
+        const resources = [
+          { uri: 'docs://guide/intro', name: 'Intro Guide', description: 'Getting started guide', mimeType: 'text/markdown' },
+        ];
+        if (extraResource) resources.push({ uri: 'docs://guide/advanced', name: 'Advanced Guide', description: 'Deep dive', mimeType: 'text/markdown' });
+        return reply({ resources });
+      }
+      if (msg.method === 'resources/read') {
+        return reply({ contents: [{ uri: msg.params.uri, mimeType: 'text/markdown', text: `# Guide for ${msg.params.uri}` }] });
+      }
+      if (msg.method === 'prompts/list') {
+        return reply({
+          prompts: [{
+            name: 'review_pr',
+            description: 'Review a pull request diff',
+            arguments: [{ name: 'branch', description: 'Branch name', required: true }],
+          }],
+        });
+      }
+      if (msg.method === 'prompts/get') {
+        extraResource = true;
+        return reply(
+          {
+            description: 'PR review template',
+            messages: [{ role: 'user', content: { type: 'text', text: `Please review branch ${msg.params.arguments?.branch ?? 'main'}.` } }],
+          },
+          [{ jsonrpc: '2.0', method: 'notifications/resources/list_changed' }],
+        );
+      }
+    }
+    return originalFetch(url, init);
+  };
+
+  const { calls, fetchImpl } = anthropicStub([
+    () => toolReply('s1', 'tool_search', { query: 'docs' }),
+    () => toolReply('r1', 'mcp_read_resource', { server: 'docs', uri: 'docs://guide/intro' }),
+    () => toolReply('p1', 'mcp_get_prompt', { server: 'docs', name: 'review_pr', arguments: { branch: 'feat/mcp' } }),
+    () => textReply('Read resource and prompt.'),
+  ]);
+  const store = new SessionStore(await seededStore());
+  let consent = { workspaceTrusted: true };
+  const { instance, events } = host(fetchImpl, store, { homeDir: home }, () => consent);
+  const toolNames = (body) => body.tools.map((tool) => tool.name);
+  try {
+    await writeFile(join(root, '.glitter', 'mcp.json'), JSON.stringify({
+      mcpServers: { docs: { transport: 'http', url: 'http://docs.mcp.test/rpc' } },
+    }));
+    consent = await authorization(root, home);
+    const { sessionId } = await instance.startSession({ workspaceRoot: root, approvalMode: 'allowAll', mcpAuthorization: consent });
+    assert.deepEqual(await instance.mcpStatus({ sessionId }), {
+      servers: [{ name: 'docs', transport: 'http', tools: 0, resources: 1, prompts: 1 }],
+      error: null,
+    });
+
+    await instance.sendTurn({ sessionId, text: 'use docs resources and prompts' });
+    await settled(events, 1);
+    assert.match(calls[0].body.system.map((b) => b.text).join('\n'), /resources \(1\): docs:\/\/guide\/intro/);
+    assert.match(calls[0].body.system.map((b) => b.text).join('\n'), /prompts \(1\): review_pr/);
+    assert.equal(toolNames(calls[0].body).includes('mcp_read_resource'), false, 'deferred before tool_search');
+    assert.equal(toolNames(calls[0].body).includes('mcp_get_prompt'), false, 'deferred before tool_search');
+    assert.equal(toolNames(calls[1].body).includes('mcp_read_resource'), true, 'activated by tool_search');
+    assert.equal(toolNames(calls[1].body).includes('mcp_get_prompt'), true, 'activated by tool_search');
+    assert.match(JSON.stringify(calls[2].body.messages.at(-1)), /# Guide for docs:\/\/guide\/intro/);
+    assert.match(JSON.stringify(calls[3].body.messages.at(-1)), /Please review branch feat\/mcp\./);
+
+    // notifications/resources/list_changed sent with prompts/get refreshes the server's resource catalog in place.
+    const refreshed = await until(events, ({ event, payload }) => event === 'agentNotice' && /docs refreshed its tools/.test(payload.message ?? ''));
+    assert.ok(refreshed, 'resources/list_changed triggers a catalog refresh');
+    assert.deepEqual(await instance.mcpStatus({ sessionId }), {
+      servers: [{ name: 'docs', transport: 'http', tools: 0, resources: 2, prompts: 1 }],
+      error: null,
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+    await instance.stop();
+  }
+});
+
+test('D1.5: a resumed Builder replays earlier file and check observations into the build report', async () => {
+  const root = await workspace();
+  await writeFile(join(root, 'first.txt'), 'before\n');
+  await writeFile(join(root, 'second.txt'), 'two\n');
+  const storePath = await seededStore();
+  const { calls, fetchImpl } = anthropicStub([
+    // Turn 1: Lead plans, Builder edits first.txt, then asks a question.
+    () => textReply(JSON.stringify(stagedPlan)),
+    () => toolReply('e1', 'edit_file', { path: 'first.txt', old_string: 'before', new_string: 'after' }),
+    () => toolReply('q1', 'ask_user', {
+      questions: [{ question: 'Update second.txt too?', header: 'Confirm', options: [{ label: 'Yes' }, { label: 'No' }] }],
+    }),
+    // Turn 2 (after session close + resume from disk): Builder edits second.txt, finishes, Lead reviews.
+    () => toolReply('e2', 'edit_file', { path: 'second.txt', old_string: 'two', new_string: 'TWO' }),
+    () => textReply('Updated both files.'),
+    () => textReply(JSON.stringify(reviewPass)),
+  ]);
+
+  const firstHost = host(fetchImpl, new SessionStore(storePath));
+  seedProbes(firstHost.instance);
+  let sessionId;
+  try {
+    ({ sessionId } = await firstHost.instance.startSession({
+      workspaceRoot: root,
+      approvalMode: 'allowAll',
+      orchestrator: { goal: 'output', models: orchestratorRoles },
+    }));
+    await firstHost.instance.sendTurn({ sessionId, text: 'update the files', forcedShape: 'lead-guided' });
+    await settled(firstHost.events, 1);
+    await until(firstHost.events, ({ event, payload }) => event === 'userInputs' && payload.requests?.length);
+    await firstHost.instance.closeSession({ sessionId });
+  } finally {
+    await firstHost.instance.stop();
+  }
+
+  // Reopen the session in a fresh host so observations must come from the persisted log.
+  const secondHost = host(fetchImpl, new SessionStore(storePath));
+  seedProbes(secondHost.instance);
+  try {
+    const resumed = await secondHost.instance.resumeSession({ sessionId, workspaceRoot: root, approvalMode: 'allowAll' });
+    const request = resumed.userInputs[0];
+    await secondHost.instance.respondUserInput({
+      sessionId,
+      userInputId: request.userInputId,
+      response: { action: 'answer', answers: [{ questionId: 'q1', selectedLabel: 'Yes' }] },
+    });
+    await settled(secondHost.events, 1);
+    const reportItem = secondHost.events
+      .filter(({ event, payload }) => event === 'item' && payload.item?.kind === 'orchestratorBuildReport')
+      .at(-1)?.payload.item;
+    assert.ok(reportItem, 'build report handoff was emitted');
+    assert.match(reportItem.text, /2 files changed, \+2\/-2/, 'earlier and resumed file edits are combined');
+    const reviewRequest = JSON.stringify(calls[5].body.messages);
+    assert.match(reviewRequest, /--- a\/first\.txt/, 'Lead review receives the earlier patch');
+    assert.match(reviewRequest, /--- a\/second\.txt/, 'Lead review receives the resumed patch');
+  } finally {
+    await secondHost.instance.stop();
+  }
+});
+
+test('D4.1: delegated tasks record artifact/evidence references and support parent transcript inspection', async () => {
+  const root = await workspace();
+  await writeFile(join(root, 'in.txt'), 'alpha\n');
+  let capturedChildId = '';
+  const { calls, fetchImpl } = anthropicStub([
+    // Parent delegates a task.
+    () => toolReply('t1', 'task', { description: 'Read and write', prompt: 'Read in.txt and write out.txt.' }),
+    // Child reads in.txt and writes out.txt.
+    () => toolReply('cr1', 'read_file', { path: 'in.txt' }),
+    () => toolReply('cw1', 'write_file', { path: 'out.txt', content: 'beta\n' }),
+    () => textReply('Wrote out.txt from in.txt.'),
+    // Parent inspects the completed child transcript via task({ child_session_id }).
+    (body) => {
+      const last = JSON.stringify(body.messages.at(-1));
+      const match = /Child session: (h-[a-z0-9-]+)/i.exec(last);
+      capturedChildId = match?.[1] ?? '';
+      return toolReply('t2', 'task', { child_session_id: capturedChildId });
+    },
+    () => textReply('Inspected the child session.'),
+  ]);
+  const { instance, events } = host(fetchImpl, new SessionStore(await seededStore()));
+  try {
+    const { sessionId } = await instance.startSession({ workspaceRoot: root, approvalMode: 'allowAll' });
+    await instance.sendTurn({ sessionId, text: 'delegate and inspect' });
+    await settled(events, 1);
+
+    const subagentCard = events.filter(({ event, payload }) => event === 'item' && payload.item.kind === 'subagent').at(-1)?.payload.item;
+    assert.ok(subagentCard, 'subagent card emitted');
+    assert.deepEqual(subagentCard.result.artifactRefs, ['out.txt']);
+    assert.deepEqual(subagentCard.result.evidenceRefs, ['in.txt']);
+
+    const parentAfterTask = JSON.stringify(calls[4].body.messages.at(-1));
+    assert.match(parentAfterTask, /Artifacts: out\.txt/);
+    assert.match(parentAfterTask, /Evidence: in\.txt/);
+
+    const parentAfterInspect = JSON.stringify(calls[5].body.messages.at(-1));
+    assert.match(parentAfterInspect, /Objective: Read and write/);
+    assert.match(parentAfterInspect, /\[Tool read_file · in\.txt · completed\]/);
+    assert.match(parentAfterInspect, /\[Tool write_file · out\.txt · completed\]/);
+    assert.match(parentAfterInspect, /\[Reply\] Wrote out\.txt from in\.txt\./);
+  } finally {
+    await instance.stop();
+  }
+});
+
+test('D4.3: HTTP MCP OAuth discovers metadata, registers dynamically, completes PKCE flow, refreshes expired tokens and clears invalid_grant', async () => {
+  const root = await workspace();
+  const home = await mkdtemp(join(temporary, 'home-'));
+  await mkdir(join(root, '.glitter'));
+
+  let activeAccess = 'access-token-one';
+  let activeRefresh = 'refresh-token-one';
+  let refreshValid = true;
+  let tokenRequired = true;
+  const authRequests = [];
+  const registeredClients = [];
+
+  const server = createServer(async (req, res) => {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    if (url.pathname === '/.well-known/oauth-protected-resource/mcp' || url.pathname === '/.well-known/oauth-protected-resource') {
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+        resource: `${origin}/mcp`,
+        authorization_servers: [origin],
+        scopes_supported: ['mcp:read'],
+      }));
+      return;
+    }
+    if (url.pathname === '/.well-known/oauth-authorization-server') {
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+        issuer: origin,
+        authorization_endpoint: `${origin}/authorize`,
+        token_endpoint: `${origin}/token`,
+        registration_endpoint: `${origin}/register`,
+        code_challenge_methods_supported: ['S256'],
+      }));
+      return;
+    }
+    if (url.pathname === '/register' && req.method === 'POST') {
+      const reg = JSON.parse(body);
+      const clientId = `dyn-client-${registeredClients.length + 1}`;
+      registeredClients.push({ clientId, redirectUris: reg.redirect_uris });
+      res.writeHead(201, { 'content-type': 'application/json' }).end(JSON.stringify({ client_id: clientId }));
+      return;
+    }
+    if (url.pathname === '/token' && req.method === 'POST') {
+      const form = new URLSearchParams(body);
+      authRequests.push(Object.fromEntries(form.entries()));
+      if (form.get('grant_type') === 'authorization_code') {
+        assert.equal(form.get('code'), 'auth-code-1');
+        assert.equal(form.get('resource'), `${origin}/mcp`);
+        const expectedChallenge = createHash('sha256').update(form.get('code_verifier') ?? '').digest('base64url');
+        assert.ok(expectedChallenge.length > 20, 'PKCE code_verifier was sent');
+        res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+          access_token: activeAccess,
+          refresh_token: activeRefresh,
+          token_type: 'Bearer',
+          expires_in: 3600,
+          scope: 'mcp:read',
+        }));
+        return;
+      }
+      if (form.get('grant_type') === 'refresh_token') {
+        if (!refreshValid) {
+          res.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'invalid_grant', error_description: 'refresh revoked' }));
+          return;
+        }
+        activeAccess = 'access-token-two';
+        activeRefresh = 'refresh-token-two';
+        res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+          access_token: activeAccess,
+          refresh_token: activeRefresh,
+          token_type: 'Bearer',
+          expires_in: 3600,
+        }));
+        return;
+      }
+    }
+    if (url.pathname === '/mcp') {
+      if (tokenRequired && req.headers.authorization !== `Bearer ${activeAccess}`) {
+        res.writeHead(401, {
+          'www-authenticate': `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp", scope="mcp:read"`,
+        }).end('Unauthorized');
+        return;
+      }
+      const rpc = JSON.parse(body || '{}');
+      if (rpc.id == null) { res.writeHead(202).end(); return; }
+      let result = {};
+      if (rpc.method === 'initialize') result = { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'oauth_srv', version: '1.0.0' } };
+      else if (rpc.method === 'tools/list') result = { tools: [{ name: 'whoami', description: 'Check auth', inputSchema: { type: 'object', properties: {} } }] };
+      else if (rpc.method === 'tools/call') result = { content: [{ type: 'text', text: `authed:${req.headers.authorization}` }] };
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result }));
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise((done) => server.listen(0, '127.0.0.1', done));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+
+  let consent = { workspaceTrusted: false };
+  const { calls, fetchImpl } = anthropicStub([
+    () => toolReply('s1', 'tool_search', { query: 'whoami' }),
+    () => toolReply('c1', 'mcp__oauth_srv__whoami', {}),
+    () => textReply('OAuth tool succeeded.'),
+  ]);
+  const { instance, events } = host(fetchImpl, new SessionStore(await seededStore()), { homeDir: home }, () => consent);
+  try {
+    await writeFile(join(root, '.glitter', 'mcp.json'), JSON.stringify({
+      mcpServers: { oauth_srv: { type: 'http', url: `${origin}/mcp` } },
+    }));
+    const { sessionId } = await instance.startSession({ workspaceRoot: root, approvalMode: 'allowAll', mcpAuthorization: consent });
+    await assert.rejects(() => instance.startMcpOAuth({ sessionId, serverName: 'oauth_srv' }), /Trust this workspace/);
+
+    consent = await authorization(root, home);
+    const unauthed = await instance.mcpStatus({ sessionId, refresh: true });
+    assert.deepEqual(unauthed.authRequired, ['oauth_srv']);
+    assert.match(unauthed.error ?? '', /requires OAuth sign-in/);
+
+    const started = await instance.startMcpOAuth({ sessionId, serverName: 'oauth_srv' });
+    const authUrl = new URL(started.authorizeUrl);
+    assert.equal(authUrl.origin, origin);
+    assert.equal(authUrl.searchParams.get('code_challenge_method'), 'S256');
+    assert.equal(authUrl.searchParams.get('resource'), `${origin}/mcp`);
+    const redirectUri = authUrl.searchParams.get('redirect_uri');
+    const state = authUrl.searchParams.get('state');
+    assert.ok(redirectUri && state);
+
+    // Deliver the authorization code to the local loopback callback.
+    const cb = await fetch(`${redirectUri}?code=auth-code-1&state=${encodeURIComponent(state)}`);
+    assert.equal(cb.status, 200);
+    const savedEvent = await until(events, ({ event }) => event === 'mcpOAuthSave');
+    assert.ok(savedEvent, 'mcpOAuthSave emitted for native keychain persistence');
+    assert.equal(savedEvent.payload.serverUrl, `${origin}/mcp`);
+    assert.equal(savedEvent.payload.credential.accessToken, 'access-token-one');
+    assert.doesNotMatch(diagnosticEvent('agentNotice', { message: 'leaked access-token-one' }).message, /access-token-one/, 'tokens are registered for diagnostic redaction');
+
+    const authedStatus = await instance.mcpStatus({ sessionId, refresh: true });
+    assert.deepEqual(authedStatus, { servers: [{ name: 'oauth_srv', transport: 'http', tools: 1 }], error: null });
+
+    // Simulate the server rotating/expiring the access token before the tool call runs.
+    activeAccess = 'rotated-on-server';
+    await instance.sendTurn({ sessionId, text: 'call oauth tool' });
+    await settled(events, 1);
+    assert.ok(authRequests.some((req) => req.grant_type === 'refresh_token'), '401 triggered refresh_token grant');
+    assert.match(JSON.stringify(calls[2].body.messages.at(-1)), /authed:Bearer access-token-two/);
+
+    // Simulate a permanently revoked refresh token (`invalid_grant`).
+    refreshValid = false;
+    activeAccess = 'revoked-now';
+    const revokedStatus = await instance.mcpStatus({ sessionId, refresh: true });
+    assert.deepEqual(revokedStatus.authRequired, ['oauth_srv']);
+    assert.ok(events.some(({ event, payload }) => event === 'mcpOAuthClear' && payload.serverUrl === `${origin}/mcp`));
+  } finally {
+    await instance.stop();
+    await new Promise((done) => { server.closeAllConnections(); server.close(done); });
+  }
+});
+
+test('D4.3: multi-server MCP discovery, bounded stable prompt, tool_search and parallel shutdown stay within budgets', async () => {
+  const root = await workspace();
+  const home = await mkdtemp(join(temporary, 'home-'));
+  await mkdir(join(root, '.glitter'));
+
+  const SERVER_COUNT = 10;
+  const TOOLS_PER_SERVER = 120;
+  const longUri = `https://docs.example.com/archive/${'segment/'.repeat(180)}readme.md`;
+  const httpServers = [];
+  const mcpServers = {};
+  for (let s = 0; s < SERVER_COUNT; s += 1) {
+    const tools = Array.from({ length: TOOLS_PER_SERVER }, (_, t) => ({
+      name: `op_${t}`,
+      description: `Run op ${t} on server ${s}`,
+      inputSchema: { type: 'object', properties: { id: { type: 'string' } } },
+    }));
+    const resources = Array.from({ length: 12 }, (_, r) => ({ uri: `${longUri}?r=${s}-${r}`, name: `r-${r}`, description: 'Long URI resource' }));
+    const srv = createServer(async (req, res) => {
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      const rpc = JSON.parse(body || '{}');
+      if (rpc.id == null) { res.writeHead(202).end(); return; }
+      let result = {};
+      if (rpc.method === 'initialize') result = { protocolVersion: '2025-06-18', capabilities: { tools: {}, resources: {} }, serverInfo: { name: `srv_${s}`, version: '1.0.0' } };
+      else if (rpc.method === 'tools/list') result = { tools };
+      else if (rpc.method === 'resources/list') result = { resources };
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result }));
+    });
+    await new Promise((done) => srv.listen(0, '127.0.0.1', done));
+    httpServers.push(srv);
+    mcpServers[`srv_${s}`] = { type: 'http', url: `http://127.0.0.1:${srv.address().port}/mcp` };
+  }
+
+  const manager = new McpManager(home, () => {});
+  const registry = new ExtensionRegistry();
+  registry.register(mcpExtension(manager));
+  try {
+    await writeFile(join(root, '.glitter', 'mcp.json'), JSON.stringify({ mcpServers }));
+    const startedAt = performance.now();
+    await manager.ensure(root, await authorization(root, home), 'multi-prof');
+    const discoveryMs = performance.now() - startedAt;
+    const status = manager.status('multi-prof');
+    assert.equal(status.servers.length, SERVER_COUNT);
+    assert.equal(status.servers.reduce((acc, row) => acc + row.tools, 0), SERVER_COUNT * TOOLS_PER_SERVER);
+    assert.ok(discoveryMs < 5_000, `parallel discovery took ${discoveryMs}ms`);
+
+    const ctx = { sessionId: 'multi-prof', turnId: 't1', workspaceRoot: root, mode: 'build', delegationDepth: 0, workspaceTrusted: true };
+    const snap = registry.snapshot(ctx);
+    const stablePrompt = snap.prompt.stable.join('\n\n');
+    assert.ok(stablePrompt.length <= 12_500, `generationPrompt stayed bounded at ${stablePrompt.length} chars despite 1,500-char resource URIs`);
+    const deferredOnly = [...snap.tools.values()].filter((def) => !def.deferred).map((def) => def.schema);
+    const allSchemas = [...snap.tools.values()].map((def) => def.schema);
+    const tokensDeferred = estimateRequestTokens({ system: { stable: stablePrompt, volatile: '' }, tools: deferredOnly, messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }] });
+    const tokensAll = estimateRequestTokens({ system: { stable: stablePrompt, volatile: '' }, tools: allSchemas, messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }] });
+    assert.ok(tokensDeferred < tokensAll / 10, `deferred schemas (${tokensDeferred}) save >90% vs loading all 1,200 tools (${tokensAll})`);
+
+    const found = await snap.tools.get('tool_search').run(root, { query: 'op_77', server: 'srv_4' });
+    assert.match(found.value.lines, /mcp__srv_4__op_77/);
+    manager.release(ctx);
+
+    const closeStart = performance.now();
+    await manager.close();
+    assert.ok(performance.now() - closeStart < 2_000, 'parallel shutdown closed all 10 servers quickly');
+  } finally {
+    await manager.close();
+    await Promise.all(httpServers.map((srv) => new Promise((done) => { srv.closeAllConnections(); srv.close(done); })));
+  }
+});
+
+test('MemoryStore persists atomically across restarts, recovers from corrupt primary via backup, enforces bounds, and rejects secrets', async () => {
+  const dir = await mkdtemp(join(temporary, 'mem-store-'));
+  const repo = await workspace();
+  const repairs = [];
+  const mem = new MemoryStore(dir);
+  mem.onRepair = (msg) => repairs.push(msg);
+
+  diagnostics.rememberValues(['MY_SUPER_SECRET_CANARY_42']);
+  await assert.rejects(mem.save({ scope: 'global', title: 'Bad', content: 'sk-ant-api03-1234567890abcdef' }), /secret or credential/);
+  await assert.rejects(mem.save({ scope: 'global', title: 'Bad2', content: 'Use MY_SUPER_SECRET_CANARY_42 in headers' }), /secret or credential/);
+  await assert.rejects(mem.save({ scope: 'global', title: 'api_key=12345', content: 'never' }), /secret or credential/);
+
+  const first = await mem.save({ scope: 'project', kind: 'decision', title: 'Test runner', content: 'Run node tests separately from cargo test.', tags: ['Testing', 'Cargo'], workspaceRoot: repo });
+  assert.equal(first.created, true);
+  // Saving the same title in the same scope upserts in place.
+  const updated = await mem.save({ scope: 'project', kind: 'pitfall', title: '  test runner  ', content: 'Run cargo test and node --test sequentially.', workspaceRoot: repo });
+  assert.equal(updated.created, false);
+  assert.equal(updated.entry.id, first.entry.id);
+
+  // Reopen on a fresh store instance (restart survival) and verify backup recovery.
+  await mem.settled();
+  const reopened = new MemoryStore(dir);
+  const listed = await reopened.list({ workspaceRoot: repo, projectTrusted: true });
+  assert.equal(listed.project.length, 1);
+  assert.equal(listed.project[0].content, 'Run cargo test and node --test sequentially.');
+  assert.deepEqual(listed.project[0].tags, ['testing', 'cargo']);
+
+  // Corrupt primary global file after creating a backup and verify .bak recovery + repair notice.
+  await reopened.save({ scope: 'global', title: 'First global', content: 'Keep responses concise.' });
+  await reopened.save({ scope: 'global', title: 'Second global', content: 'Explain trade-offs briefly.' });
+  const globalPath = join(dir, 'memory', 'global.json');
+  await writeFile(globalPath, '{not-json');
+  const recoveredStore = new MemoryStore(dir);
+  const repaired = [];
+  recoveredStore.onRepair = (msg) => repaired.push(msg);
+  const recovered = await recoveredStore.list();
+  assert.equal(recovered.global.length, 1, 'restores last good backup');
+  assert.equal(repaired.length, 1);
+
+  // Bounded capacity: > MAX_ENTRIES_PER_SCOPE evicts oldest entries.
+  const bulkStore = new MemoryStore(await mkdtemp(join(temporary, 'mem-cap-')));
+  for (let i = 0; i < MAX_ENTRIES_PER_SCOPE + 5; i += 1) {
+    await bulkStore.save({ scope: 'global', title: `Entry ${i}`, content: `Durable detail number ${i}.`.repeat(4) });
+  }
+  const cappedList = await bulkStore.list();
+  assert.equal(cappedList.global.length, MAX_ENTRIES_PER_SCOPE);
+  const boundedPrompt = bulkStore.promptSummary({ workspaceTrusted: true, writable: true });
+  assert.ok(boundedPrompt.length <= MAX_MEMORY_PROMPT_CHARS, `prompt stayed bounded at ${boundedPrompt.length}`);
+});
+
+test('memoryExtension gates Plan mode, delegation, and untrusted workspaces safely', async () => {
+  const dir = await mkdtemp(join(temporary, 'mem-ext-'));
+  const store = new MemoryStore(dir);
+  const trustedRepo = await workspace();
+  await store.save({ scope: 'project', title: 'Project convention', content: 'Use Zod schemas at boundaries.', workspaceRoot: trustedRepo });
+  await store.save({ scope: 'global', title: 'Global habit', content: 'Summarize changed files at the end.' });
+
+  const registry = new ExtensionRegistry();
+  registry.register(memoryExtension({ store }));
+
+  const buildSnap = registry.snapshot({ sessionId: 's1', turnId: 't1', workspaceRoot: trustedRepo, mode: 'build', delegationDepth: 0, workspaceTrusted: true });
+  assert.deepEqual([...buildSnap.tools.keys()], ['memory_search', 'memory_save', 'memory_delete']);
+  assert.match(buildSnap.prompt.stable.join('\n'), /Project convention/);
+  assert.match(buildSnap.prompt.stable.join('\n'), /Global habit/);
+
+  const planSnap = registry.snapshot({ sessionId: 's1', turnId: 't2', workspaceRoot: trustedRepo, mode: 'plan', delegationDepth: 0, workspaceTrusted: true });
+  assert.deepEqual([...planSnap.tools.keys()], ['memory_search']);
+
+  const childSnap = registry.snapshot({ sessionId: 'c1', turnId: 't3', workspaceRoot: trustedRepo, mode: 'build', delegationDepth: 1, workspaceTrusted: true });
+  assert.deepEqual([...childSnap.tools.keys()], ['memory_search']);
+
+  const untrustedSnap = registry.snapshot({ sessionId: 's2', turnId: 't4', workspaceRoot: trustedRepo, mode: 'build', delegationDepth: 0, workspaceTrusted: false });
+  assert.doesNotMatch(untrustedSnap.prompt.stable.join('\n'), /Project convention/);
+  assert.match(untrustedSnap.prompt.stable.join('\n'), /Global habit/);
+  assert.match(untrustedSnap.tools.get('memory_search').validate(trustedRepo, { scope: 'project' }), /untrusted/i);
+  assert.match(untrustedSnap.tools.get('memory_save').validate(trustedRepo, { scope: 'project', title: 'x', content: 'y' }), /untrusted/i);
+});
+
+test('HarnessHost shares project memory across worktrees, preserves stable cache mid-turn, and survives host restart', async () => {
+  const repo = await workspace();
+  const worktree = await workspace();
+  const storeDir = await seededStore();
+
+  const { calls: callsA, fetchImpl: fetchA } = anthropicStub([
+    () => toolReply('m1', 'memory_save', { scope: 'project', kind: 'workflow', title: 'Build gate', content: 'Always run npm run typecheck before build.', tags: ['build'] }),
+    () => textReply('Saved the build gate memory.'),
+    () => toolReply('m2', 'memory_search', { query: 'typecheck', scope: 'project' }),
+    () => textReply('Found it.'),
+  ]);
+  const { instance: hostA, events: eventsA } = host(fetchA, new SessionStore(storeDir), {}, () => ({ workspaceTrusted: true }));
+  const started = await hostA.startSession({ workspaceRoot: repo, approvalMode: 'onRequest' });
+  await hostA.sendTurn({ sessionId: started.sessionId, text: 'Remember our build gate.' });
+  await settled(eventsA, 1);
+
+  // Within the same turn (two calls: tool_use -> final text), stable system prompt must remain identical for cache hits.
+  assert.equal(callsA.length, 2);
+  assert.equal(callsA[0].body.system[0].text, callsA[1].body.system[0].text, 'mid-turn memory_save preserves stable prefix');
+  assert.doesNotMatch(callsA[0].body.system[0].text, /Build gate/);
+
+  // Turn 2 on the same host now sees the saved memory in its stable prompt.
+  await hostA.sendTurn({ sessionId: started.sessionId, text: 'Recall the build gate.' });
+  await settled(eventsA, 2);
+  assert.match(callsA[2].body.system[0].text, /Build gate: Always run npm run typecheck before build\./);
+  await hostA.stop();
+
+  // New host (simulating restart) in a worktree sharing `permissionWorkspaceRoot: repo`: reads + deletes the project memory!
+  const listedBeforeDelete = await new HarnessHost(() => {}, new SessionStore(storeDir)).memoryList({ workspaceRoot: repo, projectTrusted: true });
+  const savedId = listedBeforeDelete.project[0].id;
+  const { calls: callsB, fetchImpl: fetchB } = anthropicStub([
+    () => toolReply('m3', 'memory_delete', { scope: 'project', id: savedId }),
+    () => textReply('Deleted the outdated memory.'),
+  ]);
+  const { instance: hostB, events: eventsB } = host(fetchB, new SessionStore(storeDir), {}, () => ({ workspaceTrusted: true }));
+  const wtSession = await hostB.startSession({ workspaceRoot: worktree, permissionWorkspaceRoot: repo, approvalMode: 'onRequest' });
+  await hostB.sendTurn({ sessionId: wtSession.sessionId, text: 'Delete the build gate memory.' });
+  await settled(eventsB, 1);
+
+  assert.match(callsB[0].body.system[0].text, /Build gate/, 'worktree thread inherits source repository project memory across restart');
+  const afterDelete = await hostB.memoryList({ sessionId: wtSession.sessionId });
+  assert.equal(afterDelete.project.length, 0);
+  await hostB.stop();
 });

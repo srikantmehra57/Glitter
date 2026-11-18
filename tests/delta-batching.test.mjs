@@ -28,6 +28,9 @@ const storeReplacements = {
     export const openLogFolder=async()=>globalThis.testInvoke ? globalThis.testInvoke('open_log_folder') : '/preview/logs/app.log';
     export const providerKeysGet=async(ids)=>ids.map((id)=>({id,configured:false,keyHint:null,baseUrl:null}));
     export const providerKeySet=async(ids)=>ids.map((id)=>({id,configured:false,keyHint:null,baseUrl:null}));
+    export const mcpOAuthStatus=async()=>[];
+    export const mcpOAuthDisconnect=async()=>[];
+    export const openUrl=async()=>{};
     export const modelLibraryList=async()=>({entries:[]});
     export const modelLibraryPut=async(entry)=>({entries:[]});
     export const modelLibraryRemove=async(modelId)=>({entries:[]});

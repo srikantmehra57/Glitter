@@ -59,6 +59,9 @@ const storeReplacements = {
     export const openLogFolder=async()=>globalThis.testInvoke ? globalThis.testInvoke('open_log_folder') : '/preview/logs/app.log';
     export const providerKeysGet=async(ids)=>ids.map((id)=>({id,configured:false,keyHint:null,baseUrl:null}));
     export const providerKeySet=async(ids,provider,change)=>globalThis.setProviderKey?.(ids,provider,change) ?? ids.map((id)=>({id,configured:false,keyHint:null,baseUrl:null}));
+    export const mcpOAuthStatus=async()=>globalThis.readMcpOAuthStatus?.() ?? [];
+    export const mcpOAuthDisconnect=async(url)=>globalThis.disconnectMcpOAuth?.(url) ?? [];
+    export const openUrl=async(url)=>{ (globalThis.openUrlCalls ??= []).push(url); };
     export const modelLibraryList=async(options)=>globalThis.readModelLibrary?.(options) ?? {entries:[]};
     export const modelLibraryPut=async(entry)=>globalThis.putModelLibrary?.(entry) ?? {entries:[]};
     export const modelLibraryRemove=async(modelId)=>({entries:[]});

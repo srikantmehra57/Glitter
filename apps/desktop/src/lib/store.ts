@@ -18,7 +18,7 @@ import { stepZoom } from "./zoom";
 import { asLedger, compact, EMPTY_LEDGER, recordTurn, turnEntry, type UsageLedger } from "./usageLedger";
 import { formatCost, usageSpendUsd } from "./cost";
 import { persistableDrafts, rememberPrompt, NewerSessionMemoryError, SessionMemoryPersistence, SESSION_MEMORY_VERSION, type Draft, type SessionMemory, type ThreadMeta } from "./sessionMemory";
-import { bridge, catalogInstall, catalogList, catalogRemove, githubInstall, libraryCheckUpdates, libraryList, libraryRemove, librarySetEnabled, marketplaceAdd, marketplaceAvatars, marketplaceRefresh, marketplaceRemove, gitCommit, gitDiscardAll, gitDiscardFiles, gitDiscardHunk, gitGraph as readGitGraph, gitInit, gitReview, gitBranches, gitPull, gitPullRequest, gitPush, gitSnapshot, gitStage, gitSwitch, gitWorktreeCreate, gitWorktreeHandoff, gitWorktreeRemove, turnSnapshots, restoreTurnSnapshot, rewindSnapshotStep, forgetTurnSnapshots, listWorkspaceFiles, listProviderModels, modelLibraryList, modelLibraryPut, modelLibraryRemove, MOCK_FILES, mockThreads, mockWorkspaceFile, mockWorktree, providerKeysGet, readWorkspaceFile, onBridgeEvent, onWindowCloseRequested, persistStoreDocument, preserveLegacyMuseKey, pickFolder, readDroppedPaths, removeGrant, repairStoreDocument, setInterfaceZoom, setWindowAppearance, setMenuShortcuts, setWorkspaceTrust, trustPreview, verifyGrants, type BridgeEventPayloads } from "./bridge";
+import { bridge, catalogInstall, catalogList, catalogRemove, githubInstall, libraryCheckUpdates, libraryList, libraryRemove, librarySetEnabled, marketplaceAdd, marketplaceAvatars, marketplaceRefresh, marketplaceRemove, gitCommit, gitDiscardAll, gitDiscardFiles, gitDiscardHunk, gitGraph as readGitGraph, gitInit, gitReview, gitBranches, gitPull, gitPullRequest, gitPush, gitSnapshot, gitStage, gitSwitch, gitWorktreeCreate, gitWorktreeHandoff, gitWorktreeRemove, turnSnapshots, restoreTurnSnapshot, rewindSnapshotStep, forgetTurnSnapshots, listWorkspaceFiles, listProviderModels, mcpOAuthDisconnect, mcpOAuthStatus as readMcpOAuthStatus, modelLibraryList, modelLibraryPut, modelLibraryRemove, MOCK_FILES, mockThreads, mockWorkspaceFile, mockWorktree, openUrl, providerKeysGet, readWorkspaceFile, onBridgeEvent, onWindowCloseRequested, persistStoreDocument, preserveLegacyMuseKey, pickFolder, readDroppedPaths, removeGrant, repairStoreDocument, setInterfaceZoom, setWindowAppearance, setMenuShortcuts, setWorkspaceTrust, trustPreview, verifyGrants, type BridgeEventPayloads } from "./bridge";
 import { MOCK_AGENTS, MOCK_GIT, MOCK_GIT_GRAPH, mockGitReview } from "./mock";
 import { isCustomProviderId, KEYED_PROVIDER_IDS, type ProviderStatus } from "./providers";
 import { clampTier, modelFor, tiersFor } from "./effort";
@@ -56,7 +56,7 @@ import {
   type WorkspaceFile,
   type Workspace,
   type ComposerImage, type ContextRef, type HostInfo, type Model, type ModelTestResult, type SessionConfig, type SessionMetadata, type SessionPreview, type UserModelEntry,
-  type UserInputResponse, type TokenUsage, type SubagentResult, type Suggestion, type TrustPreview, type SkillRow, type HarnessMcpStatus, type HarnessMcpConfig, type HarnessMcpScope, type HarnessMcpServerInput, type CatalogEntry, type CatalogInstallResult, type CatalogRemoveResult, type MarketplaceSource, type PluginInstallOutcome, type PluginLibrary, type PluginUpdate, type SettingsTab, type BrowserControlInput, type BrowserControlResult, type BrowserFrame, type BrowserState, type BrowserStateEvent, type OrchestratorModel, type OrchestratorProbeResult, type OrchestratorRole, type OrchestratorShape,
+  type UserInputResponse, type TokenUsage, type SubagentResult, type Suggestion, type TrustPreview, type SkillRow, type HarnessMcpStatus, type HarnessMcpConfig, type HarnessMcpOAuthStatus, type HarnessMcpScope, type HarnessMcpServerInput, type MemoryKind, type MemoryScope, type MemorySnapshot, type CatalogEntry, type CatalogInstallResult, type CatalogRemoveResult, type MarketplaceSource, type PluginInstallOutcome, type PluginLibrary, type PluginUpdate, type SettingsTab, type BrowserControlInput, type BrowserControlResult, type BrowserFrame, type BrowserState, type BrowserStateEvent, type OrchestratorModel, type OrchestratorProbeResult, type OrchestratorRole, type OrchestratorShape,
 } from "./types";
 
 const persist = isTauri() ? new LazyStore("glitter.json", { autoSave: false, defaults: {} }) : null;
@@ -360,6 +360,18 @@ type AppStore = Settings & {
   addHarnessMcpServer: (sessionId: string, scope: HarnessMcpScope, server: HarnessMcpServerInput) => Promise<void>;
   /** Remove a server from the file that defines it, then reconnect the generation. */
   removeHarnessMcpServer: (sessionId: string, scope: HarnessMcpScope, name: string) => Promise<void>;
+  /** Non-secret OAuth connection state per canonical HTTP MCP server URL. */
+  mcpOAuthStatus: HarnessMcpOAuthStatus[];
+  refreshMcpOAuthStatus: () => Promise<void>;
+  startMcpOAuth: (sessionId: string, serverName: string) => Promise<{ authorizeUrl: string; serverUrl: string }>;
+  disconnectMcpOAuth: (serverUrl: string, sessionId?: string) => Promise<void>;
+  /** Durable cross-session memories for global and current workspace scopes. */
+  memory: MemorySnapshot | null;
+  memoryLoading: boolean;
+  memoryError: string | null;
+  refreshMemory: () => Promise<void>;
+  saveMemoryEntry: (input: { id?: string; scope: MemoryScope; kind?: MemoryKind; title: string; content: string; tags?: string[] }) => Promise<void>;
+  deleteMemoryEntry: (input: { scope: MemoryScope; id?: string; clearAll?: boolean }) => Promise<void>;
   /** The bundled extension store: curated skills, MCP servers and skill bundles, installed without a CLI. */
   catalogEntries: CatalogEntry[];
   /** Where store-installed skills land, for the store's footnote. */
@@ -1268,6 +1280,10 @@ export const useAppStore = create<AppStore>((set, get) => ({
   harnessMcpConfig: null,
   harnessMcpConfigLoading: null,
   harnessMcpConfigError: null,
+  mcpOAuthStatus: [],
+  memory: null,
+  memoryLoading: false,
+  memoryError: null,
   harnessRuleProblems: [],
   harnessRulesError: null,
   harnessLimitsError: null,
@@ -2522,6 +2538,76 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const config = await bridge<HarnessMcpConfig>("harnessMcpRemoveServer", { sessionId, agentId: "harness", scope, name });
     if (currentThread(get())?.sessionId === sessionId) set({ harnessMcpConfig: { servers: config.servers ?? [], error: config.error ?? null }, harnessMcpConfigError: null });
     await get().refreshHarnessMcp(sessionId, true);
+  },
+
+  refreshMcpOAuthStatus: async () => {
+    try {
+      const rows = await readMcpOAuthStatus();
+      set({ mcpOAuthStatus: rows });
+    } catch {
+      /* keep prior status on transient keychain lock */
+    }
+  },
+
+  startMcpOAuth: async (sessionId, serverName) => {
+    const result = await bridge<{ authorizeUrl: string; serverUrl: string }>("harnessMcpOAuthStart", { sessionId, agentId: "harness", serverName });
+    await openUrl(result.authorizeUrl);
+    if (get().preview) {
+      await get().refreshMcpOAuthStatus();
+      await get().refreshHarnessMcp(sessionId, true);
+    }
+    return result;
+  },
+
+  disconnectMcpOAuth: async (serverUrl, sessionId) => {
+    const rows = await mcpOAuthDisconnect(serverUrl);
+    set({ mcpOAuthStatus: rows });
+    if (sessionId && currentThread(get())?.sessionId === sessionId) {
+      await get().refreshHarnessMcp(sessionId, true);
+    }
+  },
+
+  refreshMemory: async () => {
+    set({ memoryLoading: true, memoryError: null });
+    try {
+      const workspace = currentWorkspace(get());
+      const snapshot = await bridge<MemorySnapshot>("memoryList", {
+        agentId: "harness",
+        ...(workspace?.grantId ? { grantId: workspace.grantId } : {}),
+      });
+      set({ memory: snapshot });
+    } catch (error) {
+      set({ memoryError: describeError("Could not load durable memory", error) });
+    } finally {
+      set({ memoryLoading: false });
+    }
+  },
+
+  saveMemoryEntry: async (input) => {
+    const workspace = currentWorkspace(get());
+    await bridge("memorySave", {
+      agentId: "harness",
+      ...(workspace?.grantId ? { grantId: workspace.grantId } : {}),
+      ...(input.id ? { id: input.id } : {}),
+      scope: input.scope,
+      ...(input.kind ? { kind: input.kind } : {}),
+      title: input.title,
+      content: input.content,
+      ...(input.tags?.length ? { tags: input.tags } : {}),
+    });
+    await get().refreshMemory();
+  },
+
+  deleteMemoryEntry: async (input) => {
+    const workspace = currentWorkspace(get());
+    await bridge("memoryDelete", {
+      agentId: "harness",
+      ...(workspace?.grantId ? { grantId: workspace.grantId } : {}),
+      scope: input.scope,
+      ...(input.id ? { id: input.id } : {}),
+      ...(input.clearAll ? { clearAll: true } : {}),
+    });
+    await get().refreshMemory();
   },
 
   refreshCatalog: async () => {
@@ -4331,6 +4417,19 @@ export function bindBridgeEvents() {
     if (event === "skillChanged") {
       const data = payload as BridgeEventPayloads["skillChanged"];
       void useAppStore.getState().refreshSkills(data.sessionId).catch(() => {});
+    }
+    if (event === "mcpOAuthChanged") {
+      const data = payload as BridgeEventPayloads["mcpOAuthChanged"];
+      const status = data.status;
+      if (status?.serverUrl) {
+        const current = useAppStore.getState().mcpOAuthStatus;
+        const next = status.connected
+          ? [...current.filter((row) => row.serverUrl !== status.serverUrl), status]
+          : current.filter((row) => row.serverUrl !== status.serverUrl);
+        useAppStore.setState({ mcpOAuthStatus: next });
+        const active = currentThread(useAppStore.getState())?.sessionId;
+        if (active) void useAppStore.getState().refreshHarnessMcp(active, true).catch(() => {});
+      }
     }
     if (event === "accountChanged") {
       void useAppStore.getState().refreshDetection().catch(() => {});

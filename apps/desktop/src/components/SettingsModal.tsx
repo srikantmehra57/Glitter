@@ -26,6 +26,7 @@ import { OrchestratorPanel } from "./OrchestratorPanel";
 import { PermissionRulesCard, ProtectedPathsCard } from "./PermissionRulesCard";
 import { RunLimitsCard } from "./RunLimitsCard";
 import { HooksCard } from "./HooksCard";
+import { MemoryCard } from "./MemoryCard";
 import { SelectMenu, type SelectMenuOption } from "./SelectMenu";
 import { Orb } from "./Orb";
 import { SectionHead, SettingRow } from "./SettingsSection";
@@ -601,6 +602,7 @@ export function SettingsModal() {
             />
           </SettingRow>
           </section>
+          <MemoryCard />
           <SectionHead title="Archived threads" help="Hidden from the sidebar. Restore them, or delete them from Glitter." action={s.threads.some((thread) => thread.archived) ? (
             <button
               type="button"

@@ -4,6 +4,7 @@ import { mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { PROVIDERS, nativeProviderCredentials, type ProviderCredentials } from "../harness/providers.js";
+import { nativeMcpOAuthCredentials, type McpOAuthCredentials } from "../harness/mcp-oauth.js";
 import type { PermissionRule } from "../harness/permission/rules.js";
 import { normalizeProtectedPaths } from "../harness/permission/protected.js";
 import { modelLibraryMigrationFromSettings, type ModelLibraryMigration } from "../model-library-migration.js";
@@ -18,6 +19,7 @@ import { modelLibraryMigrationFromSettings, type ModelLibraryMigration } from ".
 /** The app's bundle identifier: its Keychain service and its data folder name. */
 export const APP_IDENTIFIER = "com.glitter.desktop";
 const KEYCHAIN_ACCOUNT = "provider-keys";
+const MCP_OAUTH_KEYCHAIN_ACCOUNT = "mcp-oauth-tokens";
 
 export function appDataDir(home = homedir(), platform = process.platform): string {
   if (platform === "darwin") return join(home, "Library", "Application Support", APP_IDENTIFIER);
@@ -114,6 +116,23 @@ export function loadCredentials(options: { keychain: boolean; env?: NodeJS.Proce
   for (const [id, credential] of Object.entries(envCredentials(env))) merged[id] = { ...merged[id], ...credential };
   // Registers every key with the redactor, so no error or log can print one.
   return nativeProviderCredentials(merged) ?? {};
+}
+
+export function keychainMcpOAuthTokens(options: { keychain: boolean; platform?: NodeJS.Platform; read?: (args: string[]) => string }): McpOAuthCredentials {
+  if (!options.keychain || (options.platform ?? process.platform) !== "darwin") return {};
+  const run = options.read ?? runSecurity;
+  let raw: string;
+  try {
+    raw = run(["find-generic-password", "-s", APP_IDENTIFIER, "-a", MCP_OAUTH_KEYCHAIN_ACCOUNT, "-w"]).trim();
+  } catch {
+    return {};
+  }
+  if (/^[0-9a-f]+$/i.test(raw) && raw.length % 2 === 0 && !raw.startsWith("{")) raw = Buffer.from(raw, "hex").toString("utf8");
+  try {
+    return nativeMcpOAuthCredentials(JSON.parse(raw));
+  } catch {
+    return {};
+  }
 }
 
 /** Known provider names, for messages. */

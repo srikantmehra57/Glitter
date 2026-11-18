@@ -22,6 +22,8 @@ export const HARNESS_NAME = 'Harness';
 export class HarnessHost {
   constructor(_emit, _store, _fetch, limits) { this.spec = { id: HARNESS_ID, name: HARNESS_NAME }; this.registry = { register() {} }; this.sessions = new Set(); this.limits = limits; }
   setCredentials(credentials) { this.credentials = credentials; }
+  setMcpOAuthTokens(tokens) { this.mcpOAuthTokens = tokens; }
+  async startMcpOAuth(options) { return { authorizeUrl: 'https://auth.example/authorize', serverUrl: 'https://mcp.example/mcp', options, oauthTokens: this.mcpOAuthTokens }; }
   async start() {}
   isolation() { return { env: 'minimal', osSandbox: 'enforced', platform: 'test', cwd: '/tmp', consentRequired: false }; }
   async stop() {}
@@ -66,6 +68,9 @@ export class HarnessHost {
   async setApprovalMode(sessionId, mode) { return { mode }; }
   setPermissionRules(rules, protectedPaths, workspaceRoot) { return { rules, protectedPaths, workspaceRoot }; }
   setHooks(hooks) { return { hooks }; }
+  async memoryList(options) { return { op: 'list', options }; }
+  async memorySave(options) { return { op: 'save', options }; }
+  async memoryDelete(options) { return { op: 'delete', options }; }
 }`;
 
 const browserStub = `
@@ -548,5 +553,66 @@ test('closeSession releases the session and can be resumed afterwards', async ()
     assert.equal(resumed.ok, true, 'a released session can be resumed again');
     assert.equal((await bridge.request('closeSession', { sessionId: 'never-opened' })).ok, true, 'closing an unknown session is a no-op');
     assert.equal((await bridge.request('closeSession', { sessionId: 'someone-else' })).ok, false);
+  });
+});
+
+test('harnessMcpOAuthStart routes serverName and ingests native mcpOAuthTokens', async () => {
+  await withBridge(async (bridge) => {
+    const started = await bridge.request('startSession', { workspaceRoot: '/ws-a' });
+    const sessionId = started.result.sessionId;
+    const response = await bridge.request('harnessMcpOAuthStart', {
+      sessionId,
+      serverName: 'remote',
+      mcpOAuthTokens: {
+        'https://mcp.example/mcp': {
+          accessToken: 'secret-access',
+          tokenEndpoint: 'https://auth.example/token',
+        },
+      },
+    });
+    assert.equal(response.ok, true);
+    assert.equal(response.result.options.serverName, 'remote');
+    assert.equal(response.result.oauthTokens['https://mcp.example/mcp'].accessToken, 'secret-access');
+  });
+});
+
+test('memoryList, memorySave, and memoryDelete route grant scope and native trust cleanly', async () => {
+  await withBridge(async (bridge) => {
+    const listed = await bridge.request('memoryList', {
+      workspaceRoot: '/ws-mem',
+      harnessMcpTrust: { workspaceTrusted: true },
+    });
+    assert.equal(listed.ok, true);
+    assert.equal(listed.result.op, 'list');
+    assert.equal(listed.result.options.workspaceRoot, '/ws-mem');
+    assert.equal(listed.result.options.projectTrusted, true);
+
+    // Trust does not leak to a subsequent untrusted call without a session or trust header.
+    const nextList = await bridge.request('memoryList', { workspaceRoot: '/ws-mem' });
+    assert.equal(nextList.ok, true);
+    assert.equal(nextList.result.options.projectTrusted, false);
+
+    const saved = await bridge.request('memorySave', {
+      workspaceRoot: '/ws-mem',
+      harnessMcpTrust: { workspaceTrusted: true },
+      scope: 'project',
+      kind: 'decision',
+      title: 'Tests',
+      content: 'Run tests sequentially.',
+      tags: ['testing'],
+    });
+    assert.equal(saved.ok, true);
+    assert.equal(saved.result.op, 'save');
+    assert.equal(saved.result.options.scope, 'project');
+    assert.equal(saved.result.options.projectTrusted, true);
+
+    const deleted = await bridge.request('memoryDelete', {
+      scope: 'global',
+      id: 'm-abc12345',
+      clearAll: false,
+    });
+    assert.equal(deleted.ok, true);
+    assert.equal(deleted.result.op, 'delete');
+    assert.equal(deleted.result.options.id, 'm-abc12345');
   });
 });

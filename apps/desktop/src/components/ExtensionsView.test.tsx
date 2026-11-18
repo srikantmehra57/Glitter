@@ -44,6 +44,10 @@ function mount(partial: Partial<Thread>, extra: Partial<ReturnType<typeof useApp
     refreshHarnessMcpConfig: vi.fn(async () => {}),
     addHarnessMcpServer: vi.fn(async () => {}),
     removeHarnessMcpServer: vi.fn(async () => {}),
+    mcpOAuthStatus: [],
+    refreshMcpOAuthStatus: vi.fn(async () => {}),
+    startMcpOAuth: vi.fn(async () => ({ authorizeUrl: "https://auth.example/authorize", serverUrl: "https://example.test/mcp" })),
+    disconnectMcpOAuth: vi.fn(async () => {}),
     refreshLibrary: vi.fn(async () => {}),
     refreshCatalog: vi.fn(async () => {}),
     ...extra,
@@ -205,6 +209,34 @@ describe("ExtensionsView MCP servers", () => {
     fireEvent.click(screen.getByTitle("Remove broken"));
     await waitFor(() => expect(remove).toHaveBeenCalledWith("s1", "workspace", "broken"));
     expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ title: "Remove broken?", danger: true }));
+  });
+
+  it("offers OAuth Sign in for HTTP servers needing auth and Sign out when connected", async () => {
+    const startMcpOAuth = vi.fn(async () => ({ authorizeUrl: "https://auth.example/authorize", serverUrl: "https://oauth.example/mcp" }));
+    const disconnectMcpOAuth = vi.fn(async () => {});
+    const oauthConfig: HarnessMcpConfig = {
+      servers: [
+        { name: "remote", source: "home", transport: "http", url: "https://oauth.example/mcp", args: 0, envKeys: [], headerKeys: [] },
+      ],
+      error: null,
+    };
+    mount({ agentId: "harness" }, {
+      harnessMcpConfig: oauthConfig,
+      harnessMcp: { servers: [], error: "Authentication required", authRequired: ["remote"] },
+      startMcpOAuth,
+      disconnectMcpOAuth,
+    });
+    expect(screen.getByText("Sign in needed")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    await waitFor(() => expect(startMcpOAuth).toHaveBeenCalledWith("s1", "remote"));
+
+    seedStore({
+      mcpOAuthStatus: [{ serverUrl: "https://oauth.example/mcp", connected: true, hasRefreshToken: true }],
+      harnessMcp: { servers: [{ name: "remote", transport: "http", tools: 2 }], error: null },
+    });
+    expect(await screen.findByText("Signed in")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    await waitFor(() => expect(disconnectMcpOAuth).toHaveBeenCalledWith("https://oauth.example/mcp", "s1"));
   });
 
 });

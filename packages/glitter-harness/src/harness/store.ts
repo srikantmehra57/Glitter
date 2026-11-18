@@ -15,11 +15,23 @@ export type PendingSteer = { itemId: string; text: string; images?: Array<{ medi
 /** Native restore facts supplied with a send, never a renderer-authored notice. */
 export type WorkspaceRestore = { id: string; text: string };
 
+/** Tool observations made during an active Builder session before a pause or restart. */
+export type StoredBuilderObservation = {
+  path?: string;
+  command?: string;
+  exitCode?: number;
+  oldText?: string;
+  newText?: string;
+  isError?: boolean;
+  output?: string;
+};
+
 /** A fresh Builder session for one plan; active until it finishes or a new task replaces it. */
 export type BuilderSessionRecord = {
   planId: string;
   plan: OrchestratorPlan;
   messages: ChatMessage[];
+  observations?: StoredBuilderObservation[];
 };
 
 /** The reconciliation flags a read stamps on tool calls; a fork starts clean. */
@@ -642,6 +654,7 @@ export class SessionStore {
     const workspaceRestoreIds = new Set<string>();
     const leadMessages: ChatMessage[] = [];
     let builder: BuilderSessionRecord | undefined;
+    const builderObservations = new Map<string, StoredBuilderObservation>();
     const items = new Map<string, Record<string, unknown>>();
     const steering = new Map<string, PendingSteer>();
     const routes: Array<{ turnId: string; route: RouteRecord }> = [];
@@ -671,9 +684,15 @@ export class SessionStore {
       }
       else if (record.type === "leadMessage" && record.message) leadMessages.push(record.message);
       else if (record.type === "leadReset") leadMessages.length = 0;
-      else if (record.type === "builderStart" && typeof record.planId === "string" && record.plan) builder = { planId: record.planId, plan: record.plan, messages: [] };
+      else if (record.type === "builderStart" && typeof record.planId === "string" && record.plan) {
+        builder = { planId: record.planId, plan: record.plan, messages: [] };
+        builderObservations.clear();
+      }
       else if (record.type === "builderMessage" && builder && record.planId === builder.planId && record.message) builder.messages.push(record.message);
-      else if (record.type === "builderEnd" && builder?.planId === record.planId) builder = undefined;
+      else if (record.type === "builderEnd" && builder?.planId === record.planId) {
+        builder = undefined;
+        builderObservations.clear();
+      }
       else if (record.type === "steer" && typeof record.steering?.itemId === "string" && typeof record.steering.text === "string") steering.set(record.steering.itemId, record.steering);
       else if (record.type === "steerSettled" && Array.isArray(record.itemIds)) {
         for (const itemId of record.itemIds) {
@@ -683,7 +702,22 @@ export class SessionStore {
           steering.delete(itemId);
         }
       }
-      else if (record.type === "item" && typeof record.item.itemId === "string") items.set(record.item.itemId, record.item);
+      else if (record.type === "item" && typeof record.item.itemId === "string") {
+        items.set(record.item.itemId, record.item);
+        if (builder && record.item.kind === "toolCall" && (record.item.status === "completed" || record.item.status === "failed") && record.item.presentation && typeof record.item.presentation === "object" && !Array.isArray(record.item.presentation)) {
+          const pres = record.item.presentation as Record<string, unknown>;
+          const detail = typeof record.item.failureReason === "string" ? record.item.failureReason : typeof record.item.visibleOutput === "string" ? record.item.visibleOutput : "";
+          builderObservations.set(record.item.itemId, {
+            ...(typeof pres.path === "string" ? { path: pres.path } : {}),
+            ...(typeof pres.command === "string" ? { command: pres.command } : {}),
+            ...(typeof pres.exitCode === "number" ? { exitCode: pres.exitCode } : {}),
+            ...(typeof pres.oldText === "string" ? { oldText: pres.oldText } : {}),
+            ...(typeof pres.newText === "string" ? { newText: pres.newText } : {}),
+            ...(record.item.status === "failed" ? { isError: true } : {}),
+            ...(detail ? { output: detail.split("\n")[0].slice(0, 300) } : {}),
+          });
+        }
+      }
       else if (record.type === "toolStarted" && typeof record.id === "string") {
         started.add(record.id);
         if (record.replay === "safe") safeReplay.add(record.id);
@@ -720,7 +754,10 @@ export class SessionStore {
     };
     stamp(messages);
     stamp(leadMessages);
-    if (builder) stamp(builder.messages);
+    if (builder) {
+      stamp(builder.messages);
+      if (builderObservations.size) builder.observations = [...builderObservations.values()];
+    }
     return { messages, items: [...items.values()], ...(workspaceRestoreIds.size ? { workspaceRestoreIds: [...workspaceRestoreIds] } : {}), ...(unreadable || tornTail ? { damaged: { lines: unreadable, tornTail } } : {}), checkpoint: { ...(turn ? { turn } : {}), approvals: [...approvals.values()] }, ...(steering.size ? { steering: [...steering.values()] } : {}), ...(question ? { question } : {}), ...(delegation ? { delegation } : {}), ...(routes.length ? { routes } : {}), ...(leadMessages.length ? { leadMessages } : {}), ...(builder ? { builder } : {}) };
   }
 

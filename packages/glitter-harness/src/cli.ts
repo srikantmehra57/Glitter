@@ -11,7 +11,7 @@ import { modelLibraryExclusions } from "./model-library-migration.js";
 import { diagnostics } from "./redaction.js";
 import type { UserInputRequest, UserInputResponse } from "./protocol.js";
 import { HELP, PERMISSIONS, UsageError, parseArgs, type CliArgs, type PermissionName } from "./cli/args.js";
-import { appDefaults, harnessDataDir, loadCredentials } from "./cli/config.js";
+import { appDefaults, harnessDataDir, keychainMcpOAuthTokens, loadCredentials } from "./cli/config.js";
 import { Renderer, paint, safeText } from "./cli/render.js";
 
 declare const __GLITTER_VERSION__: string;
@@ -63,6 +63,7 @@ async function main(argv: string[]): Promise<number> {
   const host = new HarnessHost((event, payload) => session.event(event, payload as Json), new SessionStore(dataDir), fetch, {}, () => authorization);
   session.host = host;
   host.setCredentials(credentials);
+  host.setMcpOAuthTokens(keychainMcpOAuthTokens({ keychain: args.keychain }));
   const ruleProblems = host.setPermissionRules(defaults.rules, defaults.protectedPaths).problems;
   if (ruleProblems.length && !args.print) renderer.notice(`Some saved permission rules were skipped: ${ruleProblems.join(" ")}`);
   if (defaults.limits) host.setLimits(defaults.limits);

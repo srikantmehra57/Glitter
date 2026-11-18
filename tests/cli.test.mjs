@@ -22,14 +22,14 @@ after(() => rm(temporary, { recursive: true, force: true }));
 const entry = join(temporary, 'units.ts');
 await writeFile(entry, `
 export { parseArgs, PERMISSIONS, UsageError } from ${JSON.stringify(resolve('packages/glitter-harness/src/cli/args.ts'))};
-export { envCredentials, keychainCredentials, loadCredentials, appDefaults, safeBaseUrl, appDataDir } from ${JSON.stringify(resolve('packages/glitter-harness/src/cli/config.ts'))};
+export { envCredentials, keychainCredentials, keychainMcpOAuthTokens, loadCredentials, appDefaults, safeBaseUrl, appDataDir } from ${JSON.stringify(resolve('packages/glitter-harness/src/cli/config.ts'))};
 export { safeText, toolSummary } from ${JSON.stringify(resolve('packages/glitter-harness/src/cli/render.ts'))};
 export { HarnessHost } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/host.ts'))};
 export { SessionStore } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/store.ts'))};
 `);
 const units = join(temporary, 'units.mjs');
 await build({ entryPoints: [entry], bundle: true, platform: 'node', format: 'esm', outfile: units, logLevel: 'silent' });
-const { parseArgs, PERMISSIONS, UsageError, envCredentials, keychainCredentials, loadCredentials, appDefaults, safeBaseUrl, appDataDir, safeText, toolSummary, HarnessHost, SessionStore } = await import(pathToFileURL(units).href);
+const { parseArgs, PERMISSIONS, UsageError, envCredentials, keychainCredentials, keychainMcpOAuthTokens, loadCredentials, appDefaults, safeBaseUrl, appDataDir, safeText, toolSummary, HarnessHost, SessionStore } = await import(pathToFileURL(units).href);
 
 const cli = join(temporary, 'cli.mjs');
 await build({ entryPoints: [resolve('packages/glitter-harness/src/cli.ts')], bundle: true, platform: 'node', format: 'esm', outfile: cli, logLevel: 'silent', define: { __GLITTER_VERSION__: '"9.9.9-test"' } });
@@ -80,6 +80,17 @@ test('environment keys and addresses lay over the app keychain', () => {
   assert.deepEqual(keychainCredentials(() => { throw new Error('not found'); }), {});
   assert.deepEqual(keychainCredentials(() => 'not json'), {});
   assert.throws(() => envCredentials({ OPENAI_BASE_URL: 'http://evil.example/v1' }), /https address/);
+  const mcpOAuth = keychainMcpOAuthTokens({
+    keychain: true,
+    platform: 'darwin',
+    read: () => JSON.stringify({
+      'https://mcp.example/mcp': { accessToken: 'tok-1', tokenEndpoint: 'https://auth.example/token' },
+      'http://insecure.example/mcp': { accessToken: 'tok-2', tokenEndpoint: 'https://auth.example/token' },
+    }),
+  });
+  assert.equal(mcpOAuth['https://mcp.example/mcp'].accessToken, 'tok-1');
+  assert.equal(mcpOAuth['http://insecure.example/mcp'], undefined);
+  assert.deepEqual(keychainMcpOAuthTokens({ keychain: false, platform: 'darwin', read: () => '{}' }), {});
 });
 
 test('a provider address must be https, or http on this machine', () => {

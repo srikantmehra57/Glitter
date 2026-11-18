@@ -58,6 +58,11 @@ const SUGGEST_TIMEOUT_LIMIT: u64 = 90_000;
 /// MCP server definitions mirror the bridge's config parser bounds.
 const MCP_NAME_LIMIT: usize = 64;
 const MCP_TEXT_LIMIT: usize = 4_096;
+/// Durable memory limits mirror `packages/glitter-harness/src/harness/memory.ts`.
+const MEMORY_TITLE_LIMIT: usize = 120;
+const MEMORY_CONTENT_LIMIT: usize = 1_500;
+const MEMORY_TAGS_LIMIT: usize = 8;
+const MEMORY_TAG_LIMIT: usize = 40;
 const MCP_ARGS_MAX: usize = 64;
 const MCP_MAP_MAX: usize = 64;
 const MCP_KEY_LIMIT: usize = 128;
@@ -586,6 +591,79 @@ struct HarnessMcpRemoveServerParams {
     session_id: String,
     scope: McpScope,
     name: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct HarnessMcpOAuthStartParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agent_id: Option<AgentId>,
+    session_id: String,
+    server_name: String,
+}
+
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum MemoryScope {
+    Project,
+    Global,
+}
+
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum MemoryKind {
+    Fact,
+    Preference,
+    Workflow,
+    Decision,
+    Pitfall,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct MemoryListParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agent_id: Option<AgentId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    grant_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    session_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct MemorySaveParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agent_id: Option<AgentId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    grant_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
+    scope: MemoryScope,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kind: Option<MemoryKind>,
+    title: String,
+    content: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tags: Option<Vec<String>>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct MemoryDeleteParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agent_id: Option<AgentId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    grant_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    session_id: Option<String>,
+    scope: MemoryScope,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    clear_all: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -1338,6 +1416,67 @@ pub fn validate_params(method: &str, params: &Value) -> Result<Value, String> {
             capped(method, "name", &parsed.name, MCP_NAME_LIMIT)?;
             emit(method, &parsed)
         }
+        "harnessMcpOAuthStart" => {
+            let parsed: HarnessMcpOAuthStartParams = parse(method, body)?;
+            check_id(method, "sessionId", &parsed.session_id)?;
+            required(method, "serverName", &parsed.server_name)?;
+            capped(method, "serverName", &parsed.server_name, MCP_NAME_LIMIT)?;
+            emit(method, &parsed)
+        }
+        "memoryList" => {
+            let parsed: MemoryListParams = parse(method, body)?;
+            if let Some(grant) = parsed.grant_id.as_deref() {
+                required(method, "grantId", grant)?;
+                capped(method, "grantId", grant, GRANT_ID_LIMIT)?;
+            }
+            if let Some(session_id) = parsed.session_id.as_deref() {
+                check_id(method, "sessionId", session_id)?;
+            }
+            emit(method, &parsed)
+        }
+        "memorySave" => {
+            let parsed: MemorySaveParams = parse(method, body)?;
+            if let Some(grant) = parsed.grant_id.as_deref() {
+                required(method, "grantId", grant)?;
+                capped(method, "grantId", grant, GRANT_ID_LIMIT)?;
+            }
+            if let Some(session_id) = parsed.session_id.as_deref() {
+                check_id(method, "sessionId", session_id)?;
+            }
+            if let Some(id) = parsed.id.as_deref() {
+                check_id(method, "id", id)?;
+            }
+            required(method, "title", &parsed.title)?;
+            capped(method, "title", &parsed.title, MEMORY_TITLE_LIMIT)?;
+            required(method, "content", &parsed.content)?;
+            capped(method, "content", &parsed.content, MEMORY_CONTENT_LIMIT)?;
+            if let Some(tags) = &parsed.tags {
+                if tags.len() > MEMORY_TAGS_LIMIT {
+                    return Err(format!("{method}: too many tags (limit {MEMORY_TAGS_LIMIT})"));
+                }
+                for tag in tags {
+                    capped(method, "tags", tag, MEMORY_TAG_LIMIT)?;
+                }
+            }
+            emit(method, &parsed)
+        }
+        "memoryDelete" => {
+            let parsed: MemoryDeleteParams = parse(method, body)?;
+            if let Some(grant) = parsed.grant_id.as_deref() {
+                required(method, "grantId", grant)?;
+                capped(method, "grantId", grant, GRANT_ID_LIMIT)?;
+            }
+            if let Some(session_id) = parsed.session_id.as_deref() {
+                check_id(method, "sessionId", session_id)?;
+            }
+            if parsed.clear_all != Some(true) {
+                let id = parsed.id.as_deref().ok_or_else(|| format!("{method}: id or clearAll is required"))?;
+                check_id(method, "id", id)?;
+            } else if let Some(id) = parsed.id.as_deref() {
+                check_id(method, "id", id)?;
+            }
+            emit(method, &parsed)
+        }
         "harnessLimits" => {
             let parsed: HarnessLimitsParams = parse(method, body)?;
             check_limit(method, "maxSteps", parsed.limits.max_steps, LIMIT_MAX_STEPS)?;
@@ -1705,6 +1844,13 @@ mod tests {
             ("harnessMcpAddServer", json!({ "sessionId": "h-1", "scope": "workspace", "server": { "name": "docs", "transport": "stdio", "command": "npx", "args": ["-y", "server-filesystem", "."], "env": { "LOG_LEVEL": "warn" } } })),
             ("harnessMcpAddServer", json!({ "sessionId": "h-1", "scope": "home", "server": { "name": "docs", "transport": "http", "url": "https://example.com/mcp", "headers": { "Authorization": "Bearer token" }, "timeoutMs": 30000 } })),
             ("harnessMcpRemoveServer", json!({ "sessionId": "h-1", "scope": "workspace", "name": "docs" })),
+            ("harnessMcpOAuthStart", json!({ "agentId": "harness", "sessionId": "h-1", "serverName": "docs" })),
+            ("memoryList", json!({ "agentId": "harness" })),
+            ("memoryList", json!({ "agentId": "harness", "grantId": "wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "sessionId": "h-1" })),
+            ("memorySave", json!({ "agentId": "harness", "grantId": "wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "scope": "project", "kind": "decision", "title": "Prefer pnpm", "content": "Always run pnpm test instead of npm test.", "tags": ["tooling"] })),
+            ("memorySave", json!({ "agentId": "harness", "scope": "global", "id": "m-abc12345", "title": "Tone", "content": "Keep diffs minimal." })),
+            ("memoryDelete", json!({ "agentId": "harness", "grantId": "wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "scope": "project", "id": "m-abc12345" })),
+            ("memoryDelete", json!({ "agentId": "harness", "scope": "global", "clearAll": true })),
             ("sendTurn", json!({ "sessionId": "s-1", "text": "instead", "ifBusy": "replace" })),
             ("steerTurn", json!({ "sessionId": "s-1", "text": "more tests" })),
             ("steerTurn", json!({ "sessionId": "s-1", "text": "", "images": [{ "mediaType": "image/png", "base64Data": "eA==" }], "reasoningEffort": "high" })),
@@ -1871,6 +2017,9 @@ mod tests {
         assert!(validate_params("setOrchestrator", &json!({ "agentId": "harness", "sessionId": "h-1", "orchestrator": { "models": { "lead": { "modelId": "anthropic/lead" } } } })).is_err());
         assert!(validate_params("harnessMcpRemoveServer", &json!({ "sessionId": "s", "scope": "workspace" })).is_err());
         assert!(validate_params("harnessMcpRemoveServer", &json!({ "sessionId": "s", "scope": "workspace", "name": "" })).is_err());
+        assert!(validate_params("harnessMcpOAuthStart", &json!({ "sessionId": "s" })).is_err());
+        assert!(validate_params("harnessMcpOAuthStart", &json!({ "sessionId": "s", "serverName": "" })).is_err());
+        assert!(validate_params("harnessMcpOAuthStart", &json!({ "sessionId": "s", "serverName": "docs", "mcpOAuthTokens": {} })).is_err());
         assert!(validate_params("bogus", &json!({})).is_err());
     }
 
@@ -1959,6 +2108,21 @@ mod tests {
         // Error detail truncates instead of echoing a hostile payload back.
         let err = validate_params("sendTurn", &json!({ "sessionId": "s", "text": "t", "veryLongFieldName": "x".repeat(2000) })).unwrap_err();
         assert!(err.len() < 400, "error echoes input: {err}");
+    }
+
+    #[test]
+    fn memory_dtos_enforce_bounds_and_deny_native_fields() {
+        assert!(validate_params("memoryList", &json!({ "workspaceRoot": "/etc" })).is_err());
+        assert!(validate_params("memoryList", &json!({ "harnessMcpTrust": { "workspaceTrusted": true } })).is_err());
+        assert!(validate_params("memorySave", &json!({ "scope": "workspace", "title": "t", "content": "c" })).is_err());
+        assert!(validate_params("memorySave", &json!({ "scope": "project", "kind": "secret", "title": "t", "content": "c" })).is_err());
+        assert!(validate_params("memorySave", &json!({ "scope": "global", "title": "", "content": "c" })).is_err());
+        assert!(validate_params("memorySave", &json!({ "scope": "global", "title": "t".repeat(121), "content": "c" })).is_err());
+        assert!(validate_params("memorySave", &json!({ "scope": "global", "title": "t", "content": "c".repeat(1_501) })).is_err());
+        assert!(validate_params("memorySave", &json!({ "scope": "global", "title": "t", "content": "c", "tags": vec!["x"; 9] })).is_err());
+        assert!(validate_params("memorySave", &json!({ "scope": "global", "title": "t", "content": "c", "tags": ["t".repeat(41)] })).is_err());
+        assert!(validate_params("memoryDelete", &json!({ "scope": "project" })).is_err());
+        assert!(validate_params("memoryDelete", &json!({ "scope": "project", "id": "", "clearAll": false })).is_err());
     }
 
     #[test]

@@ -3,6 +3,8 @@ import { LineFrames, encodeFrame } from "./framing.js";
 import { queueDelta, writeFrame } from "./output.js";
 import { HARNESS_ID, HARNESS_NAME, HarnessHost } from "./harness/host.js";
 import type { McpAuthorization, McpScope, McpServerInput } from "./harness/mcp.js";
+import { nativeMcpOAuthCredentials } from "./harness/mcp-oauth.js";
+import type { MemoryKind, MemoryScope } from "./harness/memory.js";
 import type { WorkspaceRestore } from "./harness/store.js";
 import { nativeProviderCredentials } from "./harness/providers.js";
 import { normalizeModelLibraryImport } from "./model-library-migration.js";
@@ -71,6 +73,11 @@ function write(value: unknown) {
 }
 
 function emit(event: string, payload: unknown) {
+  // Private native-only OAuth storage handoff: intercepted in `lib.rs` before any renderer emit or log.
+  if (event === "mcpOAuthSave" || event === "mcpOAuthClear") {
+    write({ type: "event", event, payload });
+    return;
+  }
   // Streamed text is merged per display frame before it is written (see output.ts).
   if (event === "delta" && queueDelta(payload)) return;
   write({ type: "event", event, payload: diagnosticEvent(event, payload) });
@@ -339,6 +346,9 @@ async function dispatch(method: string, params: Record<string, unknown>) {
   }
   await ensureBrowser();
   harness.setCredentials(nativeProviderCredentials(params.providerKeys));
+  if (params.mcpOAuthTokens !== undefined && params.mcpOAuthTokens !== null) {
+    harness.setMcpOAuthTokens(nativeMcpOAuthCredentials(params.mcpOAuthTokens));
+  }
   if (params.harnessMcpTrust !== undefined && params.harnessMcpTrust !== null) {
     const authorization = params.harnessMcpTrust as McpAuthorization;
     const next = { workspaceTrusted: authorization.workspaceTrusted === true, ...(typeof authorization.configurationDigest === "string" ? { configurationDigest: authorization.configurationDigest } : {}), ...(typeof authorization.homeConfigurationDigest === "string" ? { homeConfigurationDigest: authorization.homeConfigurationDigest } : {}) };
@@ -429,6 +439,8 @@ async function dispatchHarness(method: string, params: Record<string, unknown>) 
       return harness.addMcpServer({ sessionId, scope: mcpScope(params.scope), server: mcpServerInput(params.server) });
     case "harnessMcpRemoveServer":
       return harness.removeMcpServer({ sessionId, scope: mcpScope(params.scope), name: String(params.name ?? "") });
+    case "harnessMcpOAuthStart":
+      return harness.startMcpOAuth({ sessionId, serverName: String(params.serverName ?? "") });
     case "respondUserInput":
       if (!params.response || typeof params.response !== "object") throw new Error("Question response is required.");
       return harness.respondUserInput({ sessionId, userInputId: String(params.userInputId ?? ""), response: params.response as UserInputResponse });
@@ -522,6 +534,48 @@ async function dispatchHarness(method: string, params: Record<string, unknown>) 
         childSessionId: String(params.childSessionId ?? ""),
         excludeItems: typeof params.excludeItems === "boolean" ? params.excludeItems : undefined,
       });
+    case "memoryList": {
+      const trust = sessionId
+        ? (harnessAuthorizations.get(sessionId) ?? harnessAuthorizations.get(""))
+        : harnessAuthorizations.get("");
+      if (!sessionId) harnessAuthorizations.delete("");
+      return harness.memoryList({
+        ...(sessionId ? { sessionId } : {}),
+        ...(workspaceRoot ? { workspaceRoot } : {}),
+        projectTrusted: trust?.workspaceTrusted === true,
+      });
+    }
+    case "memorySave": {
+      const trust = sessionId
+        ? (harnessAuthorizations.get(sessionId) ?? harnessAuthorizations.get(""))
+        : harnessAuthorizations.get("");
+      if (!sessionId) harnessAuthorizations.delete("");
+      return harness.memorySave({
+        ...(sessionId ? { sessionId } : {}),
+        ...(workspaceRoot ? { workspaceRoot } : {}),
+        projectTrusted: trust?.workspaceTrusted === true,
+        id: typeof params.id === "string" ? params.id : undefined,
+        scope: String(params.scope ?? "") as MemoryScope,
+        kind: typeof params.kind === "string" ? (params.kind as MemoryKind) : undefined,
+        title: String(params.title ?? ""),
+        content: String(params.content ?? ""),
+        tags: Array.isArray(params.tags) ? params.tags.filter((tag): tag is string => typeof tag === "string") : undefined,
+      });
+    }
+    case "memoryDelete": {
+      const trust = sessionId
+        ? (harnessAuthorizations.get(sessionId) ?? harnessAuthorizations.get(""))
+        : harnessAuthorizations.get("");
+      if (!sessionId) harnessAuthorizations.delete("");
+      return harness.memoryDelete({
+        ...(sessionId ? { sessionId } : {}),
+        ...(workspaceRoot ? { workspaceRoot } : {}),
+        projectTrusted: trust?.workspaceTrusted === true,
+        scope: String(params.scope ?? "") as MemoryScope,
+        id: typeof params.id === "string" ? params.id : undefined,
+        clearAll: params.clearAll === true,
+      });
+    }
     default:
       throw new Error(`${harness.spec.name} does not support ${method}.`);
   }

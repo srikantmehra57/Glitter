@@ -14,6 +14,8 @@ import { entryKey, libraryFile, loadLibrary, MAX_LIBRARY_MODELS, normalizeEntry,
 import { ExtensionRegistry, type HookEvents, type HookFailure, type HookName, type TurnContext, type TurnContributions } from "./registry.js";
 import type { UserInputResponse } from "../protocol.js";
 import { McpManager, addMcpServer as writeMcpServer, mcpExtension, readMcpConfig, readMcpServers, removeMcpServer as eraseMcpServer, type McpAuthorization, type McpScope, type McpServerInput } from "./mcp.js";
+import type { McpOAuthCredentials } from "./mcp-oauth.js";
+import { MemoryStore, memoryExtension, type MemoryDeleteInput, type MemorySaveInput } from "./memory.js";
 import { DELEGATE_LEAF_PROFILE, DELEGATE_PROFILE, DELEGATE_READONLY_PROFILE, MAX_DELEGATED_STEPS, MAX_DELEGATION_DEPTH, MAX_PARALLEL_TASKS, delegationExtension, type DelegationRequest, type DelegationResult, type ParallelDelegationResult, type ParallelTask } from "./delegation.js";
 import { ASK_USER_TOOL, EXIT_PLAN_TOOL, planReviewQuestion, questionRequest, settlement, type Asked, type PendingQuestion } from "./questions.js";
 import { discoverSkills, expandInvocation, skillIcon, skillsExtension } from "./skills.js";
@@ -380,7 +382,44 @@ type Live = {
   /** Models that already failed in this turn, so a chain never retries one. */
   failedTurn?: string;
   failedModels?: Set<string>;
+  /** Deferred MCP tools discovered by `tool_search` in this thread, kept across turns so the tool list and prompt-cache prefix stay stable. */
+  activatedTools: Set<string>;
 };
+
+const ACTIVATED_MCP_LINE = /^(mcp__[A-Za-z0-9_-]+|mcp_read_resource|mcp_get_prompt)(?: \([^)]*\))? — /gm;
+const isDeferredMcpTool = (name: string) => name.startsWith("mcp__") || name === "mcp_read_resource" || name === "mcp_get_prompt";
+
+function addActivatedFromSearchOutput(target: Set<string>, text: string) {
+  for (const match of text.matchAll(ACTIVATED_MCP_LINE)) {
+    if (match[1]) target.add(match[1]);
+  }
+}
+
+function restoredActivatedTools(messages: readonly ChatMessage[], items: readonly Json[] = [], question?: PendingQuestion): Set<string> {
+  const active = new Set<string>();
+  for (const message of messages) {
+    if (message.role === "assistant") {
+      for (const call of message.toolCalls ?? []) {
+        if (isDeferredMcpTool(call.name)) active.add(call.name);
+      }
+    } else if (message.role === "tool") {
+      for (const result of message.results) {
+        if (isDeferredMcpTool(result.name)) active.add(result.name);
+        else if (result.name === "tool_search") addActivatedFromSearchOutput(active, result.output);
+      }
+    }
+  }
+  for (const item of items) {
+    if (item.kind !== "toolCall") continue;
+    if (typeof item.tool === "string" && isDeferredMcpTool(item.tool)) active.add(item.tool);
+    else if (item.tool === "tool_search" && typeof item.visibleOutput === "string") addActivatedFromSearchOutput(active, item.visibleOutput);
+  }
+  for (const result of question?.results ?? []) {
+    if (isDeferredMcpTool(result.name)) active.add(result.name);
+    else if (result.name === "tool_search") addActivatedFromSearchOutput(active, result.output);
+  }
+  return active;
+}
 
 /** One call's result. A call that asks the user also carries its questions and its transcript item. */
 type CallResult = { id: string; name: string; output: string; isError?: boolean; question?: Asked; item?: Json; activate?: readonly string[]; images?: ImagePart[]; observation?: ToolObservation };
@@ -468,6 +507,7 @@ export class HarnessHost {
   private readonly emit: Emit;
   private readonly tuning: OrchestratorTuning;
   private readonly mcp: McpManager;
+  private readonly memory: MemoryStore;
   /** Tools, prompt sections and hooks. Each turn works from a snapshot taken when it starts. */
   readonly registry = new ExtensionRegistry();
 
@@ -483,6 +523,12 @@ export class HarnessHost {
     this.registry.register({ id: "rules", guards: [(input) => this.rules.guard(input)] });
     this.mcp = new McpManager(this.homeDir, emit);
     this.registry.register(mcpExtension(this.mcp));
+    this.memory = new MemoryStore(store.root);
+    this.memory.onRepair = (message) => this.emit("agentNotice", { scope: "storage", level: "warning", message });
+    this.registry.register(memoryExtension({
+      store: this.memory,
+      projectRootFor: (context) => this.memoryRootFor(context.sessionId, context.workspaceRoot),
+    }));
     // With no one to answer, the model is not offered a way to ask, nor a plan review to leave Plan mode by.
     if (this.limits.approvalChannel !== false) this.registry.register({
       id: "questions",
@@ -502,6 +548,12 @@ export class HarnessHost {
       this.learnedWindows.clear();
       this.learnedKey = key;
     }
+  }
+
+  /** The native shell injects the keychain's MCP OAuth tokens into MCP-bearing requests. */
+  setMcpOAuthTokens(credentials: McpOAuthCredentials | undefined) {
+    if (!credentials) return;
+    this.mcp.setOAuthCredentials(credentials);
   }
 
   get running() { return true; }
@@ -541,6 +593,7 @@ export class HarnessHost {
     while (this.opening.size || this.closing.size || this.deleting.size || this.delegating.size) await new Promise((resolve) => setTimeout(resolve, 10));
     for (const sessionId of [...this.sessions.keys()]) await this.closeSession({ sessionId });
     await this.store.releaseAll();
+    await this.memory.settled();
     await stopAllShells();
     await this.mcp.close();
   }
@@ -939,8 +992,8 @@ export class HarnessHost {
     } finally { this.opening.delete(meta.sessionId); }
   }
 
-  private track(meta: SessionMeta, messages: ChatMessage[], approvalMode?: string): Live {
-    const live: Live = { meta, messages, mcpAuthorization: this.authorization(meta.sessionId) ?? { workspaceTrusted: false }, approvalMode: APPROVAL_MODES.has(approvalMode as ApprovalMode) ? approvalMode as ApprovalMode : "promptUnmatched", grants: [], prompting: false, controller: null, turnId: "idle", counter: 0, nonce: randomUUID().slice(0, 8), usage: { promptTokens: meta.usage?.promptTokens ?? 0, outputTokens: meta.usage?.outputTokens ?? 0, cacheReadTokens: meta.usage?.cacheReadTokens ?? 0, cacheWriteTokens: meta.usage?.cacheWriteTokens ?? 0 }, queue: [], steering: [], replacing: false, repeatCount: 0, leadMessages: [] };
+  private track(meta: SessionMeta, messages: ChatMessage[], approvalMode?: string, activatedTools?: Set<string>): Live {
+    const live: Live = { meta, messages, mcpAuthorization: this.authorization(meta.sessionId) ?? { workspaceTrusted: false }, approvalMode: APPROVAL_MODES.has(approvalMode as ApprovalMode) ? approvalMode as ApprovalMode : "promptUnmatched", grants: [], prompting: false, controller: null, turnId: "idle", counter: 0, nonce: randomUUID().slice(0, 8), usage: { promptTokens: meta.usage?.promptTokens ?? 0, outputTokens: meta.usage?.outputTokens ?? 0, cacheReadTokens: meta.usage?.cacheReadTokens ?? 0, cacheWriteTokens: meta.usage?.cacheWriteTokens ?? 0 }, queue: [], steering: [], replacing: false, repeatCount: 0, leadMessages: [], activatedTools: activatedTools ?? restoredActivatedTools(messages) };
     this.sessions.set(meta.sessionId, live);
     return live;
   }
@@ -1006,7 +1059,7 @@ export class HarnessHost {
       meta.mode = policy.planMode ? "plan" : "build";
       await this.store.update(options.sessionId, { delegation: policy, mode: meta.mode });
     }
-    const live = this.track(meta, messages, policy ? policy.approvalMode : options.approvalMode);
+    const live = this.track(meta, messages, policy ? policy.approvalMode : options.approvalMode, restoredActivatedTools(messages, items, question));
     live.permissionWorkspaceRoot = options.permissionWorkspaceRoot ?? meta.workspaceRoot;
     live.workspaceRestoreIds = new Set(workspaceRestoreIds);
     live.steering = steering ?? [];
@@ -1579,6 +1632,8 @@ export class HarnessHost {
       const reason = stopped ? "The user stopped this turn." : failed ? error : run.capped ? `The delegated task reached its step limit after ${stepCap} steps without finishing.` : "";
       const reply = [reason, run.text].filter(Boolean).join("\n\n");
       const text = reply.length > 30_000 ? `${reply.slice(0, 29_980)}\n… [truncated]` : reply;
+      const { items: childItems } = await this.store.read(childSessionId).catch(() => ({ items: [] as Array<Record<string, unknown>> }));
+      const { artifactRefs, evidenceRefs } = this.childReferences(childItems);
       this.emitItem(parent, {
         ...base,
         status: stopped ? "cancelled" : failed ? "failed" : "completed",
@@ -1586,9 +1641,9 @@ export class HarnessHost {
         durationMs: Date.now() - started,
         ...(failed || stopped
           ? { failureReason: reason }
-          : { result: { summary: request.description, text, capped: run.capped, artifactRefs: [], evidenceRefs: [] } }),
+          : { result: { summary: request.description, text, capped: run.capped, artifactRefs, evidenceRefs } }),
       }, true);
-      return { childSessionId, text, failed: failed || stopped, stopped, capped: run.capped };
+      return { childSessionId, text, failed: failed || stopped, stopped, capped: run.capped, artifactRefs, evidenceRefs };
     } catch (error) {
       if (!announced) throw error;
       const stopped = controller.signal.aborted;
@@ -1604,8 +1659,63 @@ export class HarnessHost {
     }
   }
 
+  private childReferences(items: ReadonlyArray<Record<string, unknown>>): { artifactRefs: string[]; evidenceRefs: string[] } {
+    const artifacts = new Set<string>();
+    const evidence = new Set<string>();
+    const addArtifact = (ref?: string) => {
+      const clean = ref?.trim();
+      if (clean && artifacts.size < 20) artifacts.add(clean);
+    };
+    const addEvidence = (ref?: string) => {
+      const clean = ref?.trim();
+      if (clean && evidence.size < 20) evidence.add(clean);
+    };
+    for (const item of items) {
+      if (item.kind !== "toolCall" || (item.status !== "completed" && item.status !== "failed")) continue;
+      const pres = item.presentation && typeof item.presentation === "object" && !Array.isArray(item.presentation) ? item.presentation as Record<string, unknown> : undefined;
+      if (!pres) continue;
+      if (typeof pres.artifactPath === "string") addArtifact(pres.artifactPath);
+      if (pres.kind === "diff" && typeof pres.path === "string" && item.status === "completed") addArtifact(pres.path);
+      else if ((pres.kind === "read" || pres.kind === "list" || pres.kind === "grep" || pres.kind === "web") && typeof pres.path === "string" && item.status === "completed") addEvidence(pres.path);
+      else if (pres.kind === "terminal" && typeof pres.command === "string") {
+        const exit = typeof pres.exitCode === "number" ? pres.exitCode : item.status === "completed" ? 0 : 1;
+        addEvidence(`${pres.command.replace(/\s+/g, " ").slice(0, 120)} (exit ${exit})`);
+      }
+    }
+    return { artifactRefs: [...artifacts], evidenceRefs: [...evidence] };
+  }
+
   async delegate(context: TurnContext, request: DelegationRequest, signal?: AbortSignal): Promise<DelegationResult> {
     return this.runDelegate(context, request, signal);
+  }
+
+  async inspectChild(context: TurnContext, childSessionId: string): Promise<string> {
+    const { session, history } = await this.readChildSession({ sessionId: context.sessionId, childSessionId });
+    const items = history.items;
+    const { artifactRefs, evidenceRefs } = this.childReferences(items);
+    const lines: string[] = [
+      `Child session: ${session.sessionId}`,
+      ...(session.title ? [`Objective: ${session.title}`] : []),
+      ...(artifactRefs.length ? [`Artifacts: ${artifactRefs.join(", ")}`] : []),
+      ...(evidenceRefs.length ? [`Evidence: ${evidenceRefs.join(", ")}`] : []),
+    ];
+    const entries: string[] = [];
+    for (const item of items) {
+      if (item.kind === "userMessage" && typeof item.text === "string" && item.text.trim()) {
+        entries.push(`[Prompt] ${item.text.trim().slice(0, 1_000)}`);
+      } else if (item.kind === "toolCall") {
+        const tool = typeof item.tool === "string" ? item.tool : "tool";
+        const status = typeof item.status === "string" ? item.status : "completed";
+        const pres = item.presentation && typeof item.presentation === "object" && !Array.isArray(item.presentation) ? item.presentation as Record<string, unknown> : undefined;
+        const target = typeof pres?.path === "string" ? pres.path : typeof pres?.command === "string" ? pres.command.replace(/\s+/g, " ").slice(0, 120) : "";
+        const snippet = typeof item.visibleOutput === "string" ? item.visibleOutput.trim().replace(/\s+/g, " ").slice(0, 400) : "";
+        entries.push(`[Tool ${tool}${target ? ` · ${target}` : ""} · ${status}]${snippet ? ` ${snippet}` : ""}`);
+      } else if (item.kind === "agentMessage" && typeof item.text === "string" && item.text.trim()) {
+        entries.push(`[Reply] ${item.text.trim().slice(0, 2_000)}`);
+      }
+    }
+    lines.push(entries.length ? `Transcript (${entries.length} item${entries.length === 1 ? "" : "s"}):\n${entries.join("\n")}` : "Transcript: no recorded items.");
+    return lines.join("\n\n");
   }
 
   canParallelExplore(context: TurnContext): boolean {
@@ -1644,7 +1754,7 @@ export class HarnessHost {
           const child = await this.store.meta(childId);
           if (child?.delegation?.parentSessionId === sessionId) {
             if (!this.sessions.has(childId)) await this.resumeSession({ sessionId: childId, workspaceRoot: child.workspaceRoot, approvalMode: child.delegation.approvalMode });
-            output = `The delegated task was interrupted. Its child session is ${childId}. Its outcome is unknown. Do not start another child for this task. Read that child session before deciding whether any work remains.`;
+            output = `The delegated task was interrupted. Its child session is ${childId}. Its outcome is unknown. Do not start another child for this task. Read that child session with task({ child_session_id: "${childId}" }) before deciding whether any work remains.`;
           }
         }
       }
@@ -1697,6 +1807,13 @@ export class HarnessHost {
   private scopedRules(live: Live): CompiledRules {
     const owner = this.surface(live);
     return this.workspaceRules.get(owner.permissionWorkspaceRoot ?? owner.meta.workspaceRoot) ?? this.emptyRules;
+  }
+
+  private memoryRootFor(sessionId: string, fallback: string): string {
+    const live = this.sessions.get(sessionId);
+    if (!live) return fallback;
+    const owner = this.surface(live);
+    return owner.permissionWorkspaceRoot ?? owner.meta.workspaceRoot;
   }
 
   private emitUsage(live: Live) {
@@ -1852,6 +1969,55 @@ export class HarnessHost {
     const live = this.requireLive(options.sessionId);
     await eraseMcpServer(live.meta.workspaceRoot, this.homeDir, options.scope, options.name);
     return this.mcpConfig(options);
+  }
+
+  /** Start an OAuth 2.1 + PKCE sign-in flow for a configured HTTP MCP server. */
+  async startMcpOAuth(options: { sessionId: string; serverName: string }) {
+    const live = this.requireLive(options.sessionId);
+    return this.mcp.startOAuth(live.meta.workspaceRoot, this.mcpAuthorization(live), options.sessionId, options.serverName);
+  }
+
+  /** Inspect durable global and (when trusted) project memories. */
+  async memoryList(options: { sessionId?: string; workspaceRoot?: string; projectTrusted?: boolean } = {}) {
+    if (options.sessionId) {
+      const live = this.requireLive(options.sessionId);
+      const workspaceRoot = options.workspaceRoot?.trim() || this.memoryRootFor(live.meta.sessionId, live.meta.workspaceRoot);
+      return this.memory.list({ workspaceRoot, projectTrusted: this.workspaceTrusted(live) });
+    }
+    return this.memory.list({
+      workspaceRoot: options.workspaceRoot,
+      projectTrusted: options.projectTrusted === true,
+    });
+  }
+
+  /** Save or update a durable memory entry on behalf of the user or UI. */
+  async memorySave(options: MemorySaveInput & { sessionId?: string; projectTrusted?: boolean }) {
+    let workspaceRoot = options.workspaceRoot;
+    let projectTrusted = options.projectTrusted === true;
+    if (options.sessionId) {
+      const live = this.requireLive(options.sessionId);
+      workspaceRoot = workspaceRoot?.trim() || this.memoryRootFor(live.meta.sessionId, live.meta.workspaceRoot);
+      projectTrusted = this.workspaceTrusted(live);
+    }
+    if (options.scope === "project" && !projectTrusted) {
+      throw new Error("Trust this workspace before saving project memories.");
+    }
+    return this.memory.save({ ...options, workspaceRoot });
+  }
+
+  /** Delete one durable memory entry, or clear all entries in a scope. */
+  async memoryDelete(options: MemoryDeleteInput & { sessionId?: string; projectTrusted?: boolean }) {
+    let workspaceRoot = options.workspaceRoot;
+    let projectTrusted = options.projectTrusted === true;
+    if (options.sessionId) {
+      const live = this.requireLive(options.sessionId);
+      workspaceRoot = workspaceRoot?.trim() || this.memoryRootFor(live.meta.sessionId, live.meta.workspaceRoot);
+      projectTrusted = this.workspaceTrusted(live);
+    }
+    if (options.scope === "project" && !projectTrusted) {
+      throw new Error("Trust this workspace before deleting project memories.");
+    }
+    return this.memory.delete({ ...options, workspaceRoot });
   }
 
   async sendTurn(options: { sessionId: string; text: string; reasoningEffort?: string; images?: Array<{ mediaType: string; base64Data: string }>; ifBusy?: "queue" | "steer" | "replace"; skill?: SkillInvocation; forcedShape?: OrchestratorShape; workspaceRestores?: WorkspaceRestore[] }) {
@@ -2602,8 +2768,9 @@ export class HarnessHost {
       // Once per turn: a mid-turn edit of AGENTS.md must not change the cached prefix.
       const system = await this.systemPrompt(live, contributions);
       // Deferred tools (MCP) stay out of every request until tool_search names
-      // them; an activated name is advertised for the rest of this turn.
-      const active = new Set<string>();
+      // them; once activated, a tool stays in the thread's tool list across
+      // turns so later turns do not rediscover it or rewrite the cache prefix.
+      const active = live.activatedTools;
       const offered = () => contributions.schemas.filter((schema) => !contributions.tools.get(schema.name)?.deferred || active.has(schema.name));
       // Routing is decided once, before any role model runs. Its model and stage
       // stay fixed for the turn, including every tool step.
@@ -2868,7 +3035,7 @@ export class HarnessHost {
       for (const result of results) {
         for (const name of result.activate ?? []) if (contributions.tools.has(name)) input.active.add(name);
       }
-      if (input.collect) for (const result of results) this.collectObservation(input.collect, result);
+      if (input.collect) for (const result of results) this.collectObservation(input.collect, result, live);
       if (results.some((result) => result.question)) {
         // The turn ends with the questions. Their answer completes this tool message in a new turn.
         await this.parkQuestion(live, input.turnId, results, input.questionTarget === "builder" && live.builder ? { builder: { planId: live.builder.planId } } : undefined);
@@ -3348,6 +3515,21 @@ export class HarnessHost {
     };
 
     const observations: BuildObservations = { files: new Map(), checks: [], patches: [] };
+    for (const earlier of resumed?.observations ?? []) {
+      this.collectObservation(observations, {
+        id: "resumed",
+        name: "resumed",
+        output: earlier.output ?? "",
+        ...(earlier.isError ? { isError: true } : {}),
+        observation: {
+          ...(earlier.path ? { path: earlier.path } : {}),
+          ...(earlier.command ? { command: earlier.command } : {}),
+          ...(earlier.exitCode !== undefined ? { exitCode: earlier.exitCode } : {}),
+          ...(earlier.oldText !== undefined ? { oldText: earlier.oldText } : {}),
+          ...(earlier.newText !== undefined ? { newText: earlier.newText } : {}),
+        },
+      });
+    }
     const takeOver = async (reason: string, builtText: string): Promise<{ text: string; capped: boolean; asked: boolean }> => {
       record.takeovers.push(`builder:${reason}`.slice(0, 300));
       record.reasonCodes.push("execution:takeover");
@@ -3586,7 +3768,7 @@ export class HarnessHost {
 
   private async startBuilderSession(live: Live, planId: string, plan: OrchestratorPlan, seed: ChatMessage) {
     if (live.builder) await this.endBuilderSession(live);
-    live.builder = { planId, plan, messages: [seed] };
+    live.builder = { planId, plan, messages: [seed], observations: [] };
     await this.store.append(live.meta.sessionId, [{ type: "builderStart", planId, plan }, { type: "builderMessage", planId, message: seed }]);
   }
 
@@ -3694,9 +3876,21 @@ export class HarnessHost {
     if (!live.muted) this.emit("agentNotice", { sessionId: live.meta.sessionId, level: "warning", message: `${HARNESS_NAME} stopped after ${cap} steps. Send a message to continue.` });
   }
 
-  private collectObservation(collect: BuildObservations, result: CallResult) {
+  private collectObservation(collect: BuildObservations, result: CallResult, live?: Live) {
     const observation = result.observation;
     if (!observation) return;
+    if (live?.builder) {
+      live.builder.observations ??= [];
+      live.builder.observations.push({
+        ...(observation.path ? { path: observation.path } : {}),
+        ...(observation.command ? { command: observation.command } : {}),
+        ...(observation.exitCode !== undefined ? { exitCode: observation.exitCode } : {}),
+        ...(observation.oldText !== undefined ? { oldText: observation.oldText } : {}),
+        ...(observation.newText !== undefined ? { newText: observation.newText } : {}),
+        ...(result.isError ? { isError: true } : {}),
+        ...(result.output ? { output: result.output.split("\n")[0].slice(0, 300) } : {}),
+      });
+    }
     if (observation.path && (observation.oldText !== undefined || observation.newText !== undefined)) {
       const delta = lineDelta(observation.oldText ?? "", observation.newText ?? "");
       const current = collect.files.get(observation.path) ?? { added: 0, removed: 0 };
@@ -4236,7 +4430,7 @@ export class HarnessHost {
       ...(presentation.oldText !== undefined ? { oldText: presentation.oldText } : {}),
       ...(presentation.newText !== undefined ? { newText: presentation.newText } : {}),
     } : undefined;
-    if (kind !== "delegate") this.emitItem(live, {
+    if (kind !== "delegate" || result.value.kind === "read") this.emitItem(live, {
       ...base,
       status: result.isError ? "failed" : "completed",
       visibleOutput: visible,

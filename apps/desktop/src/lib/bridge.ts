@@ -8,7 +8,7 @@ import { MOCK_FILES, MOCK_GIT, MOCK_GIT_GRAPH, MOCK_MODELS, MOCK_THREADS, mockAd
 import type { ProviderStatus } from "./providers";
 export type { ProviderStatus } from "./providers";
 import type { DiagnosticsSnapshot, EditorChoice, SupportPaths, ThemeMode, BrowserControlResult, BrowserFrame, BrowserStateEvent, Model, UserModelEntry } from "./types";
-import type { AgentId, AgentSessionConfig, ApprovalRequest, CatalogEntry, CatalogInstallResult, CatalogList, CatalogRemoveResult, GithubPreview, MarketplaceSource, PluginInstallOutcome, PluginLibrary, PluginUpdate, ContextUsage, Detection, DroppedFile, GitBranch, GitGraph, GoalState, HarnessMcpConfig, HarnessMcpConfigServer, HarnessMcpReview, HarnessMcpScope, HarnessMcpServerInput, ModelCall, PlanItem, PullRequest, GitReview, GitReviewRequest, GitSnapshot, SessionConfig, SessionMetadata, SnapshotRestore, ThreadWorktree, TokenUsage, TranscriptItem, TurnSnapshot, UserInputRequest, WorkspaceFile, WorktreeRemoval, OrchestratorProbeResult, OrchestratorRole, OrchestratorRoute } from "./types";
+import type { AgentId, AgentSessionConfig, ApprovalRequest, CatalogEntry, CatalogInstallResult, CatalogList, CatalogRemoveResult, GithubPreview, MarketplaceSource, PluginInstallOutcome, PluginLibrary, PluginUpdate, ContextUsage, Detection, DroppedFile, GitBranch, GitGraph, GoalState, HarnessMcpConfig, HarnessMcpConfigServer, HarnessMcpOAuthStatus, HarnessMcpReview, HarnessMcpScope, HarnessMcpServerInput, ModelCall, PlanItem, PullRequest, GitReview, GitReviewRequest, GitSnapshot, SessionConfig, SessionMetadata, SnapshotRestore, ThreadWorktree, TokenUsage, TranscriptItem, TurnSnapshot, UserInputRequest, WorkspaceFile, WorktreeRemoval, OrchestratorProbeResult, OrchestratorRole, OrchestratorRoute } from "./types";
 
 /**
  * The payload each bridge event carries, declared once here instead of being
@@ -50,6 +50,7 @@ export interface BridgeEventPayloads {
   viewGap: { sessionId: string; after: string; next: string };
   viewGapHealed: { sessionId: string; after: string; next: string };
   skillChanged: { sessionId: string };
+  mcpOAuthChanged: { status: HarnessMcpOAuthStatus };
   turnError: { sessionId: string; turnId?: string; error?: string; code?: string };
   gapError: { sessionId: string; turnId?: string; error?: string; reason?: string; after?: string; next?: string };
   turnSnapshot: TurnSnapshot;
@@ -176,6 +177,24 @@ let previewMcpConfig: HarnessMcpConfig = {
   error: null,
 };
 let previewMcpConsent: { trusted: boolean; configurationDigest?: string } = { trusted: false };
+let previewMcpOAuth: HarnessMcpOAuthStatus[] = [];
+let previewMemories: { global: import("./types").MemoryEntry[]; project: import("./types").MemoryEntry[] } = {
+  global: [
+    {
+      id: "m-previewglobal1",
+      scope: "global",
+      kind: "preference",
+      title: "Concise diffs",
+      content: "Keep edits minimal and preserve existing docstrings unless asked.",
+      tags: ["style"],
+      createdAt: "2026-11-18T10:00:00.000Z",
+      updatedAt: "2026-11-18T10:00:00.000Z",
+      lastAccessedAt: "2026-11-18T10:00:00.000Z",
+      hits: 2,
+    },
+  ],
+  project: [],
+};
 const previewMcpDigest = () => `preview:${previewMcpConfig.servers.map((server) => `${server.source}:${server.name}:${server.transport}:${server.command ?? server.url ?? ""}:${server.args}:${server.envKeys.join(",")}:${server.headerKeys.join(",")}`).join("|")}`;
 const previewMcpReview = (): HarnessMcpReview => {
   const configurationDigest = previewMcpDigest();
@@ -375,6 +394,52 @@ function mockBridge(method: string, params: Record<string, unknown>): unknown {
     case "harnessMcpRemoveServer":
       previewMcpConfig = { ...previewMcpConfig, servers: previewMcpConfig.servers.filter((row) => !(row.name === params.name && row.source === params.scope)) };
       return previewMcpConfig;
+    case "harnessMcpOAuthStart": {
+      const server = previewMcpConfig.servers.find((row) => row.name === params.serverName);
+      if (!server?.url) throw new Error("Choose an HTTP MCP server first.");
+      if (!previewMcpOAuth.some((row) => row.serverUrl === server.url)) {
+        previewMcpOAuth = [...previewMcpOAuth, { serverUrl: server.url, connected: true, hasRefreshToken: true }];
+      }
+      return { authorizeUrl: `${server.url}?preview_oauth=1`, serverUrl: server.url };
+    }
+    case "memoryList": {
+      const trusted = Boolean(params.grantId);
+      return {
+        global: previewMemories.global,
+        project: trusted ? previewMemories.project : [],
+        ...(trusted ? { projectRoot: "/preview/workspace" } : {}),
+        projectTrusted: trusted,
+        maxEntriesPerScope: 100,
+      } satisfies import("./types").MemorySnapshot;
+    }
+    case "memorySave": {
+      const scope = params.scope === "project" ? "project" : "global";
+      const now = new Date().toISOString();
+      const id = typeof params.id === "string" && params.id ? params.id : `m-preview${Date.now().toString(36)}`;
+      const entry: import("./types").MemoryEntry = {
+        id,
+        scope,
+        kind: (typeof params.kind === "string" ? params.kind : "fact") as import("./types").MemoryKind,
+        title: String(params.title ?? "").trim(),
+        content: String(params.content ?? "").trim(),
+        tags: Array.isArray(params.tags) ? params.tags.map(String) : [],
+        createdAt: now,
+        updatedAt: now,
+        lastAccessedAt: now,
+        hits: 0,
+      };
+      const existing = previewMemories[scope].filter((item) => item.id !== id && item.title.toLowerCase() !== entry.title.toLowerCase());
+      previewMemories = { ...previewMemories, [scope]: [entry, ...existing] };
+      return { entry, created: existing.length === previewMemories[scope].length - 1, evicted: 0 };
+    }
+    case "memoryDelete": {
+      const scope = params.scope === "project" ? "project" : "global";
+      const clearAll = params.clearAll === true;
+      const before = previewMemories[scope].length;
+      const next = clearAll ? [] : previewMemories[scope].filter((item) => item.id !== params.id);
+      previewMemories = { ...previewMemories, [scope]: next };
+      return { deleted: before - next.length, scope, ...(typeof params.id === "string" ? { id: params.id } : {}), ...(clearAll ? { clearAll: true } : {}) };
+    }
     case "catalogList":
       return previewCatalogList();
     case "catalogInstall": {
@@ -847,6 +912,19 @@ export async function consentMcp(grantId: string, approve: boolean, expectedDige
     return;
   }
   await invoke<void>("consent_mcp", { grantId, approve, expectedDigest: expectedDigest ?? null });
+}
+
+export async function mcpOAuthStatus(): Promise<HarnessMcpOAuthStatus[]> {
+  if (!isTauri()) return previewMcpOAuth;
+  return invoke<HarnessMcpOAuthStatus[]>("mcp_oauth_status");
+}
+
+export async function mcpOAuthDisconnect(serverUrl: string): Promise<HarnessMcpOAuthStatus[]> {
+  if (!isTauri()) {
+    previewMcpOAuth = previewMcpOAuth.filter((row) => row.serverUrl !== serverUrl);
+    return previewMcpOAuth;
+  }
+  return invoke<HarnessMcpOAuthStatus[]>("mcp_oauth_disconnect", { serverUrl });
 }
 
 /** The bundled extension store. Installation is native: no CLI and no network. */

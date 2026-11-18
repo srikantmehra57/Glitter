@@ -383,9 +383,287 @@ pub async fn provider_key_set(provider: String, key: Option<String>, base_url: O
     .map_err(|_| "Credential store task failed".to_string())?
 }
 
+#[cfg(not(test))]
+const MCP_OAUTH_ACCOUNT: &str = "mcp-oauth-tokens";
+const MCP_OAUTH_TOKEN_LIMIT: usize = 16_384;
+const MCP_OAUTH_MAX_SERVERS: usize = 64;
+
+/// OAuth credential for one remote MCP server, keyed by its canonical resource
+/// URL (`https://host[:port]/path`). Tokens live only in the OS keychain and
+/// are injected into the bridge; the renderer ever only receives `McpOAuthStatus`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpOAuthCredential {
+    pub access_token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh_token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_secret: Option<String>,
+    pub token_endpoint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authorization_server: Option<String>,
+}
+
+/// Non-secret OAuth status surfaced to the renderer for a configured MCP URL.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpOAuthStatus {
+    pub server_url: String,
+    pub connected: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    pub has_refresh_token: bool,
+}
+
+static MCP_OAUTH_TOKENS: Mutex<Option<std::collections::BTreeMap<String, McpOAuthCredential>>> = Mutex::new(None);
+#[cfg(test)]
+static TEST_MCP_OAUTH_STORE: Mutex<Option<std::collections::BTreeMap<String, McpOAuthCredential>>> = Mutex::new(None);
+
+#[cfg(not(test))]
+fn mcp_oauth_entry() -> Result<keyring::Entry, String> {
+    keyring::Entry::new(SERVICE, MCP_OAUTH_ACCOUNT).map_err(|_| "Could not access the system credential store".into())
+}
+
+/// Canonicalize an MCP or OAuth endpoint URL to `scheme://host[:port]/path`,
+/// refusing non-HTTPS remote endpoints, userinfo, and control characters.
+pub fn canonical_mcp_url(raw: &str, keep_query: bool) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > PROVIDER_URL_LIMIT || trimmed.chars().any(char::is_control) {
+        return Err("That MCP URL is not valid.".into());
+    }
+    let (scheme, rest) = if let Some(rest) = trimmed.strip_prefix("https://") {
+        ("https", rest)
+    } else if let Some(rest) = trimmed.strip_prefix("http://") {
+        ("http", rest)
+    } else {
+        return Err("An MCP OAuth URL must use https:// (or http://localhost).".into());
+    };
+    let rest_no_frag = rest.split('#').next().unwrap_or("");
+    let (authority, path_and_query) = match rest_no_frag.find('/') {
+        Some(idx) => (&rest_no_frag[..idx], &rest_no_frag[idx..]),
+        None => match rest_no_frag.find('?') {
+            Some(idx) => (&rest_no_frag[..idx], &rest_no_frag[idx..]),
+            None => (rest_no_frag, "/"),
+        },
+    };
+    if authority.is_empty() || authority.contains('@') {
+        return Err("That MCP URL is not valid.".into());
+    }
+    let (host, port) = if authority.starts_with('[') {
+        match authority.find(']') {
+            Some(end) => {
+                let host = &authority[..=end];
+                let tail = &authority[end + 1..];
+                let port = tail.strip_prefix(':');
+                if !tail.is_empty() && port.is_none() {
+                    return Err("That MCP URL is not valid.".into());
+                }
+                (host.to_ascii_lowercase(), port)
+            }
+            None => return Err("That MCP URL is not valid.".into()),
+        }
+    } else {
+        match authority.rfind(':') {
+            Some(idx) => (authority[..idx].to_ascii_lowercase(), Some(&authority[idx + 1..])),
+            None => (authority.to_ascii_lowercase(), None),
+        }
+    };
+    if host.is_empty() {
+        return Err("That MCP URL is not valid.".into());
+    }
+    if scheme == "http" && host != "localhost" && host != "127.0.0.1" && host != "[::1]" {
+        return Err("Use https://, or http:// only on this Mac (localhost).".into());
+    }
+    let port_suffix = match port {
+        Some(p) => {
+            if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
+                return Err("That MCP URL has an invalid port.".into());
+            }
+            if (scheme == "https" && p == "443") || (scheme == "http" && p == "80") {
+                String::new()
+            } else {
+                format!(":{p}")
+            }
+        }
+        None => String::new(),
+    };
+    let path = if keep_query {
+        if path_and_query.starts_with('/') {
+            path_and_query.to_string()
+        } else {
+            format!("/{path_and_query}")
+        }
+    } else {
+        let p = path_and_query.split('?').next().unwrap_or("/");
+        if p.is_empty() { "/".to_string() } else { p.to_string() }
+    };
+    Ok(format!("{scheme}://{host}{port_suffix}{path}"))
+}
+
+fn check_oauth_secret_field(value: &str, label: &str) -> Result<String, String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed.len() > MCP_OAUTH_TOKEN_LIMIT || trimmed.chars().any(char::is_control) {
+        return Err(format!("Invalid MCP OAuth {label}."));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn check_oauth_optional_field(value: Option<String>, limit: usize, label: &str) -> Result<Option<String>, String> {
+    match value.map(|v| v.trim().to_string()).filter(|v| !v.is_empty()) {
+        None => Ok(None),
+        Some(v) => {
+            if v.len() > limit || v.chars().any(char::is_control) {
+                return Err(format!("Invalid MCP OAuth {label}."));
+            }
+            Ok(Some(v))
+        }
+    }
+}
+
+fn mcp_oauth_read_locked() -> Result<std::collections::BTreeMap<String, McpOAuthCredential>, String> {
+    #[cfg(test)]
+    {
+        return Ok(TEST_MCP_OAUTH_STORE.lock().map_err(|_| "Credential store lock failed")?.clone().unwrap_or_default());
+    }
+    #[cfg(not(test))]
+    {
+        match mcp_oauth_entry()?.get_password() {
+            Ok(raw) => Ok(serde_json::from_str::<std::collections::BTreeMap<String, McpOAuthCredential>>(&raw).unwrap_or_default()),
+            Err(keyring::Error::NoEntry) => Ok(Default::default()),
+            Err(_) => Err("Could not read MCP OAuth tokens from the system credential store.".into()),
+        }
+    }
+}
+
+fn mcp_oauth_write_locked(tokens: &std::collections::BTreeMap<String, McpOAuthCredential>) -> Result<(), String> {
+    #[cfg(test)]
+    {
+        *TEST_MCP_OAUTH_STORE.lock().map_err(|_| "Credential store lock failed")? = Some(tokens.clone());
+    }
+    #[cfg(not(test))]
+    #[cfg(target_os = "macos")]
+    {
+        let entry = mcp_oauth_entry()?;
+        if tokens.is_empty() {
+            match entry.delete_credential() {
+                Ok(()) | Err(keyring::Error::NoEntry) => {}
+                Err(_) => return Err("Could not clear MCP OAuth tokens.".into()),
+            }
+        } else {
+            let raw = serde_json::to_string(tokens).map_err(|err| err.to_string())?;
+            entry.set_password(&raw).map_err(|_| "Could not save the MCP OAuth token in the system credential store.".to_string())?;
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        return Err("Secure credential storage is unavailable on this platform".into());
+    }
+    if let Ok(mut cached) = MCP_OAUTH_TOKENS.lock() {
+        *cached = Some(tokens.clone());
+    }
+    Ok(())
+}
+
+fn mcp_oauth_tokens_locked() -> Result<std::collections::BTreeMap<String, McpOAuthCredential>, String> {
+    if let Some(known) = MCP_OAUTH_TOKENS.lock().ok().and_then(|cached| cached.clone()) {
+        return Ok(known);
+    }
+    #[cfg(target_os = "macos")]
+    let tokens = mcp_oauth_read_locked()?;
+    #[cfg(not(target_os = "macos"))]
+    let tokens: std::collections::BTreeMap<String, McpOAuthCredential> = return Err("Secure credential storage is unavailable on this platform".into());
+    if let Ok(mut cached) = MCP_OAUTH_TOKENS.lock() {
+        *cached = Some(tokens.clone());
+    }
+    Ok(tokens)
+}
+
+pub fn mcp_oauth_tokens_value() -> Result<std::collections::BTreeMap<String, McpOAuthCredential>, String> {
+    if let Some(known) = MCP_OAUTH_TOKENS.lock().ok().and_then(|cached| cached.clone()) {
+        return Ok(known);
+    }
+    let _guard = CREDENTIAL_LOCK.lock().map_err(|_| "Credential store lock failed")?;
+    mcp_oauth_tokens_locked()
+}
+
+fn mcp_oauth_status_list(tokens: &std::collections::BTreeMap<String, McpOAuthCredential>) -> Vec<McpOAuthStatus> {
+    tokens.iter().map(|(server_url, cred)| McpOAuthStatus {
+        server_url: server_url.clone(),
+        connected: true,
+        expires_at: cred.expires_at,
+        scope: cred.scope.clone(),
+        has_refresh_token: cred.refresh_token.is_some(),
+    }).collect()
+}
+
+pub fn mcp_oauth_save(server_url: &str, cred: McpOAuthCredential) -> Result<McpOAuthStatus, String> {
+    let key = canonical_mcp_url(server_url, false)?;
+    let token_endpoint = canonical_mcp_url(&cred.token_endpoint, true)?;
+    let authorization_server = cred.authorization_server.as_deref().map(|v| canonical_mcp_url(v, false)).transpose()?;
+    let normalized = McpOAuthCredential {
+        access_token: check_oauth_secret_field(&cred.access_token, "access token")?,
+        refresh_token: check_oauth_optional_field(cred.refresh_token, MCP_OAUTH_TOKEN_LIMIT, "refresh token")?,
+        token_type: check_oauth_optional_field(cred.token_type, 64, "token type")?,
+        expires_at: cred.expires_at,
+        scope: check_oauth_optional_field(cred.scope, 2_048, "scope")?,
+        client_id: check_oauth_optional_field(cred.client_id, 512, "client id")?,
+        client_secret: check_oauth_optional_field(cred.client_secret, MCP_OAUTH_TOKEN_LIMIT, "client secret")?,
+        token_endpoint,
+        authorization_server,
+    };
+    let _guard = CREDENTIAL_LOCK.lock().map_err(|_| "Credential store lock failed")?;
+    let mut tokens = mcp_oauth_tokens_locked()?;
+    if !tokens.contains_key(&key) && tokens.len() >= MCP_OAUTH_MAX_SERVERS {
+        return Err("Sign out from an MCP server before connecting another.".into());
+    }
+    let status = McpOAuthStatus {
+        server_url: key.clone(),
+        connected: true,
+        expires_at: normalized.expires_at,
+        scope: normalized.scope.clone(),
+        has_refresh_token: normalized.refresh_token.is_some(),
+    };
+    tokens.insert(key, normalized);
+    mcp_oauth_write_locked(&tokens)?;
+    Ok(status)
+}
+
+pub fn mcp_oauth_remove(server_url: &str) -> Result<Vec<McpOAuthStatus>, String> {
+    let key = canonical_mcp_url(server_url, false)?;
+    let _guard = CREDENTIAL_LOCK.lock().map_err(|_| "Credential store lock failed")?;
+    let mut tokens = mcp_oauth_tokens_locked()?;
+    tokens.remove(&key);
+    mcp_oauth_write_locked(&tokens)?;
+    Ok(mcp_oauth_status_list(&tokens))
+}
+
+#[tauri::command]
+pub async fn mcp_oauth_status() -> Result<Vec<McpOAuthStatus>, String> {
+    tauri::async_runtime::spawn_blocking(|| mcp_oauth_tokens_value().map(|tokens| mcp_oauth_status_list(&tokens)))
+        .await
+        .map_err(|_| "Credential store task failed".to_string())?
+}
+
+#[tauri::command]
+pub async fn mcp_oauth_disconnect(server_url: String) -> Result<Vec<McpOAuthStatus>, String> {
+    tauri::async_runtime::spawn_blocking(move || mcp_oauth_remove(&server_url))
+        .await
+        .map_err(|_| "Credential store task failed".to_string())?
+}
+
 /// Every account this app keeps under its keychain service.
 #[cfg(any(target_os = "macos", test))]
-const ACCOUNTS: &[&str] = &["muse-api-key", "workspace-grants", "agent-pins", "acp-isolation-consent", "provider-keys"];
+const ACCOUNTS: &[&str] = &["muse-api-key", "workspace-grants", "agent-pins", "acp-isolation-consent", "provider-keys", "mcp-oauth-tokens"];
 
 /// The reads and writes `carry_over` needs: the keychain in the app, a map in tests.
 #[cfg(any(target_os = "macos", test))]
@@ -708,5 +986,52 @@ mod tests {
         assert!(preserve_legacy_key(&vault, "new", "another").is_err(), "never replace either existing key");
         let locked = MapVault { broken: Some("muse-api-key"), ..MapVault::default() };
         assert!(preserve_legacy_key(&locked, "new", "older").is_err());
+    }
+
+    #[test]
+    fn mcp_oauth_tokens_bind_to_canonical_url_and_never_surface_secrets_in_status() {
+        let _fixture = PROVIDER_FIXTURE_LOCK.lock().unwrap();
+        {
+            let _guard = CREDENTIAL_LOCK.lock().unwrap();
+            *MCP_OAUTH_TOKENS.lock().unwrap() = None;
+            *TEST_MCP_OAUTH_STORE.lock().unwrap() = None;
+        }
+        assert!(canonical_mcp_url("http://remote.example/mcp", false).is_err());
+        assert!(canonical_mcp_url("https://user:pw@remote.example/mcp", false).is_err());
+        assert_eq!(canonical_mcp_url("https://MCP.Example.com:443/v1?foo=bar#frag", false).unwrap(), "https://mcp.example.com/v1");
+        assert_eq!(canonical_mcp_url("http://127.0.0.1:8080/mcp", false).unwrap(), "http://127.0.0.1:8080/mcp");
+
+        let saved = mcp_oauth_save(
+            "https://MCP.Example.com/mcp?unused=1",
+            McpOAuthCredential {
+                access_token: "oauth-access-secret".into(),
+                refresh_token: Some("oauth-refresh-secret".into()),
+                token_type: Some("Bearer".into()),
+                expires_at: Some(1_800_000_000_000),
+                scope: Some("read write".into()),
+                client_id: Some("client-1".into()),
+                client_secret: Some("client-secret-value".into()),
+                token_endpoint: "https://auth.example.com/token".into(),
+                authorization_server: Some("https://auth.example.com".into()),
+            },
+        ).unwrap();
+        assert_eq!(saved.server_url, "https://mcp.example.com/mcp");
+        assert!(saved.connected);
+        assert!(saved.has_refresh_token);
+
+        let all = mcp_oauth_tokens_value().unwrap();
+        assert!(all.contains_key("https://mcp.example.com/mcp"));
+        let status_json = serde_json::to_string(&mcp_oauth_status_list(&all)).unwrap();
+        assert!(!status_json.contains("oauth-access-secret"));
+        assert!(!status_json.contains("oauth-refresh-secret"));
+        assert!(!status_json.contains("client-secret-value"));
+
+        let remaining = mcp_oauth_remove("https://mcp.example.com/mcp").unwrap();
+        assert!(remaining.is_empty());
+        {
+            let _guard = CREDENTIAL_LOCK.lock().unwrap();
+            *MCP_OAUTH_TOKENS.lock().unwrap() = None;
+            *TEST_MCP_OAUTH_STORE.lock().unwrap() = None;
+        }
     }
 }

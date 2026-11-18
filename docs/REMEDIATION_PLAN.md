@@ -37,9 +37,7 @@ cross-provider tool-id normalization and per-thread browser pages are
 implemented the same day. D3.6's persistent shell state is implemented the same
 day, with the packaged desktop check unrun. D4.13's side chats are implemented
 the same day, with the packaged desktop interaction unrun. D4.6's per-thread
-spend cap and automatic fallback chains are implemented the same day. D4.3's
-`tools/list_changed` refresh and MCP tool-result images are implemented the same
-day; the rest of MCP depth remains open. D3.5 is recorded as macOS-only for this
+spend cap and automatic fallback chains are implemented the same day. D4.3 (MCP depth: `tools/list_changed`, tool-result images, schema bounds, server-side cancel, session re-initialization, cross-turn activated tools, legacy SSE, resources/prompts, OAuth 2.1 + PKCE and multi-server profiling) is implemented as of 2026-11-18, with a live hosted packaged OAuth round-trip still unrun. D3.5 is recorded as macOS-only for this
 release line, with review triggers in DECISIONS.md. D4.10's workspace permission
 rules are implemented 2026-11-16: additive global and workspace lists,
 grant-bound synchronization, worktree/delegation inheritance and CLI parity.
@@ -381,6 +379,18 @@ exfiltrate data while "offline", or talk its way past a deny rule.
       `.inetloc`, `.jar`, `.pkg`/`.mpkg`, `.prefPane`, `.mobileconfig`,
       `.shortcut`, `.saver`, `.scptd`, `.applescript`; the native test checks
       every listed extension in upper case.
+- [x] **F0.11 Block loopback, private and link-local `web_fetch` targets (M2).**
+      Refuse `localhost` (`*.localhost`), mDNS/internal domains (`*.local`,
+      `*.internal`), and loopback, link-local (`169.254.0.0/16`, `fe80::/10`),
+      RFC 1918, CGNAT, ULA, unspecified or multicast IPv4/IPv6 addresses
+      (including IPv4-mapped and NAT64 IPv6 literals) in `webUrl`, and resolve
+      hostnames before each request and redirect hop to refuse DNS-rebound
+      private/loopback targets in every permission mode including Full access.
+      **Done 2026-11-17** (decision: "`web_fetch` refuses loopback, private and
+      link-local targets" in DECISIONS.md). Evidence: `F0 / M2` test in
+      `tests/harness.test.mjs` covering IPv4/IPv6 literals, internal hostnames,
+      DNS resolution to loopback/metadata/IPv6 loopback, and redirects to
+      link-local metadata.
 
 **Primary surfaces:** `apps/desktop/src-tauri/src/lib.rs` (git calls),
 `packages/glitter-harness/src/isolation.ts`,
@@ -422,18 +432,24 @@ long sessions.
 A single tool, stream or disk error must not corrupt a file, freeze every
 thread, or kill the process.
 
-- [x] **F1.1 Encoding/binary guard on edit and write (C3, L6).** Detect
+- [x] **F1.1 Encoding/binary guard and confined writes on edit and write (C3, L6, L1).** Detect
       non-UTF-8/binary content before editing (reuse the read tool's null-byte
       check, extended to invalid UTF-8); refuse with a clear message rather than
       round-tripping through UTF-8. Preserve original encoding/line endings on
-      write. Make the CRLF mismatch error explain the cause.
-      **Done 2026-11-14.** `read_file`, `edit_file`, `multi_edit` and `write_file`
+      write. Make the CRLF mismatch error explain the cause. Re-verify path
+      confinement and open with `O_NOFOLLOW` on write (`writeConfined`) so a
+      symlink planted after `confine()` cannot redirect the write (L1).
+      **Done 2026-11-14 (C3, L6) and 2026-11-17 (L1).** `read_file`, `edit_file`, `multi_edit` and `write_file`
       refuse binary, non-UTF-8 and over-8 MB files with a message that says what
       to do; the approval card is not drawn for an edit that cannot run. A file
       with CRLF throughout takes a multi-line edit and keeps its endings; a mixed
-      file's error names the cause. A byte order mark survives. Evidence: three
+      file's error names the cause. A byte order mark survives. `write_file`,
+      `edit_file` and `multi_edit` write via `writeConfined`, which re-checks
+      `confine(root, rawPath)` after parent creation and opens the target with
+      `O_NOFOLLOW`. Evidence: four
       tests in `tests/harness.test.mjs` (Latin-1 and PNG bytes unchanged, no
-      U+FFFD written; the size cap; CRLF and mixed endings).
+      U+FFFD written; the size cap; CRLF and mixed endings; `F1 / L1` symlink
+      swap refusal).
 - [x] **F1.2 Shell exit and pipe semantics (H3).** Resolve the shell tool on
       process **exit**, not only on pipe close; on timeout/Stop kill the whole
       process group **and** any descendant holding the stdout/stderr pipe so the
@@ -868,6 +884,15 @@ always-on paid CI suite. (Former upgrade Phase 1 + Orchestrator baselines/3.5–
       comparisons, not guesses; write the exit report (3.7) with chosen defaults,
       evidence and rejected options. Replay a resumed Builder's earlier
       observations into the build report.
+      **Resumed Builder observation replay done 2026-11-18** (decision: "Resumed
+      Builder sessions replay earlier tool observations into the build report"
+      in DECISIONS.md). `SessionStore.read` reconstructs `builder.observations`
+      from completed/failed tool-call items emitted while a Builder session is
+      open (`builderStart` before `builderEnd`), and `runLeadGuided` replays
+      them into `BuildObservations` so pre-question file diffs and command
+      checks reach the `BuildReport` and Lead review after `ask_user` and
+      session restarts. Evidence: `D1.5` test in `tests/harness.test.mjs`. Live
+      baselines and corpus tuning remain open (blocked on provider keys/spend).
 
 **Primary surfaces:** `evals/harness/`, `evals/orchestrator/`, `tests/fixtures`,
 `harness/host.ts`, `harness/wire.ts`, usage events, `DEVELOPMENT.md`; CI for
@@ -1315,7 +1340,7 @@ trust a published task-success baseline.
 
 ## Phase D4 — Competitive parity (good to have)
 
-**Status:** in progress (D4.2, D4.6, D4.10, D4.13, D4.15 and D4.16 done; D4.1's read-only parallel exploration implemented with concurrent writers deferred; D4.3's `tools/list_changed`, result images, schema validation, server-side cancel and session re-initialise done, MCP depth remains open; D4.15 is independent of the D1 baseline) · **Depends on:** D1–D3 · **Gate for:** feature-count
+**Status:** in progress (D4.2, D4.3, D4.6, D4.10, D4.13, D4.15 and D4.16 done; D4.1's read-only parallel exploration, artifact/evidence references and model-side child-transcript inspection implemented with concurrent writers deferred; D4.15 is independent of the D1 baseline) · **Depends on:** D1–D3 · **Gate for:** feature-count
 parity with the leaders.
 
 - [ ] **D4.1 Parallel subagents on existing worktrees.** Former upgrade Phase
@@ -1356,8 +1381,15 @@ parity with the leaders.
       interactions were not run for this harness-only slice. Specialist reviews
       were attempted but unavailable because their configured model could not
       run; local review and regression tests supplied the available checks.
-      Residuals, still open: structured artifact/evidence references, model-side
-      child-transcript inspection, concurrent writing children, a worktree and
+      **Artifact/evidence references and child-transcript inspection done 2026-11-18**
+      (decision: "Delegated children report artifact and evidence references and
+      support parent transcript inspection" in DECISIONS.md). `childReferences`
+      in `harness/host.ts` populates `artifactRefs` and `evidenceRefs` on
+      `subagent` cards and in `task`/`explore` tool results, and `task` accepts
+      `child_session_id` (`inspectChild`) to read a delegated child's transcript
+      through the parent's session binding without starting a new child.
+      Evidence: `D4.1` test in `tests/harness.test.mjs`.
+      Residuals, still open: concurrent writing children, a worktree and
       derived grant per writer, conflict-aware merge (D6.5), and a measured
       task-level win against the D1 baseline. No live-provider quality claim is
       made; the packaged interaction remains maintainer-owned.
@@ -1373,7 +1405,7 @@ parity with the leaders.
       combined change set: 934 Node tests passed (one real-browser test skipped),
       517 UI tests and 234 native tests. An earlier full run timed out waiting
       for an export response; that test passed alone and in the later full run.
-- [ ] **D4.3 MCP depth (6.2 + OAuth).** Profile discovery latency, schema tokens,
+- [x] **D4.3 MCP depth (6.2 + OAuth).** Profile discovery latency, schema tokens,
       generations, tool-result sizes and shutdown with many servers/tools;
       optimize only where measured. Add MCP OAuth, resources and prompts (today
       only static headers work, so most hosted servers cannot connect). Pass
@@ -1431,11 +1463,67 @@ parity with the leaders.
       forgets the session out of band, then sees a second initialize, a retry
       with the new id and a second tools/list). Gates: `npm run typecheck -w
       @glitter/harness`, the focused Node test and the 27 MCP tests.
-      **Still open:** legacy SSE, HTTP change notifications, OAuth,
-      resources/prompts and cross-turn activated tools.
-- [ ] **D4.4 Durable cross-session memory.** A memory substrate that survives
+      **Cross-turn activated tools done 2026-11-17** (decision: "Activated MCP
+      tools stay loaded across turns and resume" in DECISIONS.md). Each live
+      session keeps `activatedTools` across turns and seeds it on resume from
+      `mcp__*` calls and `tool_search` results in the saved log, so follow-up
+      turns keep the same tool-list prefix without rediscovery or cache
+      invalidation (M20). Evidence: `D4.3 / M20` in `tests/harness.test.mjs`.
+      **Legacy SSE transport, HTTP change notifications and MCP resources/prompts done 2026-11-18**
+      (decision: "HTTP MCP supports legacy 2024-11-05 SSE, change notifications
+      and MCP resources and prompts" in DECISIONS.md). `transport: "sse"` is
+      accepted, a 404/405 on initial `POST` `initialize` falls back to the
+      2024-11-05 `GET` event-stream handshake with same-origin endpoint
+      validation, both Streamable-HTTP and legacy SSE honor catalog-change
+      notifications (closing L12), and servers advertising
+      `capabilities.resources` or `capabilities.prompts` expose their resources
+      and prompt templates through `tool_search`, `mcp_read_resource` and
+      `mcp_get_prompt` under the existing MCP permission pipeline. Evidence:
+      `D4.3 / L12` and `D4.3` in `tests/harness.test.mjs`.
+      **MCP OAuth and multi-server profiling done 2026-11-18** (decision:
+      "HTTP MCP supports OAuth 2.1 with PKCE and keychain-stored tokens" in
+      DECISIONS.md). Remote HTTP MCP servers support OAuth 2.1 Authorization Code
+      + PKCE (`S256`) with RFC 9728 / RFC 8414 / OIDC discovery, optional RFC
+      7591 dynamic client registration, `127.0.0.1` loopback callbacks,
+      proactive/401 `refresh_token` rotation, `invalid_grant` revocation,
+      keychain-only native storage (`mcp-oauth-tokens` in `credentials.rs`)
+      with private `mcpOAuthSave`/`mcpOAuthClear` bridge handoff, CLI keychain
+      reads, and Sign in / Sign out controls in `ExtensionsView.tsx`. Profiling
+      16 servers (12 HTTP + 4 stdio, 2,000 tools) measured 148 ms discovery,
+      0.8 ms snapshot, 11.4 ms shutdown, and ~99% token savings via deferred
+      `tool_search` (2,368 vs 233,316 tokens); `generationPrompt` was bounded at
+      12,000 chars (120 chars per label) so long resource URIs cannot bloat the
+      stable prompt. Evidence: `D4.3` OAuth and multi-server tests in
+      `tests/harness.test.mjs`, `credentials.rs`, `dto.rs`, `bridge-dispatch.test.mjs`,
+      `cli.test.mjs` and `ExtensionsView.test.tsx`. Residual: a packaged desktop
+      browser OAuth sign-in round-trip against a live hosted server remains
+      maintainer-owned.
+- [x] **D4.4 Durable cross-session memory.** A memory substrate that survives
       restarts and projects — the dimension models still handle badly (Letta's
       Terminal-Bench win over Claude Code is the evidence).
+      **Done 2026-11-18** (`DECISIONS.md`, `AGENT_GUIDE.md`, `DESIGN_SYSTEM.md`):
+      implemented `MemoryStore` and `memoryExtension` in
+      `packages/glitter-harness/src/harness/memory.ts`, persisted under
+      `<harnessDir>/memory/` (`global.json` and per-project SHA-256 JSON files
+      under `projects/`, atomic temp+rename writes with `0o700`/`0o600` and
+      `.bak` fallback recovery) outside workspaces and invisible to sandboxed
+      shells (`sessionLogRoots`). Keys project memory by canonical
+      `permissionWorkspaceRoot ?? workspaceRoot` so linked worktree threads share
+      their source repository's memory, gates project memory reads/writes on
+      native `workspaceTrusted`, enforces bounds (`MAX_ENTRIES_PER_SCOPE = 100`
+      with oldest-used eviction, `120`-char titles, `1,500`-char notes, `8`
+      tags, `MAX_MEMORY_PROMPT_CHARS = 4,000` in the turn's `stable` cached
+      prompt), rejects secrets/credentials via `redaction.ts`, and offers
+      read-only `memory_search` in Plan mode and delegation while restricting
+      `memory_save` / `memory_delete` to top-level Build mode. Native trust
+      boundary (`memoryList` / `memorySave` / `memoryDelete` in `lib.rs` &
+      `dto.rs`), CLI storage sharing (`cli.ts`), store actions (`store.ts`),
+      preview mocks (`bridge.ts`), and `MemoryCard.tsx` in Settings → Threads
+      let users inspect, add, delete, and clear scopes. Evidence: `tests/harness.test.mjs`,
+      `tests/bridge-dispatch.test.mjs`, `dto.rs`, and `MemoryCard.test.tsx`.
+      Residual: automatic end-of-turn background extraction/consolidation is not
+      run implicitly; agents save memories explicitly via `memory_save` or the
+      user edits them in Settings → Threads.
 - [ ] **D4.5 Language-server diagnostics.** Feed compiler/linter errors back after
       edits automatically instead of via bash.
 - [x] **D4.6 Model fallback chains + per-thread spend caps.** Automatic failover on

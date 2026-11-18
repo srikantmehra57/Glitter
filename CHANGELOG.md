@@ -15,6 +15,47 @@ superseded, including the retired Muse and ACP integrations.
 
 ### Added
 
+- **Durable cross-session memory.** Glitter now persists bounded project and
+  global memories (`memory_search`, `memory_save`, `memory_delete`) across
+  restarts and linked worktrees in `<harnessDir>/memory/`, injects a cache-stable
+  summary into every turn, rejects secrets/credentials, enforces read-only
+  access in Plan mode and untrusted workspaces, and adds management controls in
+  Settings → Threads.
+- **MCP OAuth sign-in and keychain token storage.** Remote HTTP MCP servers
+  now support OAuth 2.1 (Authorization Code + PKCE `S256`, RFC 9728/8414
+  discovery, dynamic client registration, and automatic token refresh) from
+  Extensions → MCP servers, storing tokens in the OS keychain and sharing them
+  with the `glitter` CLI.
+- **MCP resources and prompt templates.** MCP servers that advertise
+  `capabilities.resources` or `capabilities.prompts` expose their resources and
+  prompt templates through `tool_search`, `mcp_read_resource` and
+  `mcp_get_prompt`, with live refresh on `notifications/resources/list_changed`
+  and `notifications/prompts/list_changed`.
+- **Delegated artifact/evidence references and child transcript inspection.**
+  Completed `task` and `explore` runs attach bounded `artifactRefs` and
+  `evidenceRefs` to their subagent cards and tool output, and `task` accepts
+  `child_session_id` to read an earlier delegated child's transcript.
+- **Resumed Builder observation replay.** When an Orchestrator Builder session
+  continues after `ask_user` or a session restart, its earlier file edits and
+  command check results are replayed into the final build report and Lead
+  review.
+- **Activated MCP tools persist across turns and resume.** MCP tools discovered
+  through `tool_search` stay loaded for the rest of the thread and are restored
+  from the saved transcript when a thread is resumed, so follow-up turns do not
+  need to rediscover them or invalidate the prompt-cache prefix.
+- **Legacy HTTP+SSE MCP servers and HTTP tool-change notices.** MCP servers that
+  use the 2024-11-05 HTTP+SSE transport (`transport: "sse"` or an endpoint that
+  expects `GET` `text/event-stream`) now connect with same-origin endpoint
+  verification, and both Streamable-HTTP and legacy SSE servers refresh their
+  tools on `notifications/tools/list_changed`.
+- **`web_fetch` blocks loopback, private and link-local addresses.** The
+  built-in `web_fetch` tool refuses `localhost`, `.local`/`.internal` domains,
+  private/loopback/link-local IPv4 and IPv6 literals, redirects to those
+  addresses, and hostnames that resolve in DNS to private or loopback IPs in
+  every permission mode.
+- **Symlink-safe built-in file writes.** `write_file`, `edit_file` and
+  `multi_edit` re-verify workspace confinement after directory creation and open
+  target files with `O_NOFOLLOW`, refusing a symlink planted after validation.
 - **Expired MCP sessions recover on their own.** If a streamable-HTTP MCP
   server forgets the session it negotiated with the app, the agent starts a new
   one and retries the call once, then reloads that server's tools for the next

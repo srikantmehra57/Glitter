@@ -130,8 +130,8 @@ export type SkillRow = {
 };
 
 /** A server the Harness started from `.glitter/mcp.json`; `tools` is what its last listing returned. */
-export type HarnessMcpServer = { name: string; transport: string; tools: number };
-export type HarnessMcpStatus = { servers: HarnessMcpServer[]; error: string | null };
+export type HarnessMcpServer = { name: string; transport: string; tools: number; resources?: number; prompts?: number };
+export type HarnessMcpStatus = { servers: HarnessMcpServer[]; error: string | null; authRequired?: string[] };
 /** Which `.glitter/mcp.json` a server lives in; the workspace file wins a duplicate name. */
 export type HarnessMcpScope = "workspace" | "home";
 /** A configured server for the management list. Values from env and headers never reach the renderer, only their key names. */
@@ -144,9 +144,18 @@ export type HarnessMcpConfigServer = {
   args: number;
   envKeys: string[];
   headerKeys: string[];
+  oauthConfigured?: boolean;
   error?: string;
 };
 export type HarnessMcpConfig = { servers: HarnessMcpConfigServer[]; error: string | null };
+/** Non-secret OAuth status for a configured HTTP MCP server URL. */
+export type HarnessMcpOAuthStatus = {
+  serverUrl: string;
+  connected: boolean;
+  expiresAt?: number;
+  scope?: string;
+  hasRefreshToken: boolean;
+};
 /** Native, digest-bound approval for the exact workspace and home MCP files reviewed in Extensions. */
 export type HarnessMcpReview = { trusted: boolean; current: boolean; hasWorkspaceConfig: boolean; configurationDigest: string };
 /** A server the app may add; env and header values are written once and never read back. */
@@ -892,4 +901,28 @@ export const EFFORT_LABELS: Record<ReasoningEffort, string> = {
   xhigh: "Extra high",
   max: "Max",
   ultra: "Ultra",
+};
+
+export type MemoryScope = "project" | "global";
+export type MemoryKind = "fact" | "preference" | "workflow" | "decision" | "pitfall";
+
+export type MemoryEntry = {
+  id: string;
+  scope: MemoryScope;
+  kind: MemoryKind;
+  title: string;
+  content: string;
+  tags: string[];
+  createdAt: string;
+  updatedAt: string;
+  lastAccessedAt: string;
+  hits: number;
+};
+
+export type MemorySnapshot = {
+  global: MemoryEntry[];
+  project: MemoryEntry[];
+  projectRoot?: string;
+  projectTrusted: boolean;
+  maxEntriesPerScope: number;
 };

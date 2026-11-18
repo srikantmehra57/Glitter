@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { existsSync, realpathSync, statSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readFile, readdir, stat, unlink, writeFile } from "node:fs/promises";
+import { constants as fsConstants, existsSync, realpathSync, statSync } from "node:fs";
+import { chmod, mkdir, mkdtemp, open, readFile, readdir, stat, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { StringDecoder } from "node:string_decoder";
@@ -41,9 +41,9 @@ export type ToolValue =
   /** A tool on an external MCP server; the text is the server's own result. */
   | { kind: "mcp"; server: string; tool: string; text: string; isError?: boolean }
   /** A delegated child agent's final reply. */
-  | { kind: "task"; childSessionId: string; summary: string; text: string; failed?: boolean }
+  | { kind: "task"; childSessionId: string; summary: string; text: string; failed?: boolean; artifactRefs?: string[]; evidenceRefs?: string[] }
   /** Several independent read-only children, each with its own outcome. */
-  | { kind: "explore"; results: Array<{ description: string; childSessionId?: string; text: string; failed?: boolean; stopped?: boolean; capped?: boolean }> }
+  | { kind: "explore"; results: Array<{ description: string; childSessionId?: string; text: string; failed?: boolean; stopped?: boolean; capped?: boolean; artifactRefs?: string[]; evidenceRefs?: string[] }> }
   /** The browser's current page and a receipt for the requested action. */
   | { kind: "browser"; path: string; text: string }
   /** A fetched page or a search, as text the model reads. */
@@ -519,7 +519,11 @@ export function render(value: ToolValue, continuation?: Continuation): string {
     case "explore":
       text = value.results.map((result) => {
         const status = result.stopped ? "stopped" : result.failed ? "failed" : result.capped ? "incomplete (step limit)" : "finished";
-        return `${result.description}: ${status}${result.childSessionId ? ` (child session: ${result.childSessionId})` : ""}\n${result.text}`;
+        const refs = [
+          ...(result.artifactRefs?.length ? [`Artifacts: ${result.artifactRefs.join(", ")}`] : []),
+          ...(result.evidenceRefs?.length ? [`Evidence: ${result.evidenceRefs.join(", ")}`] : []),
+        ].join("\n");
+        return [`${result.description}: ${status}${result.childSessionId ? ` (child session: ${result.childSessionId})` : ""}`, refs, result.text].filter(Boolean).join("\n");
       }).join("\n\n");
       break;
     case "browser":
@@ -1020,17 +1024,42 @@ async function grepTool(root: string, input: Record<string, unknown>, signal?: A
   return { value, continuation };
 }
 
+/**
+ * Write UTF-8 text to a confined workspace path without following a final-component
+ * symlink planted after `confine()` ran. Re-checks confinement after parent directories
+ * exist and opens the target with `O_NOFOLLOW`.
+ */
+export async function writeConfined(root: string, rawPath: string, expectedPath: string, content: string): Promise<void> {
+  await mkdir(dirname(expectedPath), { recursive: true });
+  const rechecked = confine(root, rawPath);
+  if (rechecked !== expectedPath) throw new ToolError(`${rawPath} changed while it was being written.`);
+  const flags = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC | (fsConstants.O_NOFOLLOW ?? 0);
+  let handle;
+  try {
+    handle = await open(rechecked, flags, 0o666);
+  } catch (error) {
+    const code = (error as { code?: string }).code;
+    if (code === "ELOOP" || code === "EFTYPE") throw new ToolError(`${rawPath} changed while it was being written.`);
+    throw error;
+  }
+  try {
+    await handle.writeFile(content, "utf8");
+  } finally {
+    await handle.close().catch(() => {});
+  }
+}
+
 async function writeTool(root: string, input: Record<string, unknown>): Promise<{ value: ToolValue }> {
-  const path = confine(root, str(input.path));
-  if (!str(input.path).trim()) throw new ToolError("A path is required.");
-  const existing = await loadEditable(path, str(input.path));
+  const rawPath = str(input.path);
+  const path = confine(root, rawPath);
+  if (!rawPath.trim()) throw new ToolError("A path is required.");
+  const existing = await loadEditable(path, rawPath);
   if (existing && "problem" in existing) throw new ToolError(existing.problem);
   const existed = existing !== null || existsSync(path);
   const oldText = existing?.text ?? "";
   if (typeof input.content !== "string") throw new ToolError("content is required and must be a string.");
   const newText = input.content;
-  await mkdir(dirname(path), { recursive: true });
-  await writeFile(path, newText, "utf8");
+  await writeConfined(root, rawPath, path, newText);
   return { value: { kind: "diff", path: display(root, path), oldText, newText, created: !existed } };
 }
 
@@ -1100,21 +1129,22 @@ async function multiEditPlan(root: string, input: Readonly<Record<string, unknow
 async function multiEditTool(root: string, input: Readonly<Record<string, unknown>>): Promise<{ value: ToolValue }> {
   const plan = await multiEditPlan(root, input);
   if (plan.problem || plan.path == null) throw new ToolError(plan.problem ?? "The edits could not be applied.");
-  await writeFile(plan.path, plan.after!, "utf8");
+  await writeConfined(root, str(input.path), plan.path, plan.after!);
   return { value: { kind: "diff", path: display(root, plan.path), oldText: plan.before!, newText: plan.after!, replacements: plan.count } };
 }
 
 async function editTool(root: string, input: Record<string, unknown>): Promise<{ value: ToolValue }> {
-  const path = confine(root, str(input.path));
-  const loaded = await loadEditable(path, str(input.path));
+  const rawPath = str(input.path);
+  const path = confine(root, rawPath);
+  const loaded = await loadEditable(path, rawPath);
   if (loaded && "problem" in loaded) throw new ToolError(loaded.problem);
   const before = loaded?.text ?? null;
-  const problem = editProblemText(str(input.path), before, input);
+  const problem = editProblemText(rawPath, before, input);
   if (problem) throw new ToolError(problem);
   const { oldText, newText } = matchEndings(before!, str(input.old_string), str(input.new_string));
   const count = (before ?? "").split(oldText).length - 1;
   const after = input.replace_all === true ? (before ?? "").split(oldText).join(newText) : (before ?? "").replace(oldText, () => newText);
-  await writeFile(path, after, "utf8");
+  await writeConfined(root, rawPath, path, after);
   return { value: { kind: "diff", path: display(root, path), oldText: before ?? "", newText: after, replacements: count } };
 }
 

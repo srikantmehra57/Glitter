@@ -30,6 +30,8 @@ export type ParallelDelegationResult = {
   failed?: boolean;
   stopped?: boolean;
   capped?: boolean;
+  artifactRefs?: string[];
+  evidenceRefs?: string[];
 };
 
 export type DelegationResult = {
@@ -39,11 +41,15 @@ export type DelegationResult = {
   failed?: boolean;
   stopped?: boolean;
   capped?: boolean;
+  artifactRefs?: string[];
+  evidenceRefs?: string[];
 };
 
 export interface Delegator {
   canDelegate(context: TurnContext): boolean;
   delegate(context: TurnContext, request: DelegationRequest, signal?: AbortSignal): Promise<DelegationResult>;
+  /** Inspect an existing delegated child's transcript without starting a new child. */
+  inspectChild?(context: TurnContext, childSessionId: string): Promise<string>;
   /** Optional so a custom delegator can serve only the single-task contract. */
   canParallelExplore?(context: TurnContext): boolean;
   delegateParallel?(context: TurnContext, tasks: ParallelTask[], signal?: AbortSignal): Promise<ParallelDelegationResult[]>;
@@ -52,6 +58,13 @@ export interface Delegator {
 const MAX_DESCRIPTION = 120;
 const MAX_PROMPT = 100_000;
 const MAX_RESULT = 30_000;
+
+function formatRefs(artifactRefs?: readonly string[], evidenceRefs?: readonly string[]): string {
+  const lines: string[] = [];
+  if (artifactRefs?.length) lines.push(`Artifacts: ${artifactRefs.join(", ")}`);
+  if (evidenceRefs?.length) lines.push(`Evidence: ${evidenceRefs.join(", ")}`);
+  return lines.join("\n");
+}
 
 export function delegationExtension(delegator: Delegator): Extension {
   return {
@@ -70,7 +83,7 @@ export function delegationExtension(delegator: Delegator): Extension {
       {
         placement: "volatile",
         text: (context) => (delegator.canDelegate(context)
-          ? "You can hand a self-contained task to a child agent with the task tool. The child works in the same workspace under this thread's permission mode, has a smaller tool set and a step limit, and cannot ask the user; give it everything it needs."
+          ? "You can hand a self-contained task to a child agent with the task tool, or pass child_session_id to inspect an earlier delegated child's transcript. The child works in the same workspace under this thread's permission mode, has a smaller tool set and a step limit, and cannot ask the user; give it everything it needs."
           : ""),
       },
       {
@@ -87,21 +100,28 @@ function taskTool(delegator: Delegator, context: TurnContext): ToolDefinition {
   return {
     schema: {
       name: "task",
-      description: "Delegate a self-contained task to a child agent and wait for its result. The child works in the same workspace with a narrowed tool set, a step limit and no ability to ask the user. It cannot see this conversation, so include every fact it needs.",
+      description: "Delegate a self-contained task to a child agent and wait for its result, or pass child_session_id to read an existing delegated child session's transcript. The child works in the same workspace with a narrowed tool set, a step limit and no ability to ask the user. It cannot see this conversation, so include every fact it needs.",
       parameters: {
         type: "object",
         properties: {
           description: { type: "string", description: "A short label for the task, up to 120 characters." },
           prompt: { type: "string", description: "The full task for the child, with any context it needs." },
           model: { type: "string", description: "Optional model id from the model list, for the child only." },
+          child_session_id: { type: "string", description: "Read an existing delegated child session's transcript instead of starting a new child." },
         },
-        required: ["description", "prompt"],
         additionalProperties: false,
       },
     },
     kind: "delegate",
     concurrencySafe: false,
     validate: (_root, input) => {
+      const childSessionId = typeof input.child_session_id === "string" ? input.child_session_id.trim() : "";
+      if (childSessionId) {
+        if (input.description !== undefined || input.prompt !== undefined || input.model !== undefined) {
+          return "Pass child_session_id alone to inspect a delegated child session, or description and prompt to start a new one.";
+        }
+        return undefined;
+      }
       const description = typeof input.description === "string" ? input.description.trim() : "";
       const prompt = typeof input.prompt === "string" ? input.prompt.trim() : "";
       if (!description) return "A short description of the task is required.";
@@ -112,19 +132,28 @@ function taskTool(delegator: Delegator, context: TurnContext): ToolDefinition {
       return undefined;
     },
     run: async (_root, input, signal) => {
+      const inspectId = typeof input.child_session_id === "string" ? input.child_session_id.trim() : "";
+      if (inspectId) {
+        if (!delegator.inspectChild) throw new Error("Child transcript inspection is unavailable.");
+        const lines = (await delegator.inspectChild(context, inspectId)).trim().slice(0, MAX_RESULT);
+        return { value: { kind: "read", path: inspectId, lines, offset: 1 } };
+      }
       const description = String(input.description).trim();
       const prompt = String(input.prompt).trim();
       const model = typeof input.model === "string" && input.model.trim() ? input.model.trim() : undefined;
       const result = await delegator.delegate(context, { description, prompt, ...(model ? { model } : {}) }, signal);
       const text = result.text.trim().slice(0, MAX_RESULT);
+      const refs = formatRefs(result.artifactRefs, result.evidenceRefs);
       const head = result.stopped ? "The delegated task stopped." : result.failed ? "The delegated task failed." : result.capped ? "The delegated task is incomplete." : "The delegated task finished.";
       return {
         value: {
           kind: "task",
           childSessionId: result.childSessionId,
           summary: description,
-          text: [head, `Child session: ${result.childSessionId}`, text].filter(Boolean).join("\n\n"),
+          text: [head, `Child session: ${result.childSessionId}`, refs, text].filter(Boolean).join("\n\n"),
           ...(result.failed ? { failed: true } : {}),
+          ...(result.artifactRefs?.length ? { artifactRefs: result.artifactRefs } : {}),
+          ...(result.evidenceRefs?.length ? { evidenceRefs: result.evidenceRefs } : {}),
         },
       };
     },
@@ -194,6 +223,8 @@ function exploreTool(delegator: Delegator, context: TurnContext): ToolDefinition
             ...(result.failed ? { failed: true } : {}),
             ...(result.stopped ? { stopped: true } : {}),
             ...(result.capped ? { capped: true } : {}),
+            ...(result.artifactRefs?.length ? { artifactRefs: result.artifactRefs } : {}),
+            ...(result.evidenceRefs?.length ? { evidenceRefs: result.evidenceRefs } : {}),
           })),
         },
       };

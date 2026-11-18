@@ -171,6 +171,10 @@ const BRIDGE_METHODS: &[&str] = &[
     "harnessMcpConfig",
     "harnessMcpAddServer",
     "harnessMcpRemoveServer",
+    "harnessMcpOAuthStart",
+    "memoryList",
+    "memorySave",
+    "memoryDelete",
     "testModel",
     "harnessLimits",
     "harnessRules",
@@ -725,6 +729,13 @@ fn inject_provider_keys(params: &mut Value) -> Result<(), String> {
     Ok(())
 }
 
+fn inject_mcp_oauth(params: &mut Value) -> Result<(), String> {
+    let tokens = credentials::mcp_oauth_tokens_value()?;
+    let object = params.as_object_mut().ok_or("Bridge parameters must be an object")?;
+    object.insert("mcpOAuthTokens".into(), serde_json::to_value(&tokens).map_err(|err| err.to_string())?);
+    Ok(())
+}
+
 /// Debug builds run the bridge from the working tree through the developer's
 /// Node; release builds never touch an ambient runtime (SEC-02).
 #[cfg(debug_assertions)]
@@ -857,6 +868,26 @@ fn spawn_bridge_stdio<R: Runtime>(mut child: Child, app: &AppHandle<R>) -> Resul
                     if let Ok(value) = serde_json::from_str::<Value>(&line) {
                         if value.get("event").and_then(Value::as_str) == Some("snapshotBarrier") {
                             snapshot_barrier(&handle, &value["payload"]);
+                            continue;
+                        }
+                        if value.get("event").and_then(Value::as_str) == Some("mcpOAuthSave") {
+                            if let (Some(url), Ok(cred)) = (
+                                value["payload"].get("serverUrl").and_then(Value::as_str),
+                                serde_json::from_value::<credentials::McpOAuthCredential>(value["payload"].get("credential").cloned().unwrap_or(Value::Null)),
+                            ) {
+                                if let Ok(status) = credentials::mcp_oauth_save(url, cred) {
+                                    let _ = handle.emit("bridge-line", json!({ "type": "event", "event": "mcpOAuthChanged", "payload": { "status": status } }));
+                                }
+                            }
+                            continue;
+                        }
+                        if value.get("event").and_then(Value::as_str) == Some("mcpOAuthClear") {
+                            if let Some(url) = value["payload"].get("serverUrl").and_then(Value::as_str) {
+                                if credentials::mcp_oauth_remove(url).is_ok() {
+                                    let canonical = credentials::canonical_mcp_url(url, false).unwrap_or_else(|_| url.to_string());
+                                    let _ = handle.emit("bridge-line", json!({ "type": "event", "event": "mcpOAuthChanged", "payload": { "status": { "serverUrl": canonical, "connected": false, "hasRefreshToken": false } } }));
+                                }
+                            }
                             continue;
                         }
                         snoop_bridge_response(&handle.state::<AppState>(), &value);
@@ -1045,6 +1076,9 @@ fn bridge_request_impl<R: Runtime>(state: &AppState, app: &AppHandle<R>, id: Str
     if !matches!(method.as_str(), "ping" | "detect" | "browserOpen" | "browserControl" | "browserClose") {
         inject_provider_keys(&mut params)?;
     }
+    if matches!(method.as_str(), "startSession" | "resumeSession" | "sendTurn" | "harnessMcp" | "harnessMcpOAuthStart") {
+        inject_mcp_oauth(&mut params)?;
+    }
     if method == "detect" {
         // Detection learns which providers are set up, by id only.
         let configured: Vec<Value> = credentials::provider_keys_value().unwrap_or_default().into_keys().map(Value::String).collect();
@@ -1120,7 +1154,7 @@ fn bridge_request_impl<R: Runtime>(state: &AppState, app: &AppHandle<R>, id: Str
         let object = params.as_object_mut().ok_or("Bridge parameters must be an object")?;
         object.insert("workspaceRoot".into(), Value::String(root.to_string_lossy().into_owned()));
     }
-    if matches!(method.as_str(), "startSession" | "resumeSession" | "sendTurn" | "listSkills" | "harnessMcp" | "harnessMcpConfig") {
+    if matches!(method.as_str(), "startSession" | "resumeSession" | "sendTurn" | "listSkills" | "harnessMcp" | "harnessMcpConfig" | "harnessMcpOAuthStart") {
         let grant_id = if method == "startSession" {
             params.get("grantId").and_then(Value::as_str).unwrap_or("").to_string()
         } else {
@@ -1142,6 +1176,28 @@ fn bridge_request_impl<R: Runtime>(state: &AppState, app: &AppHandle<R>, id: Str
             mcp_consent::inject(state, &grant_id, origin.as_deref(), &mut params)?;
         }
     }
+    if matches!(method.as_str(), "memoryList" | "memorySave" | "memoryDelete") {
+        let provided_grant = params.get("grantId").and_then(Value::as_str).filter(|value| !value.is_empty()).map(str::to_string);
+        let session_grant = match params.get("sessionId").and_then(Value::as_str).filter(|value| !value.is_empty()) {
+            Some(session_id) => Some(require_session(state, session_id)?),
+            None => None,
+        };
+        if let (Some(grant), Some(bound)) = (&provided_grant, &session_grant) {
+            if grant != bound {
+                return Err("That thread belongs to another workspace.".into());
+            }
+        }
+        if let Some(grant_id) = provided_grant.or(session_grant) {
+            let root = grant_root(state, &grant_id)?;
+            let origin = worktree_store_for(app, state, &grant_id).ok().and_then(|store| {
+                worktree_origin(state, &store, &root)
+            });
+            let scope = origin.clone().unwrap_or(root);
+            params.as_object_mut().ok_or("Bridge parameters must be an object")?
+                .insert("workspaceRoot".into(), Value::String(scope.to_string_lossy().into_owned()));
+            mcp_consent::inject(state, &grant_id, origin.as_deref(), &mut params)?;
+        }
+    }
     if method == "decideApproval" {
         // The bridge routes by approval id alone, so the native side must tie
         // the approval to the presented session: otherwise any bound session
@@ -1158,7 +1214,7 @@ fn bridge_request_impl<R: Runtime>(state: &AppState, app: &AppHandle<R>, id: Str
     }
     if matches!(
         method.as_str(),
-        "compactSession" | "closeSession" | "sessionHistory" | "readChildSession" | "listSkills" | "harnessMcp" | "harnessMcpConfig" | "harnessMcpAddServer" | "harnessMcpRemoveServer" | "sendTurn" | "steerTurn" | "unqueueTurn" | "cancelTurn" | "respondUserInput" | "setApprovalMode" | "setModel" | "setOrchestrator" | "setSessionOption"
+        "compactSession" | "closeSession" | "sessionHistory" | "readChildSession" | "listSkills" | "harnessMcp" | "harnessMcpConfig" | "harnessMcpAddServer" | "harnessMcpRemoveServer" | "harnessMcpOAuthStart" | "sendTurn" | "steerTurn" | "unqueueTurn" | "cancelTurn" | "respondUserInput" | "setApprovalMode" | "setModel" | "setOrchestrator" | "setSessionOption"
     ) {
         let session_id = params.get("sessionId").and_then(Value::as_str).unwrap_or("");
         require_session(state, session_id)?;
@@ -4907,7 +4963,9 @@ pub fn run() {
                 diagnostics_snapshot,
                 haptic,
                 credentials::provider_keys_get,
-                credentials::provider_key_set
+                credentials::provider_key_set,
+                credentials::mcp_oauth_status,
+                credentials::mcp_oauth_disconnect
             ];
             move |invoke| {
                 if ipc_body_oversized(invoke.message.payload()) {

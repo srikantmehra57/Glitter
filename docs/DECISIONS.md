@@ -949,11 +949,12 @@ must respect. Don't log routine changes here; they belong in git history and
   an image part for PNG, JPEG, GIF and WebP, at most four per result; other
   types and excess images remain a text placeholder. This uses the existing
   tool-image path and its request bounds.
-- **Scope:** stdio only; the non-streaming HTTP transport has no notification
-  channel, so legacy SSE and HTTP change notifications remain open (D4.3). No
-  server restart is needed for a tool change. Other MCP gaps — OAuth and the
-  rest of the protocol depth — remain open; argument schemas are validated,
-  stopped calls are cancelled and expired sessions are restarted below.
+- **Scope:** Both stdio and HTTP (SSE streams and JSON batch replies) trigger a
+  tool-list refresh when `notifications/tools/list_changed` arrives. No server
+  restart is needed for a tool change. Argument schemas are validated, stopped
+  calls are cancelled, expired sessions are restarted, legacy HTTP+SSE is
+  supported and activated tools persist across turns below; MCP OAuth and
+  resources/prompts remain open (D4.3).
 
 ### MCP argument schemas are bounded before they reach a provider
 
@@ -973,8 +974,7 @@ must respect. Don't log routine changes here; they belong in git history and
   The notice names at most five tools so a hostile server cannot flood the
   thread. No renderer or native change: `parseTool` in `harness/mcp.ts` is the
   single funnel for both stdio and HTTP servers.
-- **Scope:** Legacy SSE, HTTP change notifications, OAuth, resources/prompts and
-  cross-turn activated tools remain open (D4.3).
+- **Scope:** MCP OAuth and resources/prompts remain open (D4.3).
 
 ### A stopped MCP call is cancelled at the server
 
@@ -990,8 +990,8 @@ must respect. Don't log routine changes here; they belong in git history and
   only the per-exchange numeric request id, so one thread cannot cancel
   another's call. For HTTP it is a separate POST with its own short deadline,
   because the original fetch is already aborted. No renderer or native change.
-- **Scope:** Server-initiated cancellation and the remaining MCP protocol gaps
-  in D4.3 are still open.
+- **Scope:** Server-initiated cancellation and the remaining MCP gaps in D4.3
+  are still open.
 
 ### An expired HTTP MCP session is re-initialized once
 
@@ -1009,8 +1009,137 @@ must respect. Don't log routine changes here; they belong in git history and
   logged (the existing redaction covers configured header values). Only one
   retry per call and one re-initialization in flight bound the work a server
   can cause. No renderer or native change.
-- **Scope:** 401/403 authentication expiry, OAuth and legacy SSE remain open
-  (D4.3).
+- **Scope:** 401/403 authentication expiry, OAuth and resources/prompts remain
+  open (D4.3).
+
+### Activated MCP tools stay loaded across turns and resume
+
+- **Date:** 2026-11-17
+- **Decision:** Deferred MCP tools discovered through `tool_search` stay active
+  in the thread's `activatedTools` set across later turns instead of being
+  cleared at the end of the turn. When a saved thread is resumed from disk (or
+  forked), `restoredActivatedTools` seeds the set from `mcp__*` tool calls and
+  `tool_search` results already recorded in the session's messages, transcript
+  items and any pending question batch. The offered tool list is still filtered
+  through the current turn's `contributions.schemas` in registration order, so
+  tools from a revoked or reconfigured server disappear automatically while
+  connected tools stay in a deterministic order.
+- **Why:** Resetting the active set on every turn forced the model to call
+  `tool_search` again on follow-up turns and dropped previously activated tools
+  from `request.tools` at the start of the next turn, rewriting the tool-list
+  prefix and invalidating the provider's prompt cache between turns (M20).
+
+### HTTP MCP supports legacy 2024-11-05 SSE, change notifications and MCP resources and prompts
+
+- **Date:** 2026-11-17
+- **Decision:** `transport: "sse"` (or `type: "sse"`) is accepted as an HTTP
+  MCP configuration, and when an initial Streamable-HTTP `POST` `initialize`
+  receives HTTP 404 or 405 before any session id is negotiated, `HttpExchange`
+  attempts the 2024-11-05 HTTP+SSE handshake: it opens a `GET`
+  `text/event-stream` connection to the configured URL, waits for an `endpoint`
+  event, verifies that the announced POST endpoint has the exact same origin as
+  the configured URL, and routes JSON-RPC responses and catalog-change
+  notifications arriving on the SSE stream. Both stdio and HTTP exchanges also
+  list `resources/list` and `prompts/list` when the server advertises
+  `capabilities.resources` or `capabilities.prompts` during `initialize()`,
+  refresh them on `notifications/resources/list_changed` and
+  `notifications/prompts/list_changed`, and expose deferred `mcp_read_resource`
+  and `mcp_get_prompt` tools discovered through `tool_search`. Both tools use
+  the `mcp` permission kind and per-server subject (`resource:<uri>` and
+  `prompt:<name>`), so they honor thread grants and `Mcp(server)` rules. If the
+  legacy `GET` handshake does not produce a valid event stream, the original
+  HTTP error is surfaced unchanged.
+- **Trust boundary:** Configured headers can hold bearer tokens, so a
+  cross-origin `endpoint` event is refused before any POST is sent. Each SSE
+  frame buffer is bounded by `MAX_MCP_MESSAGE_BYTES` (1 MiB), resource and
+  prompt listings are capped at 200 entries per server across at most 20 pages,
+  and closing the exchange aborts the open event stream.
+- **Scope:** MCP OAuth landed in the follow-up decision below.
+
+### HTTP MCP supports OAuth 2.1 with PKCE and keychain-stored tokens
+
+- **Date:** 2026-11-18
+- **Decision:** Remote HTTP MCP servers (`https://`, or loopback `http://localhost`
+  / `127.0.0.1` / `[::1]`) support OAuth 2.1 Authorization Code + PKCE (`S256`)
+  via RFC 9728 Protected Resource Metadata, RFC 8414 / OIDC Authorization Server
+  Metadata, optional RFC 7591 Dynamic Client Registration, and automatic
+  `refresh_token` rotation. Access, refresh and client-secret credentials live
+  exclusively in the OS keychain (`mcp-oauth-tokens` in `credentials.rs`)
+  keyed by canonical resource URL, are injected natively (`mcpOAuthTokens`) on
+  session/MCP calls, and are persisted back from the bridge via private
+  `mcpOAuthSave`/`mcpOAuthClear` events intercepted in `lib.rs` before any
+  renderer emit or log. The renderer receives only masked status
+  (`McpOAuthStatus`) via `mcp_oauth_status`, `mcp_oauth_disconnect` and
+  `mcpOAuthChanged`. The `glitter` CLI reads the same keychain account when
+  `--keychain` is enabled.
+- **Trust boundary:** `canonicalMcpResourceUrl` and `safeOAuthUrl` refuse plain
+  non-loopback `http://` and embedded userinfo, binding every token to the
+  exact resource URL so a config change cannot redirect a saved token to another
+  server. `harnessMcpOAuthStart` refuses untrusted workspace servers and
+  requires a matching `state` on the single-use `127.0.0.1` loopback callback.
+  Static `Authorization` headers in `mcp.json` win over stored OAuth tokens.
+- **Multi-server profiling & prompt bound:** Profiling 16 concurrent servers
+  (12 HTTP + 4 sandboxed stdio, 2,000 tools, 180 resources, 120 prompts)
+  measured 148 ms parallel discovery, 0.8 ms registry snapshot, 11.4 ms parallel
+  shutdown, and ~99% schema-token savings from deferred `tool_search` (2,368 vs
+  233,316 tokens). To prevent long resource URIs across many servers from
+  inflating the stable prompt, `generationPrompt` caps displayed labels at 120
+  characters and total prompt length at 12,000 characters, falling back to
+  server count summaries beyond the budget.
+
+### Resumed Builder sessions replay earlier tool observations into the build report
+
+- **Date:** 2026-11-18
+- **Decision:** While a Builder session is open (`builderStart` before
+  `builderEnd`), `SessionStore.read` reconstructs the Builder's completed and
+  failed tool-call observations from the persisted transcript items and
+  attaches them to `builder.observations`; `HarnessHost` also records
+  observations on `live.builder.observations` in memory. When `runLeadGuided`
+  resumes an open Builder session (such as after `ask_user` or a session
+  restart), it replays those earlier observations into `BuildObservations`
+  before continuing, so the assembled `BuildReport` and Lead review include all
+  file diffs, line deltas and command checks from the whole Builder plan.
+
+### Delegated children report artifact and evidence references and support parent transcript inspection
+
+- **Date:** 2026-11-18
+- **Decision:** When a delegated child (`task` or `explore`) finishes, the host
+  derives bounded `artifactRefs` (edited/written workspace paths and spilled
+  `.glitter/tool-output` artifacts) and `evidenceRefs` (read/searched paths,
+  executed shell commands with exit codes, and fetched URLs) from the child's
+  persisted tool-call items and attaches them both to the `subagent` card's
+  `result` and to the tool output returned to the parent model. The `task` tool
+  also accepts `child_session_id` to inspect an existing delegated child's
+  transcript (prompt, tool calls, replies and references) read-only through the
+  parent's session binding without starting a new child.
+
+### `web_fetch` refuses loopback, private and link-local targets
+
+- **Date:** 2026-11-17
+- **Decision:** `web_fetch` refuses URLs targeting `localhost` (`*.localhost`),
+  mDNS/internal domains (`*.local`, `*.internal`), and loopback, link-local,
+  RFC 1918, CGNAT, ULA, unspecified or multicast IPv4/IPv6 addresses (including
+  IPv4-mapped and NAT64 IPv6 literals). When fetching over the network, the
+  hostname is also resolved before each request and redirect hop, and any
+  hostname resolving to a private, loopback or link-local address is refused
+  before connecting. For local dev servers, the agent uses the `browser` tool
+  or `bash`.
+- **Why:** `web_fetch` runs in the unsandboxed bridge process and Full access
+  (`allowAll`) does not prompt for `web` calls, so an unguarded fetch or a
+  redirect/DNS rebind could reach loopback services, local admin ports or
+  `169.254.169.254` metadata endpoints (M2).
+
+### Built-in file writes re-verify confinement and refuse symlinks at open
+
+- **Date:** 2026-11-17
+- **Decision:** `write_file`, `edit_file` and `multi_edit` write through
+  `writeConfined`, which creates parent directories, re-runs `confine(root,
+  rawPath)` to verify the canonical target path has not shifted since
+  validation/read, and opens the target file with `O_NOFOLLOW` (`O_WRONLY |
+  O_CREAT | O_TRUNC | O_NOFOLLOW`). Legitimate workspace-internal symlinks
+  already resolved to their real target by `confine` continue to work, while a
+  symlink planted at the target path or along its parents between `confine` and
+  the write is refused (L1).
 
 ### A transient model failure may continue on a fallback
 
@@ -2583,3 +2712,29 @@ must respect. Don't log routine changes here; they belong in git history and
   recovery from a stuck run. Exhausted runs do not resume automatically. The
   retry budget applies to transient retries, not request adjustments after a
   rejected effort or context overflow, and does not impose a call timeout.
+
+### Durable cross-session memory lives in `<harnessDir>/memory/` outside workspaces
+
+- **Date:** 2026-11-18
+- **Decision:** Glitter stores durable cross-session memories (`MemoryStore` in
+  `packages/glitter-harness/src/harness/memory.ts`) in the harness data
+  directory (`<harnessDir>/memory/global.json` and
+  `<harnessDir>/memory/projects/<sha256-16>.json`), never inside workspace
+  `.glitter/` or `AGENTS.md`. Project memories key by canonical
+  `permissionWorkspaceRoot ?? workspaceRoot` so linked worktree threads share
+  their source repository's memory automatically, and only load or mutate when
+  native `workspaceTrusted` is true. Writes use serialized atomic temp+rename
+  with `.bak` backup recovery and reject credentials/secrets via
+  `DiagnosticRedactor`. `memoryExtension` injects a bounded `stable` prompt
+  summary (4,000 chars max, 12 entries per scope) captured once per turn so
+  mid-turn saves preserve prompt-cache prefixes, exposes read-only
+  `memory_search` in Plan mode and delegation, and restricts `memory_save` /
+  `memory_delete` to top-level Build mode (`kind: "edit"`, `subject: none`).
+  Settings → Threads (`MemoryCard.tsx`) lets users inspect, add, delete, and
+  clear entries across the native `memoryList`/`memorySave`/`memoryDelete` DTO
+  and grant boundary.
+- **Why:** Keeping memory inside `<harnessDir>` (already hidden from sandboxed
+  shells by `sessionLogRoots`) prevents accidental commits, avoids colliding with
+  protected workspace `.glitter/**` rules, and shares the same store between
+  the desktop app and CLI without exposing secrets or raw shell access to
+  other repositories' memories.

@@ -53,6 +53,10 @@ export function ExtensionsView({ onOpenThreads, embedded = false }: { onOpenThre
     refreshHarnessMcpConfig: state.refreshHarnessMcpConfig,
     addHarnessMcpServer: state.addHarnessMcpServer,
     removeHarnessMcpServer: state.removeHarnessMcpServer,
+    mcpOAuthStatus: state.mcpOAuthStatus,
+    refreshMcpOAuthStatus: state.refreshMcpOAuthStatus,
+    startMcpOAuth: state.startMcpOAuth,
+    disconnectMcpOAuth: state.disconnectMcpOAuth,
     refreshSkills: state.refreshSkills,
     setComposer: state.setComposer,
     setSettingsOpen: state.setSettingsOpen,
@@ -96,6 +100,7 @@ export function ExtensionsView({ onOpenThreads, embedded = false }: { onOpenThre
   const [mcpHeaders, setMcpHeaders] = useState("");
   const [mcpBusy, setMcpBusy] = useState(false);
   const [mcpRowBusy, setMcpRowBusy] = useState<string | null>(null);
+  const [mcpOAuthBusy, setMcpOAuthBusy] = useState<string | null>(null);
   const [mcpError, setMcpError] = useState<string | null>(null);
   const [mcpFormError, setMcpFormError] = useState<string | null>(null);
   const [mcpApproval, setMcpApproval] = useState<HarnessMcpReview | null>(null);
@@ -127,6 +132,7 @@ export function ExtensionsView({ onOpenThreads, embedded = false }: { onOpenThre
     if (!harnessThread) return;
     void s.refreshHarnessMcp(harnessThread.sessionId);
     void s.refreshHarnessMcpConfig(harnessThread.sessionId);
+    void s.refreshMcpOAuthStatus();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [harnessThread?.sessionId]);
 
@@ -183,6 +189,33 @@ export function ExtensionsView({ onOpenThreads, embedded = false }: { onOpenThre
     if (refresh) setMcpApprovalVersion((version) => version + 1);
     void s.refreshHarnessMcp(harnessThread.sessionId, refresh);
     void s.refreshHarnessMcpConfig(harnessThread.sessionId);
+    void s.refreshMcpOAuthStatus();
+  };
+
+  const signInMcpOAuth = async (server: HarnessMcpConfigServer) => {
+    if (!harnessThread || mcpOAuthBusy) return;
+    setMcpOAuthBusy(server.name);
+    setMcpError(null);
+    try {
+      await s.startMcpOAuth(harnessThread.sessionId, server.name);
+    } catch (error) {
+      setMcpError(describeError(`Could not sign in to ${server.name}`, error));
+    } finally {
+      setMcpOAuthBusy(null);
+    }
+  };
+
+  const signOutMcpOAuth = async (server: HarnessMcpConfigServer) => {
+    if (!harnessThread || !server.url || mcpOAuthBusy) return;
+    setMcpOAuthBusy(server.name);
+    setMcpError(null);
+    try {
+      await s.disconnectMcpOAuth(server.url, harnessThread.sessionId);
+    } catch (error) {
+      setMcpError(describeError(`Could not sign out of ${server.name}`, error));
+    } finally {
+      setMcpOAuthBusy(null);
+    }
   };
 
   const submitMcpServer = async (event: FormEvent) => {
@@ -444,15 +477,25 @@ export function ExtensionsView({ onOpenThreads, embedded = false }: { onOpenThre
             {s.harnessMcpConfig?.servers.length ? <ul className="extension-list">
               {s.harnessMcpConfig.servers.map((server) => {
                 const tools = s.harnessMcp?.servers.find((row) => row.name === server.name)?.tools;
+                const oauthConnected = Boolean(server.url && s.mcpOAuthStatus?.some((row) => row.connected && row.serverUrl === server.url));
+                const authRequired = Boolean(s.harnessMcp?.authRequired?.includes(server.name));
+                const hasAuthHeader = server.headerKeys.some((key) => key.toLowerCase() === "authorization");
+                const canOAuth = server.transport === "http" && Boolean(server.url) && !server.error && (oauthConnected || authRequired || server.oauthConfigured || !hasAuthHeader);
+                const workspaceNeedsApproval = server.source === "workspace" && Boolean(mcpApproval?.hasWorkspaceConfig && !mcpApproved);
                 return (
                   <li key={`${server.source}:${server.name}`} className="extension-card">
                     <ExtensionThumb kind="mcp" id={server.name} size={32} />
                     <span className="extension-copy">
-                      <span className="extension-name">{server.name}<span className="picker-tag">{server.source === "workspace" ? "Workspace" : "Home"}</span><span className="picker-tag">{server.transport}</span>{tools != null ? <span className="picker-tag">{tools} tool{tools === 1 ? "" : "s"}</span> : null}{server.error ? <span className="picker-tag warm">Needs attention</span> : null}</span>
+                      <span className="extension-name">{server.name}<span className="picker-tag">{server.source === "workspace" ? "Workspace" : "Home"}</span><span className="picker-tag">{server.transport}</span>{tools != null ? <span className="picker-tag">{tools} tool{tools === 1 ? "" : "s"}</span> : null}{oauthConnected ? <span className="picker-tag">Signed in</span> : null}{authRequired && !oauthConnected ? <span className="picker-tag warm">Sign in needed</span> : null}{server.error ? <span className="picker-tag warm">Needs attention</span> : null}</span>
                       <span className="extension-meta">{mcpServerSummary(server)}</span>
                       {server.error ? <span className="extension-meta mcp-error">{server.error}</span> : null}
                     </span>
                     <span className="extension-actions">
+                      {canOAuth ? (oauthConnected ? (
+                        <button type="button" className="ghost-btn small" disabled={mcpConsentBusy || mcpRowBusy === server.name || mcpOAuthBusy === server.name} title={`Sign out of ${server.name}`} onClick={() => void signOutMcpOAuth(server)}>{mcpOAuthBusy === server.name ? "Signing out…" : "Sign out"}</button>
+                      ) : (
+                        <button type="button" className="ghost-btn small" disabled={mcpConsentBusy || mcpRowBusy === server.name || mcpOAuthBusy === server.name || workspaceNeedsApproval} title={workspaceNeedsApproval ? "Approve MCP startup first." : `Sign in to ${server.name}`} onClick={() => void signInMcpOAuth(server)}>{mcpOAuthBusy === server.name ? "Starting…" : "Sign in"}</button>
+                      )) : null}
                       <button type="button" className="ghost-btn small" disabled={mcpConsentBusy || mcpRowBusy === server.name} title={`Remove ${server.name}`} onClick={() => void removeMcpServer(server)}>{mcpRowBusy === server.name ? "Removing…" : "Remove"}</button>
                     </span>
                   </li>
