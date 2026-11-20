@@ -6648,6 +6648,133 @@ while :; do sleep 1; done
         let _ = std::fs::remove_dir_all(&scratch);
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn native_shell_captures_and_rewinds_an_approved_delegated_step() {
+        use tauri::Listener;
+
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+        }
+        struct StopBridge<'a>(&'a AppState);
+        impl Drop for StopBridge<'_> {
+            fn drop(&mut self) {
+                let bridge = self.0.bridge.lock().ok().and_then(|mut slot| slot.take());
+                if let Some(Bridge { mut child, stdin }) = bridge {
+                    drop(stdin);
+                    if !wait_until(|| child.try_wait().is_ok_and(|status| status.is_some()), 3_000) {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                    }
+                }
+            }
+        }
+
+        let node = which::which("node").expect("Node is required for the native bridge fixture");
+        let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..").canonicalize().unwrap();
+        let script = repo.join("packages/glitter-harness/dist/index.js");
+        assert!(script.is_file(), "Run npm run build:bridge first.");
+        let scratch = std::env::temp_dir().join(format!("glitter-delegated-step-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&scratch).unwrap();
+        let scratch = Scratch(scratch);
+        let workspace = scratch.0.join("workspace");
+        let home = scratch.0.join("home");
+        std::fs::create_dir(&workspace).unwrap();
+        std::fs::create_dir(&home).unwrap();
+        let workspace = workspace.canonicalize().unwrap();
+        run_git(&workspace, &["init", "-q"]).unwrap();
+
+        let app = tauri::test::mock_app();
+        let initial = AppState::new();
+        let grant = mint_grant_id();
+        initial.grants.lock().unwrap().insert(grant.clone(), workspace.clone());
+        initial.snapshots.lock().unwrap().open(scratch.0.join("snapshots")).unwrap();
+        app.manage(initial);
+        let handle = app.handle().clone();
+        let state = app.state::<AppState>();
+        let _stop = StopBridge(&state);
+        let lines = std::sync::Arc::new(Mutex::new(Vec::<Value>::new()));
+        let sink = lines.clone();
+        app.listen("bridge-line", move |event| {
+            sink.lock().unwrap().push(serde_json::from_str(event.payload()).unwrap());
+        });
+        // Only the provider is scripted. The bridge's private checkpoint event
+        // goes through the production native reader and receives the real ack.
+        let child = Command::new(node)
+            .arg(repo.join("tests/fixtures/delegated-approval-native-bridge.mjs")).arg(script)
+            .current_dir(&workspace).env_clear().env("PATH", "/usr/bin:/bin")
+            .env("HOME", &home).env("GLITTER_HARNESS_DIR", home.join("harness"))
+            .env("GLITTER_SNAPSHOT_BARRIER", "1")
+            .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped())
+            .spawn().unwrap();
+        *state.bridge.lock().unwrap() = Some(spawn_bridge_stdio(child, &handle).unwrap());
+
+        let receive = |label: &str, matches: &dyn Fn(&Value) -> bool| {
+            let mut matched = None;
+            assert!(wait_until(|| {
+                let traffic = lines.lock().unwrap();
+                matched = traffic.iter().find(|frame| matches(frame)).cloned();
+                matched.is_some()
+            }, E2E_WAIT_MS), "no {label}: {:?}", lines.lock().unwrap());
+            matched.unwrap()
+        };
+        let request = |id: &str, method: &str, params: Value| {
+            tauri::async_runtime::block_on(bridge_request(handle.clone(), id.into(), method.into(), params)).unwrap();
+            let reply = receive(id, &|frame| frame["id"] == id);
+            assert_eq!(reply["ok"], true, "{method}: {reply}");
+            reply["result"].clone()
+        };
+        let started = request("start", "startSession", json!({
+            "grantId": grant, "modelId": "custom-1/claude-fixture", "approvalMode": "promptUnmatched"
+        }));
+        let session = started["sessionId"].as_str().unwrap();
+        for (index, (file, choice)) in [("allowed.txt", "allow-once"), ("denied.txt", "deny")].into_iter().enumerate() {
+            let result = request(&format!("turn-{index}"), "sendTurn", json!({ "sessionId": session, "text": format!("Delegate writing {file}.") }));
+            let turn = result["turnId"].as_str().unwrap();
+            let approval = receive("parent approval or terminal", &|frame| {
+                matches!(frame["event"].as_str(), Some("approval" | "turnCompleted")) && frame["payload"]["turnId"] == turn
+            });
+            assert_eq!(approval["event"], "approval", "{approval}");
+            let approval = &approval["payload"];
+            assert_eq!(approval["sessionId"], session);
+            assert_eq!(approval["toolName"], "bash");
+            assert_eq!(approval["delegatedTask"], format!("Write {file}"));
+            let choices: Vec<_> = approval["availableChoices"].as_array().unwrap().iter().map(|row| row["choiceId"].as_str().unwrap()).collect();
+            assert_eq!(choices, ["allow-once", "deny"]);
+            let marker = workspace.join(file);
+            assert!(!marker.exists(), "shell ran before the parent decided");
+            request(&format!("decision-{index}"), "decideApproval", json!({ "sessionId": session, "approvalId": approval["approvalId"], "choiceId": choice }));
+            let done = receive("turn completion", &|frame| frame["event"] == "turnCompleted" && frame["payload"]["turnId"] == turn);
+            assert_eq!(done["payload"]["outcome"]["params"]["terminal"], "completed", "{done}");
+
+            let snapshots = tauri::async_runtime::block_on(turn_snapshots(handle.clone(), grant.clone(), session.into())).unwrap();
+            let turn_snapshot = snapshots.iter().find(|snap| snap.turn_id.as_deref() == Some(turn)).expect("native turn snapshot");
+            assert_eq!(turn_snapshot.state, "ready", "{turn_snapshot:?}");
+            let suffix = format!(":tool:bash-{index}");
+            let shell_step = turn_snapshot.steps.iter().find(|step| step.item_id.ends_with(&suffix));
+            if choice == "deny" {
+                assert!(shell_step.is_none(), "a denied shell must not capture a step");
+                assert!(turn_snapshot.files.is_empty());
+                assert!(!marker.exists());
+            } else {
+                assert_eq!(std::fs::read(&marker).unwrap(), b"checked");
+                assert_eq!(turn_snapshot.files, [file]);
+                let step = shell_step.expect("native checkpoint for the delegated shell");
+                assert_eq!(step.state, "ready");
+                let receipt = receive("child receipt", &|frame| {
+                    frame["event"] == "item" && frame["payload"]["sessionId"] == session
+                        && frame["payload"]["item"]["kind"] == "subagent" && frame["payload"]["item"]["turnId"] == turn
+                });
+                let child = receipt["payload"]["item"]["childSessionId"].as_str().unwrap();
+                assert!(step.item_id.starts_with(&format!("{child}:")), "the checkpoint names the child's tool item");
+                let restored = tauri::async_runtime::block_on(turn_snapshot_rewind_step(handle.clone(), grant.clone(), session.into(), turn_snapshot.snapshot_id.clone(), step.item_id.clone())).unwrap();
+                assert!(restored.conflicts.is_empty());
+                assert!(!marker.exists(), "rewind must restore the pre-shell state");
+            }
+        }
+    }
+
     #[test]
     fn read_workspace_file_is_bounded_and_confined_to_the_grant() {
         let (_state, _grant, dir) = fixture_repo("viewer");

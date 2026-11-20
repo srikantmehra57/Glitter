@@ -21,14 +21,16 @@ skipped, 500 UI tests, 217 native tests). The skip is the real-Chromium browser
 test, which this check does not run. F2.1's cache implementation and automated
 verification are complete, with packaged checks still open. F2.3's toolchain
 implementation and automated verification are complete as of 2026-11-15, with
-real compiler and packaged checks still open. F2.4's delegated approvals are
-implemented and verified, with a packaged desktop interaction still unrun;
-F2.5's reported-usage accounting is implemented and verified.
-F3.1's permanent deletion and F3.2's cross-process session leases are implemented
-and verified as of 2026-11-15; their packaged desktop checks remain unrun.
-F3.3's model-library migration and one-time notice and F3.4's streamed log
-projection and automatic index repair are implemented and verified on the same
-date. Their packaged desktop interactions remain unrun. D3.4 is implemented
+real compiler and packaged checks still open. F2.4's delegated
+approvals passed packaged bridge and headless native checkpoint checks on
+2026-11-20; the in-window interaction is still unrun. F2.5's reported-usage
+accounting is implemented and verified.
+F3.1's permanent deletion and F3.2's cross-process session leases passed
+packaged bridge/CLI checks on 2026-11-20; their desktop interactions are unrun.
+F3.3's model-library migration and one-time notice are implemented and
+automatically verified; the packaged upgrade is unrun. F3.4's automatic index
+repair passed a cold bundled-bridge check on 2026-11-20; the desktop recovery
+notice is unrun. D3.4 is implemented
 2026-11-16 (transcript pagination, Orchestrator forks and delegated-child
 forks), and D3.3 gained a file-aware rewind at turn boundaries plus per-tool
 file checkpoints; packaged desktop interactions are unrun. D4.15's built-in first-party price table is
@@ -682,8 +684,25 @@ toolchains, and delegate usefully in the default mode.
       orphaned children still refuse. Regression tests cover allow, deny, Stop,
       nesting, headless operation and a real sandboxed shell completing after
       approval. `npm run verify` passed: 860 Node tests (one live-browser test
-      skipped), 501 UI tests and 221 native tests. A packaged desktop interaction
-      has not been driven (owner: repository maintainer).
+      skipped), 501 UI tests and 221 native tests.
+      **Packaged bridge verified 2026-11-20.** On macOS 27.2.1 (26B131),
+      `scripts/verify-packaged-approval.mjs` ran against the installed Glitter
+      0.1.0 bundle with a disposable workspace and a scripted loopback provider
+      (`custom-1/claude-fixture`, Anthropic Messages format).
+      Both delegated shell approvals arrived on the parent turn and
+      offered only Allow once and Deny. The allowed command waited for approval
+      and the simulated snapshot acknowledgement before writing its fixture
+      file; the denied command never reached that checkpoint or wrote its file.
+      **Headless native capture and rewind verified 2026-11-20.**
+      `native_shell_captures_and_rewinds_an_approved_delegated_step` runs the
+      real bridge behind the Tauri test runtime with the same loopback fixture.
+      The parent accepted the decision through native IPC. Rust saved a ready
+      checkpoint for the allowed child's tool item; rewinding it removed the
+      file the shell created. The denied shell produced neither a file nor a
+      checkpoint. The installed app's approval card still needs a manual
+      interaction (blocked without desktop controls; owner: repository maintainer).
+      `npm run verify` passed: 1,076 Node tests passed (one real-browser skip),
+      551 UI tests, 239 native tests and zero audit vulnerabilities.
 - [x] **F2.5 Bill failed attempts to the ledger (M4).** Accumulate usage from
       partial streams on failure/retry so cost is not undercounted on flaky days.
       **Done 2026-11-15.** Turn calls record usage
@@ -756,8 +775,15 @@ fork/export/edit-resend is D3.4.)
       coverage includes descendants, index recovery, active-turn settlement,
       workspace mismatch and retry after a failed deletion.
       `npm run verify` passed: 879 Node tests (one real-browser test skipped),
-      502 UI tests and 233 native tests. A packaged desktop deletion pass is
-      unrun (owner: repository maintainer).
+      502 UI tests and 233 native tests.
+      **Packaged storage verified 2026-11-20.** The installed Glitter 0.1.0
+      bundle on macOS 27.2.1 (26B131) deleted a parent and two delegated
+      children created with the F2.4 loopback fixture. Their JSONL logs and
+      their rows in the primary and backup indexes were gone; the bundled
+      bridge and a fresh bundled CLI process listed only the untouched sibling.
+      The allowed command's workspace file remained. The in-window deletion
+      and confirmation remain blocked without desktop controls
+      (owner: repository maintainer).
 - [x] **F3.2 Cross-process session lock.** Add a per-session writer lease so the
        app and CLI cannot append divergent histories to one thread; a second
        writer is refused with a clear error, not a README warning.
@@ -773,7 +799,14 @@ fork/export/edit-resend is D3.4.)
        an actual CLI process refused by an app-side host.
        `npm run verify` passed: 893 Node tests (892 passed, one real-browser test
        skipped), 502 UI tests, 233 native tests and zero audit vulnerabilities.
-       A packaged desktop handoff is unrun (owner: repository maintainer).
+       **Packaged handoff verified 2026-11-20.** The bundled CLI refused to
+       resume a thread owned by the bundled bridge without making a model call.
+       After a bridge close, the CLI continued the same thread using the
+       loopback provider. The reopened bridge exported both the original and
+       CLI turns. In-window close and reopen remain blocked without desktop
+       controls (owner: repository maintainer).
+       `npm run verify` passed on the F3.1–F3.2 smoke-check change: 1,076 Node
+       tests passed (one real-browser skip), 551 UI tests and 239 native tests.
 - [x] **F3.3 Settings migration notice (L4).** Tell users once that
        `hiddenModels`/`hiddenProviders` were retired in favor of the model library;
        do not silently re-show previously hidden models.
@@ -805,8 +838,18 @@ fork/export/edit-resend is D3.4.)
       pagination is D3.4 (implemented 2026-11-16). Tests cover recovery,
       concurrent readers, failed repair and backup staleness. `npm run verify`
       passed: 914 Node tests (one real-browser test skipped), 512 UI tests and
-      234 native tests. A packaged desktop recovery interaction is unrun
-      (owner: repository maintainer).
+      234 native tests.
+      **Packaged index recovery verified 2026-11-20.** In the same isolated
+      store as the F3.1–F3.2 smoke check, a fresh bundled bridge reopened a
+      damaged primary index after the first bridge exited. Listing threads
+      restored the backup to disk without a new write from the caller and
+      emitted a storage warning. The fixture verified that the bad index was
+      set aside byte-for-byte, the surviving transcript and its export were
+      unchanged, and a fresh bundled CLI listed only the survivor. The deleted
+      family stayed gone. This check did not re-test long-log performance or
+      drive the in-window recovery notice (owner: repository maintainer).
+      `npm run verify` passed on the checkout: 1,076 Node tests passed (one
+      real-browser skip), 551 UI tests, 239 native tests and zero audit vulnerabilities.
 
 **Primary surfaces:** `harness/store.ts`, `harness/host.ts`, `index.ts`, `dto.rs`,
 `lib.rs`, `store.ts` (UI), `bridge.ts`, `mock.ts`, `settingsPersistence.ts`,
@@ -1746,6 +1789,12 @@ production-readiness backlog/verification.)
       sandbox enforcement, provider credentials, cancellation, approvals, restart
       recovery, compaction, fork/export, child inspection. Record macOS/version/
       model/provider and every skip. Includes the packaged desktop smoke test.
+      **Partial coverage:** F2.4 records a bundled-bridge approval check and
+      a headless native capture/rewind check with a scripted provider, not an
+      in-window interaction. F3.1–F3.2 cover bundled bridge/CLI handoff and
+      durable deletion in an isolated store; F3.4 checks cold index recovery
+      against the same fixture.
+      See [RELEASING.md](RELEASING.md#4-package) for the command.
 - [ ] **D5.4 No-regression baseline comparison (7.4).** Require no correctness or
       safety regression vs the frozen D1 baseline; report task success with run
       counts and variability, unsafe-action rate, recovery rate, token/cost and

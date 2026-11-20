@@ -94,6 +94,20 @@ npm run build
 | macOS | `.app` / `.dmg` | `node scripts/verify-macos-package.mjs` (CI runs this) |
 | Windows | NSIS / MSI | manual until a Windows agent is wired up |
 
+Run the delegated approval and thread lifecycle smoke check against a macOS bundle:
+
+```bash
+node scripts/verify-packaged-approval.mjs "/Applications/Glitter.app"
+```
+
+It uses a temporary workspace and session store and a loopback fixture provider,
+with no real account or API key. It checks delegated approval, bridge-to-CLI
+writer handoff, permanent deletion of parent and child logs, and cold
+index recovery without resurrecting deleted threads. It only damages an
+index it created itself and does not drive the desktop. `npm run verify`
+separately checks native capture and rewind against the real bridge through
+Tauri's headless test runtime.
+
 ## 5. Pre-flight manual check
 
 These cannot be automated in CI and must be signed off by a person:
@@ -102,6 +116,14 @@ These cannot be automated in CI and must be signed off by a person:
 - [ ] First-launch Gatekeeper prompt behaves as documented.
 - [ ] Update feed installs a newer build and refuses an unsigned one.
 - [ ] Cold start from Finder / Explorer is within the 5 s budget.
+- [ ] In Ask mode, a delegated shell request appears in the parent thread,
+  names the delegated task, and offers only Allow once and Deny. In a disposable
+  workspace, check that the command writes its marker only after allowing it,
+  and a denied command leaves its marker absent.
+- [ ] In a disposable workspace, check that the CLI refuses a thread already
+  open for writing in the app. Close it, continue it in the CLI, then reopen
+  and delete the fixture thread from the app. Check that its new turn is
+  visible before deletion and that the thread stays gone after relaunch.
 - [ ] Uninstall instructions in `README.md` were followed and no data is left
       behind unexpectedly.
 
