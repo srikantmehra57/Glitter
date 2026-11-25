@@ -6,10 +6,13 @@ export type PermissionRuleEffect = "allow" | "deny";
 export type PermissionRule = { effect: PermissionRuleEffect; rule: string };
 /** A post-tool hook: a shell command run in the workspace sandbox after a matching tool. */
 export type UserHook = { tool: string; command: string };
+/** A post-edit diagnostics rule: a sandbox command run after an edit to a matching file. */
+export type DiagnosticRule = { extensions: string[]; command: string };
+export type DiagnosticsSettings = { enabled: boolean; rules: DiagnosticRule[] };
 export type ReasoningEffort = "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
 export type ThemeMode = "system" | "dark" | "light";
 export type AccentColor = "ember" | "mono" | "blue" | "violet" | "pink" | "orange" | "yellow" | "green" | "teal";
-/** How deep the dark theme goes; `mid` is the default Smoke palette. */
+/** How deep the dark theme goes; `mid` is the default Obsidian palette. */
 export const DARK_INTENSITIES = ["subtle", "mid", "black"] as const;
 export type DarkIntensity = (typeof DARK_INTENSITIES)[number];
 /** Interface typeface. `system` is the face in styles.css; Inter is bundled and the rest ship with macOS. */
@@ -65,7 +68,7 @@ export const EDITOR_CHOICES = ["default", "vscode", "cursor", "zed", "idea"] as 
 export type EditorChoice = (typeof EDITOR_CHOICES)[number];
 export const EDITOR_LABELS: Record<EditorChoice, string> = { default: "System default", vscode: "VS Code", cursor: "Cursor", zed: "Zed", idea: "IntelliJ IDEA" };
 /** Settings pages, in navigation order. Names and groups are in `lib/settingsNav.ts`. */
-export const SETTINGS_TABS = ["Models & providers", "Orchestrator", "Extensions", "Permissions", "Threads", "General", "Theme", "Shortcuts", "Usage", "Diagnostics", "About"] as const;
+export const SETTINGS_TABS = ["Models & providers", "Orchestrator", "Extensions", "Permissions", "Automation", "Threads", "General", "Theme", "Shortcuts", "Usage", "Diagnostics"] as const;
 export type SettingsTab = (typeof SETTINGS_TABS)[number];
 
 /**
@@ -768,6 +771,8 @@ export type Settings = {
   workspaceHarnessRules?: Record<string, PermissionRule[]>;
   /** Post-tool hooks for the built-in agent: a command run after a matching tool finishes. */
   harnessHooks?: UserHook[];
+  /** Post-edit diagnostics for the built-in agent: sandbox commands matched to edited file extensions. */
+  harnessDiagnostics?: DiagnosticsSettings;
   /** Run limits for the built-in agent: step caps, approval patience and the retry budget. Absent means the defaults. */
   harnessLimits?: HarnessLimits;
   /** Stop a thread after its estimated USD spend reaches this amount; 0 turns the cap off. */
@@ -846,6 +851,7 @@ export const DEFAULT_SETTINGS: Settings = {
   harnessRules: [],
   workspaceHarnessRules: {},
   harnessHooks: [],
+  harnessDiagnostics: { enabled: false, rules: [] },
   harnessLimits: DEFAULT_HARNESS_LIMITS,
   spendCapUsd: 0,
   harnessFallbacks: [],

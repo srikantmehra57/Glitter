@@ -1,6 +1,6 @@
-import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  BellRing, Bot, Brain, Check, CircleDot, ChevronRight, ChevronUp, CircleAlert, CircleSlash, Copy, FilePen, FileText, Globe, History, Info, Layers, ListChecks,
+  BellRing, Bot, Brain, Check, CircleDot, ChevronDown, ChevronRight, CircleAlert, CircleSlash, Copy, FilePen, FileText, Globe, History, Info, Layers, ListChecks,
   LoaderCircle, Pencil, Play, RotateCcw, Search, SquareTerminal, Target, Undo2, Workflow, Wrench, X,
 } from "lucide-react";
 import { Orb } from "./Orb";
@@ -16,8 +16,6 @@ import { approvalPreview } from "../lib/approvalPreview";
 import { EditPreview } from "./EditPreview";
 import { Markdown } from "./Markdown";
 import { Collapse } from "./Presence";
-import { menuPosition } from "../lib/menuPosition";
-import { EXIT_FAST_MS, usePresence } from "../lib/presence";
 import { AgentMark as ProductAgentMark, ModelIcon } from "./AgentPicker";
 
 
@@ -69,8 +67,8 @@ function seconds(ms?: number) {
 }
 
 function PlanMark({ status }: { status: PlanItem["status"] }) {
-  if (status === "completed") return <span className="plan-mark done"><Check size={10} strokeWidth={3} aria-hidden="true" /></span>;
-  if (status === "inProgress") return <span className="plan-mark active"><LoaderCircle size={12} className="spin" aria-hidden="true" /></span>;
+  if (status === "completed") return <span className="plan-mark done"><Check size={9} strokeWidth={3} aria-hidden="true" /></span>;
+  if (status === "inProgress") return <span className="plan-mark active" aria-hidden="true"><i /><i /><i /><i /></span>;
   if (status === "failed") return <span className="plan-mark failed"><X size={10} strokeWidth={3} aria-hidden="true" /></span>;
   if (status === "cancelled" || status === "skipped") return <span className="plan-mark skipped"><CircleSlash size={12} aria-hidden="true" /></span>;
   return <span className="plan-mark" />;
@@ -122,106 +120,59 @@ export function PlanView({ items, floating = false, live = true }: { items: Plan
   );
 }
 
-/** An active plan floats over the composer; its checklist opens above and to the pill's right. */
+/**
+ * The ongoing task's checklist, docked above the composer while a turn works
+ * through it. It starts open so the current step is always in sight; the head
+ * folds it to one line that still names that step. Finishing or stopping the
+ * turn returns the plan to its place in the transcript.
+ */
 export function PlanMenu({ items, live = true }: { items: PlanItem[]; live?: boolean }) {
-  const rootRef = useRef<HTMLDivElement>(null);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const popoverRef = useRef<HTMLDivElement>(null);
-  const popoverId = `${useId()}-plan`;
-  const [open, setOpen] = useState(false);
-  const pop = usePresence(open, EXIT_FAST_MS);
-  const [position, setPosition] = useState<(ReturnType<typeof menuPosition> & { position: "fixed" }) | null>(null);
+  const [open, setOpen] = useState(true);
+  const listRef = useRef<HTMLOListElement>(null);
   const done = items.filter((item) => item.status === "completed").length;
-
-  useEffect(() => {
-    if (!open) return;
-    const closeOnOutsidePointer = (event: PointerEvent) => {
-      if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
-    };
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      event.stopPropagation();
-      setOpen(false);
-      triggerRef.current?.focus();
-    };
-    document.addEventListener("pointerdown", closeOnOutsidePointer);
-    // Capture before the composer sees Escape: dismiss this popup, not the turn.
-    document.addEventListener("keydown", closeOnEscape, true);
-    return () => {
-      document.removeEventListener("pointerdown", closeOnOutsidePointer);
-      document.removeEventListener("keydown", closeOnEscape, true);
-    };
-  }, [open]);
-
+  const current = items.find((item) => item.status === "inProgress");
+  const currentId = current?.id;
+  // Keep the step being worked on in view as the list advances.
   useLayoutEffect(() => {
-    if (!open) return;
-    const trigger = triggerRef.current;
-    const popover = popoverRef.current;
-    if (!trigger || !popover) return;
-    const update = () => {
-      const width = Math.min(320, Math.max(0, window.innerWidth - 16));
-      const previousWidth = popover.style.width;
-      popover.style.width = `${width}px`;
-      const contentHeight = Math.ceil(popover.scrollHeight + popover.offsetHeight - popover.clientHeight);
-      popover.style.width = previousWidth;
-      const height = Math.min(380, contentHeight);
-      const triggerRect = trigger.getBoundingClientRect();
-      const anchor = { left: triggerRect.right + 12, right: triggerRect.right + 12, top: triggerRect.top, bottom: triggerRect.bottom };
-      setPosition({
-        ...menuPosition(
-          anchor,
-          { width, height },
-          { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight },
-          false,
-        ),
-        position: "fixed",
-      });
-    };
-    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(update) : null;
-    const composer = trigger.closest(".composer-wrap");
-    if (composer) observer?.observe(composer);
-    update();
-    window.addEventListener("resize", update);
-    return () => {
-      observer?.disconnect();
-      window.removeEventListener("resize", update);
-    };
-  }, [items, open]);
-
+    if (!open || !currentId) return;
+    const row = listRef.current?.querySelector<HTMLElement>(`[data-plan-id="${CSS.escape(currentId)}"]`);
+    const list = listRef.current;
+    if (!row || !list) return;
+    const top = row.offsetTop - list.offsetTop;
+    if (top < list.scrollTop || top + row.offsetHeight > list.scrollTop + list.clientHeight) list.scrollTop = Math.max(0, top - row.offsetHeight);
+  }, [open, currentId]);
   return (
-    <div ref={rootRef} className="plan-menu">
+    <section className={`plan-dock${open ? " open" : ""}`} aria-label="Task checklist">
       <button
-        ref={triggerRef}
         type="button"
-        className="plan-menu-trigger"
+        className="plan-dock-head"
         aria-label={`Plan: ${done} of ${items.length} completed`}
         aria-expanded={open}
-        aria-controls={popoverId}
-        onClick={() => {
-          if (!open) setPosition(null);
-          setOpen(!open);
-        }}
+        onClick={() => setOpen(!open)}
       >
         <ListChecks size={14} aria-hidden="true" />
-        <span>Plan</span>
-        <span className="plan-menu-count">{done}/{items.length}</span>
-        <ChevronUp size={12} className="plan-menu-chevron" aria-hidden="true" />
+        <span className="plan-dock-title">Plan</span>
+        {!open && current ? <span className="plan-dock-current">{current.activeForm || current.text}</span> : <span className="grow" />}
+        <span className="plan-menu-count">{done} of {items.length}</span>
+        <span className="plan-dock-progress" aria-hidden="true"><span style={{ width: `${Math.round((done / Math.max(1, items.length)) * 100)}%` }} /></span>
+        <ChevronDown size={13} className="plan-menu-chevron" aria-hidden="true" />
       </button>
-      {pop.mounted ? (
-        <div
-          ref={popoverRef}
-          id={popoverId}
-          className={`plan-popover${pop.closing ? " closing" : ""}`}
-          style={position ?? { visibility: "hidden" }}
-        >
-          <PlanView items={items} floating live={live} />
-        </div>
-      ) : null}
-    </div>
+      <Collapse open={open}>{() => (
+        <ol ref={listRef} className="plan-checklist">
+          {items.map((item) => {
+            const status = !live && item.status === "inProgress" ? "pending" : item.status;
+            return (
+              <li key={item.id} data-plan-id={item.id} className={`plan-item ${status}`}>
+                <PlanMark status={status} />
+                <span>{item.activeForm && status === "inProgress" ? item.activeForm : item.text}</span>
+              </li>
+            );
+          })}
+        </ol>
+      )}</Collapse>
+    </section>
   );
 }
-
 
 /** Truncated tool output says so; the Harness saves the full text in the workspace and names it in the result. */
 function FullOutputLink({ step }: { step: AgentStep }) {
@@ -395,6 +346,9 @@ function MessageActions({ text, recordedAt, tooltipAlign = "start", onEdit, edit
   if (!text && !onRetry && !time) return null;
   return (
     <div className="msg-foot">
+      {/* The time holds the edge; the hover actions follow it, so a hidden
+          toolbar never pushes the time away from the message it dates. */}
+      {time ? <time className="msg-time" dateTime={recordedAt} title={time.title}>{time.text}</time> : null}
       {text || onRetry ? (
         <div className="msg-actions" role="toolbar" aria-label="Message actions">
           {text ? (
@@ -439,7 +393,6 @@ function MessageActions({ text, recordedAt, tooltipAlign = "start", onEdit, edit
           ) : null}
         </div>
       ) : null}
-      {time ? <time className="msg-time" dateTime={recordedAt} title={time.title}>{time.text}</time> : null}
     </div>
   );
 }
@@ -533,7 +486,7 @@ function UserMessageView({ step }: { step: AgentStep }) {
         <MessageActions
           text={text}
           recordedAt={step.item.recordedAt}
-          tooltipAlign="end"
+          tooltipAlign="start"
           busy={busy}
           onEdit={text ? () => {
             setDraft(text);

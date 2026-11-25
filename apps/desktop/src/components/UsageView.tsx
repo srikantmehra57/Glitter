@@ -1,32 +1,55 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type ComponentType } from "react";
+import { useEffect, useMemo, useRef, useState, type ComponentType } from "react";
 import { createPortal } from "react-dom";
-import { Clock3, Coins, FilePenLine, FileText, Flame, ChevronRight, Mountain, RefreshCw, Search, Terminal, Trash2, Wrench, Zap } from "lucide-react";
-import { useAppStore } from "../lib/store";
-import { motionReduced } from "../lib/presence";
+import {
+  ChevronRight,
+  Clock3,
+  Cpu,
+  FilePenLine,
+  FileText,
+  FolderGit2,
+  Globe,
+  RefreshCw,
+  Search,
+  Terminal,
+  Trash2,
+  Wrench,
+  X,
+} from "lucide-react";
+import { builtInPrice, mergeModelCost } from "../../../../packages/glitter-harness/src/harness/pricing";
+import { estimateCallCost, formatCost } from "../lib/cost";
 import { formatDuration, humanizeStopReason } from "../lib/format";
 import { mockUsageLedger } from "../lib/mock";
-import { PROVIDERS, customProviders } from "../lib/providers";
-import { groupUsage, ledgerSlices, type UsageGroup, type UsageSlice } from "../lib/usageLedger";
 import { ORCHESTRATOR_USAGE_ROLE_LABELS } from "../lib/orchestrator";
-import { activityMap, busiestDay, chartLabels, formatCount, formatSpan, peakTokens, smoothPath, streakStats, tokenTrend, type ActivityGrain } from "../lib/usageChart";
-import { AGENT_LABELS, type AgentId, type ModelCall } from "../lib/types";
-import { AgentMark } from "./AgentPicker";
+import { motionReduced } from "../lib/presence";
+import { PROVIDERS, customProviders } from "../lib/providers";
+import { CHATGPT_PROVIDER_ID } from "../../../../packages/glitter-harness/src/chatgpt-plan";
+import { ChatGptUsageLink } from "./ChatGptPlan";
+import { useAppStore } from "../lib/store";
+import { SelectMenu } from "./SelectMenu";
+import type { Model, ModelCall } from "../lib/types";
+import {
+  buildModelSkyline,
+  buildToolSymphony,
+  computeTokenEconomy,
+  filterSlicesByRange,
+  formatCount,
+  peakTokens,
+  sliceWorkspaceKey,
+  streakStats,
+  workspaceLabelFor,
+  type TelemetryRange,
+} from "../lib/usageChart";
+import { groupUsage, ledgerSlices, type UsageSlice } from "../lib/usageLedger";
 
-type RangeDays = 7 | 30;
-const GRAINS: { id: ActivityGrain; label: string }[] = [
-  { id: "daily", label: "Daily" },
-  { id: "weekly", label: "Weekly" },
-  { id: "cumulative", label: "Cumulative" },
-];
-const RANGES: { id: RangeDays; label: string }[] = [
-  { id: 7, label: "Last 7 days" },
-  { id: 30, label: "Last 30 days" },
+const RANGES: Array<{ id: TelemetryRange; label: string }> = [
+  { id: 7, label: "7 days" },
+  { id: 30, label: "30 days" },
+  { id: 90, label: "90 days" },
+  { id: 365, label: "All year" },
 ];
 
-/** Providers that get their own colour; the rest share "Other". */
 const COLOR_SLOTS = 5;
-/** Turns the trajectory lists. The ledger keeps detail for more; the page stays readable. */
-const TRAJECTORY_TURNS = 6;
+const TRAJECTORY_TURNS = 8;
 const tokensOf = (entry: { inputTokens: number; outputTokens: number }) => entry.inputTokens + entry.outputTokens;
 const plural = (count: number, word: string) => `${count.toLocaleString()} ${word}${count === 1 ? "" : "s"}`;
 
@@ -36,11 +59,10 @@ const PROVIDER_NAMES: Record<string, string> = {
   alibaba: "Alibaba Cloud",
   opencode: "OpenCode Zen",
 };
-/** History keeps turns from agents earlier builds ran, so their names stay readable. */
-const RETIRED_AGENT_LABELS: Record<string, string> = { muse: "Muse", opencode: "OpenCode", grok: "Grok", gemini: "Gemini CLI", qwen: "Qwen Code", goose: "Goose", cline: "Cline CLI" };
-const agentLabel = (id: string) => AGENT_LABELS[id as AgentId] ?? RETIRED_AGENT_LABELS[id] ?? id;
-export const providerName = (id: string, customs: ReadonlyArray<{ id: string; name: string }> = []) => PROVIDER_NAMES[id] ?? customs.find((row) => row.id === id)?.name ?? (AGENT_LABELS[id as AgentId] || (id ? id[0].toUpperCase() + id.slice(1) : "Unknown"));
-/** "anthropic/claude-sonnet-5" reads as "claude-sonnet-5": the provider is shown beside it. */
+
+export const providerName = (id: string, customs: ReadonlyArray<{ id: string; name: string }> = []) =>
+  PROVIDER_NAMES[id] ?? customs.find((row) => row.id === id)?.name ?? (id === "harness" ? "Harness" : (id ? id[0].toUpperCase() + id.slice(1) : "Unknown"));
+
 const modelLabel = (modelId: string) => (modelId === "other" ? "Other" : modelId.includes("/") ? modelId.slice(modelId.indexOf("/") + 1) : modelId);
 
 const TOOL_ICONS: Record<string, ComponentType<{ size?: number; "aria-hidden"?: boolean }>> = {
@@ -50,22 +72,10 @@ const TOOL_ICONS: Record<string, ComponentType<{ size?: number; "aria-hidden"?: 
   grep: Search,
   read_file: FileText,
   edit_file: FilePenLine,
+  web_search: Globe,
+  web_fetch: Globe,
 };
 
-function foldModels(groups: UsageGroup[], limit = COLOR_SLOTS): UsageGroup[] {
-  if (groups.length <= limit) return groups;
-  const other = groups.slice(limit).reduce<UsageGroup>((sum, group) => ({
-    id: "other",
-    inputTokens: sum.inputTokens + group.inputTokens,
-    cachedTokens: sum.cachedTokens + group.cachedTokens,
-    outputTokens: sum.outputTokens + group.outputTokens,
-    turns: sum.turns + group.turns,
-    estimatedTurns: sum.estimatedTurns + group.estimatedTurns,
-  }), { id: "other", inputTokens: 0, cachedTokens: 0, outputTokens: 0, turns: 0, estimatedTurns: 0 });
-  return [...groups.slice(0, limit), other];
-}
-
-/** A stat that counts to its value when the page opens, so the numbers arrive with the charts. */
 function Count({ value, format = formatCount }: { value: number; format?: (value: number) => string }) {
   const reduceMotion = useAppStore((state) => state.reduceMotion);
   const [shown, setShown] = useState(() => (motionReduced() ? value : 0));
@@ -89,7 +99,6 @@ function Count({ value, format = formatCount }: { value: number; format?: (value
 
 type UsageTip = { text: string; x: number; y: number; below: boolean };
 
-/** Hover detail for the activity map and the trend legend: instant, placed by its target. */
 function useUsageTip() {
   const [tip, setTip] = useState<UsageTip | null>(null);
   const open = tip !== null;
@@ -123,69 +132,73 @@ function useUsageTip() {
   };
 }
 
-/** One provider's share of the period: a coloured segment, and a labelled row below. */
-type ProviderRow = UsageGroup & { slot: number; share: number };
-
-function ProviderBreakdown({ rows, total }: { rows: ProviderRow[]; total: number }) {
-  // A custom endpoint is named what the user named it, not by its minted id.
-  const customs = customProviders(useAppStore((state) => state.providerStatus) ?? []);
-  // Providers past the coloured slots share one grey segment, so no colour repeats.
-  const segments = rows.reduce<Array<{ id: string; label: string; slot: number; tokens: number }>>((result, row) => {
-    const tokens = tokensOf(row);
-    if (!tokens) return result;
-    const other = result.find((segment) => segment.slot === 0);
-    if (row.slot === 0 && other) other.tokens += tokens;
-    else result.push({ id: row.slot === 0 ? "other" : row.id, label: row.slot === 0 ? "Other providers" : providerName(row.id, customs), slot: row.slot, tokens });
-    return result;
-  }, []).sort((a, b) => (a.slot || COLOR_SLOTS + 1) - (b.slot || COLOR_SLOTS + 1));
-  return (
-    <section className="usage-providers" aria-labelledby="usage-providers-title">
-      <div className="usage-section-head">
-        <div><h2 id="usage-providers-title">By provider</h2><p>Who served the tokens, across every agent</p></div>
-      </div>
-      {rows.length ? (
-        <>
-          {total ? (
-            <div className="usage-share" role="img" aria-label={segments.map((segment) => `${segment.label} ${Math.round((segment.tokens / total) * 100)}%`).join(", ")}>
-              {segments.map((segment) => <span key={segment.id} data-slot={segment.slot} style={{ flexGrow: segment.tokens }} title={`${segment.label} · ${formatCount(segment.tokens)} tokens`} />)}
-            </div>
-          ) : null}
-          <ol className="usage-provider-list">
-            {rows.map((row) => (
-              <li key={row.id}>
-                <i className="usage-swatch" data-slot={row.slot} aria-hidden="true" />
-                <span className="usage-provider-name">
-                  <strong>{providerName(row.id, customs)}</strong>
-                  <span>{formatCount(row.inputTokens)} in{row.cachedTokens ? ` (${formatCount(row.cachedTokens)} cached)` : ""} · {row.estimatedTurns ? "≈" : ""}{formatCount(row.outputTokens)} out · {plural(row.turns, "turn")}</span>
-                </span>
-                <span className="usage-provider-total">
-                  <strong>{row.estimatedTurns ? "≈" : ""}{formatCount(tokensOf(row))}</strong>
-                  <span>{total ? `${Math.round(row.share * 100)}%` : "—"}</span>
-                </span>
-              </li>
-            ))}
-          </ol>
-        </>
-      ) : <p className="usage-empty">Each provider's share appears here after your first turn.</p>}
-    </section>
-  );
+function resolveModelCost(modelId: string | undefined, providerId: string, catalog: readonly Model[]) {
+  const hit = modelId ? catalog.find((model) => model.modelId === modelId) : undefined;
+  const bare = modelId?.includes("/") ? modelId.slice(modelId.indexOf("/") + 1) : modelId ?? "";
+  return mergeModelCost(hit?.cost, bare ? builtInPrice(providerId, bare) : null);
 }
 
-/** The exact counts behind one call's compact row. */
+function summarizeWindowSpend(slices: readonly UsageSlice[], catalog: readonly Model[]) {
+  const currencies = new Map<string, number>();
+  let partial = false;
+  let pricedAny = false;
+
+  for (const slice of slices) {
+    if (slice.calls?.length) {
+      for (const call of slice.calls) {
+        const cost = call.estimatedCost ?? estimateCallCost(call, resolveModelCost(call.modelId, call.providerId, catalog));
+        if (!cost) { partial = true; continue; }
+        currencies.set(cost.currency, (currencies.get(cost.currency) ?? 0) + cost.amount);
+        partial = partial || cost.partial;
+        pricedAny = true;
+      }
+      continue;
+    }
+    const cost = estimateCallCost(
+      { inputTokens: slice.inputTokens, cachedTokens: slice.cachedTokens, outputTokens: slice.outputTokens },
+      resolveModelCost(slice.modelId, slice.providerId, catalog),
+    );
+    if (!cost) { if (tokensOf(slice) > 0) partial = true; continue; }
+    currencies.set(cost.currency, (currencies.get(cost.currency) ?? 0) + cost.amount);
+    partial = partial || cost.partial;
+    pricedAny = true;
+  }
+
+  const list = [...currencies.entries()].map(([currency, amount]) => ({ currency, amount })).sort((a, b) => a.currency.localeCompare(b.currency));
+  return { list, partial, pricedAny };
+}
+
 const callTokens = (call: ModelCall) => `${call.inputTokens.toLocaleString()} input${call.cachedTokens ? `, ${call.cachedTokens.toLocaleString()} of it cached` : ""} · ${call.outputTokens.toLocaleString()} output tokens`;
 
-/** Each model call behind the recent turns' totals: what it sent, what came back, why it stopped. */
-function Trajectory({ turns, slots, emptyText = "Harness turns list every call here. Other agents report totals only." }: { turns: UsageSlice[]; slots: Map<string, number>; emptyText?: string }) {
+/** Turn Seismograph & Call Waterfall: scaled timeline bars showing context ramp and cache hits. */
+function Trajectory({
+  turns,
+  slots,
+  modelSlots,
+  emptyText = "Harness turns list every call here. Other agents report totals only.",
+}: {
+  turns: UsageSlice[];
+  slots: Map<string, number>;
+  modelSlots: Map<string, number>;
+  emptyText?: string;
+}) {
   return (
     <section className="usage-trajectory" aria-labelledby="usage-trajectory-title">
       <div className="usage-section-head">
-        <div><h2 id="usage-trajectory-title">Trajectory</h2><p>Each model call behind these totals, newest first</p></div>
+        <div>
+          <h2 id="usage-trajectory-title">Recent turns</h2>
+          <p>Open a turn to see each model call it made: tokens, cache reads, why it stopped and how long it took.</p>
+        </div>
       </div>
       {turns.length ? (
         <ol className="usage-call-turns">
           {turns.map((slice) => {
             const calls = slice.calls ?? [];
             const at = new Date(slice.at);
+            const totalDuration = Math.max(1, calls.reduce((sum, call) => sum + Math.max(1, call.durationMs), 0));
+            const maxCallTokens = Math.max(1, ...calls.map((call) => call.inputTokens + call.outputTokens));
+            let offsetCursor = 0;
+
             return (
               <li key={`${slice.threadId ?? "turn"}:${slice.at}`}>
                 <details>
@@ -193,24 +206,55 @@ function Trajectory({ turns, slots, emptyText = "Harness turns list every call h
                     <i className="usage-swatch" data-slot={slots.get(slice.providerId) ?? 0} aria-hidden="true" />
                     <ChevronRight size={13} className="usage-call-chevron" aria-hidden="true" />
                     <strong>{modelLabel(slice.modelId ?? "")}</strong>
+                    {slice.workspace ? <span className="usage-call-ws">{workspaceLabelFor(slice.workspace)}</span> : null}
+                    <span className="usage-call-spark" aria-hidden="true">
+                      {calls.map((call, idx) => (
+                        <i
+                          key={`${call.at}:${idx}`}
+                          data-slot={modelSlots.get(call.modelId) ?? slots.get(call.providerId) ?? 1}
+                          style={{ flexGrow: Math.max(1, call.durationMs) }}
+                        />
+                      ))}
+                    </span>
                     <span className="usage-call-when">{at.toLocaleDateString([], { month: "short", day: "numeric" })} · {at.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</span>
                     <span className="usage-call-sum">{plural(calls.length, "call")} · {formatCount(tokensOf(slice))} tokens · {formatDuration(slice.durationMs)}</span>
                   </summary>
                   <ol className="usage-call-list">
-                    {calls.map((call, position) => (
-                      <li key={`${call.at}:${position}`}>
-                        <span className="usage-call-step">{position + 1}</span>
-                        <span className="usage-call-what">
-                          {call.role ? <span className="picker-tag usage-call-role">{ORCHESTRATOR_USAGE_ROLE_LABELS[call.role]}</span> : null}
-                          {modelLabel(call.modelId)}
-                          {call.effort ? <em>{call.effort}</em> : null}
-                          {call.attempt ? <span className="picker-tag usage-call-retry">attempt {call.attempt}</span> : null}
-                        </span>
-                        <span className="usage-call-tokens" title={callTokens(call)}>{formatCount(call.inputTokens)} in · {formatCount(call.outputTokens)} out{call.toolCalls ? ` · ${plural(call.toolCalls, "tool")}` : ""}</span>
-                        <span className="usage-call-stop">{humanizeStopReason(call.stopReason)}</span>
-                        <span className="usage-call-time">{formatDuration(call.durationMs)}</span>
-                      </li>
-                    ))}
+                    {calls.map((call, position) => {
+                      const leftPct = (offsetCursor / totalDuration) * 100;
+                      const widthPct = Math.max(3, (Math.max(1, call.durationMs) / totalDuration) * 100);
+                      offsetCursor += Math.max(1, call.durationMs);
+                      const callTok = call.inputTokens + call.outputTokens;
+                      const cachedShare = call.inputTokens > 0 ? Math.min(1, call.cachedTokens / call.inputTokens) : 0;
+                      const barSlot = modelSlots.get(call.modelId) ?? slots.get(call.providerId) ?? 1;
+                      const costLabel = call.estimatedCost ? `${call.estimatedCost.partial ? "≈" : ""}${formatCost(call.estimatedCost.amount, call.estimatedCost.currency)}` : null;
+                      return (
+                        <li key={`${call.at}:${position}`}>
+                          <span className="usage-call-step">{position + 1}</span>
+                          <span className="usage-call-what">
+                            {call.role ? <span className="picker-tag usage-call-role">{ORCHESTRATOR_USAGE_ROLE_LABELS[call.role]}</span> : null}
+                            {modelLabel(call.modelId)}
+                            {call.effort ? <em>{call.effort}</em> : null}
+                            {call.attempt ? <span className="picker-tag usage-call-retry">attempt {call.attempt}</span> : null}
+                          </span>
+                          <span className="usage-waterfall-track" title={`Timeline ${Math.round(widthPct)}% · Context ${Math.round((callTok / maxCallTokens) * 100)}% of peak call (${Math.round(cachedShare * 100)}% cached)`}>
+                            <span
+                              className="usage-waterfall-bar"
+                              data-slot={barSlot}
+                              style={{ left: `${leftPct.toFixed(1)}%`, width: `${Math.min(100 - leftPct, widthPct).toFixed(1)}%` }}
+                            >
+                              {cachedShare > 0 ? <i className="usage-waterfall-cache" style={{ width: `${Math.round(cachedShare * 100)}%` }} /> : null}
+                            </span>
+                          </span>
+                          <span className="usage-call-tokens" title={callTokens(call)}>
+                            {formatCount(call.inputTokens)} in · {formatCount(call.outputTokens)} out{call.toolCalls ? ` · ${plural(call.toolCalls, "tool")}` : ""}
+                            {costLabel ? ` · ${costLabel}` : ""}
+                          </span>
+                          <span className="usage-call-stop">{humanizeStopReason(call.stopReason)}</span>
+                          <span className="usage-call-time">{formatDuration(call.durationMs)}</span>
+                        </li>
+                      );
+                    })}
                   </ol>
                 </details>
               </li>
@@ -222,91 +266,10 @@ function Trajectory({ turns, slots, emptyText = "Harness turns list every call h
   );
 }
 
-function TokenTrendChart({ dates, series }: { dates: Date[]; series: Array<{ id: string; label: string; slot: number; values: number[] }> }) {
-  const width = 640;
-  const height = 188;
-  const padX = 8;
-  const padTop = 16;
-  const padBottom = 8;
-  const innerW = width - padX * 2;
-  const innerH = height - padTop - padBottom;
-  const max = Math.max(1, ...series.flatMap((item) => item.values));
-  const count = Math.max(1, dates.length);
-  const xAt = (index: number) => padX + (count <= 1 ? innerW / 2 : (index / (count - 1)) * innerW);
-  const yAt = (value: number) => padTop + innerH - (value / max) * innerH;
-  const grids = [0, 1, 2, 3].map((step) => padTop + (innerH * step) / 3);
-  const indexes = chartLabels(dates.length);
-  const summary = series.length
-    ? series.map((item) => `${item.label} ${formatCount(item.values.reduce((sum, value) => sum + value, 0))}`).join(", ")
-    : "No tokens in this range";
-  return (
-    <div className="usage-chart">
-      <svg viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" role="img" aria-label={`Daily token trend, last ${dates.length} days. ${summary}`} focusable="false">
-        <g aria-hidden="true">
-          {grids.map((y) => <line key={y} className="usage-chart-grid" x1={padX} x2={width - padX} y1={y} y2={y} />)}
-          {[...series].reverse().map((item) => (
-            <path key={item.id} className="usage-line" data-slot={item.slot} pathLength={1} d={smoothPath(item.values.map((value, index) => ({ x: xAt(index), y: yAt(value) })))} />
-          ))}
-        </g>
-      </svg>
-      <div className="usage-chart-labels" aria-hidden="true">
-        {indexes.map((index) => {
-          const align = index === 0 ? "start" : index === dates.length - 1 ? "end" : "mid";
-          return <span key={dates[index].toISOString()} data-align={align} style={{ left: `${(xAt(index) / width) * 100}%` }}>{dates[index].toLocaleDateString([], { month: "short", day: "numeric" })}</span>;
-        })}
-      </div>
-    </div>
-  );
-}
-
-function ModelDonut({ segments, total, approx }: { segments: Array<{ id: string; label: string; slot: number; tokens: number }>; total: number; approx: string }) {
-  const size = 160;
-  const stroke = 26;
-  const center = size / 2;
-  const radius = (size - stroke) / 2 - 1;
-  const circumference = 2 * Math.PI * radius;
-  const drawn = segments.filter((segment) => segment.tokens > 0);
-  const drawnTotal = drawn.reduce((sum, segment) => sum + segment.tokens, 0);
-  const gap = drawn.length > 1 ? Math.min(6, circumference * 0.012) : 0;
-  let cursor = 0;
-  const label = drawn.length ? drawn.map((segment) => `${segment.label} ${Math.round((segment.tokens / drawnTotal) * 100)}%`).join(", ") : "No model usage";
-  return (
-    <div className="usage-donut">
-      <svg viewBox={`0 0 ${size} ${size}`} role="img" aria-label={label} focusable="false">
-        <g aria-hidden="true">
-          <circle className="usage-donut-track" cx={center} cy={center} r={radius} strokeWidth={stroke} />
-          {drawn.map((segment) => {
-            const length = drawnTotal ? (segment.tokens / drawnTotal) * circumference : 0;
-            const dash = Math.max(0, length - gap);
-            const offset = cursor;
-            cursor += length;
-            return (
-              <circle
-                key={segment.id}
-                className="usage-segment"
-                data-slot={segment.slot}
-                cx={center}
-                cy={center}
-                r={radius}
-                strokeWidth={stroke}
-                strokeDasharray={drawn.length > 1 ? `${dash} ${circumference - dash}` : undefined}
-                strokeDashoffset={drawn.length > 1 ? -offset : undefined}
-                transform={drawn.length > 1 ? `rotate(-90 ${center} ${center})` : undefined}
-              />
-            );
-          })}
-        </g>
-      </svg>
-      <div className="usage-donut-center">
-        <strong>{approx}<Count value={total} /></strong>
-        <span>tokens</span>
-      </div>
-    </div>
-  );
-}
-
 export function UsageView({ embedded = false, actionsHost }: { embedded?: boolean; actionsHost?: HTMLElement | null } = {}) {
   const stored = useAppStore((state) => state.usageLedger);
+  const catalog = useAppStore((state) => state.models);
+  const hasChatGptAccount = useAppStore((state) => Boolean(state.chatGptStatus?.accounts.length));
   const trajectoryThreadId = useAppStore((state) => state.trajectoryThreadId);
   const trajectoryThreadTitle = useAppStore((state) => state.trajectoryThreadId ? state.threads.find((thread) => thread.sessionId === state.trajectoryThreadId)?.title : undefined);
   const clearTrajectory = useAppStore((state) => state.clearThreadTrajectory);
@@ -314,11 +277,13 @@ export function UsageView({ embedded = false, actionsHost }: { embedded?: boolea
   const confirm = useAppStore((state) => state.confirm);
   const clearUsageHistory = useAppStore((state) => state.clearUsageHistory);
   const { tip, show: showTip, hide: hideTip } = useUsageTip();
-  const [grain, setGrain] = useState<ActivityGrain>("daily");
-  const [range, setRange] = useState<RangeDays>(7);
+
+  const [range, setRange] = useState<TelemetryRange>(30);
+  const [workspaceFilter, setWorkspaceFilter] = useState<string | null>(null);
+  const [modelFilter, setModelFilter] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
-  // The clock moves while the view is open, so today rolls over and a new turn lands in the right cell.
   const [nowMs, setNowMs] = useState(() => Date.now());
+
   useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), 60_000);
     return () => window.clearInterval(timer);
@@ -328,55 +293,87 @@ export function UsageView({ embedded = false, actionsHost }: { embedded?: boolea
     const frame = requestAnimationFrame(() => document.getElementById("usage-trajectory-title")?.scrollIntoView({ block: "start", behavior: motionReduced() ? "auto" : "smooth" }));
     return () => cancelAnimationFrame(frame);
   }, [trajectoryThreadId]);
+
   const now = useMemo(() => new Date(nowMs), [nowMs]);
   const previewDay = preview ? startOfPreview(now) : 0;
   const ledger = useMemo(() => preview ? mockUsageLedger() : stored, [preview, previewDay, stored]);
   const all = useMemo(() => ledgerSlices(ledger), [ledger]);
-  const slices = useMemo(() => all.filter((slice) => slice.at <= nowMs), [all, nowMs]);
-  const activity = useMemo(() => activityMap(slices, now, grain), [grain, now, slices]);
-  const trend = useMemo(() => tokenTrend(slices, now, range), [now, range, slices]);
+  const rawSlices = useMemo(() => all.filter((slice) => slice.at <= nowMs), [all, nowMs]);
 
-  // Colours follow the provider, not its rank this period: slots are dealt by all-time use.
-  const slots = useMemo(() => new Map(groupUsage(all, (slice) => slice.providerId).map((group, index) => [group.id, index < COLOR_SLOTS ? index + 1 : 0])), [all]);
-  const rankedModels = useMemo(() => groupUsage(slices, (slice) => slice.modelId), [slices]);
-  const modelSlots = useMemo(() => new Map(rankedModels.map((group, index) => [group.id, index < COLOR_SLOTS ? index + 1 : 0])), [rankedModels]);
-  const input = slices.reduce((sum, slice) => sum + slice.inputTokens, 0);
-  const cached = slices.reduce((sum, slice) => sum + slice.cachedTokens, 0);
-  const output = slices.reduce((sum, slice) => sum + slice.outputTokens, 0);
-  const total = input + output;
-  const turns = slices.reduce((sum, slice) => sum + slice.turns, 0);
-  const estimated = slices.reduce((sum, slice) => sum + slice.estimatedTurns, 0);
-  const approx = estimated ? "≈" : "";
-  const providers: ProviderRow[] = groupUsage(slices, (slice) => slice.providerId).map((group) => ({ ...group, slot: slots.get(group.id) ?? 0, share: total ? tokensOf(group) / total : 0 }));
-  const models = foldModels(rankedModels);
-  const modelTotal = models.reduce((sum, group) => sum + tokensOf(group), 0);
-  const modelApprox = models.some((group) => group.estimatedTurns) ? "≈" : "";
-  const agents = groupUsage(slices, (slice) => slice.agentId);
-  const toolCounts = slices.reduce<Record<string, number>>((result, slice) => {
-    for (const [tool, count] of Object.entries(slice.tools)) result[tool] = (result[tool] ?? 0) + count;
-    return result;
-  }, {});
-  const tools = Object.entries(toolCounts).sort((a, b) => b[1] - a[1]).slice(0, 5);
-  const individual = slices.filter((slice) => !slice.wholeDay);
-  const effortCounts = individual.reduce<Record<string, number>>((result, slice) => {
-    if (slice.effort) result[slice.effort] = (result[slice.effort] ?? 0) + 1;
-    return result;
-  }, {});
-  const reasoning = Object.entries(effortCounts).sort((a, b) => b[1] - a[1])[0]?.[0];
-  const longest = Math.max(0, ...(individual.length ? individual : slices).map((slice) => slice.durationMs));
-  const threads = new Set(individual.map((slice) => slice.threadId).filter(Boolean)).size;
-  const workspaces = new Set(individual.map((slice) => slice.workspace).filter(Boolean)).size;
-  const trajectory = individual.filter((slice) => slice.calls?.length && (!trajectoryThreadId || slice.threadId === trajectoryThreadId)).sort((a, b) => b.at - a.at).slice(0, TRAJECTORY_TURNS);
-  const streaks = useMemo(() => streakStats(slices, now), [now, slices]);
-  const peak = useMemo(() => peakTokens(slices, now), [now, slices]);
-  const busiest = useMemo(() => busiestDay(slices, now), [now, slices]);
-  const trendSeries = trend.series.map((series) => ({
-    ...series,
-    label: modelLabel(series.id),
-    slot: series.id === "other" ? 0 : (modelSlots.get(series.id) ?? 0),
-  }));
-  const mapStyle = { "--activity-columns": activity.columns } as CSSProperties;
-  const grainLabel = GRAINS.find((item) => item.id === grain)?.label ?? "Daily";
+  // Consistent color slots by all-time usage so colors stay stable across range & filter toggles.
+  const slots = useMemo(
+    () => new Map(groupUsage(all, (slice) => slice.providerId).map((group, index) => [group.id, index < COLOR_SLOTS ? index + 1 : 0])),
+    [all],
+  );
+  const allRankedModels = useMemo(() => groupUsage(rawSlices, (slice) => slice.modelId), [rawSlices]);
+  const modelSlots = useMemo(
+    () => new Map(allRankedModels.map((group, index) => [group.id, index < COLOR_SLOTS ? index + 1 : 0])),
+    [allRankedModels],
+  );
+  const knownModels = useMemo(() => new Set(allRankedModels.slice(0, COLOR_SLOTS).map((g) => g.id)), [allRankedModels]);
+
+  // Distinct workspaces available in the selected time range
+  const rangeSlices = useMemo(() => filterSlicesByRange(rawSlices, now, range), [rawSlices, now, range]);
+  const workspaceOptions = useMemo(() => {
+    const groups = groupUsage(rangeSlices, sliceWorkspaceKey);
+    return groups.map((group) => ({ key: group.id, label: workspaceLabelFor(group.id), tokens: tokensOf(group) }));
+  }, [rangeSlices]);
+
+  const activeWorkspaceFilter = workspaceFilter && workspaceOptions.some((w) => w.key === workspaceFilter) ? workspaceFilter : null;
+  const slices = useMemo(
+    () => filterSlicesByRange(rawSlices, now, range, { workspace: activeWorkspaceFilter, modelId: modelFilter, knownModels }),
+    [rawSlices, now, range, activeWorkspaceFilter, modelFilter, knownModels],
+  );
+
+  const economy = useMemo(() => computeTokenEconomy(slices), [slices]);
+  const spend = useMemo(() => summarizeWindowSpend(slices, catalog), [slices, catalog]);
+  const streaks = useMemo(() => streakStats(rawSlices, now), [rawSlices, now]);
+  const peak = useMemo(() => peakTokens(slices, now), [slices, now]);
+
+  const skyline = useMemo(
+    () => buildModelSkyline(slices, now, range, modelSlots, modelLabel),
+    [slices, now, range, modelSlots],
+  );
+  const symphony = useMemo(() => buildToolSymphony(slices), [slices]);
+  const individual = useMemo(() => slices.filter((slice) => !slice.wholeDay), [slices]);
+  const trajectory = useMemo(
+    () => (trajectoryThreadId ? rawSlices : slices)
+      .filter((slice) => !slice.wholeDay && slice.calls?.length && (!trajectoryThreadId || slice.threadId === trajectoryThreadId))
+      .sort((a, b) => b.at - a.at)
+      .slice(0, TRAJECTORY_TURNS),
+    [rawSlices, slices, trajectoryThreadId],
+  );
+
+  const approx = economy.estimatedTurns ? "≈" : "";
+  const economyTotal = Math.max(1, economy.totalTokens);
+  const cachedPct = economy.totalTokens ? Math.round((economy.cachedTokens / economyTotal) * 100) : 0;
+  const freshPct = economy.totalTokens ? Math.round((economy.freshInputTokens / economyTotal) * 100) : 0;
+  const outputPct = economy.totalTokens ? Math.max(0, 100 - cachedPct - freshPct) : 0;
+
+  const providerStatus = useAppStore((state) => state.providerStatus);
+  const customs = useMemo(() => customProviders(providerStatus ?? []), [providerStatus]);
+  const modelRows = useMemo(() => groupUsage(slices, (slice) => slice.modelId ?? "").filter((group) => tokensOf(group) > 0).map((group) => {
+    const own = slices.filter((slice) => (slice.modelId ?? "") === group.id);
+    const cost = summarizeWindowSpend(own, catalog);
+    const first = cost.list[0];
+    const provider = own[0]?.providerId ?? "";
+    return {
+      id: group.id,
+      label: group.id ? modelLabel(group.id) : "Unknown model",
+      provider: providerName(provider, customs),
+      slot: modelSlots.get(group.id) ?? 0,
+      turns: group.turns,
+      tokens: tokensOf(group),
+      approx: group.estimatedTurns > 0,
+      share: economy.totalTokens ? tokensOf(group) / economy.totalTokens : 0,
+      spend: first ? `${cost.partial ? "≈" : ""}${formatCost(first.amount, first.currency)}` : "—",
+    };
+  }), [slices, catalog, customs, modelSlots, economy.totalTokens]);
+  const workspaceRows = useMemo(() => {
+    const groups = groupUsage(slices, sliceWorkspaceKey);
+    const total = Math.max(1, groups.reduce((sum, group) => sum + tokensOf(group), 0));
+    return groups.slice(0, 6).map((group) => ({ key: group.id, label: workspaceLabelFor(group.id), tokens: tokensOf(group), share: tokensOf(group) / total }));
+  }, [slices]);
 
   const clearHistory = async () => {
     const ok = await confirm({ title: "Clear usage history?", body: "Every recorded turn and daily total is removed from this Mac.", confirmLabel: "Clear history", danger: true });
@@ -387,21 +384,20 @@ export function UsageView({ embedded = false, actionsHost }: { embedded?: boolea
     if (refreshing) return;
     setRefreshing(true);
     setNowMs(Date.now());
-    // The ledger is local; a refresh re-reads the clock and lets the spinner show it ran.
     await new Promise((resolve) => setTimeout(resolve, 250));
     setRefreshing(false);
   };
 
   const refresh = (
-    <button type="button" className="secondary" aria-label="Refresh usage" disabled={refreshing} onClick={() => void refreshPage()}>
-      <RefreshCw size={14} className={refreshing ? "spin" : undefined} aria-hidden="true" />
+    <button type="button" className="secondary small" aria-label="Refresh usage" disabled={refreshing} onClick={() => void refreshPage()}>
+      <RefreshCw size={13} className={refreshing ? "spin" : undefined} aria-hidden="true" />
       {refreshing ? "Refreshing…" : "Refresh"}
     </button>
   );
 
   const clear = (
-    <button type="button" className="secondary usage-clear" disabled={preview || !(stored.turns.length || stored.days.length)} onClick={() => void clearHistory()}>
-      <Trash2 size={14} aria-hidden="true" />Clear history
+    <button type="button" className="secondary small usage-clear" disabled={preview || !(stored.turns.length || stored.days.length)} onClick={() => void clearHistory()}>
+      <Trash2 size={13} aria-hidden="true" />Clear history
     </button>
   );
 
@@ -409,6 +405,8 @@ export function UsageView({ embedded = false, actionsHost }: { embedded?: boolea
   const shellProps = embedded
     ? { className: "usage-embed" }
     : { id: "main-content", tabIndex: -1, className: "main usage-main solo" };
+
+  const primarySpend = spend.list[0];
 
   return (
     <Shell {...shellProps}>
@@ -427,158 +425,205 @@ export function UsageView({ embedded = false, actionsHost }: { embedded?: boolea
 
       <div className="usage-scroll">
         {embedded && actionsHost === undefined ? <div className="usage-head-actions">{refresh}{clear}</div> : null}
-        <section className="usage-summary" aria-label="Usage summary">
-          <div className="lead">
-            <Coins size={15} aria-hidden="true" />
-            <div><strong>{approx}<Count value={total} /></strong><span>Total tokens</span></div>
+
+        <div className="usage-lens" role="region" aria-label="Usage filters">
+          <div className="usage-periods" role="tablist" aria-label="Time window">
+            {RANGES.map((item) => (
+              <button key={item.id} type="button" role="tab" aria-selected={range === item.id} onClick={() => setRange(item.id)}>
+                {item.label}
+              </button>
+            ))}
           </div>
-          <div>
-            <Zap size={15} aria-hidden="true" />
-            <div><strong><Count value={peak} /></strong><span>Peak day</span></div>
-          </div>
-          <div>
-            <Clock3 size={15} aria-hidden="true" />
-            <div><strong aria-label={longest ? formatDuration(longest) : "0 minutes"}><Count value={longest} format={formatSpan} /></strong><span>Longest turn</span></div>
-          </div>
-          <div>
-            <Flame size={15} aria-hidden="true" />
-            <div><strong aria-label={plural(streaks.current, "day")}><Count value={streaks.current} format={(count) => plural(count, "day")} /></strong><span>Current streak</span></div>
-          </div>
-          <div>
-            <Mountain size={15} aria-hidden="true" />
-            <div><strong aria-label={plural(streaks.longest, "day")}><Count value={streaks.longest} format={(count) => plural(count, "day")} /></strong><span>Longest streak</span></div>
+          {workspaceOptions.length > 1 ? (
+            <div className="usage-ws-select">
+              <SelectMenu
+                id="usage-workspace"
+                ariaLabel="Workspace"
+                icon={<FolderGit2 size={13} aria-hidden="true" />}
+                value={activeWorkspaceFilter ?? ""}
+                placeholder="All workspaces"
+                options={[
+                  { value: "", label: "All workspaces", description: `${formatCount(workspaceOptions.reduce((sum, ws) => sum + ws.tokens, 0))} tokens` },
+                  ...workspaceOptions.map((ws) => ({ value: ws.key, label: ws.label, description: `${formatCount(ws.tokens)} tokens` })),
+                ]}
+                onChange={(value) => setWorkspaceFilter(value || null)}
+              />
+            </div>
+          ) : null}
+          {modelFilter ? (
+            <button type="button" className="usage-filter-chip" onClick={() => setModelFilter(null)}>
+              <Cpu size={11} aria-hidden="true" />
+              <span>Model: {modelFilter === "other" ? "Other" : modelLabel(modelFilter)}</span>
+              <X size={11} aria-hidden="true" />
+            </button>
+          ) : null}
+        </div>
+
+        <section className="usage-summary-card" aria-label="Usage summary">
+          <dl className="usage-kpis">
+            <div className="lead">
+              <dt>Tokens used</dt>
+              <dd><strong>{approx}<Count value={economy.totalTokens} /></strong><span>{plural(economy.turns, "turn")}</span></dd>
+            </div>
+            <div>
+              <dt>Estimated spend</dt>
+              <dd>
+                <strong>{primarySpend ? `${spend.partial ? "≈" : ""}${formatCost(primarySpend.amount, primarySpend.currency)}` : economy.totalTokens ? "Unpriced" : "$0.00"}</strong>
+                <span>{spend.list.length > 1 ? `+${spend.list.length - 1} more currencies` : spend.partial ? "Some models have no price" : "From model prices"}</span>
+              </dd>
+            </div>
+            <div>
+              <dt>Read from cache</dt>
+              <dd><strong>{economy.inputTokens ? `${Math.round(economy.cacheHitRate * 100)}%` : "0%"}</strong><span>of input tokens</span></dd>
+            </div>
+            <div>
+              <dt>Streak</dt>
+              <dd><strong aria-label={plural(streaks.current, "day")}><Count value={streaks.current} format={(count) => plural(count, "day")} /></strong><span>Busiest day {formatCount(peak)}</span></dd>
+            </div>
+          </dl>
+          {hasChatGptAccount || all.some((slice) => slice.providerId === CHATGPT_PROVIDER_ID) ? <div className="usage-mix">ChatGPT plan <ChatGptUsageLink /></div> : null}
+          <div className="usage-mix">
+            <div
+              className="usage-mix-bar"
+              role="img"
+              aria-label={economy.totalTokens
+                ? `Token breakdown: ${cachedPct}% cached input, ${freshPct}% fresh input, ${outputPct}% output`
+                : "No token breakdown yet"}
+            >
+              {economy.totalTokens ? (
+                <>
+                  {economy.cachedTokens > 0 ? <span className="seg-cached" style={{ flexGrow: economy.cachedTokens }} /> : null}
+                  {economy.freshInputTokens > 0 ? <span className="seg-fresh" style={{ flexGrow: economy.freshInputTokens }} /> : null}
+                  {economy.outputTokens > 0 ? <span className="seg-output" style={{ flexGrow: economy.outputTokens }} /> : null}
+                </>
+              ) : <span className="seg-empty" />}
+            </div>
+            <ul className="usage-mix-legend">
+              <li><i className="dot-cached" aria-hidden="true" /><span><strong>Cached input</strong> {formatCount(economy.cachedTokens)} · {cachedPct}%</span><small>Context the provider reused; billed at a discount</small></li>
+              <li><i className="dot-fresh" aria-hidden="true" /><span><strong>Fresh input</strong> {formatCount(economy.freshInputTokens)} · {freshPct}%</span><small>New prompt, files and tool results</small></li>
+              <li><i className="dot-output" aria-hidden="true" /><span><strong>Output</strong> {formatCount(economy.outputTokens)} · {outputPct}%</span><small>What the model wrote, including tool calls</small></li>
+            </ul>
           </div>
         </section>
 
-        <section className="usage-activity" aria-labelledby="token-activity-title">
+        <section className="usage-card usage-daily" aria-labelledby="usage-daily-title">
           <div className="usage-section-head">
             <div>
-              <h2 id="token-activity-title">Token activity</h2>
-              <p>{busiest ? `One year of days · busiest ${busiest.at.toLocaleDateString([], { month: "short", day: "numeric" })} at ${formatCount(busiest.tokens)} tokens` : "One year of days, one cell each"}</p>
-            </div>
-            <div className="usage-periods" role="tablist" aria-label="Activity grain">
-              {GRAINS.map((item) => (
-                <button key={item.id} type="button" role="tab" aria-selected={grain === item.id} onClick={() => setGrain(item.id)}>{item.label}</button>
-              ))}
+              <h2 id="usage-daily-title">Tokens per {skyline.unit}</h2>
+              <p>{skyline.unit === "week" ? "Each bar is one week of the last year" : `Each bar is one day of the last ${range} days`}, split by model.</p>
             </div>
           </div>
-          <div className="activity-labels" style={mapStyle} aria-hidden="true">
-            {activity.labels.map((label) => <span key={`${label.text}-${label.column}`} style={{ gridColumn: label.column }}>{label.text}</span>)}
-          </div>
-          <div
-            className="activity-map"
-            style={mapStyle}
-            role="grid"
-            aria-label={`${grainLabel} token activity`}
-            onPointerOver={(event) => {
-              const cell = event.target instanceof Element ? event.target.closest("[role=gridcell]") : null;
-              if (cell && event.currentTarget.contains(cell)) showTip(cell, cell.getAttribute("aria-label") ?? "");
-            }}
-            onPointerLeave={hideTip}
-          >
-            {activity.cells.map((entry, index) => <span key={entry.key} role="gridcell" data-level={entry.level} aria-label={entry.label} style={{ "--i": index } as CSSProperties} />)}
-          </div>
-          <div className="activity-legend" aria-hidden="true">
-            <span>Less</span>
-            {[0, 1, 2, 3, 4].map((level) => <i key={level} data-level={level} />)}
-            <span>More</span>
-          </div>
+          {economy.totalTokens ? (
+            <>
+              <div className="usage-days" role="img" aria-label={`Tokens per ${skyline.unit} across ${plural(skyline.bars.length, skyline.unit)}`} onPointerLeave={hideTip}>
+                {skyline.bars.map((bar) => (
+                  <span
+                    key={bar.key}
+                    className="usage-day"
+                    onPointerEnter={(event) => bar.totalTokens ? showTip(event.currentTarget, bar.label) : hideTip()}
+                  >
+                    <span className="usage-day-fill" style={{ height: `${bar.totalTokens ? Math.max(3, (bar.totalTokens / skyline.maxTokens) * 100) : 0}%` }}>
+                      {bar.stacks.map((stack) => <i key={stack.modelId} data-slot={stack.slot} style={{ flexGrow: stack.tokens }} />)}
+                    </span>
+                  </span>
+                ))}
+              </div>
+              <div className="usage-days-axis" aria-hidden="true">
+                <span>{skyline.bars[0]?.shortLabel}</span>
+                <span>{skyline.bars[Math.floor(skyline.bars.length / 2)]?.shortLabel}</span>
+                <span>{skyline.unit === "day" ? "Today" : skyline.bars[skyline.bars.length - 1]?.shortLabel}</span>
+              </div>
+            </>
+          ) : <p className="usage-empty">Daily activity appears after your first turn.</p>}
         </section>
 
-        <section className="usage-trend" aria-labelledby="usage-trend-title">
+        <section className="usage-card usage-models" aria-labelledby="usage-models-title">
           <div className="usage-section-head">
-            <div><h2 id="usage-trend-title">Token trend</h2><p>Tokens per day, by model</p></div>
-            <div className="usage-periods" role="tablist" aria-label="Trend range">
-              {RANGES.map((item) => (
-                <button key={item.id} type="button" role="tab" aria-selected={range === item.id} onClick={() => setRange(item.id)}>{item.label}</button>
-              ))}
+            <div>
+              <h2 id="usage-models-title">By model</h2>
+              <p>Select a model to filter the page to it.</p>
             </div>
           </div>
-          {trendSeries.length ? (
-            <ul className="usage-legend-models" onPointerLeave={hideTip}>
-              {trendSeries.map((series) => {
-                const seriesTokens = series.values.reduce((sum, value) => sum + value, 0);
-                return (
-                  <li key={series.id} onPointerEnter={(event) => showTip(event.currentTarget, `${series.id === "other" ? "Other models" : series.id} · ${formatCount(seriesTokens)} tokens`)}>
-                    <i className="usage-dot" data-slot={series.slot} aria-hidden="true" />{series.label}
-                  </li>
-                );
-              })}
-            </ul>
-          ) : <p className="usage-empty">{slices.length ? "No tokens in this range." : "Trends appear after your first turn."}</p>}
-          <TokenTrendChart dates={trend.dates} series={trendSeries} />
+          {modelRows.length ? (
+            <table className="usage-table">
+              <thead>
+                <tr><th scope="col">Model</th><th scope="col">Turns</th><th scope="col">Tokens</th><th scope="col" className="share">Share</th><th scope="col">Spend</th></tr>
+              </thead>
+              <tbody>
+                {modelRows.map((row) => (
+                  <tr key={row.id} className={modelFilter === row.id ? "on" : undefined}>
+                    <th scope="row">
+                      <button type="button" aria-pressed={modelFilter === row.id} onClick={() => setModelFilter((current) => current === row.id ? null : row.id)}>
+                        <i className="usage-swatch" data-slot={row.slot} aria-hidden="true" />
+                        <span><strong>{row.label}</strong><small>{row.provider}</small></span>
+                      </button>
+                    </th>
+                    <td>{row.turns.toLocaleString()}</td>
+                    <td>{row.approx ? "≈" : ""}{formatCount(row.tokens)}</td>
+                    <td className="share"><span className="usage-share-cell"><span className="usage-share-track"><span data-slot={row.slot} style={{ width: `${Math.max(2, Math.round(row.share * 100))}%` }} /></span><em>{Math.round(row.share * 100)}%</em></span></td>
+                    <td>{row.spend}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : <p className="usage-empty">Each model’s share appears here after your first turn.</p>}
         </section>
 
-        <section className="usage-models" aria-labelledby="usage-models-title">
-          <div className="usage-section-head"><div><h2 id="usage-models-title">Model usage</h2><p>Each model's share of all tokens</p></div></div>
-          {models.length ? (
-            <div className="usage-model-body">
-              <ModelDonut
-                total={modelTotal}
-                approx={modelApprox}
-                segments={models.map((group) => ({ id: group.id, label: modelLabel(group.id), slot: group.id === "other" ? 0 : (modelSlots.get(group.id) ?? 0), tokens: tokensOf(group) }))}
-              />
-              <ol className="usage-model-list">
-                {models.map((group) => {
-                  const tokens = tokensOf(group);
-                  const share = modelTotal ? Math.round((tokens / modelTotal) * 100) : 0;
-                  return (
-                    <li key={group.id} title={group.id}>
-                      <i className="usage-dot" data-slot={group.id === "other" ? 0 : (modelSlots.get(group.id) ?? 0)} aria-hidden="true" />
-                      <span className="usage-model-name">{modelLabel(group.id)}</span>
-                      <span className="usage-model-pct">{modelTotal ? `${share}%` : "—"}</span>
-                      <span className="usage-model-tokens">{group.estimatedTurns ? "≈" : ""}{formatCount(tokens)} tokens</span>
+        {workspaceRows.length > 1 || symphony.totalRuns ? (
+          <div className="usage-pair">
+            {workspaceRows.length > 1 ? (
+              <section className="usage-card" aria-labelledby="usage-ws-title">
+                <div className="usage-section-head"><div><h2 id="usage-ws-title">By workspace</h2><p>Where the tokens went</p></div></div>
+                <ol className="usage-ranking">
+                  {workspaceRows.map((row) => (
+                    <li key={row.key}>
+                      <span className="usage-rank-name"><FolderGit2 size={13} aria-hidden="true" />{row.label}</span>
+                      <span className="usage-share-track"><span data-slot={1} style={{ width: `${Math.max(2, Math.round(row.share * 100))}%` }} /></span>
+                      <strong>{formatCount(row.tokens)}</strong>
                     </li>
-                  );
-                })}
-              </ol>
-            </div>
-          ) : <p className="usage-empty">Models appear after your first turn.</p>}
-        </section>
+                  ))}
+                </ol>
+              </section>
+            ) : null}
+            {symphony.totalRuns ? (
+              <section className="usage-card usage-tools" aria-labelledby="usage-tools-title">
+                <div className="usage-section-head"><div><h2 id="usage-tools-title">Tools used</h2><p>{plural(symphony.totalRuns, "tool call")} in this window</p></div></div>
+                <ol className="usage-ranking">
+                  {symphony.topTools.map((tool) => {
+                    const Icon = TOOL_ICONS[tool.name] ?? Wrench;
+                    return (
+                      <li key={tool.name}>
+                        <span className="usage-rank-name"><Icon size={13} aria-hidden />{tool.name.replace(/_/g, " ")}</span>
+                        <span className="usage-share-track"><span data-slot={2} style={{ width: `${Math.max(2, Math.round((tool.count / Math.max(1, symphony.topTools[0]?.count ?? 1)) * 100))}%` }} /></span>
+                        <strong>{plural(tool.count, "run")}</strong>
+                      </li>
+                    );
+                  })}
+                </ol>
+              </section>
+            ) : null}
+          </div>
+        ) : null}
 
-        <ProviderBreakdown rows={providers} total={total} />
+        {trajectoryThreadId ? (
+          <div className="usage-thread-filter">
+            <span>Model calls for <strong>{trajectoryThreadTitle ?? "this thread"}</strong></span>
+            <button type="button" className="text-btn" onClick={clearTrajectory}>View all threads</button>
+          </div>
+        ) : null}
+        <Trajectory
+          turns={trajectory}
+          slots={slots}
+          modelSlots={modelSlots}
+          emptyText={trajectoryThreadId ? "No recent model calls are recorded for this thread. Older turns and other agents may report totals only." : undefined}
+        />
 
-        <div className="usage-details">
-          <section aria-labelledby="active-agents-title">
-            <h2 id="active-agents-title">By agent</h2>
-            {agents.length ? <ol className="usage-ranking">
-              {agents.map((group) => (
-                <li key={group.id}>
-                  <span className="usage-agent-mark"><AgentMark id={group.id as AgentId} size={17} /></span>
-                  <span>{agentLabel(group.id)}<em>{plural(group.turns, "turn")}</em></span>
-                  <strong>{group.estimatedTurns ? "≈" : ""}{formatCount(tokensOf(group))}</strong>
-                </li>
-              ))}
-            </ol> : <p className="usage-empty">Agents appear after your first turn.</p>}
-          </section>
-
-          <section aria-labelledby="used-tools-title">
-            <h2 id="used-tools-title">Most used tools</h2>
-            {tools.length ? <ol className="usage-ranking">
-              {tools.map(([tool, count]) => {
-                const Icon = TOOL_ICONS[tool] ?? Wrench;
-                return <li key={tool}><span className="usage-tool-icon"><Icon size={15} aria-hidden /></span><span>{tool.replaceAll("_", " ")}</span><strong>{plural(count, "run")}</strong></li>;
-              })}
-            </ol> : <p className="usage-empty">Tool activity appears after your first run.</p>}
-          </section>
-
-          <section aria-labelledby="activity-insights-title">
-            <h2 id="activity-insights-title">Activity insights</h2>
-            <dl className="insight-list">
-              <div><dt>Most used reasoning</dt><dd>{reasoning ? reasoning[0].toUpperCase() + reasoning.slice(1) : "—"}</dd></div>
-              <div><dt>Cached input</dt><dd>{input ? `${Math.round((cached / input) * 100)}%` : "—"}</dd></div>
-              <div><dt>Average per turn</dt><dd>{turns ? `${approx}${formatCount(total / turns)}` : "—"}</dd></div>
-              <div><dt>Threads</dt><dd>{threads}</dd></div>
-              <div><dt>Workspaces</dt><dd>{workspaces}</dd></div>
-              <div><dt>Tool calls</dt><dd>{Object.values(toolCounts).reduce((sum, count) => sum + count, 0).toLocaleString()}</dd></div>
-            </dl>
-          </section>
-        </div>
-        {trajectoryThreadId ? <div className="usage-thread-filter"><span>Model calls for <strong>{trajectoryThreadTitle ?? "this thread"}</strong></span><button type="button" className="text-btn" onClick={clearTrajectory}>View all threads</button></div> : null}
-        <Trajectory turns={trajectory} slots={slots} emptyText={trajectoryThreadId ? "No recent model calls are recorded for this thread. Older turns and other agents may report totals only." : undefined} />
         <p className="usage-note">
           <Clock3 size={12} aria-hidden />
-          <span>Counted as each turn finishes, from the tokens each agent reports, and kept on this Mac.{estimated ? ` ≈ marks ${plural(estimated, "turn")} whose agent reported no counts; those are estimated from the reply.` : ""}</span>
+          <span>
+            Counted on this Mac from provider-reported tokens as each turn finishes, across {plural(individual.length, "recent turn")}.
+            {economy.estimatedTurns ? ` ≈ marks ${plural(economy.estimatedTurns, "turn")} whose agent reported no counts; those are estimated from the reply.` : ""}
+          </span>
         </p>
       </div>
       {tip ? <div className={`usage-tip${tip.below ? " below" : ""}`} role="tooltip" style={{ left: tip.x, top: tip.y }}>{tip.text}</div> : null}
@@ -586,5 +631,4 @@ export function UsageView({ embedded = false, actionsHost }: { embedded?: boolea
   );
 }
 
-/** The preview ledger is keyed to the local day, so it stays put until midnight. */
 const startOfPreview = (now: Date) => new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();

@@ -14,6 +14,7 @@
  * the credential, so any number of them can coexist.
  */
 
+import { CHATGPT_API_ROOT, CHATGPT_PROVIDER_ID } from "../chatgpt-plan.js";
 import { diagnostics } from "../redaction.js";
 
 export type Wire = "anthropic" | "openai";
@@ -44,13 +45,17 @@ export const PROVIDERS: ProviderSpec[] = [
   { id: "lmstudio", name: "LM Studio", wire: "openai", baseUrl: "http://localhost:1234/v1", keyless: true },
 ];
 
+const CHATGPT_PROVIDER: ProviderSpec = { id: CHATGPT_PROVIDER_ID, name: "ChatGPT plan", wire: "openai", baseUrl: CHATGPT_API_ROOT };
+
 /** A minted custom-endpoint id, as the native keychain stores it. */
 export function isCustomProvider(id: string): boolean {
   return /^custom-\d{1,4}$/.test(id);
 }
 
-/** What the native shell injects per configured provider. */
-export type ProviderCredential = { key?: string; baseUrl?: string; name?: string; wire?: Wire };
+export type ChatGptAuthorization = { id: string; signal: AbortSignal; accessToken: () => Promise<string> };
+
+/** ChatGPT authorization is supplied by the OAuth session, separately from keychain API keys. */
+export type ProviderCredential = { key?: string; baseUrl?: string; name?: string; wire?: Wire; chatGpt?: ChatGptAuthorization };
 export type ProviderCredentials = Record<string, ProviderCredential>;
 
 /** Credentials injected by the native keychain, including custom endpoint identity and wire. */
@@ -58,6 +63,7 @@ export function nativeProviderCredentials(raw: unknown): ProviderCredentials | u
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
   const credentials: ProviderCredentials = {};
   for (const [id, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (id === CHATGPT_PROVIDER_ID) continue;
     if (!value || typeof value !== "object" || Array.isArray(value)) continue;
     const entry = value as { key?: unknown; baseUrl?: unknown; name?: unknown; wire?: unknown };
     const key = typeof entry.key === "string" ? entry.key : undefined;
@@ -73,15 +79,19 @@ export function nativeProviderCredentials(raw: unknown): ProviderCredentials | u
 }
 
 export function providerSpec(id: string): ProviderSpec | undefined {
-  return PROVIDERS.find((provider) => provider.id === id);
+  return id === CHATGPT_PROVIDER_ID ? CHATGPT_PROVIDER : PROVIDERS.find((provider) => provider.id === id);
 }
 
 /** A configured provider ready to call: its wire, its root URL and its key. */
-export type ResolvedProvider = ProviderSpec & { apiKey: string; root: string };
+export type ResolvedProvider = ProviderSpec & { apiKey: string; root: string; chatGpt?: ChatGptAuthorization };
 
 export function resolveProvider(id: string, credentials: ProviderCredentials): ResolvedProvider | null {
   const credential = credentials[id];
   if (!credential) return null;
+  if (id === CHATGPT_PROVIDER_ID) {
+    const chatGpt = credential.chatGpt;
+    return chatGpt ? { ...CHATGPT_PROVIDER, root: CHATGPT_API_ROOT, apiKey: "", chatGpt } : null;
+  }
   const apiKey = credential.key?.trim() ?? "";
   const spec = providerSpec(id);
   if (spec) {
@@ -100,7 +110,7 @@ export function resolveProvider(id: string, credentials: ProviderCredentials): R
 /** Configured providers, in catalog order: the static list, then custom endpoints by minted id. */
 export function configuredProviders(credentials: ProviderCredentials): ResolvedProvider[] {
   const custom = Object.keys(credentials).filter(isCustomProvider).sort((a, b) => Number(a.slice("custom-".length)) - Number(b.slice("custom-".length)));
-  return [...PROVIDERS.map((spec) => spec.id), ...custom]
+  return [...PROVIDERS.map((spec) => spec.id), CHATGPT_PROVIDER_ID, ...custom]
     .map((id) => resolveProvider(id, credentials))
     .filter((provider): provider is ResolvedProvider => Boolean(provider));
 }
@@ -195,6 +205,7 @@ export function effortTiers(providerId: string, model: string, wire: "anthropic"
     return thinking.mode === "budget" ? ["none", "low", "medium", "high", "xhigh", "max"] : thinking.tiers;
   }
   if (providerId === "openai") return /^(o\d|gpt-5|codex)/.test(id) ? ["minimal", "low", "medium", "high"] : [];
+  if (providerId === CHATGPT_PROVIDER_ID) return listedReasoning === true ? ["low", "medium", "high"] : [];
   if (providerId === "xai") return /grok-3-mini/.test(id) ? ["low", "high"] : [];
   if (providerId === "google") return /gemini-(2\.5|[3-9])/.test(id) ? ["none", "low", "medium", "high"] : [];
   // NIM documents `reasoning_effort` for gpt-oss, and a template switch for its hybrid thinkers.

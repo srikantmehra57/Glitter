@@ -47,9 +47,9 @@ export function ModelIcon({ modelId, providerId, size = 16, badge = false, fallb
   );
 }
 
-/** The agent's own mark: the Harness, lettered. */
+/** The agent's own mark: the app's monolith in miniature, an obsidian slab split by its seam (drawn in CSS). */
 export function AgentMark({ size = 16 }: { id?: AgentId; size?: number }) {
-  return <span className="agent-mark harness" style={{ width: size, height: size, fontSize: size * 0.62 }} aria-hidden="true">H</span>;
+  return <span className="agent-mark harness" style={{ width: size, height: size }} aria-hidden="true" />;
 }
 
 export type RailSource = { id: string; name: string; mark: ReactNode; count?: number; disabled?: boolean; live?: boolean; title?: string };

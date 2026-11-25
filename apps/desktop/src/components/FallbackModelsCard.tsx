@@ -1,4 +1,5 @@
 import { ArrowDown, ArrowUp, Trash2, TriangleAlert } from "lucide-react";
+import { CHATGPT_PROVIDER_ID } from "../../../../packages/glitter-harness/src/chatgpt-plan";
 import { humanizeModelLabel } from "../lib/format";
 import { MAX_FALLBACK_MODELS, normalizeHarnessFallbacks } from "../lib/harnessFallbacks";
 import { providerName, type ProviderEntry } from "../lib/providers";
@@ -43,7 +44,8 @@ export function FallbackModelsCard({
   };
 
   const atLimit = chain.length >= MAX_FALLBACK_MODELS;
-  const availableEntries = entries.filter((entry) => {
+  const keyAndLocalEntries = entries.filter((entry) => entry.providerId !== CHATGPT_PROVIDER_ID);
+  const availableEntries = keyAndLocalEntries.filter((entry) => {
     const id = `${entry.providerId}/${entry.model}`;
     if (chain.includes(id)) return false;
     return !configuredProviderIds || configuredProviderIds.has(entry.providerId);
@@ -64,14 +66,14 @@ export function FallbackModelsCard({
     ? `Maximum ${MAX_FALLBACK_MODELS} models`
     : options.length
       ? "Add a fallback model…"
-      : entries.length
+      : keyAndLocalEntries.length
         ? "All ready models added"
         : "Add a model first";
 
   return <>
     <SectionHead
       title="Fallback models"
-      help="If a manual thread’s model call fails with a rate limit or outage after retries, the next model here is tried for the rest of that turn. The thread’s saved model does not change."
+      help="For API providers and local models, Glitter tries the next model after a rate limit or outage. The fallback lasts for that turn."
     />
     <section className="settings-card" aria-label="Fallback models">
       <SettingRow

@@ -435,12 +435,13 @@ test('prompt history normalizes older saves and keeps the last 50 per workspace'
   assert.deepEqual(loaded.promptHistory.bad, []);
 });
 
-test('settings navigation survives memory persistence and invalid or older saves fall back to Models & providers', async () => {
+test('settings navigation survives memory persistence, migrates About, and falls back to Models & providers', async () => {
   let saved;
   const memory = new SessionMemoryPersistence({ get: async () => saved, set: async (_key, value) => { saved = value; }, save: async () => {} });
   assert.equal((await memory.load()).settingsTab, 'Models & providers');
-  await memory.save(normalizeMemory({ settingsTab: 'About' }));
-  assert.equal((await memory.load()).settingsTab, 'About');
+  await memory.save(normalizeMemory({ settingsTab: 'Automation' }));
+  assert.equal((await memory.load()).settingsTab, 'Automation');
+  assert.equal(normalizeMemory({ settingsTab: 'About' }).settingsTab, 'Diagnostics');
   assert.equal(normalizeMemory({ settingsTab: 'Missing' }).settingsTab, 'Models & providers');
   assert.equal(normalizeMemory({ settingsTab: null }).settingsTab, 'Models & providers');
 });

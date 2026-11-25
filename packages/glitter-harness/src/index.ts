@@ -6,7 +6,9 @@ import type { McpAuthorization, McpScope, McpServerInput } from "./harness/mcp.j
 import { nativeMcpOAuthCredentials } from "./harness/mcp-oauth.js";
 import type { MemoryKind, MemoryScope } from "./harness/memory.js";
 import type { WorkspaceRestore } from "./harness/store.js";
-import { nativeProviderCredentials } from "./harness/providers.js";
+import { nativeProviderCredentials, type ProviderCredentials } from "./harness/providers.js";
+import { ChatGptAuth, type ChatGptVault } from "./harness/chatgpt-auth.js";
+import { CHATGPT_PROVIDER_ID } from "./chatgpt-plan.js";
 import { normalizeModelLibraryImport } from "./model-library-migration.js";
 import type { BrowserControlInput, BrowserManager } from "./browser.js";
 import type { BridgeRequest, UserInputResponse } from "./protocol.js";
@@ -47,6 +49,42 @@ function waitForSnapshot(sessionId: string, turnId: string, itemId: string, sign
 const harness = new HarnessHost((event, payload) => emit(event, payload), undefined, undefined,
   process.env.GLITTER_SNAPSHOT_BARRIER === "1" ? { snapshotBarrier: waitForSnapshot } : undefined,
   (sessionId) => harnessAuthorizations.get(sessionId));
+const chatGptNativeWaiters = new Map<string, (params: Record<string, unknown>) => void>();
+
+function chatGptNative<T>(operation: "read" | "write" | "openBrowser", fields: Record<string, unknown> = {}): Promise<T> {
+  const id = randomUUID();
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      chatGptNativeWaiters.delete(id);
+      reject(new Error("The desktop did not respond to the ChatGPT account request."));
+    }, 20_000);
+    timer.unref();
+    chatGptNativeWaiters.set(id, (params) => {
+      clearTimeout(timer);
+      chatGptNativeWaiters.delete(id);
+      if (params.ok === true) resolve(params.value as T);
+      else reject(new Error(typeof params.error === "string" ? params.error : "The ChatGPT account request failed."));
+    });
+    // Native-only frames are consumed before the Tauri relay emits anything.
+    write({ type: "event", event: "chatGptNative", payload: { id, operation, ...fields } });
+  });
+}
+
+let providerKeys: ProviderCredentials = {};
+const chatGpt = process.env.GLITTER_CHATGPT_AUTH === "1" ? new ChatGptAuth({
+  read: () => chatGptNative<ChatGptVault | null>("read"),
+  write: (vault) => chatGptNative<void>("write", { vault }),
+  openBrowser: (url) => chatGptNative<void>("openBrowser", { url }),
+  changed: (status, firstPlanUse) => {
+    syncProviderCredentials();
+    emit("chatGptStatusChanged", { status, firstPlanUse });
+  },
+}) : undefined;
+
+function syncProviderCredentials() {
+  const authorization = chatGpt?.authorization;
+  harness.setCredentials(authorization ? { ...providerKeys, [CHATGPT_PROVIDER_ID]: { chatGpt: authorization } } : providerKeys);
+}
 async function ensureBrowser(): Promise<BrowserManager> {
   if (!browserLoading) browserLoading = (async () => {
     const { BrowserManager, browserExtension } = await import("./browser.js");
@@ -202,6 +240,7 @@ const createCache = new Map<string, { expires: number; result: unknown }>();
 const LIFECYCLE = new Set(["ping", "detect", "startHost", "stopHost"]);
 
 function queueKey(method: string, params: Record<string, unknown>) {
+  if (method.startsWith("chatGpt")) return "chatgpt";
   if (["browserOpen", "browserControl", "browserClose"].includes(method)) return `browser:${String(params.workspaceRoot ?? "")}`;
   // Suggestions never hold a session queue: a suggestion may run while a turn does.
   if (method === "suggest") return `suggest:${typeof params.workspaceRoot === "string" ? params.workspaceRoot : ""}`;
@@ -341,11 +380,24 @@ async function dispatch(method: string, params: Record<string, unknown>) {
   if (method === "ping") return { pong: true };
   if (method === "detect") {
     // The agent ships with the app; it is ready once a provider is configured.
-    const ready = harnessProviders(params).length > 0;
-    return { agents: [{ id: HARNESS_ID, name: HARNESS_NAME, protocol: "native", found: true, path: null, version: null, verified: true, signIn: "Add an API key for a model provider in Settings → Models & providers.", authenticated: ready }] };
+    await chatGpt?.load().catch(() => {});
+    const ready = harnessProviders(params).length > 0 || Boolean(chatGpt?.authorization);
+    return { agents: [{ id: HARNESS_ID, name: HARNESS_NAME, protocol: "native", found: true, path: null, version: null, verified: true, signIn: "Connect a model provider in Settings → Models & providers.", authenticated: ready }] };
+  }
+  if (method.startsWith("chatGpt")) {
+    if (!chatGpt) throw new Error("ChatGPT sign-in is available in the Glitter desktop app.");
+    const accountId = typeof params.accountId === "string" ? params.accountId : undefined;
+    switch (method) {
+      case "chatGptStatus": return chatGpt.status();
+      case "chatGptSignIn": return chatGpt.start(accountId, params.consent === true);
+      case "chatGptCancel": return chatGpt.cancel();
+      case "chatGptSignOut": return chatGpt.signOut(accountId ?? "");
+    }
   }
   await ensureBrowser();
-  harness.setCredentials(nativeProviderCredentials(params.providerKeys));
+  await chatGpt?.load().catch(() => {});
+  providerKeys = nativeProviderCredentials(params.providerKeys) ?? providerKeys;
+  syncProviderCredentials();
   if (params.mcpOAuthTokens !== undefined && params.mcpOAuthTokens !== null) {
     harness.setMcpOAuthTokens(nativeMcpOAuthCredentials(params.mcpOAuthTokens));
   }
@@ -496,6 +548,13 @@ async function dispatchHarness(method: string, params: Record<string, unknown>) 
       return harness.setHooks(
         Array.isArray(params.hooks) ? (params.hooks as Array<{ tool?: unknown; command?: unknown }>).filter((entry) => typeof entry?.tool === "string" && typeof entry?.command === "string").map((entry) => ({ tool: entry.tool as string, command: entry.command as string })) : [],
       );
+    case "harnessDiagnostics":
+      return harness.setDiagnostics({
+        enabled: params.enabled === true,
+        rules: Array.isArray(params.rules) ? (params.rules as Array<{ extensions?: unknown; command?: unknown }>)
+          .filter((entry) => typeof entry?.command === "string" && Array.isArray(entry.extensions))
+          .map((entry) => ({ extensions: (entry.extensions as unknown[]).filter((extension): extension is string => typeof extension === "string"), command: entry.command as string })) : [],
+      });
     case "harnessFallbacks":
       return harness.setFallbacks(
         Array.isArray(params.models) ? (params.models as unknown[]).filter((value): value is string => typeof value === "string") : [],
@@ -614,6 +673,10 @@ process.stdin.on("data", (chunk: Buffer) => {
       // deadlock behind its own turn.
       if (request.method === "snapshotBarrierAck") {
         if (typeof params.barrierId === "string") snapshotWaiters.get(params.barrierId)?.();
+        return;
+      }
+      if (request.method === "chatGptNativeResult") {
+        if (typeof params.id === "string") chatGptNativeWaiters.get(params.id)?.(params);
         return;
       }
       void enqueue(queueKey(request.method, params), deadlineAt, () => dispatch(request.method, params))

@@ -249,7 +249,8 @@ describe("AgentTimeline", () => {
     expect(sentTime.closest(".msg-actions")).toBeNull();
     expect(within(agentMessage).getByText(label(answeredAt))).toHaveAttribute("datetime", answeredAt);
     expect(within(userMessage).getByRole("button", { name: "Copy message" })).toHaveAttribute("data-tooltip-side", "top");
-    expect(within(userMessage).getByRole("button", { name: "Copy message" })).toHaveAttribute("data-tooltip-align", "end");
+    // Your message sits on the column's left edge now, so its tooltips open inward from there too.
+    expect(within(userMessage).getByRole("button", { name: "Copy message" })).toHaveAttribute("data-tooltip-align", "start");
     expect(within(agentMessage).getByRole("button", { name: "Copy message" })).toHaveAttribute("data-tooltip-align", "start");
   });
 
@@ -269,14 +270,14 @@ describe("AgentTimeline", () => {
     }
   });
 
-  it("stops the plan's spinner once the turn has stopped", () => {
+  it("stops the plan's working mark once the turn has stopped", () => {
     const plan = [{ id: "p1", text: "Sidebar fixes", status: "inProgress" as const }, { id: "p2", text: "Tooltips", status: "pending" as const }];
     const items = [item({ itemId: "u1", kind: "userMessage", turnId: "t1", text: "go" }), item({ itemId: "m1", kind: "agentMessage", turnId: "t1", text: "On it" })];
     const view = mount(thread({ status: "running", activeTurnId: "t1", plan, items }));
-    expect(document.querySelector(".plan-item.inProgress .spin")).not.toBeNull();
+    expect(document.querySelector(".plan-item.inProgress .plan-mark.active")).not.toBeNull();
     view.unmount();
     mount(thread({ status: "idle", lastTurnId: "t1", lastOutcome: "cancelled", plan, items }));
-    expect(document.querySelector(".plan .spin")).toBeNull();
+    expect(document.querySelector(".plan .plan-mark.active")).toBeNull();
     expect(screen.getByText("Sidebar fixes").closest("li")).toHaveClass("pending");
   });
 

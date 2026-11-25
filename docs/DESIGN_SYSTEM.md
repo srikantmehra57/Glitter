@@ -15,13 +15,27 @@ document should be corrected.
 ## Product principles
 
 1. **Protocol-honest.** Show what the agent is doing. Never invent chain-of-thought. Prefer host todos, goals, tool names, and exit codes.
-2. **Frost and ember.** Matte grey canvas, frosted glass panels, soft diffuse elevation, an ember glow as the brand signal. Transcripts, code and diffs always sit on solid surfaces; glass is for chrome (composer, popovers, dialogs), and the sidebar sits on the shell, which can show the window's own material. Live agent state uses `thinking-orbs` (`components/Orb.tsx`) and a restrained pulsing composer rule.
+2. **Stone and seam.** The design system is called **Seam**. Surfaces are
+   matte stone — Obsidian in the dark, Travertine in the light — with a warm
+   bevel along a slab's top edge and soft, deep elevation. One hairline of
+   molten light, *the seam*, is the only signal: it marks what is chosen,
+   focused or live (the open thread, the chosen row, the focused composer, the
+   running turn). Nothing else glows; there are no gradient fills, no sparkle
+   marks, no decorative blobs. The sidebar sits on the shell, which can show
+   the window's own material. Live agent state uses `thinking-orbs`
+   (`components/Orb.tsx`) on the live line and the seam travelling along the
+   composer's top edge.
 3. **Desktop, not web.** Overlay titlebar, dense lists, real menus and palettes. The default type is the system face; Appearance → Font can switch the interface to the bundled Inter face or another face already installed on the Mac. Fonts never load from a remote service.
 4. **Density with hierarchy.** Developer sessions are long. Prefer 13px body, tight rows, collapsed tools. Hierarchy from contrast and spacing, not cards.
 5. **One vocabulary.** Workspace, Thread, Agent, Provider, Model, Run, Plan, Changes, Terminal.
 6. **Every control is real.** Hidden > disabled > fake.
 7. **Providers first.** Glitter's built-in agent uses the model providers the
    user connects. External agent CLIs are not presented as providers.
+8. **Two voices of type, no serif.** Words — what *you* write, what the agent
+   *answers*, every title — are the system sans; the *work* the agent does —
+   steps, paths, numbers, facts — is mono. Weight and size carry hierarchy, not
+   a third face. Section names and indices are
+   engraved: small mono capitals.
 
 ---
 
@@ -38,7 +52,7 @@ document should be corrected.
 | Browser | The shared, agent-controllable Chromium pane. Not the mock browser preview used for UI development, and not the user's normal browser profile |
 | Local / Worktree | Where a thread works: the workspace folder, or its own checkout on a `glitter/` branch. Not “sandbox”, “copy” or “isolated mode” |
 | Stop | Cancel turn (button label: Stop) |
-| Provider | Where models come from, as the model picker and Settings → Models & providers list them: a provider the built-in agent calls with your key or a local endpoint. Not “source”, “lab” or “backend” |
+| Provider | Where models come from, as the model picker and Settings → Models & providers list them. Connect with a ChatGPT plan, an API key, or a local endpoint. |
 | Built-in agent | Glitter’s own agent (`harness` in code). In copy it is “the built-in agent”; the composer addresses it by its model (“Ask Claude Sonnet 5…”), and before one resolves by the connected provider’s name (“Ask Anthropic to…”) — never by the code name |
 | Custom endpoint | A provider the user adds in Settings → Models & providers: their own name for it, its API type (OpenAI-compatible or Anthropic), its address, and a key only when the endpoint needs one. Not “custom provider” in copy |
 | Source | A plugin marketplace added from GitHub in Extensions → Sources; its plugins list in Discover. “Marketplace” only tags the kind of repository in a preview |
@@ -63,14 +77,14 @@ The source of truth for every value is the token block at the top of
 `apps/desktop/src/styles.css`. Don't copy hex values into components or into
 this document; reference the token.
 
-**Themes.** `:root` holds the dark theme, **Smoke** — a matte near-black canvas
-with smoked glass — and `html[data-theme="light"]` overrides it with **Frost** —
-a matte light-grey canvas with frosted-white glass. New installations default to
+**Themes.** `:root` holds the dark theme, **Obsidian** — a warm near-black
+stone ladder with near-opaque slabs — and `html[data-theme="light"]` overrides it
+with **Travertine** — warm paper and pale stone. New installations default to
 `system` (follows the OS); existing preferences remain intact.
 
 **Dark intensities.** The dark theme comes in three depths, set under
 Appearance → Interface theme → Dark intensity and carried on `html[data-dark]`:
-`subtle` (**Graphite** — the surface ladder lifted one rung), `mid` (**Smoke**,
+`subtle` (**Basalt** — the surface ladder lifted one rung), `mid` (**Obsidian**,
 the default `:root` palette) and `black` (true black, for OLED). The intensity
 blocks select on `html[data-theme="dark"][data-dark=…]`, so a light interface
 never sees them; they move only the opaque surface ladder (`--bg`…`--surface-3`)
@@ -88,7 +102,7 @@ the interface resolves to dark, including the dark half of `system`.
 | `--tertiary` (alias `--muted`) | Meta, timestamps, captions only |
 | `--border`, `--border-heavy` | Subtle dividers; composer and dialogs |
 | `--hover`, `--active`, `--fog` | Row hover, pressed, selected |
-| `--glass` | Frosted panel fill (boot panel) with `backdrop-filter` |
+| `--glass` | Slab fill over content, with `backdrop-filter` |
 | `--glass-strong` | Near-opaque popover/menu fill — nested `backdrop-filter` cannot blur, so the fill must carry the obscuring |
 | `--glass-edge` | 1px inner top highlight on glass surfaces |
 | `--glass-blur` | Shared `backdrop-filter` recipe for glass chrome |
@@ -101,12 +115,19 @@ the interface resolves to dark, including the dark half of `system`.
 | `--success`, `--warning`, `--danger` | Status |
 | `--diff-add`, `--diff-del` | Diff gutters and counts |
 | `--syntax-keyword`, `--syntax-string`, `--syntax-literal`, `--syntax-comment` | Code token colours (per theme) |
-| `--on-ink` | Text on `--ink` fills |
-| `--shadow-sm`, `--shadow`, `--shadow-pop` | Soft diffuse elevation (overlays only) |
+| `--on-ink` | Text on `--ink` fills: primary buttons, Send, tooltips |
+| `--shadow-sm`, `--shadow`, `--shadow-pop` | Soft, deep elevation |
+| `--seam` | The signal colour (the accent). Never a fill |
+| `--seam-line`, `--seam-line-v` | The seam as a horizontal or vertical hairline gradient, brightest at its centre (`--seam-core`) |
+| `--seam-bloom` | The faint light a lit seam throws (a 6–8px shadow at most) |
+| `--console` | The recessed surface under the terminal, a browser page, code blocks, command wells and step output |
 
-**Accents.** `ember` (Ember) is the default: primary actions use `--accent-fill`
-(an ember gradient) with `--accent-contrast` text. `mono` (Monochrome) keeps the
-flat ink-on-inverse treatment, and seven optional palettes (`blue`, `violet`,
+**Accents.** `ember` (Ember) is the default: molten gold, the colour of the seam
+in the mark. The accent is the seam, the check on a chosen row, focus, links and
+live state — **never a button fill**. Primary buttons and Send are ink slabs
+(`--ink` with `--on-ink`) in every accent; `--accent-fill` is flat and kept for
+checkboxes and switch tracks. `mono` (Monochrome) makes the seam paper-white,
+and seven optional palettes (`blue`, `violet`,
 `pink`, `orange`, `yellow`, `green`, `teal`) remain available under Appearance;
 existing selections are preserved. Set the palette on
 `html[data-accent]`; components never pick their own brand accent. Diff direction,
@@ -126,6 +147,19 @@ WCAG AA (4.5:1). It must not carry a second hardcoded color palette.
 --font-mono: "SF Mono", "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
 ```
 
+**Two voices.** Seam sets words in the sans and work in mono. There is no
+serif anywhere in the interface; titles and your messages stand out by size
+and weight, never by a different face.
+
+| Voice | Face | Where |
+|---|---|---|
+| Words | `--font-sans` | Your messages (weight 500), titles, reply prose, rows, controls, menus — everything that is not work |
+| The agent's work | `--font-mono` | Step targets, paths, commands, branch names, prices, durations, token counts, receipt facts |
+| Engraved | `--font-mono`, `--text-2xs`, weight 500, `--label-tracking` (0.08em), uppercase, `--tertiary` | Section labels (Workspaces, a menu's heading, Changes, Terminal), table headers, the changed-files card head. The `.engraved` utility class carries it. The home (a new thread) carries no mono at all |
+
+Appearance → Font changes `--font-sans`, and with it every title and your
+messages; the mono voice stays.
+
 `--font-sans` is the interface face. It starts as the system stack above. Appearance → Font (`uiFont`, stacks in `lib/fonts.ts`, applied by `resolveTheme` as the `--font-sans` property) can replace it. The declaration in `styles.css` stays the System stack, so the first paint matches the default. Code, diffs, the terminal and every other `--font-mono` surface keep that face.
 
 | Choice | Face |
@@ -138,7 +172,7 @@ WCAG AA (4.5:1). It must not carry a second hardcoded color palette.
 | Gill Sans | Gill Sans |
 | Futura | Futura |
 
-Inter and Google Sans come from `@fontsource-variable/*` and are compiled into the app, so they work offline and look the same on every Mac. Each other optional stack names a face that ships with macOS and then a relative that ships more widely, so a missing face still resolves. There are no remote font requests and no serif interface choice; a retired or unknown saved value falls back to System.
+Inter and Google Sans come from `@fontsource-variable/*` and are compiled into the app, so they work offline and look the same on every Mac. Each other optional stack names a face that ships with macOS and then a relative that ships more widely, so a missing face still resolves. There are no remote font requests and no serif choice for the interface face; a retired or unknown saved value falls back to System.
 
 **Interface zoom is native window scaling, not a second type scale.** Appearance →
 Display & accessibility has Zoom out, the current percentage, Zoom in and Reset.
@@ -148,32 +182,33 @@ font-size preference or scale individual components to imitate it.
 
 **The type scale.** UI text uses these tokens and nothing between them. A new
 or changed rule names a token, never a literal size; the only literals left are
-reading prose in replies (`.prose`, 14px body with its own heading steps) and
-display headings on the welcome stage.
+reading prose in replies (`.prose`, 14px body with its own heading steps).
 
 | Token | Size | Use |
 |---|---|---|
-| `--text-2xs` | 10.5px | Tags, counts, kbd hints, code inside meta lines |
-| `--text-xs` | 11px | Captions, section labels in navigation, timestamps |
-| `--text-sm` | 12px | Help text, meta lines, small buttons, notes |
+| `--text-2xs` | 10.5px | Engraved labels, tags, counts, kbd hints, mono facts in meta lines |
+| `--text-xs` | 11px | Captions, timestamps, mono facts (receipts, durations) |
+| `--text-sm` | 12px | Help text, meta lines, small buttons, notes, step rows |
 | `--text-md` | 13px | Body, row labels, controls, nav rows — the default |
-| `--text-lg` | 15px | Panel titles, the Settings navigation title, dialog titles |
+| `--text-lg` | 15px | Panel titles, the model picker's provider name, the browser's empty-state title |
 | `--text-xl` | 18px | Modal headings |
 | `--text-2xl` | 22px | Empty-state and Settings page headings |
-| `--text-3xl` | 28px | Onboarding heading |
+| `--text-3xl` | 28px | Onboarding heading, the launch wordmark |
+| `--text-prompt` | 15px | Your message in the thread (weight 500) |
+| `--text-display` | 40px | The workspace title on a new thread (weight 600) |
 
-| Role | Size | Weight | Tracking |
-|---|---|---|---|
-| Display (welcome titles) | 34–38px (30px at compact widths) | 400 | -0.035em |
-| New-thread heading | 26–30px | 400 | -0.03em |
-| Settings page title | `--text-2xl` | 600 | -0.025em |
-| Section heading in a page | `--text-md` | 600 | -0.01em |
-| Brand wordmark | 17px | 600 | -0.03em |
-| Title (thread name) | `--text-md` | 600 | -0.01em |
-| Body | `--text-md` | 400 | -0.01em |
-| Compact | `--text-sm` | 400 | 0 |
-| Caption | `--text-xs` | 400 | 0.02em |
-| Mono | `--text-sm` | 400 | 0 |
+| Role | Face | Size | Weight | Tracking |
+|---|---|---|---|---|
+| Workspace title (new thread) | sans | `--text-display` | 600 | -0.035em |
+| Your message | sans | `--text-prompt` | 500 | -0.012em |
+| Thread title (title bar) | sans | `--text-md` | 600 | -0.01em |
+| Answer headings | sans | 21 / 18 / 15.5px | 600 | -0.018em |
+| Settings page title | sans | `--text-2xl` | 600 | -0.025em |
+| Section heading in a page | sans | `--text-md` | 600 | -0.01em |
+| Body | sans | `--text-md` | 400 | -0.01em |
+| Compact | sans | `--text-sm` | 400 | 0 |
+| Engraved label | mono | `--text-2xs` | 500 | 0.08em, uppercase |
+| Facts | mono | `--text-xs` | 400 | 0 |
 
 ---
 
@@ -192,16 +227,16 @@ Scale: 2, 4, 6, 8, 10, 12, 16, 20, 24, 32.
 
 ## Radius
 
-Corners are slight, macOS-sized, and grow with the surface. Use the tokens, not
-literal pixel values.
+Corners are soft and grow with the surface. Use the tokens, not literal pixel
+values.
 
 | Token | Value | Continuous | Use |
 |---|---|---|---|
 | `--r-sm` | 6px | 8px | Menu and option items, progress tracks, rename inputs, Settings cards and controls |
-| `--r-md` | 8px | 11px | Inputs, cards in the transcript, code blocks, sidebar rows (workspace header, threads) |
-| `--r-pill` | 8px | 11px | Single-line controls and rows: buttons, chips, icon buttons, file rows, picker and menu triggers |
-| `--r-lg` | 10px | 14px | Cards, popovers, dialogs |
-| `--r-xl` | 12px | 16px | The composer and the command palette |
+| `--r-md` | 8px | 11px | Inputs, rows (threads, steps, changed files, model rows), code wells |
+| `--r-pill` | 8px | 11px | Single-line controls: buttons, chips, icon buttons, picker and menu triggers |
+| `--r-lg` | 12px | 16px | Cards, suggestion cards, code blocks, popovers, dialogs, the prompt rail's index |
+| `--r-xl` | 16px | 22px | The composer and the command palette |
 
 A row inside a popover takes a smaller corner than the popover, so the two
 curves stay concentric. Sections that nest inside a bordered surface use
@@ -211,42 +246,67 @@ Where the engine supports `corner-shape`, every corner is an Apple-style
 continuous curve (`squircle`) and the tokens take the larger "Continuous"
 values, since a squircle of the same radius reads tighter. macOS WebKit does not
 support it yet, so the app draws circular arcs at the base values. Circles opt
-back out with `corner-shape: round`; a new circle needs adding to that list in
-`styles.css`.
+back out with `corner-shape: round`; a new circle (Send, the live point, a
+thread's pip, plan marks) needs adding to that list in `styles.css`.
 
-Micro marks — inline code, key caps, checkboxes, plan marks, chart swatches —
-keep their own small radii.
+Micro marks — inline code, key caps, checkboxes, chart swatches — keep their own
+small radii.
 
 The main pane has no radius of its own: it runs flush to the window's edges,
 and the window's 16pt corner (macOS 26 and later) rounds it.
 
-Circles are allowed for status dots, spinners, radio knobs and avatars-as-dots;
-switches are pill tracks with round knobs.
+Circles are allowed for status dots, spinners, radio knobs, Send and Stop, plan
+marks, the profile avatar and avatars-as-dots; switches are pill tracks with
+round knobs.
 
 ---
 
 ## Borders and elevation
 
-Hierarchy from background + 1px border plus soft diffuse shadows. Use
-`--shadow-sm` for hairline lift, `--shadow` for cards and panels, and
-`--shadow-pop` for popovers, the palette and dialogs. Each theme defines its own
-values.
+Hierarchy comes from the stone ladder, a 1px border and deep, soft shadows. A
+raised slab — the composer, a suggestion card, the changed-files card, an
+Overview card, a popover — carries **the bevel**: one warm highlight along its
+top edge (`inset 0 1px 0 var(--glass-edge)`). Use `--shadow-sm` for hairline
+lift, `--shadow` for slabs on the page, and `--shadow-pop` for popovers, the
+palette and dialogs. Each theme defines its own values.
 
-Popovers and menus are near-opaque glass (`--glass-strong` + `--glass-blur` +
-`--glass-edge`): a popover nested inside another backdrop-filtered surface (the
-composer) cannot blur what's behind it, so its fill must be opaque enough that
-content never stays legible through it.
+Popovers and menus are near-opaque slabs (`--glass-strong` + `--glass-blur` +
+`--glass-edge`) with a `--border-heavy` edge: a popover nested inside another
+backdrop-filtered surface (the composer) cannot blur what's behind it, so its
+fill must be opaque enough that content never stays legible through it.
+
+Recessed content — the terminal, a browser page, code blocks, command wells,
+step output — sits on `--console`, one step below the page.
+
+Waiting cards (approvals, questions, plan review) are slabs whose top edge is a
+seam in their own tone: warning for an approval, the accent for a question.
+Banners are slabs with a 2px status seam down their leading edge, never washes.
 
 ---
 
 ## Iconography
 
-One set: `lucide-react`, 13–16px, 1.75–2 stroke, monochrome `currentColor`.
+Two sets, one weight. **Seam glyphs** (`components/Glyph.tsx`) are the app's
+own marks for its chrome — the title bar's panel controls (Browser, Terminal,
+Files, Monitor, Changes), the sidebar's toggle, Search, New thread, Open
+workspace, Usage and Settings (two tuning sliders, not a gear), the project
+selector's folder, the branch, and the composer's Attach (a plain plus),
+Mention, Send and Stop. They are drawn on one 16-unit grid with a 1.35
+hairline, round ends and open counters; Stop is the one solid. Every other
+icon — step kinds, file types, menu items — is `lucide-react`, which the
+stylesheet draws at the same 1.6px hairline (`svg.lucide`), 13–16px,
+monochrome `currentColor`. A new chrome control takes a glyph; add one to
+`Glyph.tsx` rather than mixing a lucide mark into the chrome.
+
 Status uses a 6px dot: muted idle, accent unread, success running, danger error.
 
 Navigation rows (the sidebar, the Settings categories) carry a bare 15px icon
-in `--tertiary`; the current row uses `--accent-text` in the sidebar and `--ink`
-in Settings. There are no icon wells.
+in `--tertiary`; Settings' current row uses `--ink`. There are no icon wells.
+
+**The agent mark.** The built-in agent wears the app's own mark in miniature
+(`AgentMark`): an obsidian slab split by a molten seam, drawn in CSS. It is
+brand, not theme, so it keeps its gold under every accent. It never carries a
+letter.
 
 **Extension thumbnails.** Every skill, plugin and MCP server shows a thumbnail
 (`ExtensionThumb`, art from `lib/extensionArt.ts`): a rounded `--r-md` tile.
@@ -281,9 +341,17 @@ not literal milliseconds:
 | `--dur-1` | 120ms | Hover, press and colour changes |
 | `--dur-2` | 180ms | Popovers, menus, switches, small reveals |
 | `--dur-3` | 240ms | Panels, dialogs, page changes, the sidebar column |
+| `--dur-4` | 560ms | The launch, the home's title page and suggestion cards dealing in, the seam drawing out |
 | `--ease` | standard | Colour and opacity |
 | `--ease-out` | decelerate | Anything that enters or changes size |
+| `--ease-glide` | long settle | The launch, the cards, the seam's travel |
 | `--ease-spring` | slight overshoot | Switch knobs, radio dots and check marks only |
+
+- **The seam.** A seam draws out from its centre when what it marks becomes
+  chosen or focused (`scaleX`/`scaleY` from about 0.2 over `--dur-3`–`--dur-4`)
+  and fades when it is released. While a turn runs, a brighter bead travels the
+  composer's seam left to right (`seam-travel`, 2.6s). That bead is the only
+  looping light in the thread; nothing else pulses.
 
 - **Rows and controls.** Hover, selected and focus states transition over
   `--dur-1`. Buttons scale down slightly while pressed.
@@ -337,10 +405,11 @@ Do not animate decorative blobs.
 
 ### Thread row
 
-One line, 28px tall, on the sidebar grid (below): the agent's mark fills the
-icon column under the workspace's folder — the harness H — so the column is
-never empty and every title starts
-on the same line as the workspace names. Then the title, rolling to its tail on
+One line, 28px tall, on the sidebar grid (below): a **pip** fills the icon
+column under the workspace's folder — a 5px hollow ring, filled for unread —
+so the column is never empty and every title starts on the same line as the
+workspace names. The open thread's pip becomes **the seam**: a 2×14px vertical
+hairline of the accent on a raised tile, the one lit mark in the list. Then the title, rolling to its tail on
 hover when clipped, and at its end the pin, the worktree branch chip, the
 change-count pill, the thread's state and the relative time. The state is one
 of attention, then a running spinner (disabled if reduced motion), failed,
@@ -364,6 +433,16 @@ the diff-add colour, `−N` in diff-del — that gives up its width before the r
 can clip (and hides entirely in a very narrow sidebar). A derived title drops
 attachment markers (`[Image #1]`, `[Screenshot]`) so it starts at real words;
 a message that was only attachments is untitled.
+
+### Your message and the turn
+
+A thread reads like a document. Each turn after the first opens a section: a
+hairline across the column and 30px of air, then **your message**, set on the
+column's left edge in the sans at `--text-prompt`, weight 500 — no bubble, no
+label, no avatar. It is the heading of its turn and the human voice of the
+thread. Code and file references inside it keep the mono face. Its time and its
+hover actions (Copy, Edit, Retry) sit under it on the same edge, with tooltips
+opening inward from the start.
 
 ### Agent turn
 
@@ -412,7 +491,11 @@ files stay on that same conversation edge.
 
 One 28px line by default and deliberately quiet: one monochrome mark in a 16px
 column, then the verb in `--text-sm` `--tertiary` and the path or command in
-mono `--text-sm` `--secondary`. The mark shows the kind of work at rest; a
+mono `--text-sm` `--secondary`. Opened steps hang off **the spine**: a 1px
+`--border-heavy` hairline stitched from each step's mark to the next, running
+through an opened step's output well, so a group reads as one sequence. The
+stretch of spine leading into the step that is running is lit by the seam.
+Durations and exit codes at the row's end are mono `--text-2xs`. The mark shows the kind of work at rest; a
 spinner, alert, or cancelled mark replaces it only when that state matters.
 There is no second kind tile, routine success check, tinted icon background,
 or repeated per-step duration. Background state and a nonzero exit code stay
@@ -460,27 +543,40 @@ rather than presenting a stale rate.
 
 ### Plan
 
-A transparent checklist section, not a nested card. `completed` check,
-`inProgress` filled current, `pending` empty, `cancelled` muted strike.
+A checklist of the task's steps. Each row is a 16px mark and the step's text:
+`completed` a hairline circle with a check, its text stepped back to
+`--tertiary` (no strike — the check carries the state); `inProgress` four
+accent points that take turns (still under reduced motion), its text `--ink`
+weight 500 on a `--hover` row, using the step's `activeForm` when it has one;
+`pending` an empty hairline circle in `--ink`; `cancelled` muted with a strike.
 
-While a turn has pending or active plan steps, the checklist appears by default
-as a centered floating **Plan** pill 16px above the composer, with no pinning
-control. The pill uses `--r-pill`, near-opaque glass and the popover shadow, and
-shows completed/total progress. Clicking it opens a compact 320px checklist
-popup above and 12px to the pill's right, clamped inside the window. The popup
-header is static: the composer pill is the only disclosure control, so closing
-cannot leave a second collapsed bar. Clicking the pill again, clicking outside
-or pressing Escape closes the whole popup; finishing or stopping the turn
-restores the checklist to its original place in the transcript.
+While a turn has pending or active plan steps, the checklist is **docked above
+the composer** (`PlanMenu`, `.plan-dock`): an in-flow card the composer's width,
+16px above it, so the transcript gives way instead of being covered. It is a
+`--surface-2` slab with `--r-lg` corners and a 40px head — the list icon,
+**Plan**, `N of M` and a 48px progress hairline in `--success`, then a caret.
+It opens by default; the head folds it to that one line, which then names the
+current step. The list shows about six rows and scrolls itself to keep the
+current step in view. Escape and outside clicks leave it alone (Escape still
+stops the turn). Finishing or stopping the turn restores the checklist to its
+place in the transcript.
 
 ### Composer
 
-Attached to the thread, not a floating island. Enter sends, Shift+Enter newline. Stop replaces send while running. Context chips are removable.
+Attached to the thread, not a floating island, and **always docked at the
+foot of the column** — on a new thread too. Enter sends, Shift+Enter newline.
+Stop replaces send while running. Context chips are removable.
 
-The writing area sits on `--surface`, above a fine divider and a quiet toolbar.
-Attach and mention share a group, separated from the run settings by a rule;
-context usage and Send form the trailing group. Max keeps the same composer
-surface and the same effort control: no level is singled out.
+The composer is a stone slab: `--surface-2`, a `--border-heavy` edge, the bevel
+and `--shadow`, at `--r-xl`. **Its top edge is the seam.** Typing draws the seam
+out from the centre (the frame's border only warms slightly; there is no glow
+ring); a running turn keeps it drawn and sends a bead of light along it. The
+caret is `--accent-text`. The writing area sits above a quiet toolbar with no
+divider and no tinted band. Attach (a plus) and mention share a group,
+separated from the run settings by a rule; context usage and Send form the
+trailing group. Send is a 32px ink circle with a rising stroke; disabled, it
+falls back to `--active`. Stop is the same circle wearing the seam as a ring.
+Max keeps the same composer surface and the same effort control.
 
 The toolbar is one row that reads left to right: what to add (attach, mention),
 how to run it (model and reasoning, permissions), then status and action
@@ -513,6 +609,9 @@ Keep a 16px clear buffer above the composer. It is the final surface in the
 thread column: nothing may render below it, including warnings, capabilities,
 worktree details, status lines or the terminal. Status and recovery controls
 belong inside the input frame; worktree details sit above its writing area.
+For a selected ChatGPT plan model, the status row says **Using ChatGPT plan**
+and offers **Manage usage**. A usage limit uses the same row with the limit
+message and **Manage usage** as the primary action.
 The terminal and Browser open beside the thread in the right-hand side-panel
 space, never in the thread column. Terminal, Browser and Changes share that
 space: opening one closes the others. While a setting is applied the controls are locked but keep their
@@ -526,8 +625,11 @@ the find bar sits just inside its right edge.
 
 The model picker opens above the composer and stays within the window. It has
 exactly two levels: **providers**, then **models**. The rail is a 56px column of
-provider icons — no names; a label floats beside the hovered or focused icon,
-and the list's header names the open provider. It lists connected providers in
+provider icons on a recessed well — no names; a label floats beside the
+hovered or focused icon, and the list's header names the open provider in the
+sans (`--text-lg`, weight 600) over an engraved mono count. The open provider
+carries the seam on the rail's edge, and the chosen model row carries it at its
+leading edge; lab headings inside the list are engraved. Prices are mono. It lists connected providers in
 a fixed order, with no Agents section. A dot marks the provider the thread's
 model comes from. The list shows that provider's models; catalogs that mix labs
 group them under lab headings inside the list, never as a third level. Search
@@ -553,13 +655,14 @@ that excludes unpriced tokens is visibly labelled partial.
 Settings) share one anatomy. The popover has a 6px inset. A row is a grid: a
 20px icon column when the row has an icon, the label (`--text-md`, weight 500,
 20px line), and a 16px check column kept on every row — so both edges line up
-whichever row is chosen. The heading shares the label's left edge. When rows
+whichever row is chosen. The heading is engraved (mono capitals) and shares the
+label's left edge. When rows
 have icons it clears the icon column and the 10px gap; when they don't, it
 shares the row's 10px gutter. A row with a description is "rich": 8px vertical
 padding, the icon and the check locked to the label's line, the description
 (`--text-sm`, `--tertiary`) wrapping under the label in full — never cut off
 or clamped — and 4px between those rows. Hover takes `--hover`. The chosen row
-is the same raised tile as a model row (`--raised`, `--shadow-sm`,
+carries the seam at its leading edge and is the same raised tile as a model row (`--raised`, `--shadow-sm`,
 `--raised-edge`) with an `--accent-text` check. A danger row uses `--warning`
 on its icon and label at the same weight as the others, so it stays in the
 column; it does not take a warning wash. The menu measures its height,
@@ -567,14 +670,18 @@ including its border, at its final width and sizes to its content up to
 `--select-max-height`, so a short menu never scrolls or clips its last row.
 
 Reasoning effort (`EffortPicker`) is the shared select menu: the chip names
-the level, and the menu lists the model's levels from least to most, each with
-its dial and the model's own default tagged Default. The effort picker is
+the level beside its **notches**, and the menu lists the model's levels from
+least to most, each with its notches and the model's own default tagged
+Default. The notches are six rising hairlines measuring the full scale from
+None to Max, so a level reads the same on every model: lit up to the level in
+`--secondary`, the last lit one in the seam (`--accent-text`), unlit in
+`--border-heavy`; Max lets that head glow faintly. The effort picker is
 visible always across providers; when a provider or model reports effort
 levels, those levels are used, and when there is no data from the provider or
 model, it falls back to the default effort vocabulary and default level.
 Levels are not described. One click picks a level and closes; the left and
 right arrows on the closed chip step it without opening anything. No level gets
-its own colour, bars or effect. A pick stays drawn while it applies, and a
+its own colour or effect beyond the notches. A pick stays drawn while it applies, and a
 rejected pick returns to the session's applied value. The model and effort
 commands open these two controls.
 
@@ -650,9 +757,15 @@ and the navigation, search and the command palette all read those names.
 | Group | Pages |
 |---|---|
 | AI | Models & providers · Orchestrator |
-| Workspace | Extensions · Permissions · Threads |
+| Workspace | Extensions · Safety & permissions · Hooks & diagnostics · Threads & memory |
 | App | General · Appearance · Commands & shortcuts · Usage |
-| System | Diagnostics · About |
+| System | Diagnostics & about |
+
+  Settings search matches both category pages and 30 setting-level **Jump to
+  setting** targets (`SETTINGS_SECTIONS` in `lib/settingsNav.ts`), switching
+  pages, scrolling directly to `[data-setting-section]`, and flashing a subtle
+  highlight ring. The top strip shows the active `Group / Page` breadcrumb
+  on the left beside the auto-save status on the right.
 
 - **Models & providers**: one page for where models come from and which models
   the picker offers. An affected upgrade opens with the existing
@@ -662,187 +775,211 @@ and the navigation, search and the command palette all read those names.
   acknowledgement without clearing those exclusions. When an earlier build
   already removed the choices, the notice says they are unavailable and asks
   the user to review the library instead of claiming to restore them. New
-   installs and unused old switches need no notice. The page opens with an
-   at-a-glance **Overview** strip (connected provider count, configured model
-   count, current thread default) beside **Add provider**. **Providers** follows:
-   when no provider is connected (or when adding one), a full-column gallery
-   shows **Create custom endpoint** first, then available built-ins grouped under
-   **Model labs**, **Gateways & hosting** and **On this Mac**, with search. Once
-   providers are connected, a horizontal filter bar of provider pills (**All**
-   plus each connected provider with its model count and 7px readiness dot —
-   success when ≥1 model, warning when none) and a model filter input sit above
-   full-width provider cards. Each provider card header shows its mark, name,
-   **Connected** status, API format, endpoint address, credential mask, model
-   count, and **Test all**, **Add model**, **Edit connection** and **Remove**
-   actions. Opening **Edit connection** (and new-provider setup) reveals the
-   connection form: **Name** (custom endpoints only), **Base URL** and **API
-   format** side by side, and **API key**, then one primary action (**Connect**,
-   **Enable**, **Add endpoint**, or **Save** enabled only when dirty). A hosted
-   provider's Base URL is read-only — the key is only ever sent to that fixed
-   address — and its API format is a read-only line; custom endpoints edit both,
-   and local servers edit the address with a **Reset default** action. The key
-   field has a show/hide eye; once a key is saved the field shows only its mask
-   and asks for a new key to replace it. Custom endpoints are minted by the
-   keychain under their own id; the app shows only the user's name, and the
-   endpoint's mark is its initials on the custom tile. Any number can coexist,
-   each its own filter pill, card and provider in the model picker; changing an
-   endpoint's address clears the saved key unless a new one is entered, so a
-   saved key is never sent to a new server. Inside each card, **Models** lists
-   only the models the user added for that provider in full-width rows showing
-   the display name, raw id when renamed, **Default** badge when matching the
-   user's saved default model, **Fallback #N** badge when in the fallback chain,
-   context window, output cap, effort range, price and modality tags, with
-   **Edit**, **Test** (preserving latency chips and non-destructive failure alerts
-   across filter switches) and **Remove**; an empty card invites **Add model**.
+   installs and unused old switches need no notice. There is no overview
+   strip, anchor row or provider filter bar: the page is four sections —
+   **Providers**, **New thread defaults**, **Fallback models** and **Web
+   search**. The **Providers** head carries **Add provider** and, past four
+   models, a **Filter models** field that matches a model's name or its
+   provider's (a provider with no match steps out of the list).
+   **Use your ChatGPT plan** sits under the Providers head in the standard
+   Settings card. **Continue with ChatGPT** opens sign-in in the system browser.
+   Onboarding offers the same button beside **Add a provider key**. The card
+   shows the active account, saved accounts, plan consent and sign-out controls.
+   First plan authorization opens an informational **Got it** dialog. The
+   connected **ChatGPT plan** provider card offers the active account’s catalog
+   and model library controls. Account changes happen in the account card.
+   With no
+   provider connected (or while adding one) the head's actions hide and a
+   gallery card shows filter tabs (**All**, **Model labs**, **Gateways &
+   hosting**, **On this Mac**) and search above built-in cards grouped under
+   those categories, with **Create custom endpoint** first. Each connected
+   provider is a card whose head is one grid row that never wraps: its 32px
+   mark; its name, a **Connected** status dot (success with ≥1 model, warning
+   with none) and one truncating meta line — API format, endpoint host and the
+   credential mask; then 28px icon buttons with tooltips — **Test all** (two or
+   more models), **Quick add** (the inline catalog), **Edit connection** and
+   **Remove** (danger on hover) — and **Add model** as the one labelled
+   button. Opening **Edit connection** (and new-provider setup) reveals the
+   connection form in a recessed drawer under the head: **Name** (custom
+   endpoints only), **Base URL** and **API format** side by side, and **API
+   key**, then one primary action (**Connect**, **Enable**, **Add endpoint**,
+   or **Save** enabled only when dirty). A hosted provider's Base URL is
+   read-only — the key is only ever sent to that fixed address — and its API
+   format is a read-only line; custom endpoints edit both, and local servers
+   edit the address with a **Reset default** action. The key field has a
+   show/hide eye; once a key is saved the field shows only its mask and asks
+   for a new key to replace it. Custom endpoints are minted by the keychain
+   under their own id; the app shows only the user's name, and the endpoint's
+   mark is its initials on the custom tile. Any number can coexist, each its
+   own card and provider in the model picker; changing an endpoint's address
+   clears the saved key unless a new one is entered, so a saved key is never
+   sent to a new server. Under the head, the provider's models hang on its
+   title column (64px in): the display name, raw id when renamed, a
+   **Default** tag, a **Fallback #N** tag, modality tags, and one truncating
+   spec line (context, output cap, effort range, price), with **Set as
+   default** (on hover), **Edit**, **Test** (latency chip; a failure keeps the
+   spec line and shows the error) and **Remove**; an empty card offers
+   **Browse catalog** and **Add model**.
    **New thread defaults** follows — the default model and reasoning effort,
    chosen from the connected library, with **Refresh details** in its section
    header. A saved default that left the library stays visible in the picker,
-   labelled **Saved selection · not in the current catalog**. **Fallback models**
-   follows defaults — an ordered chain of up to five models via `SelectMenu`,
-   filtered to connected providers and flagging any entry whose provider
-   disconnected or model left the library. **Web search · optional** is a single
-   collapsed card at the bottom whose summary names the active provider once
-   one is keyed; Tavily, Brave Search and Exa list compact rows with an
-   **Active** / **Saved** badge, key mask, collapsible key form with show/hide
+   labelled **Saved selection · not in the current catalog**. **Fallback
+   models** follows defaults — an ordered chain of up to five models via
+   `SelectMenu`, filtered to connected providers and flagging any entry whose
+   provider disconnected or model left the library. Fallbacks apply to API
+   providers and local models. **Web search** is the last
+   section: optional, its help names the active provider once one is keyed;
+   Tavily, Brave Search and Exa list as rows with an **Active** / **Saved**
+   badge, key mask, collapsible key form with show/hide
    eye, and **Get a key at** link. The first key saved is the one used.
-   **Add model** opens a dialog with that provider selected: a **Smart configuration**
-   switch (on by default) fills what the provider reports when a suggestion is picked
-   or an exact listed id is typed; off, a pick sets only the id. **Model ID**, then
-   **Context window** and **Max output tokens** side by side, are always visible;
-   suggestions stay reachable in a bounded scrolling list with refresh. **Advanced
-   settings** starts collapsed for additions (open for edits): a display name, the
-   effort levels as chips with one marked **Default**, and image, document and video
-   support that may stay **Unknown**. The context and output fields use the
-   placeholder **Automatic**. When the context window is unknown, the harness
-   uses a provisional request budget and says so without presenting it as the
-   model's actual window. The output value is the maximum the model may use: the
-   harness may lower it to leave room in the known or provisional budget and says
-   when it does. With no value it uses the model listing or a bounded fallback.
-   The cap reaches the wire as Anthropic's
-   `max_tokens`, OpenAI's `max_output_tokens`, or a gateway's `max_tokens`.
-   Model ids retain all vendor/path segments after the
-   hosting provider's prefix. Provider and model id are fixed during edits, so editing
-   metadata cannot silently create a second entry. The dialog is 560px with the shared
-   modal chrome: a head with the title and close, a scrolling body, and a foot with
-   **Reset form**, the provider summary, Cancel and the primary save.
-- **Orchestrator**: **Use Orchestrator for new threads** (off by default; the
-  help names the default agent when it is not the built-in one), then **Goal** —
-  Optimize for cost, Balanced or Optimize for output, each with a one-line
-  summary — then **Roles**: Lead, Builder and Small-task model pickers over the
-  model library, where Small-task offers **Same as Builder**. Each picker
-  carries its role's fixed capability check underneath: a spinner while it
-  runs, then a quiet **Ready** or **Not supported** chip with the reason and an
-  icon button to run it again. An inherited Small-task shows the Builder's
-  check; the Router is checked when **Advanced** opens. A collapsed
-  **Advanced** card holds the Router picker, which offers **Same as
-  Small-task**. A missing catalog shows one quiet card linking to Models &
-  providers; an enabled but incomplete setup states that a Lead and Builder are
-  required. A **Data disclosure** card lists each provider that will receive
-  prompts and code, grouped by role order, and names local providers. It
-  applies to built-in agent threads only.
+   **Add model** opens the **Model Adder Studio** (`880px` split-pane when
+   adding, `560px` focused form when editing): the left catalog pane shows a
+   scrollable **Model suggestions** browser with search, capability filter pills
+   (**All**, **Vision**, **Reasoning**, **Free**), **In library** badges,
+   context/price subtitles, **Refresh**, and a **Multi-add** batch mode with
+   one-click bulk saving. The right pane shows a **Live preview card** (how
+   the model will appear in the thread picker, with an inline **Test reply**
+   probe directly inside the dialog), a **Smart configuration** switch (on by
+   default — fills what the provider reports when picking a suggestion or
+   typing a known id; off sets only the id), **Provider** & **Model ID**, then
+   **Context window** and **Max output tokens** side by side with quick preset
+   pills (`32K`/`128K`/`200K`/`400K`/`1M` and `8K`/`16K`/`32K`/`64K`).
+   **Advanced settings** holds the display name, effort levels as chips with
+   one marked **Default**, image/document/video support, and optional USD/1M
+   **Input price** & **Output price** inputs with **Free ($0)** and **Clear**
+   helpers. Field groups keep 18px between them inside Settings, label icons
+   sit inline with their words, and **Advanced settings** is a caret
+   disclosure above a hairline, not a native marker. The context and output
+   fields use the placeholder **Automatic**.
+   When the context window is unknown, the harness uses a provisional request
+   budget and says so without presenting it as the model's actual window. The
+   output value is the maximum the model may use: the harness may lower it to
+   leave room in the known or provisional budget and says when it does. With no
+   value it uses the model listing or a bounded fallback. The cap reaches the
+   wire as Anthropic's `max_tokens`, OpenAI's `max_output_tokens`, or a
+   gateway's `max_tokens`. Model ids retain all vendor/path segments after the
+   hosting provider's prefix. Provider and model id are fixed during edits, so
+   editing metadata cannot silently create a second entry. The footer provides
+   **Reset form**, the provider summary, **Cancel**, **Save & add another**
+   (in add mode), and **Add model** / **Save changes**.
+- **Orchestrator**: **Routing** is one card — **Use Orchestrator for new
+  threads** (off by default; its help states what is true now: off, on, or on
+  but missing a Lead or Builder, in warning) and **Goal** (Optimize for cost,
+  Balanced or Optimize for output, the help repeating the goal's one-line
+  summary). There is no pipeline strip. **Roles** follows: Lead, Builder and
+  Small-task model pickers over the model library, where Small-task offers
+  **Same as Builder**. Each picker carries its role's fixed capability check
+  underneath: a spinner while it runs, then a quiet **Ready** or **Not
+  supported** chip with the reason and an icon button to run it again. An
+  inherited Small-task shows the Builder's check. An **Advanced** disclosure
+  under the card holds the Router picker (**Same as Small-task**); the Router
+  is checked only once it opens. A missing catalog shows one quiet card linking
+  to Models & providers; an enabled but incomplete setup states that a Lead and
+  Builder are required. **Data disclosure** is a callout naming each provider
+  that will receive prompts and code, grouped by role order, and local
+  providers. It applies to built-in agent threads only.
 - **Extensions**: a bar of three tabs — **Discover**, **Installed** and
   **Sources**, each with a count — and **Add from GitHub** (primary) at its
   right; the bar sticks to the top of the page while it scrolls, and a tab
   opens at its top. Discover is the store grid (see Extension library);
   Installed lists **Plugins** (from GitHub), **From the store**, then the
-  thread's skills and MCP servers; Sources
-  lists added marketplaces and **Featured on GitHub**. Harness MCP keeps
-  redacted workspace rows visible while startup is denied. An inline approval
-  card lets the user approve the exact reviewed workspace/home configuration,
-  keep it disabled, or revoke approval. Changes invalidate the old approval;
-  secret values and raw argument text never enter the review.
+  thread's skills and MCP servers; Sources lists added marketplaces and
+  **Featured on GitHub**. Harness MCP keeps redacted workspace rows visible
+  while startup is denied. An inline approval card lets the user approve the
+  exact reviewed workspace/home configuration, keep it disabled, or revoke
+  approval. Changes invalidate the old approval; secret values and raw
+  argument text never enter the review.
+- **Safety & permissions** (`Permissions`): approvals for new threads, a
+  **Disable Terminal pane** switch, **Protected files**, built-in agent rules
+  (All workspaces or per-workspace **Always allow** / **Never allow** cards,
+  rejecting invalid patterns and explaining failures with retry), and **Run limits**
+  (turn steps, delegated steps, approval expiry, retry budget and USD spend cap).
+- **Hooks & diagnostics** (`Automation`): extracted from Permissions into its
+  own Workspace page for **Post-tool hooks** (sandboxed formatters/scripts after
+  matching tools) and **Post-edit diagnostics** (linter, typecheck or compiler
+  feedback after edits).
+- **Threads & memory** (`Threads`): thread list cutoff (`Show threads updated
+  within`), **Durable memory** (`MemoryCard` — lists global and
+  trusted-project memories, adds a note across
+  `fact`/`preference`/`workflow`/`decision`/`pitfall` with secret rejection,
+  deletes entries, or confirms clearing a scope), and **Archived threads**
+  (restore or permanently delete archived threads); archived/thread deletion
+  uses the existing destructive confirmation stating that saved and delegated
+  conversations are permanently deleted. A failed deletion keeps the thread and
+  unsent draft available for retry; Archive stays reversible.
+- **Commands & shortcuts** (`Shortcuts`): custom slash commands above a
+  filterable keyboard shortcut directory with remapping and reset.
+- **Diagnostics & about** (`Diagnostics`): unifies runtime/sandbox health
+  (`This app`, `Copy diagnostics`, `Open logs`, workspace trust controls) with
+  **About & privacy** (`Glitter` version card, `What Glitter is`, `Privacy and
+  your data`). Saved tab preference `"About"` migrates to `"Diagnostics"`.
 - **Appearance**: Interface theme, Display & accessibility (native interface
   zoom and Reduce interface motion), Font, Accent color, Sidebar (row density,
   translucency where supported, and tint), then Thinking orb. Density and motion
   save with the other settings; zoom uses the same session-memory preference as
   the View menu. Standard density and Reduce motion off preserve the original look.
-- **Permissions**: approvals for new threads, a **Disable Terminal pane**
-  switch, **Protected files**, then built-in agent rules. Protected files is
-  one card in the rule-list style: the patterns in effect (the defaults until
-  the user changes them) in monospace, each with Remove, then an input and an
-  **Add path** button; a note below explains the pattern syntax and that
-  `.git` is always off-limits, and offers **Restore defaults** as a text button
-  only when the list differs from the defaults. The switch affects the interactive Terminal
-  only; agent commands continue to follow their approval and permission rules.
-  Rules start with a **Rules for** select menu: **All workspaces** edits global
-  rules, and a named workspace edits only its additional rules. The selected
-  workspace's full path appears in the row's help, which states that its worktree
-  threads inherit the same rules and global rules still apply. Denies in either
-  scope always win. Switching scope clears unfinished rule input. Rules use
-  separate **Always allow** and **Never allow** cards, with a monospace rule
-  list, an input and an Add rule button in each.
-  Invalid rules and failed application are explained beside the cards, with a
-  retry for a failed application. Copy states that Edit rules cover built-in
-  edits, while shell commands can still change those files, that Read rules
-  keep the read tools and search out of a file, and that commands
-  executed indirectly by other programs cannot be inspected. **Run limits**
-  follows in a settings card with labelled numeric fields for turn steps,
-  delegated steps, approval expiry and the transient retry budget. Each field
-  shows its units and bounds; failed application offers a retry in the card.
-- **Threads**: thread list cutoff (`Show threads updated within`), **Durable
-  memory** (`MemoryCard` — lists global and trusted-project memories, adds a note
-  across `fact`/`preference`/`workflow`/`decision`/`pitfall` with secret
-  rejection, deletes entries, or confirms clearing a scope), and **Archived
-  threads** (restore or permanently delete archived threads); archived/thread deletion
-  uses the existing destructive confirmation stating that saved and delegated
-  conversations are permanently deleted. A failed deletion keeps the thread and
-  unsent draft available for retry; Archive stays reversible.
-- **Usage**: the heading reads **Usage stats**, with an **App usage** pill beside
-  it and no sentence or hairline. The column is 960px so the year of activity
-  fits; every other page stays 760px. A stat strip leads with total tokens
-  (the larger value), then the peak day, the longest turn, and the current and
-  longest streaks — each an icon, value and label, left-aligned, hairlines
-  between. The activity map is one year of days, month labels above the grid
-  and a Less/More level legend under its right edge; its heading names the
-  busiest day in the year. Daily, Weekly and Cumulative change what a cell
-  means, and the grid stays the same year. Last 7 days and Last 30 days filter
-  only the daily trend, from the trend card's own head. A donut shows each
-  model's share. Provider, trajectory, agent, tool
-  and insight cards follow in the same card chrome, and each call in the
-  trajectory carries a quiet role tag (Router, Small, Builder, Lead) when the
-  Orchestrator made it. The map uses chart series 1, so it
-  stays a data colour when the accent changes. Model lines and the donut take
-  the series palette in size order. Refresh and Clear history sit at the top
-  right of the page, level with the heading: Refresh recomputes the local
-  charts. A day in the activity map and a
-  model in the trend legend answer a hover at once with a tooltip — the day's
-  date and tokens, or the model's full id and the tokens it drew — instead of
-  waiting on a native title. On first paint the year settles in one
-  left-to-right sweep, the trend lines draw themselves in once, the donut
-  fades up, the stat values count up and the provider share grows from
-  nothing; a range or grain change repaints colour without replaying the
-  motion.
+- **Usage**: the heading reads **Usage** with one sentence under it and
+  **Refresh** / **Clear history** at its right. Every figure is named in plain
+  words; there is no flow diagram, hour grid or effort chart. In order:
+  1. **Filters**: `7 days` / `30 days` / `90 days` / `All year`, a
+     **Workspace** select (when more than one workspace has usage in range) and,
+     when set, a removable **Model:** chip.
+  2. **Summary** card: **Tokens used** (with turns), **Estimated spend** (says
+     when some models have no price), **Read from cache** (% of input tokens)
+     and **Streak** (with the busiest day), over a three-part token bar —
+     **Cached input** (`--series-3`), **Fresh input** (`--series-1`) and
+     **Output** (`--series-2`) — whose legend says what each one is.
+  3. **Tokens per day** (per week for the year): one bar per day split by
+     model in the series colours, with an immediate tip and three axis dates.
+  4. **By model**: a table — model and provider, turns, tokens, a share bar
+     and estimated spend. Selecting a model filters the page to it.
+  5. **By workspace** and **Tools used** side by side when there is anything to
+     show: ranked rows with a share bar.
+  6. **Recent turns**: each recent Harness turn as one row (model, workspace,
+     a call strip, time, totals) that opens into its model calls — a relative
+     timeline bar with the cached share, role and retry tags, tokens, stop
+     reason, cost and time.
 
 A thread menu's **View model trajectory** opens this page and scrolls to the
-trajectory. Only that card is filtered to the selected thread; the app-wide
-totals and charts stay unchanged. A quiet banner names the thread and offers
-**View all threads**, and a thread with no recorded calls gets an honest empty
-message. Ordinary Settings navigation clears the filter; it is not persisted.
+**Recent turns** (`usage-trajectory-title`). Only that card is filtered to the
+selected thread; the app-wide totals and charts stay unchanged. A quiet banner
+names the thread and offers **View all threads**, and a thread with no recorded
+calls gets an honest empty message. Ordinary Settings navigation clears the
+filter; it is not persisted.
 
 **Motion.** The category highlight moves on the click; the page renders a beat
 later (`useDeferredValue`) and fades up 4px over `--dur-2`, transform and
 opacity only. Cards below the fold use `content-visibility: auto`. The app view
 steps back through `html[data-settings]`, never an app-wide `:has()`.
 
-**Layout.** One centred column (`.settings-column`, 760px) on every page except
-Usage, which is 960px. The desktop scroller has 28px top, 40px horizontal and
-80px bottom padding. The page head is the title (`--text-2xl`) and one sentence,
-with no hairline. Usage drops the sentence, puts an App usage pill beside the
-title, and puts its Refresh and Clear history actions at the right of the same
-row. A section is a heading (`.settings-card-heading`, `--text-md` 600) with one
-line of help, then a card; 32px between sections. Cards and grouped lists are
-transparent with a 1px `--border` and `--r-sm` corners, not filled or elevated
-panels.
+**Layout.** One centred column (`.settings-column`, 720px) on every page except
+Usage, which is 880px. The desktop scroller has 20px top, 48px horizontal and
+96px bottom padding. The page head is the title (`--text-2xl`) and one
+sentence, closed by a hairline 24px below it, so a page's sections start on
+their own ground. Usage keeps the same head with Refresh and Clear history at
+its right. A section is a heading (`.settings-card-heading`, `--text-lg` 600)
+with one line of `--secondary` help, then a card; sections are
+`--settings-gap` (40px) apart — a heading that follows a card, list or note, and
+every `[data-setting-section]` after the first, take that margin. **Cards are
+raised panels**: `--settings-card-bg` (`--surface-2`) with a 1px `--border`,
+`--r-md` corners and the bevel, rows split by hairlines. Controls inside a card
+are recessed into the page (`--settings-control-bg`, `--surface`). Reference
+text that most readers skip sits behind a `.settings-disclosure` caret line
+under its card ("How to write a rule", Orchestrator's **Advanced**).
 
-- A setting is a row in a card (`.setting-row`): at least 56px tall with 12px
-  vertical and 16px horizontal padding, name and help on the left, and the
+- A setting is a row in a card (`.setting-row`): at least 60px tall with 14px
+  vertical and 18px horizontal padding, name and help on the left, and the
   control on the right. Selects and text fields are 240px wide and 32px high;
   small buttons are 26px high. Focus uses a 2px `--accent-soft` ring around a
   `--focus` border.
 - Navigation search and category rows are 32px high. Group labels are uppercase
   `--text-2xs`; the selected category uses a neutral `--active` fill and `--ink`
   text rather than an accent well or decorative shadow.
-- A sentence that qualifies a card sits under it (`.settings-note`); context
+- Short repeated values (protected paths, allow and deny rules) are mono
+  chips with a remove cross (`.chip-list`, `.path-chip`) above the add field,
+  not one 48px row each. Allow and deny lists share one **Tool rules** card
+  with the scope picker, each marked by an 8px success or danger dot.
+- A sentence that qualifies a card sits 10px under it (`.settings-note`); context
   that needs a box uses `.settings-callout`; an empty state with a next action
   uses `.settings-empty`.
 - Switches use `.toggle`: a compact 32×18 pill track in `--accent-fill` when on,
@@ -924,10 +1061,11 @@ icon buttons.
 
 ### Prompt rail
 
-A dash per message the user sent, at the left edge of the transcript, with the
-current one longer and at full ink. Hover or keyboard focus opens it into a list
-of first lines; choosing one scrolls to that message. It appears once a thread
-has two prompts.
+A ruler at the left edge of the transcript: one short tick per message you
+sent, the current one longer and lit by the seam. Hover or keyboard focus opens
+it into a numbered index (`01`, `02`… in mono) of each message's first line in
+the sans, on a popover slab; the current entry keeps its seam.
+Choosing one scrolls to that message. It appears once a thread has two prompts.
 
 ### Title bar
 
@@ -939,8 +1077,22 @@ reach it as they reach the sidebar. The main panel starts below it and holds
 only the thread; the title bar is never drawn inside the panel. Its title lines
 up with the panel's left edge and its last action with the panel's right edge.
 
-**Pane controls.** Browser, Terminal, Files, Monitor and Changes are icon-only
-buttons, in that order, with their names in hover and keyboard-focus tooltips;
+It reads left to right: **the project selector**, a light slash, the thread's
+title (`--text-md`, weight 600; Rename appears on hover),
+then status — a running thread shows an engraved **Running** beside a live
+point of the seam, never a filled badge — then the work location, the branch
+in mono, and the pane cluster.
+
+**Project selector.** The workspace name is a real control: a quiet trigger
+with the folder glyph that opens the shared select menu downward, headed
+Workspaces, listing every open workspace with its path in mono, then **Open
+workspace…** under an Elsewhere heading. Choosing a workspace opens it the way
+the sidebar's workspace row does.
+
+**Pane controls.** Browser, Terminal, Files, Monitor and Changes are one
+**instrument cluster**: a hairlined well holding icon-only Seam glyph buttons,
+in that order. The pressed key is raised and carries a short seam under its
+glyph, with their names in hover and keyboard-focus tooltips;
 Terminal and Changes also include their shortcuts. Files and Monitor open their
 inspector views directly instead of duplicating them in a menu. A direct view
 button switches away from another view on the first click and closes only its
@@ -976,15 +1128,16 @@ Appears when the user opens Changes or when the workspace is dirty *and* they ha
 It is a real pane beside the transcript, not an overlay: a left-edge separator resizes it with pointer or arrow keys (24px, Shift 96px, Home/End to the bounds), and the saved width persists across launches without following window resizes. An expand action swaps the transcript for the pane — the composer stays visible — and at ≤1000px the same focused layout applies with an explicit Thread / Changes toggle instead of a floating panel. The header folds its counts and stats first so it fits at 300px (dock container query, no overflow).
 
 **One review surface.** Changes is the only primary destination; there is no
-four-tab strip. The 44px header names the current view in `--text-md` `--ink`,
-with a plain `--text-xs` file count and compact diff totals rather than a count
-pill. Diff is a detail state with **Back to changes**, not a peer destination.
+four-tab strip. The 44px header names the current view as an engraved label —
+the shared side-panel header that Terminal and Browser use too — with a plain
+mono file count and compact diff totals rather than a count pill. Group labels
+in the list (This thread, Other uncommitted changes) are engraved. Diff is a detail state with **Back to changes**, not a peer destination.
 Files and Monitor have direct icon-only title-bar buttons; Environment and Git
 Graph live in the icon-only **More views** menu. Every non-Changes view also
 offers Back to changes. Each view names its region. Refresh belongs to Changes,
 Diff and Git Graph; Expand and Close remain available everywhere.
 
-**Environment.** A compact stack of transparent, bordered, collapsible cards
+**Environment** (the Overview). A compact stack of bevelled stone cards with engraved heads, bordered and collapsible,
 opens with Environmental Information: the active branch, Changes and its
 aggregate +/- totals, Commit or push, Git Graph, the local computer and
 workspace. Context, Connectors, Outputs and Servers follow. Context uses the
@@ -1034,6 +1187,13 @@ The Diff detail renders structured rows — an old/new line-number gutter (full 
 
 **Syntax colouring.** Code gets theme-aware token colours from four tokens — `--syntax-keyword`, `--syntax-string`, `--syntax-literal`, `--syntax-comment` — applied as `.syntax-*` classes; everything else stays `--ink`. Mark direction still comes from row tint + word marks, which compose with token colours. Highlighting is lazy (highlight.js core + per-language grammar chunks), debounced and bounded — unknown languages, oversized sources and any failure render the exact same text uncoloured; no highlighter theme CSS is imported. The renderer is shared between the Diff detail, approval previews and Markdown code blocks.
 
+### Terminal
+
+A side pane beside the transcript on `--console`, under the shared 44px
+side-panel header: an engraved **Terminal**, the working folder in mono, then
+Restart (after an exit) and Close. xterm reads `--console` for its background
+and `--accent-text` for its cursor, so the cursor is the seam.
+
 ### Browser
 
 A real side pane beside the transcript, opened from the title bar's Browser
@@ -1043,10 +1203,12 @@ in the thread column with its 16px buffer. At ≤1000px Browser takes the pane a
 the title-bar button returns to the thread; the Thread/Changes segmented toggle
 is hidden while Browser is open so it cannot offer a dead Thread action.
 
-The 46px header has the globe, **Browser**, the current page title or workspace,
-an optional working spinner and Close. A second quiet navigation row has Back,
-Forward, Reload, a mono address field and Go. The page itself is a JPEG viewport
-on `--well`, fitted with `object-fit: contain`, at 5 fps only while visible. No
+The 44px header is the shared side-panel header: the globe, an engraved
+**Browser**, the current page title, an optional working
+spinner and Close. A second quiet navigation row has Back, Forward, Reload, a
+rounded mono address field and Go. The page itself is a JPEG viewport inset by
+8px on `--console` with a hairline and `--r-lg` corners, like a sheet laid in a
+tray, fitted with `object-fit: contain`, at 5 fps only while visible. No
 remote HTML, DOM or script enters the app renderer. Pointer coordinates account
 for letterboxing; a click focuses an invisible, labelled keyboard capture for
 text and special keys. Tab remains in Glitter rather than trapping keyboard
@@ -1116,8 +1278,10 @@ Centered, 420px, search field + command rows with shortcut glyphs. Arrow keys + 
 
 The identity combines the Glitter mark — The Obsidian Monolith, a precision-chamfered
 dark titanium and smoky obsidian crystal slab bisected by an incandescent molten
-golden plasma fissure — with frosted glass surfaces, system sans typography, and
-a warm ember accent (#FF6A00 → #FFA500 → #FFE082). `docs/brand/glitter-mark.svg` is
+golden plasma fissure. The interface takes its language from the mark: matte
+stone surfaces (the slab) and one hairline of molten light (the fissure — in the
+interface, the seam), with the system sans and a molten-gold
+accent. `docs/brand/glitter-mark.svg` is
 the editable source: faceted chamfered wings flanking a hairline vertical plasma
 core with a hyper-concentrated central spark node and ambient plasma caustics.
 Use it at 16–36px beside “Glitter”; it reads with razor-sharp contrast on both
@@ -1128,15 +1292,14 @@ tile with diamond-cut specular rim highlights.
 Footer/About: **Not affiliated with Meta.** No Meta wordmark.
 
 
-## Frost & Ember identity and welcome panels
+## Seam identity: the shell, the home and the launch
 
-Shared radii use `--r-sm` through `--r-xl` (6/8/10/12px). Status dots, spinners
-and radio knobs retain circles for recognition; switches are pill tracks. The
-main pane is flush with the window, title bar included, on `--surface`; one
-`--border` hairline separates it from the sidebar. With "Tint
-the sidebar" on, the shell takes the accent and a subtle accent-derived glow
-sits under the sidebar's rows in the top-left corner; with it off the sidebar
-carries no accent colour.
+Shared radii use `--r-sm` through `--r-xl` (6/8/12/16px). The main pane is
+flush with the window, title bar included, on `--surface`; one `--border`
+hairline separates it from the sidebar. With "Tint the sidebar" on, the shell
+takes a trace of the accent and one vertical seam runs down the sidebar's edge,
+brightest near the top and fading out; with it off the sidebar carries no
+accent colour.
 
 The sidebar has no fill, blur or edge of its own: it sits on the shell, so the
 accent tint and the window's translucency reach it. The main pane is opaque and
@@ -1149,10 +1312,11 @@ the vertical rhythm through `--sidebar-row-height` on
 New thread, headings and empty rows add 2px; hover actions remain centered. Do
 not change the icon grid, type scale or sidebar width with density.
 
-From the top: **New thread** (its shortcut shown), the search field behind the
+From the top: **New thread** — the sidebar's one slab, a raised, hairlined
+button with its shortcut in mono — the search field behind the
 title-bar icon, and — only while an approval or a question waits in any
 workspace — one warm **N threads need you** row that opens each waiting thread
-in turn, as the attention shortcut does. Then a **Workspaces** label carrying
+in turn, as the attention shortcut does. Then an engraved **Workspaces** label carrying
 Archived threads (while there are any) and Open workspace (+).
 
 Under it, one group per workspace, in the store's sidebar order: a folder row,
@@ -1173,7 +1337,7 @@ rest.
 The foot sits under a hairline: offline or provider setup status gets a row
 while it lasts, then one utility strip. Its labelled **profile** trigger shows
 **Profile**, or **Preview** for demo data. It opens an upward
-frosted menu with the identity at its head and the frequent destinations: **App
+stone menu with the identity at its head and the frequent destinations: **App
 theme**, **Usage stats**, **Commands & shortcuts**, and **Settings**. This is a
 shortcut menu, not an Account settings page. Usage (a bar-chart mark and today's
 tokens on this Mac) and Settings remain direct icon buttons beside the profile;
@@ -1181,33 +1345,71 @@ Usage opens its page directly, with no popup in between. The list scrolls
 vertically only — never sideways — and a thread name that does not fit rolls to
 its tail on hover instead of leaving a scrollbar.
 
-The welcome state sits on the main panel itself. A new thread's empty state is
-one centred column: a short heading, the workspace name and branch in a quiet
-line under it, the starter chips, then the composer. No eyebrow and no
-subtitle. While the thread is empty the composer rides just above the middle of
-the column, the space under it being a pseudo-element on `.thread-main` rather
-than content, so the composer stays the last surface; sending the first message
-eases that space away and the composer settles at the foot. Opening the
-terminal beside the thread leaves this placement unchanged. It stays docked at
-heights under 600px and when the Changes pane covers the transcript.
+### The home (a new thread)
 
-The starter chips are quiet outlined capsules with a 14px icon, wrapped and
-centred on the composer's top edge with the 16px buffer under them; they rise
-in one after another and fade out when the first message replaces them.
-Centred on the empty stage, away from the composer, they read as decoration and
-go unnoticed. Empty workspace and thread states have no decorative artwork or
-glow. At short heights the welcome region scrolls while the composer stays
-visible. The connecting orb appears only while a thread is actually opening or
-restoring. `EmberTiles` remains in onboarding, separate from the workspace's
-empty state.
+A new thread is the workspace's **title page**, and the composer stays docked
+at the foot of the column — it never rides the middle of the stage. The page
+is set entirely in the sans: no mono, no engraved kicker (the title bar already
+says New thread), no indices. Reading down, all on the composer's left edge and
+column:
 
-Smart suggestions (opt-in, Settings → General) replace the static tiles with
-predicted starters an agent drafts from project state — file names, branch and
-thread titles, never file contents. Predicted chips carry a sparkle icon and a
-"Predicted from workspace state by {agent}" note centred over them; a fresh
-prediction re-pops the chips so the swap-in is seen. Everything falls back to
-the static set when the feature is off, the agent is unreachable, or the reply
-doesn't parse.
+1. **The workspace's name** as the heading, in the sans at
+   `--text-display`, weight 600, tightly tracked. The heading is the place, never a slogan or a
+   question; it is the region's name. While a thread opens or restores, the
+   connecting orb sits above it and the heading says so.
+2. One line of where it stands, 10px under the heading, in the sans
+   `--text-md` `--tertiary`, separated by small dots: the branch (with the
+   branch glyph, in `--secondary`) and the changed-file count or **Clean
+   tree**. Only real values appear; nothing else joins this line.
+3. **Four suggestion cards** on the composer's top edge, 16px above it, in one
+   row of four (two by two in a thread column under 840px, one a row under
+   420px). Each card is one 44px line on a bevelled slab at `--r-lg`: the
+   task's icon (15px, `--tertiary`) and the task in `--text-md` weight 500,
+   10px apart, inset 18px so the icon stands on the composer's text edge. The prompt it writes is the card's tooltip, not printed on the
+   card. Hover lifts the card 1px and draws the seam across its top edge.
+   Choosing one fills the composer and focuses it. The cards deal in one after
+   another (`card-deal`, `--dur-4`, 60ms apart) and fade when the first
+   message replaces them.
+4. The composer. Its status strip (for example **Using ChatGPT plan · Manage
+   usage**) starts on the textarea's text edge (18px in), at least 40px tall,
+   with its words and link on one centre line.
+
+The title page settles onto the cards (`justify-content: flex-end`), leaving
+the space above it empty: negative space is the design, not a gap to fill.
+There is no artwork, glow or greeting.
+
+Smart suggestions (opt-in, Settings → General) replace the static cards with up
+to four predicted starters an agent drafts from project state — file names,
+branch and thread titles, never file contents. A predicted card without its own
+icon takes a plain arrow, never a sparkle; a "Predicted from workspace state by
+{agent}" note sits over the row on its left edge, and a fresh prediction deals
+the cards again so the swap is seen. Everything falls back to the static set
+when the feature is off, the agent is unreachable, or the reply doesn't parse.
+
+With no workspace open, the stage shows the same title-page treatment: the
+heading **Open a workspace**, one line of copy and an ink
+primary button. The connecting orb appears only while a thread is actually
+opening or restoring. `EmberTiles` remains in onboarding only.
+
+### The launch
+
+While the app restores (`.boot`, `?boot` in the dev preview), the mark
+assembles itself on the window colour, centred:
+
+1. **The seam draws** — a 2px vertical hairline of the brand's molten gold
+   grows from its centre (`scaleY`, 760ms, `--ease-glide`), with a spark
+   igniting at its middle.
+2. **The monolith closes around it** — two chamfered obsidian halves slide in
+   from 14px either side and fade up, leaving the seam glowing between them.
+3. **The name tracks in** — "Glitter" in the sans at `--text-3xl`, weight 600,
+   from wide letter-spacing to its own, rising 4px.
+4. **The status settles** — an engraved "Restoring your workspaces" between two
+   short gold hairlines, then the local-first note at the foot.
+
+While restoring continues, a brighter bead of light travels down the seam every
+2.4s. The launch uses the brand's own gold rather than the accent, as the mark
+does. When the app is ready the shell fades up and the title bar follows. With
+reduced motion every part rests at its final state; nothing is left hidden.
 
 `apps/desktop/public/brand/pixel-loop.png`, `pixel-field.png`,
 `glass-tiles.svg` and `glass-field.svg` are retired: they remain on disk but are

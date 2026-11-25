@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { UsageSlice } from "./usageLedger";
-import { activityMap, addDays, busiestDay, chartLabels, formatCount, formatSpan, peakTokens, quantize, smoothPath, startOfDay, streakStats, tokenTrend } from "./usageChart";
+import { activityMap, addDays, buildModelSkyline, buildToolSymphony, busiestDay, chartLabels, computeTokenEconomy, formatCount, formatSpan, peakTokens, quantize, smoothPath, startOfDay, streakStats, tokenTrend } from "./usageChart";
 
 const NOW = new Date(2026, 9, 23, 15, 0, 0);
 
@@ -185,5 +185,46 @@ describe("usage charts", () => {
     expect(next.getFullYear()).toBe(2026);
     expect(next.getMonth()).toBe(2);
     expect(next.getDate()).toBe(9);
+  });
+
+  it("computes token economy cache hit rate, leverage, and fresh input tokens", () => {
+    const economy = computeTokenEconomy([
+      slice({ at: at(0), inputTokens: 8_000, cachedTokens: 6_000, outputTokens: 2_000, durationMs: 42_000 }),
+      slice({ at: at(-1), inputTokens: 2_000, cachedTokens: 0, outputTokens: 1_000, durationMs: 18_000 }),
+    ]);
+    expect(economy.totalTokens).toBe(13_000);
+    expect(economy.cachedTokens).toBe(6_000);
+    expect(economy.freshInputTokens).toBe(4_000);
+    expect(economy.outputTokens).toBe(3_000);
+    expect(economy.cacheHitRate).toBeCloseTo(0.6);
+    expect(economy.cacheLeverage).toBeCloseTo(2.5);
+    expect(economy.longestDurationMs).toBe(42_000);
+    expect(economy.activeDays).toBe(2);
+  });
+
+  it("builds daily and weekly stacked model skylines", () => {
+    const slots = new Map([["anthropic/claude-sonnet-5", 1]]);
+    const daily = buildModelSkyline([slice({ at: at(0), outputTokens: 500 })], NOW, 7, slots, (id) => id);
+    expect(daily.unit).toBe("day");
+    expect(daily.bars).toHaveLength(7);
+    expect(daily.bars[6].totalTokens).toBe(500);
+    const weekly = buildModelSkyline([slice({ at: at(0), outputTokens: 500 })], NOW, 365, slots, (id) => id);
+    expect(weekly.unit).toBe("week");
+    expect(weekly.bars.length).toBeGreaterThan(40);
+  });
+
+  it("aggregates the tool calls of a window", () => {
+    const tuesday10 = new Date(2026, 9, 20, 10, 15, 0).getTime();
+    const s = slice({
+      at: tuesday10,
+      effort: "high",
+      inputTokens: 1_000,
+      outputTokens: 500,
+      durationMs: 20_000,
+      tools: { read_file: 3, edit_file: 2, bash: 1, web_search: 2 },
+    });
+    const symphony = buildToolSymphony([s]);
+    expect(symphony.totalRuns).toBe(8);
+    expect(symphony.topTools[0]).toEqual({ name: "read_file", count: 3, discipline: "explore" });
   });
 });

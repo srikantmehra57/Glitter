@@ -1,17 +1,19 @@
 import { useEffect, useId, useMemo, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { Activity, Check, ChevronRight, ExternalLink, Eye, EyeOff, FileText, Globe, Image as ImageIcon, Info, KeyRound, LoaderCircle, Pencil, Plus, RefreshCw, RotateCcw, Search, SlidersHorizontal, Trash2, TriangleAlert, Video, X } from "lucide-react";
+import { Activity, Check, ChevronRight, ExternalLink, Eye, EyeOff, FileText, Globe, Image as ImageIcon, Info, KeyRound, LoaderCircle, LibraryBig, Pencil, Plus, RefreshCw, RotateCcw, Search, SlidersHorizontal, Sparkles, Star, Trash2, TriangleAlert, Video, X } from "lucide-react";
 import { openUrl } from "../lib/bridge";
 import { modelPriceParts } from "../lib/cost";
+import { CHATGPT_PROVIDER_ID } from "../../../../packages/glitter-harness/src/chatgpt-plan";
 import { mergeModelCost } from "../../../../packages/glitter-harness/src/harness/pricing";
 import { describeError } from "../lib/errors";
 import { humanizeModelLabel } from "../lib/format";
 import { normalizeHarnessFallbacks } from "../lib/harnessFallbacks";
 import { EFFORT_LABELS, type AgentId, type Model, type ModelTestResult, type ReasoningEffort, type Settings, type UserModelEntry } from "../lib/types";
 import { VOCABULARY } from "../lib/effort";
-import { PROVIDERS, SEARCH_PROVIDERS, customProviders, providerFixedWire, providerName, providerWireLabel, type ProviderEntry, type ProviderStatus, type ProviderWire } from "../lib/providers";
+import { CHATGPT_PROVIDER, PROVIDERS, SEARCH_PROVIDERS, customProviders, providerFixedWire, providerName, providerWireLabel, type ProviderEntry, type ProviderStatus, type ProviderWire } from "../lib/providers";
 import { useAppStore } from "../lib/store";
 import { AgentMark, ModelIcon, ProviderMark } from "./AgentPicker";
+import { ChatGptPlanCard } from "./ChatGptPlan";
 import { ModelEditDialog, type ModelEditRequest } from "./ModelEditDialog";
 import { modelKey } from "./ModelPicker";
 import { Collapse } from "./Presence";
@@ -21,16 +23,20 @@ import { SelectMenu, type SelectMenuOption } from "./SelectMenu";
 
 type TestState = { state: "running" } | { state: "ok"; result: ModelTestResult } | { state: "failed"; error: string };
 type SaveChange = { key?: string; baseUrl?: string; name?: string; wire?: string; clear?: boolean };
+type GalleryCategory = "all" | "Model labs" | "Gateways & hosting" | "On this Mac";
 
 /**
- * Settings → Models & providers: full-column workspace with an at-a-glance
- * readiness overview, filterable provider cards, full-width model rows,
- * new-thread defaults, fallback chain, and optional web search keys.
+ * Settings → Models & providers: full-column workspace centered on the
+ * Provider & Model Adder workflow — at-a-glance readiness hero, categorized
+ * provider gallery, inline quick-catalog discovery per provider, full-width
+ * model library rows with 1-click default & live testing, plus defaults,
+ * failover chain, and optional web search keys.
  */
 export function ModelsProviders({ draft, edit }: { draft: Settings; edit: (patch: Partial<Settings>) => void }) {
   const s = useAppStore(useShallow((state) => ({
     providerStatus: state.providerStatus,
     providerStatusError: state.providerStatusError,
+    chatGptAccountId: state.chatGptStatus?.activeId,
     refreshProviders: state.refreshProviders,
     changeProvider: state.changeProvider,
     modelLibrary: state.modelLibrary,
@@ -39,6 +45,8 @@ export function ModelsProviders({ draft, edit }: { draft: Settings; edit: (patch
     modelsLoading: state.modelsLoading,
     modelsError: state.modelsError,
     refreshModelLibrary: state.refreshModelLibrary,
+    fetchProviderModels: state.fetchProviderModels,
+    putModelEntry: state.putModelEntry,
     testModel: state.testModel,
     removeModelEntry: state.removeModelEntry,
     harnessFallbacksError: state.harnessFallbacksError,
@@ -47,13 +55,13 @@ export function ModelsProviders({ draft, edit }: { draft: Settings; edit: (patch
   })));
 
   const [editRequest, setEditRequest] = useState<ModelEditRequest | null>(null);
-  // "all" shows every connected provider stacked at full width; a provider id focuses that one.
-  const [filterId, setFilterId] = useState<string>("all");
   const [adding, setAdding] = useState(false);
   const [candidate, setCandidate] = useState<ProviderEntry | null>(null);
   const [providerQuery, setProviderQuery] = useState("");
+  const [galleryCategory, setGalleryCategory] = useState<GalleryCategory>("all");
   const [modelQuery, setModelQuery] = useState("");
   const [openConnections, setOpenConnections] = useState<Record<string, boolean>>({});
+  const [openCatalogs, setOpenCatalogs] = useState<Record<string, boolean>>({});
   const [savedNoticeId, setSavedNoticeId] = useState<string | null>(null);
   const [tests, setTests] = useState<Record<string, TestState>>({});
 
@@ -63,7 +71,7 @@ export function ModelsProviders({ draft, edit }: { draft: Settings; edit: (patch
 
   const customs = useMemo(() => customProviders(s.providerStatus ?? []), [s.providerStatus]);
   const modelProviders = useMemo(
-    () => [...PROVIDERS, ...customs].filter((provider) => s.providerStatus?.some((row) => row.id === provider.id && row.configured)),
+    () => [...PROVIDERS, CHATGPT_PROVIDER, ...customs].filter((provider) => s.providerStatus?.some((row) => row.id === provider.id && row.configured)),
     [customs, s.providerStatus],
   );
   const configuredProviderIds = useMemo(() => new Set(modelProviders.map((provider) => provider.id)), [modelProviders]);
@@ -84,16 +92,6 @@ export function ModelsProviders({ draft, edit }: { draft: Settings; edit: (patch
     normalizeHarnessFallbacks(draft.harnessFallbacks).forEach((id, index) => map.set(id, index + 1));
     return map;
   }, [draft.harnessFallbacks]);
-
-  const activeFilter = modelProviders.length === 1
-    ? modelProviders[0].id
-    : filterId !== "all" && configuredProviderIds.has(filterId)
-      ? filterId
-      : "all";
-
-  const visibleProviders = activeFilter === "all"
-    ? modelProviders
-    : modelProviders.filter((provider) => provider.id === activeFilter);
 
   const gallery = adding || (Boolean(s.providerStatus) && modelProviders.length === 0);
 
@@ -117,12 +115,11 @@ export function ModelsProviders({ draft, edit }: { draft: Settings; edit: (patch
     const id = await s.changeProvider(providerId, change);
     clearTestsForProvider(id);
     if (change.clear) {
-      if (filterId === providerId) setFilterId("all");
       setOpenConnections((all) => ({ ...all, [providerId]: false }));
+      setOpenCatalogs((all) => ({ ...all, [providerId]: false }));
       setSavedNoticeId(null);
       return;
     }
-    setFilterId(id);
     setAdding(false);
     setCandidate(null);
     setOpenConnections((all) => ({ ...all, [id]: false }));
@@ -180,12 +177,6 @@ export function ModelsProviders({ draft, edit }: { draft: Settings; edit: (patch
     });
   };
 
-  const defaultSummary = draft.defaultModel
-    ? `${humanizeModelLabel(draft.defaultModel)}${draft.defaultEffort ? ` · ${EFFORT_LABELS[draft.defaultEffort]}` : ""}`
-    : draft.defaultEffort
-      ? `Agent default · ${EFFORT_LABELS[draft.defaultEffort]}`
-      : "Agent default";
-
   return (
     <div className="providers-panel">
       {migration && !migration.acknowledged ? (
@@ -201,39 +192,40 @@ export function ModelsProviders({ draft, edit }: { draft: Settings; edit: (patch
         </div>
       ) : null}
 
-      <div className="mp-overview">
-        <div className="mp-stats">
-          <div className="mp-stat">
-            <span className="mp-stat-label">Providers</span>
-            <strong className="mp-stat-value">
-              {!s.providerStatus ? "Loading…" : modelProviders.length ? `${modelProviders.length} connected` : "None connected"}
-            </strong>
-          </div>
-          <div className="mp-stat">
-            <span className="mp-stat-label">Models in picker</span>
-            <strong className="mp-stat-value">
-              {s.modelLibrary === null ? "Loading…" : totalModels ? `${totalModels} configured` : "None yet"}
-            </strong>
-          </div>
-          <div className="mp-stat">
-            <span className="mp-stat-label">Thread default</span>
-            <strong className="mp-stat-value">{defaultSummary}</strong>
-          </div>
-        </div>
-        <button
-          type="button"
-          className="primary small"
-          disabled={!s.providerStatus}
-          onClick={() => { setAdding(true); setCandidate(null); setProviderQuery(""); }}
-        >
-          <Plus size={13} aria-hidden="true" />Add provider
-        </button>
+      <div data-setting-section="mp-providers">
+        <SectionHead
+          title="Providers"
+          help="Connect your ChatGPT plan, an API provider, or a local server. Add the models you want in the picker."
+          action={
+            <span className="mp-head-actions">
+              {!gallery && totalModels > 4 ? (
+                <label className="search-field mp-model-search">
+                  <Search size={13} aria-hidden="true" />
+                  <input
+                    value={modelQuery}
+                    placeholder="Filter models"
+                    aria-label="Search your models"
+                    spellCheck={false}
+                    onChange={(event) => setModelQuery(event.target.value)}
+                  />
+                  {modelQuery ? <button type="button" className="search-clear" aria-label="Clear model search" onClick={() => setModelQuery("")}><X size={12} aria-hidden="true" /></button> : null}
+                </label>
+              ) : null}
+              {!gallery ? (
+                <button
+                  type="button"
+                  className="secondary small"
+                  disabled={!s.providerStatus}
+                  onClick={() => { setAdding(true); setCandidate(null); setProviderQuery(""); setGalleryCategory("all"); }}
+                >
+                  <Plus size={13} aria-hidden="true" />Add provider
+                </button>
+              ) : null}
+            </span>
+          }
+        />
+        <ChatGptPlanCard />
       </div>
-
-      <SectionHead
-        title="Providers"
-        help="Connect model providers with your own keys or local servers, then choose which models appear in the picker."
-      />
       {s.providerStatusError ? <p className="settings-note danger" role="alert">{s.providerStatusError}</p> : null}
 
       {!s.providerStatus ? (
@@ -246,8 +238,9 @@ export function ModelsProviders({ draft, edit }: { draft: Settings; edit: (patch
             <>
               <div className="provider-detail-head">
                 <h4>
-                  <ProviderMark id={candidate.id} size={24} name={candidate.custom ? candidate.name : undefined} />
+                  <ProviderMark id={candidate.id} size={26} name={candidate.custom ? candidate.name : undefined} />
                   <span>{candidate.custom ? "New custom endpoint" : candidate.name}</span>
+                  <span className="provider-badge">{candidate.custom ? "OpenAI or Anthropic" : providerWireLabel(providerFixedWire(candidate.id))}</span>
                 </h4>
                 <button type="button" className="ghost-btn small" onClick={() => setCandidate(null)}>Back</button>
               </div>
@@ -271,76 +264,33 @@ export function ModelsProviders({ draft, edit }: { draft: Settings; edit: (patch
                 </div>
                 {modelProviders.length ? <button type="button" className="ghost-btn small" onClick={() => setAdding(false)}>Back</button> : null}
               </div>
-              <ProviderGallery query={providerQuery} onQuery={setProviderQuery} connected={modelProviders} onPick={setCandidate} />
+              <ProviderGallery
+                query={providerQuery}
+                onQuery={setProviderQuery}
+                category={galleryCategory}
+                onCategory={setGalleryCategory}
+                connected={modelProviders}
+                onPick={setCandidate}
+              />
             </>
           )}
         </section>
       ) : (
-        <div className="mp-providers-section">
-          <div className="mp-toolbar">
-            <nav className="mp-provider-nav" aria-label="Connected providers">
-              {modelProviders.length > 1 ? (
-                <button
-                  type="button"
-                  className="mp-provider-pill"
-                  aria-current={activeFilter === "all" ? "true" : undefined}
-                  onClick={() => setFilterId("all")}
-                >
-                  <span>All</span>
-                  <span className="mp-pill-count">{totalModels}</span>
-                </button>
-              ) : null}
-              {modelProviders.map((provider) => {
-                const count = libraryCounts[provider.id] ?? 0;
-                const current = activeFilter === provider.id;
-                return (
-                  <button
-                    key={provider.id}
-                    type="button"
-                    className="mp-provider-pill"
-                    aria-current={current ? "true" : undefined}
-                    onClick={() => setFilterId(current && modelProviders.length > 1 ? "all" : provider.id)}
-                  >
-                    <ProviderMark id={provider.id} size={16} name={provider.name} />
-                    <span>{provider.name}</span>
-                    <span className="mp-pill-count">{count}</span>
-                    <i
-                      className={`provider-dot${count ? " ready" : ""}`}
-                      role="img"
-                      aria-label={count ? `${count} ${count === 1 ? "model" : "models"} ready` : "No models yet"}
-                      data-tooltip={count ? `${count} ${count === 1 ? "model" : "models"} in the picker` : "Add a model to use this provider"}
-                    />
-                  </button>
-                );
-              })}
-            </nav>
-            {totalModels > 3 ? (
-              <label className="search-field mp-model-search">
-                <Search size={13} aria-hidden="true" />
-                <input
-                  value={modelQuery}
-                  placeholder="Filter models…"
-                  aria-label="Search your models"
-                  spellCheck={false}
-                  onChange={(event) => setModelQuery(event.target.value)}
-                />
-                {modelQuery ? <button type="button" className="search-clear" aria-label="Clear model search" onClick={() => setModelQuery("")}><X size={12} aria-hidden="true" /></button> : null}
-              </label>
-            ) : null}
-          </div>
-
+        <div className="mp-providers-section" data-setting-section="mp-models">
           <div className="mp-provider-stack">
-            {visibleProviders.map((provider) => (
+            {modelProviders.map((provider) => (
               <ProviderCard
-                key={provider.id}
+                key={provider.id === CHATGPT_PROVIDER_ID ? `${provider.id}:${s.chatGptAccountId}` : provider.id}
                 provider={provider}
                 status={s.providerStatus?.find((row) => row.id === provider.id)}
                 modelCount={libraryCounts[provider.id] ?? 0}
                 connectionOpen={Boolean(openConnections[provider.id])}
+                catalogOpen={Boolean(openCatalogs[provider.id])}
                 onToggleConnection={() => {
                   setOpenConnections((all) => ({ ...all, [provider.id]: !all[provider.id] }));
                   setSavedNoticeId(null);
                 }}
+                onToggleCatalog={() => setOpenCatalogs((all) => ({ ...all, [provider.id]: !all[provider.id] }))}
                 savedNotice={savedNoticeId === provider.id}
                 defaultModelId={draft.defaultModel}
                 fallbackRank={fallbackRank}
@@ -348,6 +298,25 @@ export function ModelsProviders({ draft, edit }: { draft: Settings; edit: (patch
                 tests={tests}
                 onTest={runTest}
                 onTestAll={runTestAll}
+                onSetDefault={(model) => edit({ defaultModel: model.modelId, defaultProviderId: model.providerId })}
+                onQuickAdd={async (row) => {
+                  const prefix = `${provider.id}/`;
+                  const bare = row.modelId.startsWith(prefix) ? row.modelId.slice(prefix.length) : row.modelId;
+                  await s.putModelEntry({
+                    providerId: provider.id,
+                    model: bare,
+                    ...(row.displayLabel && row.displayLabel !== bare ? { displayName: row.displayLabel } : {}),
+                    contextWindow: row.contextLimit ?? null,
+                    maxOutputTokens: row.outputLimit ?? null,
+                    ...(row.reasoningEfforts?.length ? { efforts: row.reasoningEfforts, ...(row.defaultReasoningEffort ? { defaultEffort: row.defaultReasoningEffort } : {}) } : {}),
+                    images: row.images ?? null,
+                    documents: row.documents ?? null,
+                    video: row.video ?? null,
+                    cost: row.cost ? { input: row.cost.input, output: row.cost.output, currency: row.cost.currency ?? null } : null,
+                    effortSource: row.reasoningEfforts?.length ? "fetched" : "user",
+                  });
+                }}
+                onFetchCatalog={(refresh) => s.fetchProviderModels(provider.id, refresh)}
                 onRemoveModel={removeModel}
                 onRemove={() => void removeProvider(provider)}
                 onSave={(change) => saveProvider(provider.id, change)}
@@ -359,22 +328,28 @@ export function ModelsProviders({ draft, edit }: { draft: Settings; edit: (patch
         </div>
       )}
 
-      <p className="settings-note mp-keychain-note"><KeyRound size={12} aria-hidden="true" /> Keys stay in your Mac’s keychain and go only to their provider. Each provider bills your account.</p>
+      <p className="settings-note mp-keychain-note"><KeyRound size={12} aria-hidden="true" />Keys stay in your Mac’s keychain and go only to their provider, which bills your account.</p>
       {s.modelLibraryError || s.modelsError ? <p className="settings-note danger" role="alert">{s.modelLibraryError ?? s.modelsError}</p> : null}
 
-      <DefaultsSection draft={draft} edit={edit} />
+      <div data-setting-section="mp-defaults">
+        <DefaultsSection draft={draft} edit={edit} />
+      </div>
 
-      <FallbackModelsCard
-        entries={s.modelLibrary ?? []}
-        configuredProviderIds={configuredProviderIds}
-        customProviders={customs}
-        value={draft.harnessFallbacks ?? []}
-        onChange={(harnessFallbacks) => edit({ harnessFallbacks })}
-        syncError={s.harnessFallbacksError}
-        onRetry={() => void s.applyHarnessFallbacks(true)}
-      />
+      <div data-setting-section="mp-fallbacks">
+        <FallbackModelsCard
+          entries={s.modelLibrary ?? []}
+          configuredProviderIds={configuredProviderIds}
+          customProviders={customs}
+          value={draft.harnessFallbacks ?? []}
+          onChange={(harnessFallbacks) => edit({ harnessFallbacks })}
+          syncError={s.harnessFallbacksError}
+          onRetry={() => void s.applyHarnessFallbacks(true)}
+        />
+      </div>
 
-      <SearchProviderRows />
+      <div data-setting-section="mp-search">
+        <SearchProviderRows />
+      </div>
 
       <ModelEditDialog
         request={editRequest}
@@ -398,15 +373,17 @@ export function ModelsProviders({ draft, edit }: { draft: Settings; edit: (patch
 
 // ─── Add-provider gallery ────────────────────────────────────────────────────
 
-const GALLERY_GROUPS: Array<{ label: string; ids: string[] }> = [
+const GALLERY_GROUPS: Array<{ label: Exclude<GalleryCategory, "all">; ids: string[] }> = [
   { label: "Model labs", ids: ["anthropic", "openai", "google", "xai", "deepseek", "mistral"] },
   { label: "Gateways & hosting", ids: ["openrouter", "cline", "kilo", "groq", "nvidia"] },
   { label: "On this Mac", ids: ["ollama", "lmstudio"] },
 ];
 
-function ProviderGallery({ query, onQuery, connected, onPick }: {
+function ProviderGallery({ query, onQuery, category, onCategory, connected, onPick }: {
   query: string;
   onQuery: (value: string) => void;
+  category: GalleryCategory;
+  onCategory: (value: GalleryCategory) => void;
   connected: ProviderEntry[];
   onPick: (provider: ProviderEntry) => void;
 }) {
@@ -414,22 +391,36 @@ function ProviderGallery({ query, onQuery, connected, onPick }: {
   const matches = (provider: ProviderEntry) => `${provider.name} ${provider.detail} ${provider.id}`.toLowerCase().includes(needle);
   const available = PROVIDERS.filter((provider) => !connected.some((row) => row.id === provider.id));
   const groups = GALLERY_GROUPS
+    .filter((group) => category === "all" || category === group.label)
     .map((group) => ({ ...group, providers: available.filter((provider) => group.ids.includes(provider.id) && matches(provider)) }))
     .filter((group) => group.providers.length);
-  const customMatch = !needle || "custom endpoint create your own gateway openai anthropic".includes(needle);
+  const customMatch = category === "all" && (!needle || "custom endpoint create your own gateway openai anthropic".includes(needle));
 
   return (
     <>
-      <label className="search-field provider-gallery-search">
-        <Search size={13} aria-hidden="true" />
-        <input aria-label="Search providers" placeholder="Search providers" value={query} onChange={(event) => onQuery(event.target.value)} />
-        {query ? <button type="button" className="search-clear" aria-label="Clear provider search" onClick={() => onQuery("")}><X size={12} aria-hidden="true" /></button> : null}
-      </label>
+      <div className="mp-gallery-controls">
+        <label className="search-field provider-gallery-search">
+          <Search size={13} aria-hidden="true" />
+          <input aria-label="Search providers" placeholder="Search providers" value={query} onChange={(event) => onQuery(event.target.value)} />
+          {query ? <button type="button" className="search-clear" aria-label="Clear provider search" onClick={() => onQuery("")}><X size={12} aria-hidden="true" /></button> : null}
+        </label>
+        <div className="mp-gallery-tabs" role="group" aria-label="Provider categories">
+          {(["all", "Model labs", "Gateways & hosting", "On this Mac"] as const).map((cat) => (
+            <button key={cat} type="button" className={category === cat ? "on" : ""} onClick={() => onCategory(cat)}>
+              {cat === "all" ? "All" : cat}
+            </button>
+          ))}
+        </div>
+      </div>
       {customMatch ? (
-        <div className="provider-gallery">
+        <div className="provider-gallery mp-custom-spot">
           <button type="button" onClick={() => onPick({ id: "custom", name: "Custom endpoint", detail: "", custom: true })}>
             <span className="gallery-add"><Plus size={18} aria-hidden="true" /></span>
-            <span className="gallery-copy"><strong>Create custom endpoint</strong><span>Any OpenAI-compatible or Anthropic API</span></span>
+            <span className="gallery-copy">
+              <strong>Create custom endpoint</strong>
+              <span>Any OpenAI-compatible or Anthropic Messages API</span>
+            </span>
+            <span className="provider-badge">Custom URL</span>
             <ChevronRight size={15} aria-hidden="true" />
           </button>
         </div>
@@ -440,8 +431,12 @@ function ProviderGallery({ query, onQuery, connected, onPick }: {
           <div className="provider-gallery">
             {group.providers.map((provider) => (
               <button key={provider.id} type="button" onClick={() => onPick(provider)}>
-                <ProviderMark id={provider.id} size={24} />
-                <span className="gallery-copy"><strong>{provider.name}</strong><span>{provider.detail}</span></span>
+                <ProviderMark id={provider.id} size={26} />
+                <span className="gallery-copy">
+                  <strong>{provider.name}</strong>
+                  <span>{provider.detail}</span>
+                </span>
+                <span className="provider-badge">{provider.local ? "Local" : providerFixedWire(provider.id) === "anthropic" ? "Anthropic" : "OpenAI"}</span>
                 <ChevronRight size={15} aria-hidden="true" />
               </button>
             ))}
@@ -461,7 +456,9 @@ function ProviderCard({
   status,
   modelCount,
   connectionOpen,
+  catalogOpen,
   onToggleConnection,
+  onToggleCatalog,
   savedNotice,
   defaultModelId,
   fallbackRank,
@@ -469,6 +466,9 @@ function ProviderCard({
   tests,
   onTest,
   onTestAll,
+  onSetDefault,
+  onQuickAdd,
+  onFetchCatalog,
   onRemoveModel,
   onSave,
   onRemove,
@@ -479,7 +479,9 @@ function ProviderCard({
   status?: ProviderStatus;
   modelCount: number;
   connectionOpen: boolean;
+  catalogOpen: boolean;
   onToggleConnection: () => void;
+  onToggleCatalog: () => void;
   savedNotice: boolean;
   defaultModelId: string;
   fallbackRank: ReadonlyMap<string, number>;
@@ -487,6 +489,9 @@ function ProviderCard({
   tests: Record<string, TestState>;
   onTest: (model: Model) => Promise<void>;
   onTestAll: (models: Model[]) => Promise<void>;
+  onSetDefault: (model: Model) => void;
+  onQuickAdd: (model: Model) => Promise<void>;
+  onFetchCatalog: (refresh: boolean) => Promise<Model[]>;
   onRemoveModel: (model: Model) => void;
   onSave: (change: SaveChange) => Promise<void>;
   onRemove: () => void;
@@ -501,15 +506,43 @@ function ProviderCard({
 
   const customs = customProviders(s.providerStatus ?? []);
   const configured = Boolean(status?.configured);
+  const chatGpt = provider.id === CHATGPT_PROVIDER_ID;
   const wire = provider.custom ? provider.wire : providerFixedWire(provider.id);
+  const wireLabel = chatGpt ? "Responses API" : providerWireLabel(wire);
   const endpointUrl = status?.baseUrl ?? provider.defaultUrl ?? "";
-  const credentialSummary = provider.local
+  const credentialSummary = chatGpt ? "ChatGPT plan usage" : provider.local
     ? "Local · No key needed"
     : status?.keyHint
       ? `Key ${status.keyHint}`
       : provider.custom
         ? "No key set"
         : "Key saved";
+
+  const [catalogRows, setCatalogRows] = useState<Model[] | null>(null);
+  const [catalogLoading, setCatalogLoading] = useState(false);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
+  const [catalogFilter, setCatalogFilter] = useState("");
+  const [addingId, setAddingId] = useState<string | null>(null);
+
+  const loadCatalog = async (refresh = false) => {
+    setCatalogLoading(true);
+    setCatalogError(null);
+    try {
+      const list = await onFetchCatalog(refresh);
+      setCatalogRows(list);
+    } catch (cause) {
+      setCatalogError(describeError("Could not list models", cause));
+    } finally {
+      setCatalogLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (catalogOpen && catalogRows === null && !catalogLoading) {
+      void loadCatalog(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- fetch on drawer open
+  }, [catalogOpen]);
 
   const rows = useMemo(() => {
     const entries = (s.modelLibrary ?? []).filter((entry) => entry.providerId === provider.id);
@@ -534,35 +567,51 @@ function ProviderCard({
   }, [s.modelLibrary, s.models, provider.id]);
 
   const needle = modelQuery.trim().toLowerCase();
-  const matches = rows.filter(({ entry, model }) => !needle || `${model.modelId} ${entry.model} ${model.displayLabel ?? ""} ${humanizeModelLabel(model.modelId, model.displayLabel)}`.toLowerCase().includes(needle));
+  // A query that names the provider keeps all of its models.
+  const providerMatches = Boolean(needle) && provider.name.toLowerCase().includes(needle);
+  const matches = rows.filter(({ entry, model }) => !needle || providerMatches || `${model.modelId} ${entry.model} ${model.displayLabel ?? ""} ${humanizeModelLabel(model.modelId, model.displayLabel)}`.toLowerCase().includes(needle));
   const anyTesting = rows.some(({ model }) => tests[modelKey(model)]?.state === "running");
+  const addedKeys = useMemo(() => new Set(rows.map((row) => row.model.modelId)), [rows]);
+  const catNeedle = catalogFilter.trim().toLowerCase();
+  const catalogMatches = (catalogRows ?? []).filter((row) => !catNeedle || row.modelId.toLowerCase().includes(catNeedle) || (row.displayLabel ?? "").toLowerCase().includes(catNeedle));
 
+  if (needle && rows.length && !matches.length) return null;
+
+  const host = endpointUrl.replace(/^https?:\/\//, "").replace(/\/$/, "");
   return (
     <section className="mp-provider-card" aria-label={provider.name}>
       <header className="mp-card-head">
-        <div className="mp-card-identity">
-          <ProviderMark id={provider.id} size={26} name={provider.custom ? provider.name : undefined} />
-          <div className="mp-card-title-group">
-            <div className="mp-card-title-row">
-              <h4>{provider.name}</h4>
-              <span className={`provider-status${configured ? " on" : ""}`}>
-                <i className={`provider-dot${modelCount ? " ready" : ""}`} aria-hidden="true" />
-                {configured ? "Connected" : "Not connected"}
-              </span>
-              {savedNotice ? <span className="provider-saved-chip" role="status"><Check size={11} strokeWidth={2.5} aria-hidden="true" />Saved</span> : null}
-            </div>
-            <div className="mp-card-subtitle">
-              <span>{providerWireLabel(wire)}</span>
-              {endpointUrl ? <code title={endpointUrl}>{endpointUrl.replace(/^https?:\/\//, "")}</code> : null}
-              <span>{credentialSummary}</span>
-              <span className="mp-card-count">{rows.length} {rows.length === 1 ? "model" : "models"} in the picker</span>
-            </div>
+        <ProviderMark id={provider.id} size={32} name={provider.custom ? provider.name : undefined} />
+        <div className="mp-card-title-group">
+          <div className="mp-card-title-row">
+            <h4>{provider.name}</h4>
+            <span className={`provider-status${configured ? " on" : ""}`}>
+              <i className={`provider-dot${modelCount ? " ready" : ""}`} aria-hidden="true" />
+              {configured ? "Connected" : "Not connected"}
+            </span>
+            {savedNotice ? <span className="provider-saved-chip" role="status"><Check size={11} strokeWidth={2.5} aria-hidden="true" />Saved</span> : null}
           </div>
+          <p className="mp-card-subtitle" title={[wireLabel, endpointUrl, credentialSummary].filter(Boolean).join(" · ")}>
+            <span>{wireLabel}</span>
+            {host ? <code>{host}</code> : null}
+            <span>{credentialSummary}</span>
+          </p>
         </div>
         <div className="mp-card-actions">
           {rows.length > 1 ? (
-            <button type="button" className="ghost-btn small" disabled={anyTesting || !matches.length} onClick={() => void onTestAll(matches.map((row) => row.model))}>
-              {anyTesting ? <><LoaderCircle size={12} className="spin" aria-hidden="true" />Testing…</> : <><Activity size={12} aria-hidden="true" />Test all</>}
+            <button type="button" className="icon-btn small" aria-label="Test all" data-tooltip={anyTesting ? "Testing…" : "Test every model"} disabled={anyTesting || !matches.length} onClick={() => void onTestAll(matches.map((row) => row.model))}>
+              {anyTesting ? <LoaderCircle size={14} className="spin" aria-hidden="true" /> : <Activity size={14} aria-hidden="true" />}
+            </button>
+          ) : null}
+          <button type="button" className={`icon-btn small${catalogOpen ? " is-on" : ""}`} aria-label={catalogOpen ? "Hide catalog" : "Quick add"} aria-expanded={catalogOpen} data-tooltip={catalogOpen ? "Hide catalog" : "Browse the catalog"} onClick={onToggleCatalog}>
+            <LibraryBig size={14} aria-hidden="true" />
+          </button>
+          {!chatGpt ? <button type="button" className={`icon-btn small${connectionOpen ? " is-on" : ""}`} aria-label={connectionOpen ? "Hide connection" : "Edit connection"} aria-expanded={connectionOpen} data-tooltip={connectionOpen ? "Hide connection" : "Edit connection"} onClick={onToggleConnection}>
+            <SlidersHorizontal size={14} aria-hidden="true" />
+          </button> : null}
+          {configured && !chatGpt ? (
+            <button type="button" className="icon-btn small danger-hover" aria-label="Remove" data-tooltip="Remove provider" data-tooltip-align="end" onClick={onRemove}>
+              <Trash2 size={14} aria-hidden="true" />
             </button>
           ) : null}
           {s.modelLibrary === null || rows.length > 0 ? (
@@ -570,19 +619,10 @@ function ProviderCard({
               <Plus size={12} aria-hidden="true" />Add model
             </button>
           ) : null}
-          <button type="button" className="ghost-btn small" aria-expanded={connectionOpen} onClick={onToggleConnection}>
-            <SlidersHorizontal size={12} aria-hidden="true" />
-            {connectionOpen ? "Hide connection" : "Edit connection"}
-          </button>
-          {configured ? (
-            <button type="button" className="ghost-btn small danger-text" onClick={onRemove}>
-              <Trash2 size={12} aria-hidden="true" />Remove
-            </button>
-          ) : null}
         </div>
       </header>
 
-      <Collapse open={connectionOpen}>
+      <Collapse open={connectionOpen && !chatGpt}>
         {() => (
           <div className="mp-connection-drawer">
             <ConnectionForm
@@ -595,6 +635,65 @@ function ProviderCard({
         )}
       </Collapse>
 
+      <Collapse open={catalogOpen}>
+        {() => (
+          <div className="mp-quick-catalog" aria-label={`Quick add ${provider.name} models`}>
+            <div className="mp-quick-catalog-bar">
+              <label className="search-field">
+                <Search size={12} aria-hidden="true" />
+                <input
+                  value={catalogFilter}
+                  placeholder={`Search ${provider.name} catalog…`}
+                  aria-label={`Search ${provider.name} catalog`}
+                  spellCheck={false}
+                  onChange={(event) => setCatalogFilter(event.target.value)}
+                />
+                {catalogFilter ? <button type="button" className="search-clear" aria-label="Clear catalog filter" onClick={() => setCatalogFilter("")}><X size={11} aria-hidden="true" /></button> : null}
+              </label>
+              <button type="button" className="ghost-btn small" disabled={catalogLoading} onClick={() => void loadCatalog(true)}>
+                <RefreshCw size={11} className={catalogLoading ? "spin" : undefined} aria-hidden="true" />Refresh
+              </button>
+            </div>
+            {catalogLoading ? (
+              <p className="library-empty" role="status"><LoaderCircle size={12} className="spin" aria-hidden="true" />Fetching {provider.name} models…</p>
+            ) : catalogError ? (
+              <p className="library-meta danger" role="alert">{catalogError}</p>
+            ) : !catalogMatches.length ? (
+              <p className="mp-card-no-match">{catalogRows?.length ? `No models match “${catalogFilter}”.` : "This provider did not return a catalog. Use Add model to enter an ID."}</p>
+            ) : (
+              <ul className="mp-quick-list">
+                {catalogMatches.slice(0, 40).map((row) => {
+                  const added = addedKeys.has(row.modelId);
+                  const busyRow = addingId === row.modelId;
+                  const price = modelPriceParts(row.cost);
+                  const meta = [contextLabel(row.contextLimit), price ? `${price[0]}/${price[1]}` : null].filter(Boolean).join(" · ");
+                  return (
+                    <li key={row.modelId}>
+                      <ModelIcon modelId={row.modelId} providerId={row.providerId} size={16} fallback={<ProviderMark id={provider.id} size={16} name={provider.name} />} />
+                      <div className="mp-quick-copy">
+                        <strong>{humanizeModelLabel(row.modelId, row.displayLabel)}</strong>
+                        <span>{meta}</span>
+                      </div>
+                      <button
+                        type="button"
+                        className={`ghost-btn small${added ? " is-added" : ""}`}
+                        disabled={added || busyRow}
+                        onClick={() => {
+                          setAddingId(row.modelId);
+                          void onQuickAdd(row).finally(() => setAddingId(null));
+                        }}
+                      >
+                        {added ? <><Check size={11} aria-hidden="true" />Added</> : busyRow ? <LoaderCircle size={11} className="spin" aria-hidden="true" /> : <><Plus size={11} aria-hidden="true" />Add</>}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+        )}
+      </Collapse>
+
       {s.modelLibrary === null ? (
         <p className="library-empty" role="status"><LoaderCircle size={12} className="spin" aria-hidden="true" />Loading your models…</p>
       ) : !rows.length ? (
@@ -603,9 +702,16 @@ function ProviderCard({
             <strong>No models are configured</strong>
             <span>Add a model to use {provider.name} in chat.</span>
           </div>
-          <button type="button" className="primary small" onClick={onAddModel}>
-            <Plus size={12} aria-hidden="true" />Add model
-          </button>
+          <div className="mp-card-empty-actions">
+            {!catalogOpen ? (
+              <button type="button" className="secondary small" onClick={onToggleCatalog}>
+                <Sparkles size={12} aria-hidden="true" />Browse catalog
+              </button>
+            ) : null}
+            <button type="button" className="primary small" onClick={onAddModel}>
+              <Plus size={12} aria-hidden="true" />Add model
+            </button>
+          </div>
         </div>
       ) : !matches.length ? (
         <p className="mp-card-no-match">No {provider.name} models match “{modelQuery}”.</p>
@@ -652,6 +758,11 @@ function ProviderCard({
                 <div className="library-test">
                   {test?.state === "ok" ? <span className="test-chip ok" title={testTitle}><Check size={10} strokeWidth={3} aria-hidden="true" />{seconds(test.result.latencyMs)}</span> : null}
                   {test?.state === "failed" ? <span className="test-chip failed"><TriangleAlert size={10} aria-hidden="true" />No reply</span> : null}
+                  {!isUserDefault ? (
+                    <button type="button" className="icon-btn small mp-row-default" aria-label={`Set ${name} as default`} data-tooltip="Set as default" onClick={() => onSetDefault(model)}>
+                      <Star size={13} aria-hidden="true" />
+                    </button>
+                  ) : null}
                   <button type="button" className="icon-btn small" aria-label={`Edit ${name}`} data-tooltip="Edit" onClick={() => onEditModel(entry)}><Pencil size={14} aria-hidden="true" /></button>
                   <button type="button" className="icon-btn small" aria-label={`Test ${name}`} data-tooltip={test?.state === "running" ? "Testing…" : test ? "Test again" : "Test the reply"} disabled={test?.state === "running"} onClick={() => void onTest(model)}>
                     {test?.state === "running" ? <LoaderCircle size={14} className="spin" aria-hidden="true" /> : <Activity size={14} aria-hidden="true" />}
@@ -857,7 +968,6 @@ function DefaultsSection({ draft, edit }: { draft: Settings; edit: (patch: Parti
 
   const selected = models.find((model) => model.modelId === draft.defaultModel && (!draft.defaultProviderId || (model.providerId ?? "") === draft.defaultProviderId));
   const defaultModelValue = draft.defaultModel ? modelKey(selected ?? { modelId: draft.defaultModel, providerId: draft.defaultProviderId }) : undefined;
-  // A saved default that left the library stays visible and labelled, never silently dropped.
   if (draft.defaultModel && !selected && defaultModelValue) {
     modelOptions.push({ value: defaultModelValue, label: humanizeModelLabel(draft.defaultModel), description: "Saved selection · not in the current catalog" });
   }
@@ -936,32 +1046,25 @@ function SearchProviderRows() {
   const s = useAppStore(useShallow((state) => ({ providerStatus: state.providerStatus, changeProvider: state.changeProvider })));
   const activeSearch = SEARCH_PROVIDERS.find((provider) => s.providerStatus?.some((row) => row.id === provider.id && row.configured));
   return (
-    <details className="settings-card search-providers-card">
-      <summary>
-        <span>Web search · optional</span>
-        <span className={`search-summary-status${activeSearch ? " active" : ""}`}>
-          {activeSearch ? `Searching with ${activeSearch.name}` : "No key saved"}
-        </span>
-      </summary>
-      <div className="search-providers-body">
-        <p className="search-providers-intro">
-          {activeSearch
-            ? `The built-in agent searches with ${activeSearch.name} (first saved provider in priority order). Each search goes to that provider with your key.`
-            : "Optional. Add a key and the built-in agent can search the web. Without one it can still fetch pages you or it name."}
-        </p>
-        <div className="provider-list">
-          {SEARCH_PROVIDERS.map((provider) => (
-            <SearchKeyRow
-              key={provider.id}
-              provider={provider}
-              status={s.providerStatus?.find((row) => row.id === provider.id)}
-              isActive={activeSearch?.id === provider.id}
-              onSave={async (change) => { await s.changeProvider(provider.id, change); }}
-            />
-          ))}
-        </div>
-      </div>
-    </details>
+    <>
+      <SectionHead
+        title="Web search"
+        help={activeSearch
+          ? `Optional. The built-in agent searches with ${activeSearch.name}, the first saved key below. Each search goes to that provider with your key.`
+          : "Optional. Add a key and the built-in agent can search the web. Without one it can still fetch pages you or it name."}
+      />
+      <section className="settings-card provider-list" aria-label="Web search keys">
+        {SEARCH_PROVIDERS.map((provider) => (
+          <SearchKeyRow
+            key={provider.id}
+            provider={provider}
+            status={s.providerStatus?.find((row) => row.id === provider.id)}
+            isActive={activeSearch?.id === provider.id}
+            onSave={async (change) => { await s.changeProvider(provider.id, change); }}
+          />
+        ))}
+      </section>
+    </>
   );
 }
 

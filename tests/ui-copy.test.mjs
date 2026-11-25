@@ -141,11 +141,15 @@ test('the title bar is the top of the main pane', async () => {
   assert.equal(conf.app.windows[0].trafficLightPosition.y - 2, height / 2);
 });
 
-test('the accent lights the shell\'s own glow layer', async () => {
+test('the accent lights a seam down the sidebar\'s edge, not a glow', async () => {
   const css = await readFile(resolve('apps/desktop/src/styles.css'), 'utf8');
-  // The tint's glow is the shell's own layer, under everything else.
-  assert.match(rules(css, '.app::after'), /background:\s*var\(--shell-glow\);/);
-  assert.match(rules(css, 'html[data-sidebar-accent="true"] .app::after'), /opacity:\s*1;/);
+  // Seam: the tint shows as one vertical hairline of the accent at the
+  // sidebar's edge. No ambient glow layer survives on the shell.
+  const seam = rules(css, '.app::after');
+  assert.match(seam, /width:\s*1px;/);
+  assert.match(seam, /var\(--seam\)/);
+  assert.match(rules(css, 'html[data-sidebar-accent="true"] .app::after'), /opacity:\s*0\.8;/);
+  assert.doesNotMatch(css, /--shell-glow/);
 });
 
 test('the sidebar never scrolls sideways; a clipped thread name rolls on hover', async () => {
@@ -169,12 +173,12 @@ test('accent-filled controls keep their fill on hover', async () => {
   }
 });
 
-test('corners stay slight: rows and controls take the control radius, menu items a smaller one', async () => {
+test('corners grow with the surface: rows and controls take the control radius, menu items a smaller one', async () => {
   const css = await readFile(resolve('apps/desktop/src/styles.css'), 'utf8');
-  // macOS-sized corners: no token rounds past the composer's 12px, and a menu
-  // item sits inside its popover's corner rather than matching it.
+  // Corners grow with the surface: no token rounds past the composer's 16px, and
+  // a menu item sits inside its popover's corner rather than matching it.
   const root = rules(css, ':root');
-  for (const [token, px] of [['sm', 6], ['md', 8], ['pill', 8], ['lg', 10], ['xl', 12]]) {
+  for (const [token, px] of [['sm', 6], ['md', 8], ['pill', 8], ['lg', 12], ['xl', 16]]) {
     assert.match(root, new RegExp(`--r-${token}:\\s*${px}px;`), `--r-${token}`);
   }
   for (const selector of ['.icon-btn', '.nav-row', '.picker-trigger']) {

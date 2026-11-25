@@ -20,19 +20,25 @@ function heat(tier: ReasoningEffort) {
   return Math.min(1, TIER_ORDER.indexOf(tier) / TIER_ORDER.indexOf("max"));
 }
 
-const ARC = 2 * Math.PI * 6;
-const SWEEP = 2 / 3;
+const NOTCHES = 6;
 
-/** A small dial: the arc fills and the needle swings with the level, warming toward Max. */
+/**
+ * A rising scale of six notches: as many lit as the level reaches, the last lit
+ * one carrying the seam. It reads the same on every model, since it measures
+ * the full scale from None to Max.
+ */
 export function EffortGauge({ tier, size = 16 }: { tier: ReasoningEffort; size?: number }) {
   const level = heat(tier);
+  const lit = Math.round(level * NOTCHES);
   return (
-    <span className="effort-gauge" data-level={Math.round(level * 6)} data-peak={level >= 1 || undefined} aria-hidden="true">
+    <span className="effort-gauge" data-level={lit} data-peak={level >= 1 || undefined} aria-hidden="true">
       <svg width={size} height={size} viewBox="0 0 16 16">
-        <circle className="effort-gauge-track" cx="8" cy="9" r="6" strokeDasharray={`${ARC * SWEEP} ${ARC}`} />
-        <circle className="effort-gauge-fill" cx="8" cy="9" r="6" strokeDasharray={`${Math.max(0.01, ARC * SWEEP * level)} ${ARC}`} />
-        <line className="effort-gauge-needle" x1="8" y1="9" x2="8" y2="4.6" style={{ transform: `rotate(${-120 + 240 * level}deg)` }} />
-        <circle className="effort-gauge-hub" cx="8" cy="9" r="1.4" />
+        {Array.from({ length: NOTCHES }, (_, index) => {
+          const x = 1.75 + index * 2.5;
+          const height = 3.5 + index * 1.5;
+          const state = index + 1 < lit ? "on" : index + 1 === lit ? "head" : "off";
+          return <line key={index} className={`effort-notch ${state}`} x1={x} x2={x} y1={12.5} y2={12.5 - height} />;
+        })}
       </svg>
     </span>
   );

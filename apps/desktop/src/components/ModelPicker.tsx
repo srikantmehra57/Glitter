@@ -230,7 +230,7 @@ export function ModelPicker({ models, customProviders: customs = [], value, load
   const emptyText = query ? `No models match “${query}”.`
     : source?.catalog.error ? `${source.name} could not list its models. ${source.catalog.error}`
     : source?.unavailable ? "This provider needs its key again. Reconnect it in Settings → Models & providers."
-    : "No models yet. Add a provider key to see its models.";
+    : "No models yet. Add a model in Settings → Models & providers.";
 
   return (
     <div ref={root} className="picker model-picker" title={title}>

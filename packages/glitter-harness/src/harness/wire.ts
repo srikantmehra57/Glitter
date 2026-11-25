@@ -1,3 +1,4 @@
+import { CHATGPT_API_ROOT } from "../chatgpt-plan.js";
 import { modelCapabilities } from "./capabilities.js";
 import { UNKNOWN_OUTPUT_TOKENS, budgetWindow, outputReserve } from "./context.js";
 import { imageRequestProblem } from "./images.js";
@@ -63,6 +64,8 @@ export type ProviderFailureCode =
   | "CONTEXT_WINDOW_EXCEEDED"
   | "MISSING_CREDENTIAL"
   | "INVALID_CREDENTIAL"
+  | "CHATGPT_AUTH_REQUIRED"
+  | "CHATGPT_PLAN_LIMIT"
   | "EMPTY_RESPONSE"
   | "TIMEOUT"
   | "TRANSPORT"
@@ -246,8 +249,8 @@ export async function* streamChat(request: ChatRequest): AsyncGenerator<StreamEv
   // Before any fetch, so a rejected image is not billed. Tool arguments are not rewritten.
   if (images) throw new ProviderError(images, undefined, "MALFORMED_RESPONSE");
   if (request.provider.wire === "anthropic") yield* streamAnthropic({ ...request, messages: repaired });
-  // OpenAI's own API takes the Responses API, which carries reasoning across tool calls.
-  else if (request.provider.id === "openai") yield* streamResponses({ ...request, messages: repaired });
+  // Both OpenAI routes use Responses, with a different request shape for plan usage.
+  else if (request.provider.id === "openai" || request.provider.chatGpt) yield* streamResponses({ ...request, messages: repaired });
   else yield* streamOpenAi({ ...request, messages: repaired });
 }
 
@@ -295,7 +298,7 @@ async function post(request: ChatRequest, url: string, headers: Record<string, s
   const timer = setTimeout(() => { silent = true; controller.abort(); }, headersMs);
   timer.unref?.();
   try {
-    response = await fetcher(url, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body), signal: controller.signal });
+    response = await fetcher(url, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body), signal: controller.signal, ...(request.provider.chatGpt ? { redirect: "error" } : {}) });
   } catch (error) {
     request.signal?.removeEventListener("abort", stop);
     if (request.signal?.aborted) throw error;
@@ -304,9 +307,31 @@ async function post(request: ChatRequest, url: string, headers: Record<string, s
   } finally {
     clearTimeout(timer);
   }
-  if (!response.ok) throw new ProviderError(await errorText(request.provider.name, response), response.status, undefined, parseRetryAfter(response.headers.get("retry-after")));
+  if (!response.ok) {
+    if (request.provider.chatGpt) {
+      const raw = await response.text().catch(() => "");
+      const failure = json(raw);
+      const detail = failure?.error ?? failure?.detail ?? raw;
+      throw chatGptFailure(detail, response, response.status);
+    }
+    throw new ProviderError(await errorText(request.provider.name, response), response.status, undefined, parseRetryAfter(response.headers.get("retry-after")));
+  }
   if (!response.body) throw new ProviderError(`${request.provider.name} sent an empty response.`, response.status, "EMPTY_RESPONSE");
   return response;
+}
+
+function chatGptFailure(detail: unknown, response: Response, status?: number): ProviderError {
+  const error = typeof detail === "object" && detail !== null ? detail as { code?: unknown; message?: unknown; param?: unknown } : undefined;
+  const code = typeof error?.code === "string" ? error.code : undefined;
+  const text = typeof error?.message === "string" ? error.message : typeof detail === "string" ? detail : "";
+  const requestId = response.headers.get("x-request-id");
+  const diagnostic = [status ? `HTTP ${status}` : null, code, typeof error?.param === "string" ? error.param : null, requestId ? `request ${requestId}` : null].filter(Boolean).join(" · ");
+  const failure = (message: string, kind?: ProviderFailureCode) => new ProviderError(`${message}${diagnostic ? ` (${diagnostic})` : ""}`, status, kind, parseRetryAfter(response.headers.get("retry-after")));
+  if (code === "subscription_sharing_usage_limit_exceeded") return failure("ChatGPT plan usage limit reached. Review your limits in ChatGPT usage settings.", "CHATGPT_PLAN_LIMIT");
+  if (code === "subscription_sharing_user_not_eligible") return failure("ChatGPT plan usage is unavailable for this account or workspace.", "MALFORMED_RESPONSE");
+  if (code === "subscription_sharing_usage_unavailable" || code === "subscription_sharing_user_unavailable") return failure("ChatGPT plan usage is temporarily unavailable.", "SERVER");
+  if (status === 401 || code === "subscription_sharing_invalid_user") return failure("ChatGPT could not authorize this request. Check your account in Settings → Models & providers.", "CHATGPT_AUTH_REQUIRED");
+  return failure(`ChatGPT plan request failed.${text ? ` ${text.slice(0, 600)}` : ""}`, classifyStreamError(code, text) ?? (status == null ? "MALFORMED_RESPONSE" : undefined));
 }
 
 async function errorText(name: string, response: Response): Promise<string> {
@@ -838,7 +863,7 @@ const NO_SUMMARY = new Set<string>();
  * encrypted content, with `store: false`), so a reasoning model keeps its
  * chain of thought across tool calls.
  */
-export function responsesInput(messages: ChatMessage[]): unknown[] {
+export function responsesInput(messages: ChatMessage[], replayReasoning = true): unknown[] {
   messages = safeToolIds(messages);
   const out: unknown[] = [];
   for (const message of messages) {
@@ -858,7 +883,7 @@ export function responsesInput(messages: ChatMessage[]): unknown[] {
         ],
       });
     } else {
-      for (const block of message.thinking ?? []) {
+      for (const block of replayReasoning ? message.thinking ?? [] : []) {
         if (block.id && block.signature) out.push({ type: "reasoning", id: block.id, encrypted_content: block.signature, summary: block.text ? [{ type: "summary_text", text: block.text }] : [] });
       }
       if (message.text) out.push({ role: "assistant", content: message.text });
@@ -869,29 +894,43 @@ export function responsesInput(messages: ChatMessage[]): unknown[] {
 }
 
 async function* streamResponses(request: ChatRequest): AsyncGenerator<StreamEvent> {
+  const plan = request.provider.chatGpt;
+  if (plan) {
+    request = { ...request, signal: request.signal ? AbortSignal.any([request.signal, plan.signal]) : plan.signal };
+    request.signal?.throwIfAborted();
+  }
   const { providerId, model } = splitModelId(request.modelId);
   const tiers = effortTiers(providerId, model, "openai", request.listedReasoning, request.listedEfforts) as string[];
   const reasoner = tiers.length > 0;
   const effort = request.effort && tiers.includes(request.effort) ? request.effort : undefined;
   const summaryKey = `${request.provider.root} ${model}`;
+  const tools = request.tools.map((tool) => ({ type: "function", name: tool.name, description: tool.description, parameters: tool.parameters, strict: false }));
+  // Plan requests use developer-supplied tool declarations and full stateless history.
+  // Keep account-specific encrypted reasoning out of the replay when an account changes.
+  const input = responsesInput(request.messages, !plan);
+  if (plan && tools.length) input.unshift({ type: "additional_tools", role: "developer", tools });
   const body: Record<string, unknown> = {
     model,
     instructions: [request.system.stable, request.system.volatile].filter((part) => part.trim()).join("\n\n"),
-    input: responsesInput(request.messages),
+    input,
     stream: true,
     store: false,
-    ...(request.tools.length ? { tools: request.tools.map((tool) => ({ type: "function", name: tool.name, description: tool.description, parameters: tool.parameters, strict: false })), parallel_tool_calls: true } : {}),
-    ...(reasoner ? { include: ["reasoning.encrypted_content"], reasoning: { ...(effort ? { effort } : {}), ...(NO_SUMMARY.has(summaryKey) ? {} : { summary: "auto" }) } } : {}),
-    max_output_tokens: wireOutputTokens(request),
+    ...(!plan && tools.length ? { tools, parallel_tool_calls: true } : {}),
+    ...(plan ? (effort ? { reasoning: { effort } } : {}) : {
+      ...(reasoner ? { include: ["reasoning.encrypted_content"], reasoning: { ...(effort ? { effort } : {}), ...(NO_SUMMARY.has(summaryKey) ? {} : { summary: "auto" }) } } : {}),
+      max_output_tokens: wireOutputTokens(request),
+    }),
   };
-  const headers: Record<string, string> = request.provider.apiKey ? { authorization: `Bearer ${request.provider.apiKey}` } : {};
-  const url = `${request.provider.root}/responses`;
+  const token = plan ? await plan.accessToken() : request.provider.apiKey;
+  request.signal?.throwIfAborted();
+  const headers: Record<string, string> = token ? { authorization: `Bearer ${token}` } : {};
+  const url = `${plan ? CHATGPT_API_ROOT : request.provider.root}/responses`;
   let response: Response;
   try {
     response = await post(request, url, headers, body);
   } catch (error) {
     // An unverified organization cannot receive reasoning summaries. The reasoning still runs; ask without them.
-    const rejected = reasoner && error instanceof ProviderError && error.status === 400 && /summar|verif/i.test(error.message);
+    const rejected = !plan && reasoner && error instanceof ProviderError && error.status === 400 && /summar|verif/i.test(error.message);
     if (!rejected) throw error;
     NO_SUMMARY.add(summaryKey);
     const reasoning = body.reasoning as Record<string, unknown>;
@@ -913,6 +952,7 @@ async function* streamResponses(request: ChatRequest): AsyncGenerator<StreamEven
     const type = String(frame.type ?? "");
     if (type === "error" || type === "response.failed") {
       const failure = (type === "error" ? frame : (frame.response as Record<string, unknown> | undefined)?.error) as { message?: string; code?: string; type?: string } | undefined;
+      if (plan) throw chatGptFailure(failure, response);
       const message = failure?.message ?? "stream error";
       throw new ProviderError(`${request.provider.name}: ${message}`, undefined, classifyStreamError(failure?.code ?? failure?.type, message));
     }
@@ -949,10 +989,12 @@ async function* streamResponses(request: ChatRequest): AsyncGenerator<StreamEven
           ...(usage.output_tokens != null ? { outputTokens: usage.output_tokens } : {}),
         };
       }
+      if (plan && type === "response.incomplete") throw chatGptFailure(`The reply was incomplete (${result.incomplete_details?.reason ?? "unknown"}).`, response);
       stopReason = type === "response.incomplete" ? `incomplete:${result.incomplete_details?.reason ?? "unknown"}` : calls.length ? "tool_calls" : "stop";
       break;
     }
   }
+  plan?.signal.throwIfAborted();
   if (!request.signal?.aborted) closedEarly(request, opened, finished);
   const message: AssistantMessage = {
     role: "assistant",

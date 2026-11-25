@@ -1,6 +1,5 @@
 import { lazy, Suspense, useEffect, useSyncExternalStore, type CSSProperties } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { LoaderCircle } from "lucide-react";
 import { activeConfig, applyTheme, bindBridgeEvents, currentThread, useAppStore } from "./lib/store";
 import { isTauri } from "./lib/format";
 import { defaultTier, isPeak, modelFor, tiersFor } from "./lib/effort";
@@ -252,22 +251,17 @@ export default function App() {
   if (!ready || showBootPreview) {
     return (
       <div className="boot" role="status" aria-live="polite" aria-busy="true" aria-label="Starting Glitter">
-        <div className="boot-aurora" aria-hidden="true" />
-        <section className="boot-panel">
-          <div className="boot-brand">
-            <span className="boot-logo"><img src="/spark.svg" alt="" /></span>
-            <span>Glitter</span>
-          </div>
-          <div className="boot-copy">
-            <h1>Preparing your workspace</h1>
-            <p>Restoring your workspaces and starting the agent.</p>
-          </div>
-          <div className="boot-progress" aria-hidden="true"><span /></div>
-          <div className="boot-status">
-            <LoaderCircle size={15} className="spin" aria-hidden="true" />
-            <span>Starting local workspace</span>
-          </div>
-        </section>
+        {/* The mark assembles: the seam draws, the two halves of the monolith close around it, the name tracks in. */}
+        <div className="boot-mark" aria-hidden="true">
+          <span className="boot-slab left" />
+          <span className="boot-slab right" />
+          <span className="boot-spark" />
+          <span className="boot-seam" />
+        </div>
+        <div className="boot-copy">
+          <span className="boot-word">Glitter</span>
+          <span className="boot-status engraved">Restoring your workspaces</span>
+        </div>
         <p className="boot-privacy">Local-first · Your workspace stays on this device</p>
       </div>
     );

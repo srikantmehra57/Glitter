@@ -102,11 +102,23 @@ node scripts/verify-packaged-approval.mjs "/Applications/Glitter.app"
 
 It uses a temporary workspace and session store and a loopback fixture provider,
 with no real account or API key. It checks delegated approval, bridge-to-CLI
-writer handoff, permanent deletion of parent and child logs, and cold
-index recovery without resurrecting deleted threads. It only damages an
-index it created itself and does not drive the desktop. `npm run verify`
-separately checks native capture and rewind against the real bridge through
-Tauri's headless test runtime.
+writer handoff, transcript pagination against the JSON export, a fork at a
+conversation boundary, permanent deletion of parent and child logs, cold index
+recovery without resurrecting deleted threads, shell state across turns and on
+reopen, and non-fatal post-tool hooks with bounded model-visible output. It
+only damages an index it created itself and does not drive the desktop.
+`npm run verify` separately checks native capture and rewind against the real
+bridge through Tauri's headless test runtime.
+
+Run the bundled CLI migration check with a disposable home directory and
+scripted model catalogs:
+
+```bash
+node scripts/verify-packaged-model-migration.mjs "/Applications/Glitter.app"
+```
+
+This checks both legacy hide settings and acknowledged migration receipts; it
+does not drive the desktop notice.
 
 ## 5. Pre-flight manual check
 
@@ -124,6 +136,10 @@ These cannot be automated in CI and must be signed off by a person:
   open for writing in the app. Close it, continue it in the CLI, then reopen
   and delete the fixture thread from the app. Check that its new turn is
   visible before deletion and that the thread stays gone after relaunch.
+- [ ] In a disposable macOS account with older hide settings, open Models &
+  providers in the new bundle. Verify the hidden automatic imports are absent,
+  click **Got it**, and relaunch. The notice must stay dismissed without
+  restoring the hidden imports.
 - [ ] Uninstall instructions in `README.md` were followed and no data is left
       behind unexpectedly.
 

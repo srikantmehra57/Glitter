@@ -454,6 +454,21 @@ struct ListProviderModelsParams {
     refresh: Option<bool>,
 }
 
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ChatGptSignInParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    account_id: Option<String>,
+    #[serde(default)]
+    consent: bool,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ChatGptSignOutParams {
+    account_id: String,
+}
+
 /// Settings → Permissions' rules for the built-in agent. The bridge parses the
 /// pattern; here only the effect is closed and the list and each rule bounded.
 #[derive(Debug, Deserialize, Serialize)]
@@ -513,6 +528,23 @@ struct HookParam {
     command: String,
 }
 
+/// Settings → Permissions' post-edit diagnostics for the built-in agent. Each
+/// command runs in the workspace sandbox after an edit to a matching file.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct HarnessDiagnosticsParams {
+    agent_id: AgentId,
+    enabled: bool,
+    rules: Vec<DiagnosticRuleParam>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DiagnosticRuleParam {
+    extensions: Vec<String>,
+    command: String,
+}
+
 /// Mirrors `MAX_USER_HOOKS`, `HOOK_TOOL_LIMIT` and `HOOK_COMMAND_LIMIT` in the harness.
 const HOOKS_LIMIT: usize = 20;
 const HOOK_TOOL_LIMIT: usize = 120;
@@ -520,6 +552,11 @@ const HOOK_TOOL_LIMIT: usize = 120;
 const FALLBACKS_LIMIT: usize = 5;
 const FALLBACK_MODEL_LIMIT: usize = 200;
 const HOOK_COMMAND_LIMIT: usize = 4096;
+/// Mirrors the diagnostics bounds in the harness host and the renderer's `harnessDiagnostics.ts`.
+const DIAGNOSTIC_RULES_LIMIT: usize = 12;
+const DIAGNOSTIC_EXTENSIONS_LIMIT: usize = 10;
+const DIAGNOSTIC_EXTENSION_LIMIT: usize = 16;
+const DIAGNOSTIC_COMMAND_LIMIT: usize = 4096;
 
 /// Settings → Permissions' run limits for the built-in agent. The same bounds
 /// live in the bridge (`harness/host.ts`) and in the renderer's
@@ -1196,8 +1233,22 @@ pub fn validate_params(method: &str, params: &Value) -> Result<Value, String> {
         params
     };
     match method {
-        "ping" | "detect" => {
+        "ping" | "detect" | "chatGptStatus" | "chatGptCancel" => {
             let parsed: EmptyParams = parse(method, body)?;
+            emit(method, &parsed)
+        }
+        "chatGptSignIn" => {
+            let parsed: ChatGptSignInParams = parse(method, body)?;
+            if parsed.account_id.as_deref().is_some_and(|id| uuid::Uuid::parse_str(id).is_err()) || (parsed.consent && parsed.account_id.is_none()) {
+                return Err("Invalid ChatGPT account selection.".into());
+            }
+            emit(method, &parsed)
+        }
+        "chatGptSignOut" => {
+            let parsed: ChatGptSignOutParams = parse(method, body)?;
+            if uuid::Uuid::parse_str(&parsed.account_id).is_err() {
+                return Err("Invalid ChatGPT account selection.".into());
+            }
             emit(method, &parsed)
         }
         "startHost" => {
@@ -1538,6 +1589,30 @@ pub fn validate_params(method: &str, params: &Value) -> Result<Value, String> {
             }
             emit(method, &parsed)
         }
+        "harnessDiagnostics" => {
+            let parsed: HarnessDiagnosticsParams = parse(method, body)?;
+            if parsed.rules.len() > DIAGNOSTIC_RULES_LIMIT {
+                return Err(format!("Invalid {method} parameters: at most {DIAGNOSTIC_RULES_LIMIT} diagnostics rules."));
+            }
+            for rule in &parsed.rules {
+                if rule.extensions.is_empty() || rule.extensions.len() > DIAGNOSTIC_EXTENSIONS_LIMIT {
+                    return Err(format!("Invalid {method} parameters: a rule has between 1 and {DIAGNOSTIC_EXTENSIONS_LIMIT} extensions."));
+                }
+                for extension in &rule.extensions {
+                    required(method, "extensions", extension)?;
+                    capped(method, "extensions", extension, DIAGNOSTIC_EXTENSION_LIMIT)?;
+                    if !extension.starts_with('.') || extension.chars().any(char::is_control) {
+                        return Err(format!("Invalid {method} parameters: an extension is a dot followed by a name, without control characters."));
+                    }
+                }
+                required(method, "command", &rule.command)?;
+                capped(method, "command", &rule.command, DIAGNOSTIC_COMMAND_LIMIT)?;
+                if rule.command.chars().any(|ch| ch.is_control() && ch != '\n' && ch != '\t') {
+                    return Err(format!("Invalid {method} parameters: a diagnostics command cannot contain control characters."));
+                }
+            }
+            emit(method, &parsed)
+        }
         "harnessFallbacks" => {
             let parsed: HarnessFallbacksParams = parse(method, body)?;
             if parsed.models.len() > FALLBACKS_LIMIT {
@@ -1738,6 +1813,17 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn chatgpt_renderer_commands_keep_credentials_and_callback_addresses_private() {
+        let id = "00000000-0000-4000-8000-000000000001";
+        assert!(validate_params("chatGptSignIn", &json!({ "accountId": id, "consent": true })).is_ok());
+        for invalid in [json!({ "consent": true }), json!({ "accountId": "my-account" }), json!({ "url": "https://example.invalid" }), json!({ "vault": {} })] {
+            assert!(validate_params("chatGptSignIn", &invalid).is_err());
+        }
+        assert!(validate_params("chatGptSignOut", &json!({})).is_err());
+        assert!(validate_params("chatGptNativeResult", &json!({ "id": id, "ok": true })).is_err());
+    }
+
+    #[test]
     fn run_limits_require_bounded_integer_fields() {
         let limits = json!({ "maxSteps": 80, "maxSubagentSteps": 24, "approvalTtlMs": 600000, "retryElapsedMs": 0 });
         assert!(validate_params("harnessLimits", &json!({ "agentId": "harness", "limits": limits })).is_ok());
@@ -1771,6 +1857,11 @@ mod tests {
         let cases: &[(&str, Value)] = &[
             ("ping", json!({})),
             ("detect", json!({})),
+            ("chatGptStatus", json!({})),
+            ("chatGptSignIn", json!({})),
+            ("chatGptSignIn", json!({ "accountId": "00000000-0000-4000-8000-000000000001", "consent": true })),
+            ("chatGptCancel", json!({})),
+            ("chatGptSignOut", json!({ "accountId": "00000000-0000-4000-8000-000000000001" })),
             ("startHost", json!({})),
             ("startHost", json!({ "agentId": "harness" })),
             ("stopHost", json!({})),
@@ -1838,6 +1929,9 @@ mod tests {
             ("harnessHooks", json!({ "agentId": "harness", "hooks": [{ "tool": "edit_file", "command": "npm run format" }] })),
             ("harnessHooks", json!({ "agentId": "harness", "hooks": [] })),
             ("harnessHooks", json!({ "agentId": "harness", "hooks": [{ "tool": "*", "command": "echo done\nexit 0" }] })),
+            ("harnessDiagnostics", json!({ "agentId": "harness", "enabled": true, "rules": [{ "extensions": [".ts", ".tsx"], "command": "npm run typecheck" }] })),
+            ("harnessDiagnostics", json!({ "agentId": "harness", "enabled": true, "rules": [] })),
+            ("harnessDiagnostics", json!({ "agentId": "harness", "enabled": false, "rules": [{ "extensions": [".d.ts"], "command": "echo hi\nexit 0" }] })),
             ("harnessFallbacks", json!({ "agentId": "harness", "models": [] })),
             ("harnessFallbacks", json!({ "agentId": "harness", "models": ["anthropic/claude-sonnet-9", "openai/gpt-5.5"] })),
             ("orchestratorProbe", json!({ "agentId": "harness", "role": "builder", "providerId": "anthropic", "modelId": "anthropic/claude-sonnet-5" })),
@@ -1982,6 +2076,12 @@ mod tests {
         assert!(validate_params("harnessHooks", &json!({ "agentId": "harness", "hooks": [{ "tool": "bash", "command": "" }] })).is_err());
         assert!(validate_params("harnessHooks", &json!({ "agentId": "harness", "hooks": [{ "tool": "bash", "command": "x".repeat(4097) }] })).is_err());
         assert!(validate_params("harnessHooks", &json!({ "agentId": "harness", "hooks": (0..21).map(|_| json!({ "tool": "bash", "command": "x" })).collect::<Vec<_>>() })).is_err());
+        assert!(validate_params("harnessDiagnostics", &json!({ "agentId": "harness", "enabled": true, "rules": [{ "extensions": [], "command": "x" }] })).is_err());
+        assert!(validate_params("harnessDiagnostics", &json!({ "agentId": "harness", "enabled": true, "rules": [{ "extensions": ["ts"], "command": "x" }] })).is_err());
+        assert!(validate_params("harnessDiagnostics", &json!({ "agentId": "harness", "enabled": true, "rules": [{ "extensions": [".ts"], "command": "" }] })).is_err());
+        assert!(validate_params("harnessDiagnostics", &json!({ "agentId": "harness", "enabled": true, "rules": [{ "extensions": [".ts"], "command": "x\u{0}" }] })).is_err());
+        assert!(validate_params("harnessDiagnostics", &json!({ "agentId": "harness", "enabled": true, "rules": [{ "extensions": [".ts"], "command": "x".repeat(4097) }] })).is_err());
+        assert!(validate_params("harnessDiagnostics", &json!({ "agentId": "harness", "enabled": true, "rules": (0..13).map(|_| json!({ "extensions": [".ts"], "command": "x" })).collect::<Vec<_>>() })).is_err());
         assert!(validate_params("harnessFallbacks", &json!({ "agentId": "harness", "models": (0..6).map(|n| format!("p/m{n}")).collect::<Vec<_>>() })).is_err());
         assert!(validate_params("harnessFallbacks", &json!({ "agentId": "harness", "models": [""] })).is_err());
         assert!(validate_params("harnessFallbacks", &json!({ "agentId": "harness", "models": ["x".repeat(201)] })).is_err());

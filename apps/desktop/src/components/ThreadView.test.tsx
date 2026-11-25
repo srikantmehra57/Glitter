@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { ThreadView } from "./ThreadView";
 import { resetStore, seedStore } from "../test/store";
 import { useAppStore } from "../lib/store";
@@ -16,26 +16,26 @@ describe("thread layout", () => {
       plan: [{ id: "p", text: "Inspect the code", status: "inProgress" }],
     }] });
   });
-  it("shows an active plan with one floating toggle and restores it inline when complete", async () => {
+  it("docks the ongoing task's checklist above the composer and restores it inline when complete", async () => {
     render(<ThreadView />);
     const trigger = screen.getByRole("button", { name: "Plan: 0 of 1 completed" });
-    expect(trigger.closest(".composer-wrap")).not.toBeNull();
-    expect(trigger).toHaveAttribute("aria-expanded", "false");
+    const dock = screen.getByRole("region", { name: "Task checklist" });
+    expect(dock.closest(".composer-wrap")).not.toBeNull();
+    expect(dock.closest(".conversation")).toBeNull();
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+    expect(within(dock).getByText("Inspect the code")).toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Plan" })).toBeNull();
 
     fireEvent.click(trigger);
-    const plan = screen.getByRole("region", { name: "Plan" });
-    expect(plan.closest(".conversation")).toBeNull();
-    expect(plan.closest(".composer-wrap")).not.toBeNull();
-    expect(within(plan).getByText("Plan")).toBeInTheDocument();
-    expect(within(plan).queryByRole("button")).toBeNull();
-    expect(screen.getAllByRole("region", { name: "Plan" })).toHaveLength(1);
-    expect(screen.queryByRole("button", { name: /pin plan/i })).toBeNull();
-    fireEvent.click(trigger);
     expect(trigger).toHaveAttribute("aria-expanded", "false");
-    await waitFor(() => expect(screen.queryByRole("region", { name: "Plan" })).toBeNull());
+    // Folded, the head still names the step being worked on.
+    expect(within(dock).getByText("Inspect the code")).toBeInTheDocument();
+    fireEvent.click(trigger);
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+
     act(() => useAppStore.setState((s) => ({ threads: s.threads.map((t) => ({ ...t, status: "idle", plan: [{ id: "p", text: "Inspect the code", status: "completed" }] })) })));
     expect(screen.queryByRole("button", { name: /^Plan:/ })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Task checklist" })).toBeNull();
     expect(screen.getByRole("region", { name: "Plan" }).closest(".conversation")).not.toBeNull();
   });
 
@@ -54,24 +54,14 @@ describe("thread layout", () => {
     expect(closeSideChat).toHaveBeenCalledWith("s1");
   });
 
-  it("dismisses the floating plan with Escape or an outside pointer without stopping the turn", async () => {
+  it("leaves the docked checklist open on Escape and outside clicks", () => {
     const stopTurn = vi.fn(async () => {});
     seedStore({ stopTurn });
     render(<ThreadView />);
     const trigger = screen.getByRole("button", { name: "Plan: 0 of 1 completed" });
-    fireEvent.click(trigger);
-    expect(screen.getByRole("region", { name: "Plan" })).toBeInTheDocument();
-
-    fireEvent.keyDown(document.getElementById("prompt")!, { key: "Escape" });
-    expect(trigger).toHaveAttribute("aria-expanded", "false");
-    expect(trigger).toHaveFocus();
-    expect(stopTurn).not.toHaveBeenCalled();
-    await waitFor(() => expect(screen.queryByRole("region", { name: "Plan" })).toBeNull());
-
-    fireEvent.click(trigger);
-    expect(screen.getByRole("region", { name: "Plan" })).toBeInTheDocument();
     fireEvent.pointerDown(document.body);
-    await waitFor(() => expect(screen.queryByRole("region", { name: "Plan" })).toBeNull());
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("region", { name: "Task checklist" })).toBeInTheDocument();
   });
   it("places Jump to latest above the composer and jumps to the end", () => {
     render(<ThreadView />);
@@ -198,7 +188,8 @@ describe("thread layout", () => {
     const { container } = render(<ThreadView />);
     expect(container.querySelector(".thread-main")?.lastElementChild).toBe(container.querySelector(".composer-wrap"));
     expect(container.querySelector(".ember-tiles")).toBeNull();
-    expect(screen.getByRole("heading", { name: /What should we build/ })).toBeInTheDocument();
+    // The new thread's heading is the workspace itself, its title page.
+    expect(screen.getByRole("heading", { name: "repo" })).toBeInTheDocument();
   });
 
   it("offers a Thread/Changes toggle for focused layouts", () => {
@@ -288,22 +279,29 @@ describe("predicted suggestions", () => {
     expect(useAppStore.getState().composer).toBe("Wire the login submit handler and cover it.");
   });
 
-  it("centres the empty state on the composer with the workspace beneath the heading", () => {
+  it("sets the workspace as the home's title, with its facts beneath and four cards on the composer", () => {
     seedStore({ suggestionsEnabled: false, git: { repository: true, branch: "main", dirty: false, files: [], diff: "", truncated: false }, refreshSuggestions: vi.fn(async () => {}) });
     const { container } = render(<ThreadView />);
-    expect(container.querySelector(".thread-main")).toHaveClass("centered");
-    const hero = screen.getByRole("region", { name: "What should we build next?" });
-    expect(within(hero).getByText("repo")).toBeInTheDocument();
+    expect(container.querySelector(".thread-main")).toHaveClass("home");
+    const hero = screen.getByRole("region", { name: "repo" });
+    expect(within(hero).getByRole("heading", { level: 2, name: "repo" })).toBeInTheDocument();
     expect(within(hero).getByText("main")).toBeInTheDocument();
+    expect(within(hero).getByText("Clean tree")).toBeInTheDocument();
     expect(screen.queryByText(/suggestion above the composer/)).toBeNull();
-    // The chips still ride the composer's top edge, never the stage.
-    expect(screen.getByRole("button", { name: /Explain this codebase/ }).closest(".composer-wrap")).not.toBeNull();
+    // The cards ride the composer's top edge, never the stage: four of them, each one line with its prompt as the tooltip.
+    const card = screen.getByRole("button", { name: "Explain this codebase" });
+    expect(card.closest(".composer-wrap")).not.toBeNull();
+    expect(container.querySelectorAll(".suggestion")).toHaveLength(4);
+    expect(card).toHaveAttribute("title", expect.stringContaining("Give me a tour"));
+    expect(within(card).queryByText("01")).toBeNull();
+    // No kicker on the page: the title bar already names it.
+    expect(within(hero).queryByText("New thread")).toBeNull();
   });
 
-  it("keeps an empty thread centred beside the terminal and docks the composer once it has messages", () => {
+  it("keeps an empty thread on its home beside the terminal and leaves it once it has messages", () => {
     seedStore({ terminalOpen: true, dockOpen: false, refreshSuggestions: vi.fn(async () => {}) });
     const terminal = render(<ThreadView />);
-    expect(terminal.container.querySelector(".thread-main")).toHaveClass("centered");
+    expect(terminal.container.querySelector(".thread-main")).toHaveClass("home");
     terminal.unmount();
     seedStore({
       terminalOpen: false,
@@ -311,7 +309,7 @@ describe("predicted suggestions", () => {
       threads: [{ sessionId: "s1", workspacePath: "/repo", title: "Work", updatedAt: new Date().toISOString(), status: "idle", unread: false, opened: true, items: [{ itemId: "u1", kind: "userMessage", status: "completed", text: "Hi", turnId: "t1" }] }],
     });
     const { container } = render(<ThreadView />);
-    expect(container.querySelector(".thread-main")).not.toHaveClass("centered");
+    expect(container.querySelector(".thread-main")).not.toHaveClass("home");
   });
 
   it("does not ask while restoring or while an existing thread is selected", () => {

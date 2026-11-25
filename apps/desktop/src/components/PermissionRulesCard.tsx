@@ -1,4 +1,5 @@
 import { useId, useState } from "react";
+import { ChevronRight, X } from "lucide-react";
 import { DEFAULT_PROTECTED_PATHS, HARNESS_RULE_LENGTH, HARNESS_RULE_LIMIT, PROTECTED_PATH_LENGTH, PROTECTED_PATH_LIMIT, effectiveProtectedPaths, harnessRuleProblem, protectedPathProblem } from "../lib/permissionRules";
 import type { PermissionRule, PermissionRuleEffect, Workspace } from "../lib/types";
 import { SectionHead, SettingRow } from "./SettingsSection";
@@ -28,14 +29,16 @@ export function PermissionRulesCard({ rules, onChange, workspaces, workspaceRule
   const current = scope ? workspaceRules[scope] ?? [] : rules;
   const change = (next: PermissionRule[]) => scope ? onWorkspaceChange(scope, next) : onChange(next);
   return <>
-    <SectionHead title="Rules" help="Global rules apply everywhere. Workspace rules add to them; a deny in either list always wins." />
-    <section className="settings-card" aria-label="Rule scope">
+    <SectionHead title="Tool rules" help="Allow or refuse specific tools without asking. Global rules apply everywhere; workspace rules add to them, and a deny in either list always wins." />
+    <section className="settings-card rules-card" aria-label="Rule scope">
       <SettingRow label={<label htmlFor={id}>Rules for</label>} help={workspace ? `${workspace.path} — includes this workspace’s worktree threads. Global rules still apply.` : "All threads inherit these rules. Choose a workspace to add rules only there."}>
         <SelectMenu id={id} ariaLabel="Rules for" value={scope} placeholder="All workspaces" options={[
           { value: "", label: "All workspaces", description: "Global rules" },
           ...workspaces.map((entry) => ({ value: entry.path, label: entry.name, description: entry.path })),
         ]} onChange={setSelection} />
       </SettingRow>
+      <RuleList effect="allow" title="Always allow" help="Skips the approval this rule names, for commands, web calls and MCP tools. A risky command still asks, and the danger checks still run." placeholder="Bash(npm test)" rules={current} onChange={change} key={`${scope}:allow`} />
+      <RuleList effect="deny" title="Never allow" help="Matching tool calls are refused in every permission mode, including Full access." placeholder="Edit(.env)" rules={current} onChange={change} key={`${scope}:deny`} />
     </section>
     {syncError ? <div className="settings-note danger" role="alert">
       <p>{syncError}</p>
@@ -46,9 +49,10 @@ export function PermissionRulesCard({ rules, onChange, workspaces, workspaceRule
       <ul>{problems.map((problem) => <li key={problem}>{problem}</li>)}</ul>
       <span>They are ignored until you fix them. Nothing was widened to make them work.</span>
     </div> : null}
-    <RuleList effect="allow" title="Always allow" help="Skips the approval this rule names, for commands, web calls and MCP tools. A risky command still asks, and the danger checks still run." placeholder="Bash(npm test)" rules={current} onChange={change} key={`${scope}:allow`} />
-    <RuleList effect="deny" title="Never allow" help="Matching tool calls are refused in every permission mode, including Full access." placeholder="Edit(.env)" rules={current} onChange={change} key={`${scope}:deny`} />
-    <p className="settings-note">Write a rule as Tool(pattern): {EXAMPLES}. A path — Edit(.env), Read(.env), Edit(src/**) — is deny-only: edits already run in Ask and Auto, and reads never ask. A Read rule also keeps search out of the file. Network is allow-only. A Bash rule may end in * to cover a command prefix. Edit rules cover built-in edits; commands can still change those files. Rules cannot inspect commands run indirectly by other programs.</p>
+    <details className="settings-disclosure">
+      <summary><ChevronRight size={13} aria-hidden="true" />How to write a rule</summary>
+      <p className="settings-note">Write a rule as Tool(pattern): {EXAMPLES}. A path — Edit(.env), Read(.env), Edit(src/**) — is deny-only: edits already run in Ask and Auto, and reads never ask. A Read rule also keeps search out of the file. Network is allow-only. A Bash rule may end in * to cover a command prefix. Edit rules cover built-in edits; commands can still change those files. Rules cannot inspect commands run indirectly by other programs.</p>
+    </details>
   </>;
 }
 
@@ -75,25 +79,26 @@ function RuleList({ effect, title, help, placeholder, rules, onChange }: {
     setText("");
     setProblem(null);
   };
-  return <>
-    <SectionHead title={title} help={help} />
-    <section className="settings-card permission-rules" aria-label={title}>
-      {mine.length ? <ul>
-        {mine.map((entry) => <li key={entry.rule}>
-          <span><strong>{entry.rule}</strong></span>
-          <button type="button" className="ghost-btn small" aria-label={`Remove ${entry.rule} from ${title}`} onClick={() => onChange(rules.filter((kept) => !(kept.effect === effect && kept.rule === entry.rule)))}>Remove</button>
-        </li>)}
-      </ul> : null}
-      <form onSubmit={(event) => { event.preventDefault(); add(); }}>
-        <div className="permission-rule-form">
-          <input id={id} aria-label={`Add a rule to ${title}`} value={text} placeholder={placeholder} maxLength={HARNESS_RULE_LENGTH} spellCheck={false} disabled={full} onChange={(event) => { setText(event.target.value); setProblem(null); }} />
-          <button type="submit" className="secondary small" aria-label={`Add rule to ${title}`} disabled={full}>Add rule</button>
-        </div>
-        {problem ? <p className="settings-note danger" role="alert">{problem}</p> : null}
-        {full ? <p className="settings-note" role="status">Both lists hold {HARNESS_RULE_LIMIT} rules. Remove one to add another.</p> : null}
-      </form>
-    </section>
-  </>;
+  return <section className="rule-group permission-rules" aria-label={title}>
+    <div className="rule-group-head">
+      <span className={`rule-effect ${effect}`} aria-hidden="true" />
+      <div className="setting-copy"><span className="setting-label">{title}</span><span className="field-help">{help}</span></div>
+    </div>
+    {mine.length ? <ul className="chip-list">
+      {mine.map((entry) => <li key={entry.rule} className="path-chip">
+        <code>{entry.rule}</code>
+        <button type="button" className="chip-remove" aria-label={`Remove ${entry.rule} from ${title}`} onClick={() => onChange(rules.filter((kept) => !(kept.effect === effect && kept.rule === entry.rule)))}><X size={11} aria-hidden="true" /></button>
+      </li>)}
+    </ul> : null}
+    <form onSubmit={(event) => { event.preventDefault(); add(); }}>
+      <div className="permission-rule-form">
+        <input id={id} aria-label={`Add a rule to ${title}`} value={text} placeholder={placeholder} maxLength={HARNESS_RULE_LENGTH} spellCheck={false} disabled={full} onChange={(event) => { setText(event.target.value); setProblem(null); }} />
+        <button type="submit" className="secondary small" aria-label={`Add rule to ${title}`} disabled={full}>Add rule</button>
+      </div>
+      {problem ? <p className="settings-note danger" role="alert">{problem}</p> : null}
+      {full ? <p className="settings-note" role="status">Both lists hold {HARNESS_RULE_LIMIT} rules. Remove one to add another.</p> : null}
+    </form>
+  </section>;
 }
 
 /**
@@ -120,12 +125,12 @@ export function ProtectedPathsCard({ paths, onChange }: { paths: string[] | unde
     setProblem(null);
   };
   return <>
-    <SectionHead title="Protected files" help="Agent edits to these ask first in every mode, Full access included, and agent commands cannot change them." />
-    <section className="settings-card permission-rules" aria-label="Protected files">
-      <ul>
-        {current.map((path) => <li key={path}>
-          <span><strong>{path}</strong></span>
-          <button type="button" className="ghost-btn small" aria-label={`Stop protecting ${path}`} onClick={() => save(current.filter((kept) => kept !== path))}>Remove</button>
+    <SectionHead title="Protected files" help="Agent edits to these ask first in every mode, Full access included, and agent commands cannot change them." action={isDefault ? undefined : <button type="button" className="ghost-btn small" onClick={() => save([...DEFAULT_PROTECTED_PATHS])}>Restore defaults</button>} />
+    <section className="settings-card permission-rules protected-paths" aria-label="Protected files">
+      <ul className="chip-list">
+        {current.map((path) => <li key={path} className="path-chip">
+          <code>{path}</code>
+          <button type="button" className="chip-remove" aria-label={`Stop protecting ${path}`} onClick={() => save(current.filter((kept) => kept !== path))}><X size={11} aria-hidden="true" /></button>
         </li>)}
       </ul>
       <form onSubmit={(event) => { event.preventDefault(); add(); }}>
@@ -137,6 +142,6 @@ export function ProtectedPathsCard({ paths, onChange }: { paths: string[] | unde
         {full ? <p className="settings-note" role="status">{PROTECTED_PATH_LIMIT} paths are protected. Remove one to add another.</p> : null}
       </form>
     </section>
-    <p className="settings-note">A name such as .env or *.pem matches in any folder; a path with a slash starts at the workspace folder, and folder/** covers everything inside. Files in node_modules are not protected. Git's own files (.git) are always off-limits.{isDefault ? null : <> <button type="button" className="text-btn" onClick={() => save([...DEFAULT_PROTECTED_PATHS])}>Restore defaults</button></>}</p>
+    <p className="settings-note">A name such as .env or *.pem matches in any folder; a path with a slash starts at the workspace folder, and folder/** covers everything inside. Files in node_modules are not protected. Git's own files (.git) are always off-limits.</p>
   </>;
 }

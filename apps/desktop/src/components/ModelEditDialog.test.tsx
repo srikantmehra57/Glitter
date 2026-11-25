@@ -161,4 +161,56 @@ describe("model edit dialog", () => {
     fireEvent.change(screen.getByLabelText("Model ID"), { target: { value: "my-model" } });
     expect(screen.getByLabelText(/Context window/)).toHaveValue("128000");
   });
+
+  it("applies window presets, custom pricing, tests reply inline, and keeps adding with Save & add another", async () => {
+    const putModelEntry = vi.fn(async () => {});
+    const testModel = vi.fn(async () => ({ latencyMs: 420, firstTokenMs: 180, reply: "pong" }));
+    seedStore({ fetchProviderModels: vi.fn(async () => []), putModelEntry, testModel });
+    const onClose = vi.fn();
+    render(<ModelEditDialog request={{ entry: null, providerId: "anthropic" }} providers={PROVIDERS} onClose={onClose} />);
+
+    fireEvent.change(screen.getByLabelText("Model ID"), { target: { value: "claude-custom" } });
+    fireEvent.click(within(screen.getByRole("group", { name: "Quick context sizes" })).getByRole("button", { name: "200K" }));
+    fireEvent.click(within(screen.getByRole("group", { name: "Output cap presets" })).getByRole("button", { name: "32K" }));
+    fireEvent.click(screen.getByText("Advanced settings"));
+    fireEvent.change(screen.getByLabelText("Input price"), { target: { value: "3.5" } });
+    fireEvent.change(screen.getByLabelText("Output price"), { target: { value: "14" } });
+
+    fireEvent.click(screen.getByRole("button", { name: "Test reply" }));
+    expect(await screen.findByText("420 ms")).toBeInTheDocument();
+    expect(testModel).toHaveBeenCalledWith("harness", { modelId: "anthropic/claude-custom", providerId: "anthropic" });
+
+    fireEvent.click(screen.getByRole("button", { name: /Save & add another/ }));
+    await vi.waitFor(() => expect(putModelEntry).toHaveBeenCalledWith(expect.objectContaining({
+      providerId: "anthropic",
+      model: "claude-custom",
+      contextWindow: 200000,
+      maxOutputTokens: 32768,
+      cost: { input: "3.5", output: "14", currency: "USD" },
+    })));
+    expect(onClose).not.toHaveBeenCalled();
+    expect(await screen.findByText("Added claude-custom")).toBeInTheDocument();
+    expect(screen.getByLabelText("Model ID")).toHaveValue("");
+  });
+
+  it("supports Multi-add batch selection and saving from the provider catalog", async () => {
+    const putModelEntry = vi.fn(async () => {});
+    seedStore({
+      putModelEntry,
+      fetchProviderModels: vi.fn(async () => [
+        { modelId: "anthropic/m-1", providerId: "anthropic", displayLabel: "Model One", contextLimit: 200000 },
+        { modelId: "anthropic/m-2", providerId: "anthropic", displayLabel: "Model Two", contextLimit: 128000 },
+      ]),
+    });
+    render(<ModelEditDialog request={{ entry: null, providerId: "anthropic" }} providers={PROVIDERS} onClose={vi.fn()} />);
+
+    const multi = await screen.findByRole("button", { name: "Multi-add" });
+    fireEvent.click(multi);
+    fireEvent.click(screen.getByRole("button", { name: /Model One/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Model Two/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Add 2 selected" }));
+
+    await vi.waitFor(() => expect(putModelEntry).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText("Added 2 models")).toBeInTheDocument();
+  });
 });

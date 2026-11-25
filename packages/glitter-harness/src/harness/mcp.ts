@@ -946,44 +946,50 @@ class HttpExchange implements Exchange {
     this.sseController?.abort();
     const controller = new AbortController();
     this.sseController = controller;
-    const timeout = AbortSignal.timeout(timeoutMs);
     const auth = await this.authorizationHeaders(retriedAuth);
-    const response = await fetch(this.config.url ?? "", {
-      method: "GET",
-      headers: { ...auth, ...this.config.headers, accept: "text/event-stream" },
-      signal: AbortSignal.any([controller.signal, timeout]),
-    });
-    if (!response.ok) {
-      await response.body?.cancel().catch(() => {});
-      if (response.status === 401 && !this.hasStaticAuthHeader() && this.resourceUrl) {
-        const cred = this.oauth?.getCredential?.(this.resourceUrl);
-        if (!retriedAuth && cred?.refreshToken) {
-          return this.connectLegacySse(timeoutMs, true);
+    // Bound the wait for both headers and the endpoint event, not the life of
+    // the established stream. Fetch keeps its abort signal after headers.
+    const deadline = setTimeout(() => {
+      controller.abort(new Error(`${this.config.name} did not open an SSE endpoint in ${Math.round(timeoutMs / 1000)}s.`));
+    }, timeoutMs);
+    deadline.unref?.();
+    try {
+      const response = await fetch(this.config.url ?? "", {
+        method: "GET",
+        headers: { ...auth, ...this.config.headers, accept: "text/event-stream" },
+        signal: controller.signal,
+      });
+      if (!response.ok) {
+        await response.body?.cancel().catch(() => {});
+        if (response.status === 401 && !this.hasStaticAuthHeader() && this.resourceUrl) {
+          const cred = this.oauth?.getCredential?.(this.resourceUrl);
+          if (!retriedAuth && cred?.refreshToken) {
+            return this.connectLegacySse(timeoutMs, true);
+          }
+          throw new McpOAuthRequired(`${this.config.name} requires OAuth sign-in. Sign in under Settings → Extensions → MCP servers.`, this.config.name, this.resourceUrl);
         }
-        throw new McpOAuthRequired(`${this.config.name} requires OAuth sign-in. Sign in under Settings → Extensions → MCP servers.`, this.config.name, this.resourceUrl);
+        throw new Error(`${this.config.name} returned HTTP ${response.status}.`);
       }
-      throw new Error(`${this.config.name} returned HTTP ${response.status}.`);
+      const type = response.headers.get("content-type") ?? "";
+      if (!type.includes("text/event-stream") || !response.body) {
+        await response.body?.cancel().catch(() => {});
+        throw new Error(`${this.config.name} did not open an event stream.`);
+      }
+      await this.readLegacySse(response.body, controller);
+    } finally {
+      clearTimeout(deadline);
     }
-    const type = response.headers.get("content-type") ?? "";
-    if (!type.includes("text/event-stream") || !response.body) {
-      await response.body?.cancel().catch(() => {});
-      throw new Error(`${this.config.name} did not open an event stream.`);
-    }
+  }
+
+  /** Resolve on the endpoint event; the reader keeps routing events until close. */
+  private async readLegacySse(body: ReadableStream<Uint8Array>, controller: AbortController): Promise<void> {
     const configuredOrigin = new URL(this.config.url ?? "").origin;
-    const reader = response.body.getReader();
+    const reader = body.getReader();
     await new Promise<void>((resolve, reject) => {
       let settled = false;
-      const timer = setTimeout(() => {
-        if (settled) return;
-        settled = true;
-        controller.abort();
-        reject(new Error(`${this.config.name} did not send an SSE endpoint in ${Math.round(timeoutMs / 1000)}s.`));
-      }, timeoutMs);
-      timer.unref?.();
       const finishHandshake = (error?: Error) => {
         if (settled) return;
         settled = true;
-        clearTimeout(timer);
         if (error) {
           controller.abort();
           reject(error);
@@ -1046,7 +1052,6 @@ class HttpExchange implements Exchange {
                 if (message.id == null) continue;
                 const waiter = this.ssePending.get(Number(message.id));
                 if (!waiter) continue;
-                this.ssePending.delete(Number(message.id));
                 waiter.resolve(message);
               }
             }
@@ -1125,19 +1130,21 @@ class HttpExchange implements Exchange {
     if (this.sseEndpoint) {
       sseReply = new Promise<JsonRpc>((resolve, reject) => {
         const timer = setTimeout(() => {
-          if (!this.ssePending.delete(id)) return;
-          reject(new Error(`${this.config.name} did not answer ${method} in ${Math.round(timeoutMs / 1000)}s.`));
+          this.ssePending.get(id)?.reject(new Error(`${this.config.name} did not answer ${method} in ${Math.round(timeoutMs / 1000)}s.`));
         }, timeoutMs);
         timer.unref?.();
         const onAbort = () => {
-          if (!this.ssePending.delete(id)) return;
+          this.ssePending.get(id)?.reject(new Error("The turn was stopped."));
+        };
+        const cleanup = () => {
+          this.ssePending.delete(id);
           clearTimeout(timer);
-          reject(new Error("The turn was stopped."));
+          signal?.removeEventListener("abort", onAbort);
         };
         signal?.addEventListener("abort", onAbort, { once: true });
         this.ssePending.set(id, {
-          resolve: (msg) => { clearTimeout(timer); signal?.removeEventListener("abort", onAbort); resolve(msg); },
-          reject: (err) => { clearTimeout(timer); signal?.removeEventListener("abort", onAbort); reject(err); },
+          resolve: (msg) => { cleanup(); resolve(msg); },
+          reject: (err) => { cleanup(); reject(err); },
         });
       });
       // Prevent unhandled rejection if the POST itself answers or throws first.
@@ -1170,7 +1177,9 @@ class HttpExchange implements Exchange {
         throw error;
       }
     } finally {
-      this.ssePending.delete(id);
+      // A direct response or POST failure can leave an unused SSE waiter.
+      // Settle it rather than dropping its entry and leaving its timer/listener.
+      this.ssePending.get(id)?.reject(new Error("The SSE reply is no longer needed."));
       signal?.removeEventListener("abort", cancel);
     }
   }

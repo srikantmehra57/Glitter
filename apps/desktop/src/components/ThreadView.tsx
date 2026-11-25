@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { backgroundAgents, describeAgents, describeLive, estimateTurnTokens, hasVisibleReply, trailingWork } from "../lib/agent";
-import { GitFork, MessagesSquare, Activity as ActivityIcon, ArrowDown, TriangleAlert, Bug, ChevronRight, CircleAlert, FlaskConical, FolderOpen, GitBranch, GitCompareArrows, Globe2, LoaderCircle, PanelRight, Pencil, ScanSearch, Sparkles, SquareTerminal, WifiOff, X } from "lucide-react";
+import { GitFork, MessagesSquare, ArrowDown, ArrowUpRight, TriangleAlert, Bug, CircleAlert, FlaskConical, FolderOpen, GitCompareArrows, LoaderCircle, Pencil, ScanSearch, WifiOff, X } from "lucide-react";
+import { BranchGlyph, BrowserGlyph, FolderGlyph, PanelGlyph, PulseGlyph, TerminalGlyph } from "./Glyph";
+import { SelectMenu } from "./SelectMenu";
 import { Orb } from "./Orb";
 import { BranchMenu } from "./BranchMenu";
 import { FindBar } from "./FindBar";
@@ -76,6 +78,9 @@ function BackgroundAgents({ thread, closing = false }: { thread: Thread; closing
   return <WorkingIndicator label={`${label} in the background`} agentId={agentId} agentName={agentName} closing={closing} />;
 }
 
+/** The project selector's last row, which opens the folder picker instead of switching. */
+const OPEN_WORKSPACE = "\u0000open-workspace";
+
 const SUGGESTIONS = [
   { icon: ScanSearch, title: "Explain this codebase", prompt: "Give me a tour of this codebase: the architecture, the main entry points, and how the pieces fit together." },
   { icon: Bug, title: "Find and fix a bug", prompt: "Look for a likely bug in this codebase, explain the root cause, and fix it." },
@@ -98,6 +103,9 @@ export function ThreadView() {
     shortcutOverrides: state.shortcutOverrides,
     offline: state.offline,
     renameThread: state.renameThread,
+    workspaces: state.workspaces,
+    selectWorkspace: state.selectWorkspace,
+    threads: state.threads,
     setInspectorTab: state.setInspectorTab,
     setDockOpen: state.setDockOpen,
     chooseProject: state.chooseProject,
@@ -202,11 +210,11 @@ export function ThreadView() {
   // Same visibility the welcome card used: the draft's own stage, not an
   // opening thread, a restore, or a history failure.
   const suggestionsVisible = Boolean(workspace && newThreadView && !starting && !restoring && !thread?.opening && !thread?.historyFailed);
-  // The chips fade out with the empty state instead of vanishing under the first message.
+  // The cards fade out with the empty state instead of vanishing under the first message.
   const starters = usePresence(suggestionsVisible, EXIT_FAST_MS);
-  // The empty state lifts the composer to the middle of the column. A terminal
-  // opens beside the thread, so it does not change that vertical placement.
-  const centered = Boolean(workspace && newThreadView && !starting);
+  // The empty thread is the workspace's home: its title page settles onto the
+  // cards and the composer, which stays docked at the foot of the column.
+  const home = Boolean(workspace && newThreadView && !starting);
   const changesOpen = s.inspectorTab === "changes" || s.inspectorTab === "diff";
   const toggleInspector = (tab: "changes" | "files" | "activity") => {
     const active = tab === "changes" ? changesOpen : s.inspectorTab === tab;
@@ -220,17 +228,18 @@ export function ThreadView() {
     // Starter chips hug the composer's top edge; centred on the empty stage they read as decoration.
     if (!starters.mounted || !workspace) return planMenu || jumpRow ? <>{planMenu}{jumpRow}</> : undefined;
     const predicted = s.suggestionsEnabled && s.suggestions?.workspaceId === workspace.id ? s.suggestions : null;
-    const chips: Array<{ icon?: typeof Sparkles; title: string; prompt: string }> = predicted?.items ?? SUGGESTIONS;
+    const chips: Array<{ icon?: typeof ScanSearch; title: string; prompt: string }> = (predicted?.items ?? SUGGESTIONS).slice(0, 4);
     const agentName = predicted?.agentId ? s.agents.find((agent) => agent.id === predicted.agentId)?.name ?? AGENT_LABELS[predicted.agentId] : null;
     return <>
       {planMenu}
-      {/* A fresh prediction re-pops the chips so the swap-in is noticed. */}
-      <div className={`suggestions${starters.closing ? " closing" : ""}`} key={predicted?.signature ?? "static"} inert={starters.closing}>
+      {/* Four cards on the composer's top edge: the task's icon and name, with
+          the prompt it writes as the tooltip. A fresh prediction deals them again so the swap is seen. */}
+      <div className={`suggestions${starters.closing ? " closing" : ""}`} key={predicted?.signature ?? "static"} inert={starters.closing} style={{ "--n": chips.length } as CSSProperties}>
         {predicted ? <p className="suggestion-src">Predicted from workspace state{agentName ? ` by ${agentName}` : ""}</p> : null}
-        {chips.map(({ icon: Icon = Sparkles, title, prompt }, index) => (
-          <button key={title} className="suggestion" style={{ "--i": index } as CSSProperties} onClick={() => { s.setComposer(prompt); document.getElementById("prompt")?.focus(); }}>
-            <Icon size={14} aria-hidden="true" />
-            <span>{title}</span>
+        {chips.map(({ icon: Icon = ArrowUpRight, title, prompt }, index) => (
+          <button key={title} className="suggestion" aria-label={title} title={prompt} style={{ "--i": index } as CSSProperties} onClick={() => { s.setComposer(prompt); document.getElementById("prompt")?.focus(); }}>
+            <Icon size={15} className="suggestion-icon" aria-hidden="true" />
+            <span className="suggestion-title">{title}</span>
           </button>
         ))}
       </div>
@@ -241,7 +250,28 @@ export function ThreadView() {
   return <>
     <header className="topbar" data-tauri-drag-region>
       <nav className="crumbs" aria-label="Location">
-        {workspace ? <><span className="crumb-root" title={workspace.path}>{workspace.name}</span><ChevronRight size={13} className="crumb-sep" aria-hidden="true" /></> : null}
+        {workspace ? <>
+          {/* The project selector: every open workspace, and a way to open another. */}
+          <div className="project-select" title={workspace.path}>
+            <SelectMenu
+              id="project-select"
+              ariaLabel="Workspace"
+              heading="Workspaces"
+              icon={<FolderGlyph size={14} />}
+              value={workspace.id}
+              placeholder={workspace.name}
+              options={[
+                ...s.workspaces.map((item) => ({ value: item.id, label: item.name, description: item.path, icon: <FolderGlyph size={15} /> })),
+                { value: OPEN_WORKSPACE, label: "Open workspace…", heading: "Elsewhere", icon: <FolderOpen size={15} aria-hidden="true" /> },
+              ]}
+              onChange={(value) => {
+                if (value === OPEN_WORKSPACE) void s.chooseProject();
+                else if (value !== workspace.id) void s.selectWorkspace(value);
+              }}
+            />
+          </div>
+          <span className="crumb-sep" aria-hidden="true">/</span>
+        </> : null}
         {editingTitle && thread ? (
           <input
             className="title-edit"
@@ -267,11 +297,14 @@ export function ThreadView() {
       <span className="grow" />
       <WorkLocation />
       {branch ? <BranchMenu branch={branch} worktree={Boolean(thread?.worktree)} locked={thread?.status === "running"} /> : null}
-      {workspace ? <button className="icon-btn topbar-action" aria-label="Toggle browser" aria-pressed={browserOpen} data-tooltip="Browser" onClick={() => setBrowserOpen(!browserOpen)}><Globe2 size={15} /></button> : null}
-      {workspace ? <button className="icon-btn topbar-action" aria-label="Toggle terminal" aria-pressed={terminalOpen} data-tooltip={`Terminal  ${shortcutText("terminal")}`} onClick={() => setTerminalOpen(!terminalOpen)}><SquareTerminal size={15} /></button> : null}
-      {workspace ? <button className="icon-btn topbar-action" aria-label="Toggle files" aria-pressed={s.dockOpen && s.inspectorTab === "files"} data-tooltip="Files" onClick={() => toggleInspector("files")}><FolderOpen size={15} /></button> : null}
-      {workspace ? <button className="icon-btn topbar-action" aria-label="Toggle monitor" aria-pressed={s.dockOpen && s.inspectorTab === "activity"} data-tooltip="Monitor" onClick={() => toggleInspector("activity")}><ActivityIcon size={15} /></button> : null}
-      <button className="icon-btn topbar-action" aria-label="Toggle changes" aria-pressed={s.dockOpen && changesOpen} data-tooltip={`Changes  ${shortcutText("toggle-changes")}`} data-tooltip-align="end" onClick={() => toggleInspector("changes")}><PanelRight size={15} /></button>
+      {/* One instrument cluster for the side panels; the pressed one carries the seam. */}
+      <div className="pane-cluster" role="group" aria-label="Panels">
+        {workspace ? <button className="icon-btn topbar-action" aria-label="Toggle browser" aria-pressed={browserOpen} data-tooltip="Browser" onClick={() => setBrowserOpen(!browserOpen)}><BrowserGlyph /></button> : null}
+        {workspace ? <button className="icon-btn topbar-action" aria-label="Toggle terminal" aria-pressed={terminalOpen} data-tooltip={`Terminal  ${shortcutText("terminal")}`} onClick={() => setTerminalOpen(!terminalOpen)}><TerminalGlyph /></button> : null}
+        {workspace ? <button className="icon-btn topbar-action" aria-label="Toggle files" aria-pressed={s.dockOpen && s.inspectorTab === "files"} data-tooltip="Files" onClick={() => toggleInspector("files")}><FolderGlyph /></button> : null}
+        {workspace ? <button className="icon-btn topbar-action" aria-label="Toggle monitor" aria-pressed={s.dockOpen && s.inspectorTab === "activity"} data-tooltip="Monitor" onClick={() => toggleInspector("activity")}><PulseGlyph /></button> : null}
+        <button className="icon-btn topbar-action" aria-label="Toggle changes" aria-pressed={s.dockOpen && changesOpen} data-tooltip={`Changes  ${shortcutText("toggle-changes")}`} data-tooltip-align="end" onClick={() => toggleInspector("changes")}><PanelGlyph /></button>
+      </div>
       {/* Compact widths and the expanded dock show Changes full-pane; the
           thread is still one tap away without losing the composer. */}
       {!browserOpen ? <div className="review-toggle segmented" role="group" aria-label="Thread or Changes view">
@@ -287,15 +320,15 @@ export function ThreadView() {
     <Collapse open={Boolean(thread?.viewHealth)}>{() => <div className="banner warn" role="status"><TriangleAlert size={14} aria-hidden="true" /><span>Live updates unavailable{viewHealth?.noneReason ? ` (${viewHealth.noneReason})` : ""}. Reconnect to restore them.</span>{thread && <button className="ghost-btn small" onClick={() => void s.selectThread(thread.sessionId)}>Reconnect</button>}</div>}</Collapse>
     <Collapse open={Boolean(thread?.sideChat)}>{() => <div className="banner info" role="status"><MessagesSquare size={14} aria-hidden="true" /><span>Side chat — a temporary, read-only copy of this thread’s conversation. Closing it deletes the side chat; the original thread is unchanged.</span>{thread ? <button className="ghost-btn small" onClick={() => void s.closeSideChat(thread.sessionId)}>Close side chat</button> : null}</div>}</Collapse>
     <div className={`review-layout${s.dockOpen ? " docked" : ""}${s.dockExpanded && s.dockOpen ? " expanded" : ""}${browserOpen ? " browser-docked" : ""}`}>
-    <div className={`thread-main${centered ? " centered" : ""}`}>
+    <div className={`thread-main${home ? " home" : ""}`}>
     <div className="thread-transcript">
     {thread && workspace && !newThreadView ? <TurnRail key={thread.sessionId} thread={thread} scroller={scroller} /> : null}
     {find.mounted && thread ? <FindBar key={`find-${thread.sessionId}`} thread={thread} scroller={scroller} closing={find.closing} /> : null}
     {!workspace ? (
       <div className="empty welcome-stage">
         <section className="welcome-card" aria-labelledby="workspace-welcome-title">
-        <span className="eyebrow">Local workspace / Endless possibilities</span>
-        <h2 id="workspace-welcome-title">Open a workspace<span className="welcome-subtitle">Make room for your next idea.</span></h2>
+        <p className="welcome-kicker engraved" aria-hidden="true">Glitter</p>
+        <h2 id="workspace-welcome-title">Open a workspace</h2>
         <p>Pick a folder. An agent can plan, edit files, and run commands inside it.</p>
         <button className="primary lg" onClick={() => void s.chooseProject()}><FolderOpen size={15} />Open a workspace<kbd>{shortcutText("open-workspace")}</kbd></button>
         </section>
@@ -315,13 +348,15 @@ export function ThreadView() {
       </div></div>
     ) : newThreadView ? (
       <div className="empty welcome-stage thread-welcome">
+        {/* The workspace as a title page: its name, then where it stands. The
+            title bar already says New thread, so the page carries no kicker. */}
         <section className="welcome-card" aria-labelledby="thread-welcome-title">
         {thread?.opening || restoring ? <Orb state="connecting" size={64} aria-label="Connecting" /> : null}
-        <h2 id="thread-welcome-title">{thread?.opening ? "Opening thread…" : restoring ? "Restoring your last thread…" : "What should we build next?"}</h2>
+        <h2 id="thread-welcome-title">{thread?.opening ? "Opening thread…" : restoring ? "Restoring your last thread…" : <span className="welcome-name" title={workspace.path}>{workspace.name}</span>}</h2>
         {restoring ? <p className="welcome-meta">Reconnecting to your workspace.</p> : (
           <p className="welcome-meta">
-            <span className="welcome-meta-name" title={workspace.path}>{workspace.name}</span>
-            {branch ? <span className="welcome-meta-branch"><GitBranch size={12} aria-hidden="true" />{branch}</span> : null}
+            {branch ? <span className="welcome-meta-branch"><BranchGlyph size={13} />{branch}</span> : null}
+            {s.git?.files.length ? <span>{s.git.files.length === 1 ? "1 changed file" : `${s.git.files.length} changed files`}</span> : s.git?.repository ? <span>Clean tree</span> : null}
           </p>
         )}
         </section>

@@ -9,7 +9,8 @@ import { motionReduced, usePresence } from "../lib/presence";
 import { activeWorkspace, useAppStore } from "../lib/store";
 
 const css = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-const readTheme = () => ({ background: css("--surface") || undefined, foreground: css("--ink") || undefined, cursor: css("--ink") || undefined, selectionBackground: css("--active") || undefined });
+// The terminal sits on the recessed console surface, and its cursor is the seam.
+const readTheme = () => ({ background: css("--console") || undefined, foreground: css("--ink") || undefined, cursor: css("--accent-text") || undefined, cursorAccent: css("--console") || undefined, selectionBackground: css("--active") || undefined });
 
 /**
  * The integrated terminal: the user's own shell in the folder the open thread

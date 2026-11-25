@@ -1,4 +1,5 @@
 import { diagnostics } from "../../../../packages/glitter-harness/src/redaction";
+import type { ChatGptStatus } from "../../../../packages/glitter-harness/src/chatgpt-plan";
 import { excludedFromModelImports, normalizeModelLibraryImport, type ModelLibraryImport } from "../../../../packages/glitter-harness/src/model-library-migration";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -51,6 +52,7 @@ export interface BridgeEventPayloads {
   viewGapHealed: { sessionId: string; after: string; next: string };
   skillChanged: { sessionId: string };
   mcpOAuthChanged: { status: HarnessMcpOAuthStatus };
+  chatGptStatusChanged: { status: ChatGptStatus; firstPlanUse: boolean };
   turnError: { sessionId: string; turnId?: string; error?: string; code?: string };
   gapError: { sessionId: string; turnId?: string; error?: string; reason?: string; after?: string; next?: string };
   turnSnapshot: TurnSnapshot;
@@ -232,6 +234,12 @@ function mockBridge(method: string, params: Record<string, unknown>): unknown {
   switch (method) {
     case "detect":
       return { agents: [{ id: "harness", name: "Harness", protocol: "native", found: true, path: null, version: null, verified: true, signIn: "Add an API key for a model provider in Settings → Models & providers.", authenticated: true }] } satisfies Detection;
+    case "chatGptStatus":
+    case "chatGptCancel":
+      return { activeId: null, accounts: [], pending: false, error: null } satisfies ChatGptStatus;
+    case "chatGptSignIn":
+    case "chatGptSignOut":
+      throw new Error("Open the Glitter desktop app to use ChatGPT sign-in.");
     case "listSessions":
       return {
         sessions: MOCK_THREADS.map((thread) => ({
@@ -328,6 +336,8 @@ function mockBridge(method: string, params: Record<string, unknown>): unknown {
       return { applied: true };
     case "harnessHooks":
       return { applied: true, hooks: Array.isArray(params.hooks) ? params.hooks.length : 0 };
+    case "harnessDiagnostics":
+      return { applied: true, rules: Array.isArray(params.rules) ? params.rules.length : 0 };
     case "harnessFallbacks":
       return { fallbacks: Array.isArray(params.models) ? params.models : [] };
     case "deleteSession":

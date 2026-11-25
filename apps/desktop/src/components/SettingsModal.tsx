@@ -2,7 +2,7 @@ import { lazy, Suspense, useDeferredValue, useEffect, useRef, useState, type CSS
 import { useModalDialog } from "../lib/dialogFocus";
 import { describeError } from "../lib/errors";
 import { useShallow } from "zustand/react/shallow";
-import { Activity, ArchiveRestore, ArrowLeft, ChartNoAxesColumn, Check, Command, Cpu, FolderOpen, Info, Lock, MessagesSquare, Minus, Monitor, Moon, Palette, Plus, Puzzle, Search, Settings2, ShieldAlert, ShieldCheck, Sun, Trash2, TriangleAlert, Workflow, X } from "lucide-react";
+import { Activity, ArchiveRestore, ArrowLeft, ChartNoAxesColumn, Check, Command, Cpu, FolderOpen, Lock, MessagesSquare, Minus, Monitor, Moon, Palette, Plus, Puzzle, Search, Settings2, ShieldAlert, ShieldCheck, SlidersHorizontal, Sun, Trash2, TriangleAlert, Workflow, X } from "lucide-react";
 import { diagnosticsSnapshot, openLogFolder } from "../lib/bridge";
 import { isMacPlatform, isTauri } from "../lib/format";
 import { modelFor } from "../lib/effort";
@@ -11,7 +11,7 @@ import { AgentMark, ModelIcon } from "./AgentPicker";
 import { AGENT_LABELS, APPROVAL_DESCRIPTIONS, APPROVAL_LABELS, APPROVAL_ORDER, DARK_INTENSITIES, EDITOR_CHOICES, EDITOR_LABELS, SIDEBAR_DENSITIES, THINKING_ORBS, UI_FONTS, type CustomCommand, type EditorChoice, type AccentColor, type AgentId, type ApprovalMode, type SettingsTab, type ThemeMode, type ThinkingOrbStyle, type DarkIntensity, type SidebarDensity, type Settings } from "../lib/types";
 import { humanizeModelLabel, humanizeProvider, relativeTime, shortcutLabel, worktreeRemovalNote } from "../lib/format";
 import { settingsFields } from "../lib/settingsPersistence";
-import { SETTINGS_NAV_GROUPS, SETTINGS_TAB_COPY, SETTINGS_TAB_LABELS, settingsTabsMatching } from "../lib/settingsNav";
+import { SETTINGS_NAV_GROUPS, SETTINGS_TAB_COPY, SETTINGS_TAB_LABELS, settingsSectionsMatching, settingsTabsMatching, type SettingsSectionTarget } from "../lib/settingsNav";
 import { customCommandProblem } from "../lib/composerText";
 import { customProviders } from "../lib/providers";
 import { FIXED_SHORTCUTS, REMAPPABLE, SHORTCUT_IDS, bindingFor, bindingProblem, chordLabel, chordOf, type ShortcutId, type ShortcutOverrides } from "../lib/shortcuts";
@@ -26,6 +26,7 @@ import { OrchestratorPanel } from "./OrchestratorPanel";
 import { PermissionRulesCard, ProtectedPathsCard } from "./PermissionRulesCard";
 import { RunLimitsCard } from "./RunLimitsCard";
 import { HooksCard } from "./HooksCard";
+import { DiagnosticsCard } from "./DiagnosticsCard";
 import { MemoryCard } from "./MemoryCard";
 import { SelectMenu, type SelectMenuOption } from "./SelectMenu";
 import { Orb } from "./Orb";
@@ -35,7 +36,7 @@ const SHORTCUT_GROUPS = ["General", "Threads", "Composer", "Approvals"] as const
 /** "⇧] / ⇧[" becomes "⌘⇧] / ⌘⇧[": every alternative gets the platform modifier. */
 const shortcutChord = (keys: string) => keys.split(" / ").map((key) => shortcutLabel(key)).join(" / ");
 /** Pages with nothing to change; they show no saving hint. */
-const READ_ONLY_TABS: SettingsTab[] = ["Extensions", "Threads", "Usage", "Diagnostics", "About"];
+const READ_ONLY_TABS: SettingsTab[] = ["Extensions", "Threads", "Usage", "Diagnostics"];
 
 const ACCENTS: Array<{ id: AccentColor; label: string; hex: string }> = [
   { id: "ember", label: "Ember", hex: "#F5A524" },
@@ -64,8 +65,8 @@ const ORB_COPY: Record<ThinkingOrbStyle, { label: string; description: string }>
 const ORB_OPTIONS: SelectMenuOption[] = THINKING_ORBS.map((value) => ({ value, ...ORB_COPY[value] }));
 
 const DARK_INTENSITY_COPY: Record<DarkIntensity, { label: string; description: string }> = {
-  subtle: { label: "Subtle", description: "Graphite — the softest dark." },
-  mid: { label: "Mid", description: "Smoke — Glitter's default dark." },
+  subtle: { label: "Subtle", description: "Basalt — the softest dark." },
+  mid: { label: "Mid", description: "Obsidian — Glitter's default dark." },
   black: { label: "Pure black", description: "True black, at home on OLED." },
 };
 const DARK_INTENSITY_OPTIONS: SelectMenuOption[] = DARK_INTENSITIES.map((value) => ({ value, ...DARK_INTENSITY_COPY[value], ...(value === "mid" ? { tag: "Default" } : {}) }));
@@ -83,13 +84,13 @@ function tabIcon(tab: SettingsTab) {
   if (tab === "Orchestrator") return <Workflow {...props} />;
   if (tab === "Extensions") return <Puzzle {...props} />;
   if (tab === "Permissions") return <ShieldCheck {...props} />;
+  if (tab === "Automation") return <SlidersHorizontal {...props} />;
   if (tab === "Threads") return <MessagesSquare {...props} />;
   if (tab === "General") return <Settings2 {...props} />;
   if (tab === "Theme") return <Palette {...props} />;
   if (tab === "Shortcuts") return <Command {...props} />;
   if (tab === "Usage") return <ChartNoAxesColumn {...props} />;
-  if (tab === "Diagnostics") return <Activity {...props} />;
-  return <Info {...props} />;
+  return <Activity {...props} />;
 }
 
 /**
@@ -123,7 +124,7 @@ function TranslucencySlider({ id, value, disabled, onPreview, onCommit }: { id: 
 }
 
 /** The one-word surface name the Dark tile shows, following the chosen intensity. */
-const DARK_TILE_NAMES: Record<DarkIntensity, string> = { subtle: "Graphite", mid: "Smoke", black: "True black" };
+const DARK_TILE_NAMES: Record<DarkIntensity, string> = { subtle: "Basalt", mid: "Obsidian", black: "True black" };
 
 function ThemePanel({ draft, onChange, zoom, onZoom }: { draft: Settings; onChange: (patch: Partial<Settings>) => void; zoom: number; onZoom: (direction: 1 | -1 | 0) => void }) {
   // Only where the window has a material to show: elsewhere there is nothing behind the sidebar.
@@ -133,11 +134,11 @@ function ThemePanel({ draft, onChange, zoom, onZoom }: { draft: Settings; onChan
   const previewState = thinkingOrb === "auto" ? "working" : thinkingOrb;
   const choices: Array<{ id: ThemeMode; label: string; description: string; icon: typeof Monitor }> = [
     { id: "system", label: "System", description: "Match your Mac", icon: Monitor },
-    { id: "light", label: "Light", description: "Frost", icon: Sun },
+    { id: "light", label: "Light", description: "Travertine", icon: Sun },
     { id: "dark", label: "Dark", description: DARK_TILE_NAMES[draft.darkIntensity], icon: Moon },
   ];
   return <div className="theme-panel">
-    <section className="theme-section" aria-labelledby="interface-mode-title">
+    <section className="theme-section" data-setting-section="theme-mode" aria-labelledby="interface-mode-title">
       <SectionHead id="interface-mode-title" title="Interface theme" help="Follow your system, or keep Glitter light or dark." />
       <div className="theme-choice-grid" role="radiogroup" aria-label="Interface mode">
         {choices.map(({ id, label, description, icon: Icon }) => <button key={id} type="button" role="radio" aria-checked={draft.theme === id} className={`theme-choice ${draft.theme === id ? "selected" : ""}`} onClick={() => onChange({ theme: id })}>
@@ -159,7 +160,7 @@ function ThemePanel({ draft, onChange, zoom, onZoom }: { draft: Settings; onChan
       </div>
     </section>
 
-    <section className="theme-section" aria-labelledby="display-title">
+    <section className="theme-section" data-setting-section="theme-display" aria-labelledby="display-title">
       <SectionHead id="display-title" title="Display & accessibility" help="Scale the desktop window and limit non-essential animation." />
       <div className="settings-card">
         <SettingRow label={<span className="setting-label">Interface zoom</span>} help="Scale the whole window. The View menu and its keyboard shortcuts still work.">
@@ -177,7 +178,7 @@ function ThemePanel({ draft, onChange, zoom, onZoom }: { draft: Settings; onChan
       </div>
     </section>
 
-    <section className="theme-section" aria-labelledby="font-title">
+    <section className="theme-section" data-setting-section="theme-font" aria-labelledby="font-title">
       <SectionHead id="font-title" title="Font" help="The face for the whole interface. Code, diffs and the terminal keep a monospace face." />
       <div className="settings-card">
         <SettingRow label={<label htmlFor="ui-font">Font</label>} help={UI_FONT_COPY[draft.uiFont].description}>
@@ -189,7 +190,7 @@ function ThemePanel({ draft, onChange, zoom, onZoom }: { draft: Settings; onChan
       </div>
     </section>
 
-    <section className="theme-section" aria-labelledby="accent-color-title">
+    <section className="theme-section" data-setting-section="theme-accent" aria-labelledby="accent-color-title">
       <SectionHead id="accent-color-title" title="Accent color" help="Selections and highlights, in both light and dark." />
       <div className="settings-card">
         <div className="setting-row">
@@ -203,7 +204,7 @@ function ThemePanel({ draft, onChange, zoom, onZoom }: { draft: Settings; onChan
       </div>
     </section>
 
-    <section className="theme-section" aria-labelledby="sidebar-title">
+    <section className="theme-section" data-setting-section="theme-sidebar" aria-labelledby="sidebar-title">
       <SectionHead id="sidebar-title" title="Sidebar" help="How the left navigation sits against your desktop and your accent." />
       <div className="settings-card">
         <SettingRow label={<label htmlFor="sidebar-density">Row density</label>} help="Choose how much vertical space workspaces and threads take.">
@@ -222,7 +223,7 @@ function ThemePanel({ draft, onChange, zoom, onZoom }: { draft: Settings; onChan
       </div>
     </section>
 
-    <section className="theme-section" aria-labelledby="thinking-orb-title">
+    <section className="theme-section" data-setting-section="theme-orb" aria-labelledby="thinking-orb-title">
       <SectionHead id="thinking-orb-title" title="Thinking orb" help="The animation shown while an agent works. It follows your accent color." />
       <div className="settings-card thinking-orb-controls">
         <div className="thinking-orb-preview" aria-label="Thinking orb preview">
@@ -296,7 +297,9 @@ function CustomCommandsCard({ commands, onChange }: { commands: CustomCommand[];
 function ShortcutsPanel({ overrides, onChange }: { overrides: ShortcutOverrides; onChange: (overrides: ShortcutOverrides) => void }) {
   const [capturing, setCapturing] = useState<ShortcutId | null>(null);
   const [problem, setProblem] = useState<{ id: ShortcutId; text: string } | null>(null);
+  const [filter, setFilter] = useState("");
   const mac = isMacPlatform();
+  const needle = filter.trim().toLowerCase();
   const bind = (id: ShortcutId, chord: string) => {
     const issue = chord === REMAPPABLE[id].chord ? null : bindingProblem(id, chord, overrides);
     if (issue) { setProblem({ id, text: issue }); return; }
@@ -315,12 +318,28 @@ function ShortcutsPanel({ overrides, onChange }: { overrides: ShortcutOverrides;
     onChange(next);
     setProblem(null);
   };
+  const matchesShortcut = (label: string, keys: string, group: string) => {
+    if (!needle) return true;
+    return label.toLowerCase().includes(needle) || keys.toLowerCase().includes(needle) || group.toLowerCase().includes(needle);
+  };
+  let anyShown = false;
+  const groups = SHORTCUT_GROUPS.map((group) => {
+    const remappable = SHORTCUT_IDS.filter((id) => REMAPPABLE[id].group === group && matchesShortcut(REMAPPABLE[id].label, bindingFor(id, overrides), group));
+    const fixed = FIXED_SHORTCUTS.filter((shortcut) => shortcut.group === group && matchesShortcut(shortcut.label, shortcut.keys, group));
+    if (remappable.length || fixed.length) anyShown = true;
+    return { group, remappable, fixed };
+  });
   return <>
     <SectionHead title="Keyboard shortcuts" help="Change a shortcut, then press the new keys. Text entry and approval keys stay fixed." action={Object.keys(overrides).length ? <button type="button" className="ghost-btn small" onClick={() => { onChange({}); setProblem(null); setCapturing(null); }}>Reset all</button> : undefined} />
-    {SHORTCUT_GROUPS.map((group) => <section key={group} className="shortcut-group" aria-label={`${group} shortcuts`}>
+    <div className="search-field shortcut-filter">
+      <Search size={13} aria-hidden="true" />
+      <input aria-label="Filter shortcuts" placeholder="Filter shortcuts or keys…" value={filter} onChange={(event) => setFilter(event.target.value)} />
+      {filter ? <button type="button" className="search-clear" aria-label="Clear shortcut filter" onClick={() => setFilter("")}><X size={12} /></button> : null}
+    </div>
+    {groups.map(({ group, remappable, fixed }) => (remappable.length || fixed.length) ? <section key={group} className="shortcut-group" aria-label={`${group} shortcuts`}>
       <h3>{group}</h3>
       <ul className="shortcut-list">
-        {SHORTCUT_IDS.filter((id) => REMAPPABLE[id].group === group).map((id) => <li key={id} className="remappable">
+        {remappable.map((id) => <li key={id} className="remappable">
           <span>{REMAPPABLE[id].label}{problem?.id === id ? <span className="shortcut-problem" role="alert">{problem.text}</span> : null}</span>
           {capturing === id
             ? <button type="button" className="shortcut-capture" autoFocus aria-label={`Press the new shortcut for ${REMAPPABLE[id].label}`} onBlur={() => setCapturing(null)} onKeyDown={(event) => {
@@ -336,9 +355,10 @@ function ShortcutsPanel({ overrides, onChange }: { overrides: ShortcutOverrides;
                 <kbd>{chordLabel(bindingFor(id, overrides), mac)}</kbd>
               </>}
         </li>)}
-        {FIXED_SHORTCUTS.filter((shortcut) => shortcut.group === group).map((shortcut) => <li key={`${shortcut.label}${shortcut.keys}`}><span>{shortcut.label}</span><kbd>{shortcut.plain ? shortcut.keys : shortcutChord(shortcut.keys)}</kbd></li>)}
+        {fixed.map((shortcut) => <li key={`${shortcut.label}${shortcut.keys}`}><span>{shortcut.label}</span><kbd>{shortcut.plain ? shortcut.keys : shortcutChord(shortcut.keys)}</kbd></li>)}
       </ul>
-    </section>)}
+    </section> : null)}
+    {!anyShown ? <p className="settings-note" role="status">No shortcuts match “{filter.trim()}”.</p> : null}
   </>;
 }
 
@@ -346,29 +366,48 @@ function PermissionsPanel({ draft, onChange }: { draft: Settings; onChange: (pat
   const ruleProblems = useAppStore((state) => state.harnessRuleProblems);
   const rulesError = useAppStore((state) => state.harnessRulesError);
   const limitsError = useAppStore((state) => state.harnessLimitsError);
-  const hooksError = useAppStore((state) => state.harnessHooksError);
   const offered: ApprovalMode[] = draft.defaultApprovalMode === "denyUnmatched" ? ["denyUnmatched", ...APPROVAL_ORDER] : [...APPROVAL_ORDER];
   const modes = offered.filter((mode) => mode !== "allowAll");
   return <div className="permissions-panel">
-    <SectionHead title="Approvals" help="How freely every agent works before it asks. The same choice for every model." />
-    <div className="permission-options" role="radiogroup" aria-label="Default permissions for new threads">
-      {modes.map((mode) => <button key={mode} type="button" role="radio" aria-checked={draft.defaultApprovalMode === mode} className={`permission-option ${draft.defaultApprovalMode === mode ? "selected" : ""}`} onClick={() => onChange({ defaultApprovalMode: mode })}>
-        <span className="permission-radio" aria-hidden="true"><i /></span>
-        <span className="permission-icon" aria-hidden="true">{PERMISSION_ICONS[mode]}</span>
-        <span className="permission-copy"><span><strong>{APPROVAL_LABELS[mode]}</strong>{PERMISSION_BADGES[mode] ? <em>{PERMISSION_BADGES[mode]}</em> : null}</span><small>{APPROVAL_DESCRIPTIONS[mode]}</small></span>
-      </button>)}
+    <div data-setting-section="perm-approvals">
+      <SectionHead title="Approvals" help="How freely every agent works before it asks. The same choice for every model." />
+      <div className="permission-options" role="radiogroup" aria-label="Default permissions for new threads">
+        {modes.map((mode) => <button key={mode} type="button" role="radio" aria-checked={draft.defaultApprovalMode === mode} className={`permission-option ${draft.defaultApprovalMode === mode ? "selected" : ""}`} onClick={() => onChange({ defaultApprovalMode: mode })}>
+          <span className="permission-radio" aria-hidden="true"><i /></span>
+          <span className="permission-icon" aria-hidden="true">{PERMISSION_ICONS[mode]}</span>
+          <span className="permission-copy"><span><strong>{APPROVAL_LABELS[mode]}</strong>{PERMISSION_BADGES[mode] ? <em>{PERMISSION_BADGES[mode]}</em> : null}</span><small>{APPROVAL_DESCRIPTIONS[mode]}</small></span>
+        </button>)}
+      </div>
+      <p className="settings-note">The default for new threads. Full access is chosen on a thread, from the composer.</p>
+      <SectionHead title="Terminal" />
+      <section className="settings-card" aria-label="Terminal">
+        <SettingRow label={<span id="disable-terminal-label" className="setting-label">Disable Terminal pane</span>} help="Keep the integrated terminal off. Agent commands still follow the permission rules above.">
+          <button type="button" role="switch" aria-labelledby="disable-terminal-label" aria-checked={draft.disableTerminal === true} className="toggle" onClick={() => onChange({ disableTerminal: !draft.disableTerminal })}><i /></button>
+        </SettingRow>
+      </section>
     </div>
-    <p className="settings-note">The default for new threads. Full access is chosen on a thread, from the composer.</p>
-    <SectionHead title="Terminal" />
-    <section className="settings-card" aria-label="Terminal">
-      <SettingRow label={<span id="disable-terminal-label" className="setting-label">Disable Terminal pane</span>} help="Keep the integrated terminal off. Agent commands still follow the permission rules above.">
-        <button type="button" role="switch" aria-labelledby="disable-terminal-label" aria-checked={draft.disableTerminal === true} className="toggle" onClick={() => onChange({ disableTerminal: !draft.disableTerminal })}><i /></button>
-      </SettingRow>
-    </section>
-    <ProtectedPathsCard paths={draft.protectedPaths} onChange={(protectedPaths) => onChange({ protectedPaths })} />
-    <PermissionRulesCard rules={draft.harnessRules ?? []} onChange={(harnessRules) => onChange({ harnessRules })} workspaces={draft.workspaces} workspaceRules={draft.workspaceHarnessRules ?? {}} onWorkspaceChange={(path, rules) => onChange({ workspaceHarnessRules: { ...draft.workspaceHarnessRules, [path]: rules } })} problems={ruleProblems} syncError={rulesError} onRetry={() => { void useAppStore.getState().applyHarnessRules(true).catch(() => {}); }} />
-    <RunLimitsCard limits={draft.harnessLimits} onChange={(harnessLimits) => onChange({ harnessLimits })} spendCapUsd={draft.spendCapUsd} onSpendCapChange={(spendCapUsd) => onChange({ spendCapUsd })} syncError={limitsError} onRetry={() => { void useAppStore.getState().applyHarnessLimits(true); }} />
-    <HooksCard hooks={draft.harnessHooks ?? []} onChange={(harnessHooks) => onChange({ harnessHooks })} syncError={hooksError} onRetry={() => { void useAppStore.getState().applyHarnessHooks(true); }} />
+    <div data-setting-section="perm-protected">
+      <ProtectedPathsCard paths={draft.protectedPaths} onChange={(protectedPaths) => onChange({ protectedPaths })} />
+    </div>
+    <div data-setting-section="perm-rules">
+      <PermissionRulesCard rules={draft.harnessRules ?? []} onChange={(harnessRules) => onChange({ harnessRules })} workspaces={draft.workspaces} workspaceRules={draft.workspaceHarnessRules ?? {}} onWorkspaceChange={(path, rules) => onChange({ workspaceHarnessRules: { ...draft.workspaceHarnessRules, [path]: rules } })} problems={ruleProblems} syncError={rulesError} onRetry={() => { void useAppStore.getState().applyHarnessRules(true).catch(() => {}); }} />
+    </div>
+    <div data-setting-section="perm-limits">
+      <RunLimitsCard limits={draft.harnessLimits} onChange={(harnessLimits) => onChange({ harnessLimits })} spendCapUsd={draft.spendCapUsd} onSpendCapChange={(spendCapUsd) => onChange({ spendCapUsd })} syncError={limitsError} onRetry={() => { void useAppStore.getState().applyHarnessLimits(true); }} />
+    </div>
+  </div>;
+}
+
+function AutomationPanel({ draft, onChange }: { draft: Settings; onChange: (patch: Partial<Settings>) => void }) {
+  const hooksError = useAppStore((state) => state.harnessHooksError);
+  const diagnosticsError = useAppStore((state) => state.harnessDiagnosticsError);
+  return <div className="automation-panel">
+    <div data-setting-section="auto-hooks">
+      <HooksCard hooks={draft.harnessHooks ?? []} onChange={(harnessHooks) => onChange({ harnessHooks })} syncError={hooksError} onRetry={() => { void useAppStore.getState().applyHarnessHooks(true); }} />
+    </div>
+    <div data-setting-section="auto-diagnostics">
+      <DiagnosticsCard diagnostics={draft.harnessDiagnostics ?? { enabled: false, rules: [] }} onChange={(harnessDiagnostics) => onChange({ harnessDiagnostics })} syncError={diagnosticsError} onRetry={() => { void useAppStore.getState().applyHarnessDiagnostics(true); }} />
+    </div>
   </div>;
 }
 
@@ -410,6 +449,9 @@ export function SettingsModal() {
     hostInfo: state.hostInfo,
     providerStatus: state.providerStatus,
     models: state.models,
+    modelLibrary: state.modelLibrary,
+    orchestratorEnabled: state.orchestratorEnabled,
+    usageLedger: state.usageLedger,
     loadModelCatalog: state.loadModelCatalog,
     testModel: state.testModel,
     agents: state.agents,
@@ -439,6 +481,7 @@ export function SettingsModal() {
   const setTab = (next: SettingsTab) => s.setSettingsOpen(true, next);
   const navRef = useRef<HTMLDivElement>(null);
   const [search, setSearch] = useState("");
+  const [pendingSection, setPendingSection] = useState<string | null>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const defaultsAgentId: AgentId = "harness";
   const [draft, setDraft] = useState<Settings>(() => settingsFields(s));
@@ -448,7 +491,51 @@ export function SettingsModal() {
     void s.commitSettings(patch).catch((error) => setNotice(describeError("Could not save settings", error)));
   };
   const visibleTabs = settingsTabsMatching(search);
-  useEffect(() => { bodyRef.current?.scrollTo(0, 0); setSearch(""); }, [tab]);
+  const sectionMatches = search.trim() ? settingsSectionsMatching(search).slice(0, 8) : [];
+  const jumpToSection = (target: SettingsSectionTarget) => {
+    setPendingSection(target.id);
+    if (target.tab !== tab) setTab(target.tab);
+    setSearch("");
+  };
+  const navGroupLabel = SETTINGS_NAV_GROUPS.find((group) => group.tabs.includes(page))?.label ?? "Settings";
+  const navBadge = (item: SettingsTab): { text: string; tone?: "on" } | null => {
+    if (item === "Models & providers") {
+      const enabledModels = (s.modelLibrary ?? []).length;
+      if (enabledModels > 0) return { text: String(enabledModels) };
+      const connected = (s.providerStatus ?? []).filter((provider) => provider.configured).length;
+      return connected > 0 ? { text: String(connected) } : null;
+    }
+    if (item === "Orchestrator") return s.orchestratorEnabled ? { text: "On", tone: "on" } : null;
+    if (item === "Permissions") {
+      const count = draft.harnessRules?.length ?? 0;
+      return count > 0 ? { text: String(count) } : null;
+    }
+    if (item === "Automation") {
+      const count = (draft.harnessHooks?.length ?? 0) + (draft.harnessDiagnostics?.enabled ? 1 : 0);
+      return count > 0 ? { text: String(count) } : null;
+    }
+    if (item === "Usage") {
+      const turns = s.usageLedger?.turns?.length ?? 0;
+      return turns > 0 ? { text: String(turns) } : null;
+    }
+    return null;
+  };
+  useEffect(() => {
+    if (!pendingSection) bodyRef.current?.scrollTo?.(0, 0);
+    setSearch("");
+  }, [tab]);
+  useEffect(() => {
+    if (!pendingSection || page !== tab) return;
+    const root = bodyRef.current;
+    const target = root?.querySelector<HTMLElement>(`[data-setting-section="${pendingSection}"]`);
+    if (!target) return;
+    setPendingSection(null);
+    const reduced = draft.reduceMotion || (typeof window !== "undefined" && Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches));
+    target.scrollIntoView?.({ block: "start", behavior: reduced ? "auto" : "smooth" });
+    target.classList?.add("section-jump-flash");
+    const timer = window.setTimeout(() => target.classList?.remove("section-jump-flash"), 1400);
+    return () => window.clearTimeout(timer);
+  }, [page, tab, pendingSection, draft.reduceMotion]);
   useModalDialog(s.settingsOpen, dialog);
   // The app view steps back while Settings is open and returns as it closes. A
   // root attribute drives that, not an app-wide :has() selector, which the
@@ -546,14 +633,39 @@ export function SettingsModal() {
       <div ref={navRef} className="settings-nav-groups">
         {SETTINGS_NAV_GROUPS.map((group) => {
           const matches = group.tabs.filter((item) => visibleTabs.includes(item));
-          return matches.length ? <div className="settings-nav-group" key={group.label}><span className="settings-nav-label">{group.label}</span>{matches.map((item) => <button key={item} type="button" title={SETTINGS_TAB_LABELS[item]} aria-label={item} aria-current={tab === item ? "page" : undefined} className={tab === item ? "active" : ""} onClick={() => setTab(item)}>{tabIcon(item)}<span>{SETTINGS_TAB_LABELS[item]}</span></button>)}</div> : null;
+          return matches.length ? <div className="settings-nav-group" key={group.label}><span className="settings-nav-label">{group.label}</span>{matches.map((item) => {
+            const badge = navBadge(item);
+            return <button key={item} type="button" title={SETTINGS_TAB_LABELS[item]} aria-label={item} aria-current={tab === item ? "page" : undefined} className={tab === item ? "active" : ""} onClick={() => setTab(item)}>{tabIcon(item)}<span>{SETTINGS_TAB_LABELS[item]}</span>{badge ? <span className={`settings-nav-badge${badge.tone === "on" ? " is-on" : ""}`} aria-hidden="true">{badge.text}</span> : null}</button>;
+          })}</div> : null;
         })}
-        {!visibleTabs.length ? <p className="settings-search-empty" role="status">No settings match. Try “theme”, “model” or “key”.</p> : null}
+        {sectionMatches.length ? (
+          <div className="settings-nav-group settings-jump-group" role="region" aria-label="Jump to setting">
+            <span className="settings-nav-label">Jump to setting</span>
+            {sectionMatches.map((target) => (
+              <button
+                key={target.id}
+                type="button"
+                className="settings-jump-btn"
+                title={`${SETTINGS_TAB_LABELS[target.tab]} · ${target.description}`}
+                onClick={() => jumpToSection(target)}
+              >
+                <span className="settings-jump-title">{target.title}</span>
+                <span className="settings-jump-tab">{SETTINGS_TAB_LABELS[target.tab]}</span>
+              </button>
+            ))}
+          </div>
+        ) : null}
+        {!visibleTabs.length && !sectionMatches.length ? <p className="settings-search-empty" role="status">No settings match. Try “theme”, “model” or “key”.</p> : null}
       </div>
       <div className="settings-version"><img src="/spark.svg" alt="" width="16" height="16" /><span>Glitter {APP_VERSION}</span></div>
     </nav>
     <div className="settings-main">
       <div className="settings-main-bar" data-tauri-drag-region>
+        <span className="settings-breadcrumb" aria-hidden="true">
+          <span>{navGroupLabel}</span>
+          <span className="settings-crumb-sep">/</span>
+          <strong>{SETTINGS_TAB_LABELS[page]}</strong>
+        </span>
         {saveHint}
         <button type="button" className="icon-btn settings-close" aria-label="Close settings" data-tooltip-align="end" data-tooltip="Close  Esc" onClick={discardAndClose}><X size={16} /></button>
       </div>
@@ -563,9 +675,9 @@ export function SettingsModal() {
             <header className={`settings-section-head${page === "Usage" ? " is-usage" : ""}`}>
               {page === "Usage" ? (
                 <div className="usage-page-head">
-                  <div className="usage-page-title">
-                    <h3 id="settings-page-title">Usage stats</h3>
-                    <span className="usage-scope">App usage</span>
+                  <div>
+                    <h3 id="settings-page-title">Usage</h3>
+                    <p>{SETTINGS_TAB_COPY.Usage}</p>
                   </div>
                   <div className="usage-page-actions" ref={setUsageActionsHost} />
                 </div>
@@ -580,123 +692,145 @@ export function SettingsModal() {
         {page === "Orchestrator" ? <OrchestratorPanel draft={draft} onChange={edit} customProviders={customProviders(s.providerStatus ?? [])} onManageProviders={() => setTab("Models & providers")} /> : null}
         {page === "Extensions" ? <Suspense fallback={null}><ExtensionsView embedded /></Suspense> : null}
         {page === "Permissions" ? <PermissionsPanel draft={draft} onChange={edit} /> : null}
+        {page === "Automation" ? <AutomationPanel draft={draft} onChange={edit} /> : null}
         {page === "Threads" ? <div className="archive-panel">
-          <SectionHead title="Thread list" />
-          <section className="settings-card" aria-label="Thread list">
-          <SettingRow label={<label htmlFor="list-since">Show threads updated within</label>} help="A narrower window lists fewer threads per workspace, which keeps very large histories quick to load.">
-            <SelectMenu
-              id="list-since"
-              ariaLabel="Show threads updated within"
-              value={s.listSince ?? "all"}
-              placeholder="All time"
-              options={[
-                { value: "all", label: "All time" },
-                { value: "day", label: "Last day" },
-                { value: "week", label: "Last week" },
-                { value: "month", label: "Last month" },
-              ]}
-              onChange={(value) => {
-                s.setListSince(value === "all" ? null : value as "day" | "week" | "month");
-                if (workspace) void s.selectWorkspace(workspace.id);
-              }}
-            />
-          </SettingRow>
-          </section>
-          <MemoryCard />
-          <SectionHead title="Archived threads" help="Hidden from the sidebar. Restore them, or delete them from Glitter." action={s.threads.some((thread) => thread.archived) ? (
-            <button
-              type="button"
-              className="ghost-btn small"
-              onClick={() => {
-                const count = s.threads.filter((thread) => thread.archived).length;
-                void s.confirm({ title: `Delete ${count} archived thread${count === 1 ? "" : "s"} from Glitter?`, body: ["Their saved conversations and delegated conversations are permanently deleted. This cannot be undone.", worktreeRemovalNote(s.threads, s.threads.filter((thread) => thread.archived).map((thread) => thread.sessionId))].filter(Boolean).join(" "), confirmLabel: "Delete all", danger: true }).then((ok) => {
-                  if (!ok) return;
-                  for (const thread of s.threads.filter((item) => item.archived)) s.deleteThread(thread.sessionId);
-                });
-              }}
-            >
-              <Trash2 size={11} />Delete all
-            </button>
-          ) : undefined} />
-          <ul className="archive-list">
-            {s.threads.filter((thread) => thread.archived).slice().sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)).map((thread) => {
-              const workspace = s.workspaces.find((item) => item.path === thread.workspacePath);
-              return (
-                <li key={thread.sessionId}>
-                  <AgentMark size={22} />
-                  <span className="model-copy">
-                    <span className="model-name">{thread.title}</span>
-                    <span className="model-meta">{workspace?.name ?? thread.workspacePath} · {relativeTime(thread.updatedAt)}</span>
-                  </span>
-                  <button type="button" className="ghost-btn small" onClick={() => s.archiveThread(thread.sessionId, false)}><ArchiveRestore size={11} />Restore</button>
-                  <button
-                    type="button"
-                    className="ghost-btn small"
-                    onClick={() => {
-                      void s.confirm({ title: `Delete “${thread.title}” from Glitter?`, body: ["Its saved conversation and delegated conversations are permanently deleted. This cannot be undone.", worktreeRemovalNote(s.threads, [thread.sessionId])].filter(Boolean).join(" "), confirmLabel: "Delete", danger: true }).then((ok) => { if (ok) void s.deleteThread(thread.sessionId); });
-                    }}
-                  >
-                    <Trash2 size={11} />Delete
-                  </button>
-                </li>
-              );
-            })}
-            {!s.threads.some((thread) => thread.archived) ? <li className="missing"><ArchiveRestore size={22} aria-hidden="true" /><span><strong>Nothing archived</strong><span className="model-meta">Archived threads appear here. Your active threads are in the sidebar.</span></span></li> : null}
-          </ul>
+          <div data-setting-section="threads-list">
+            <SectionHead title="Thread list" />
+            <section className="settings-card" aria-label="Thread list">
+            <SettingRow label={<label htmlFor="list-since">Show threads updated within</label>} help="A narrower window lists fewer threads per workspace, which keeps very large histories quick to load.">
+              <SelectMenu
+                id="list-since"
+                ariaLabel="Show threads updated within"
+                value={s.listSince ?? "all"}
+                placeholder="All time"
+                options={[
+                  { value: "all", label: "All time" },
+                  { value: "day", label: "Last day" },
+                  { value: "week", label: "Last week" },
+                  { value: "month", label: "Last month" },
+                ]}
+                onChange={(value) => {
+                  s.setListSince(value === "all" ? null : value as "day" | "week" | "month");
+                  if (workspace) void s.selectWorkspace(workspace.id);
+                }}
+              />
+            </SettingRow>
+            </section>
+          </div>
+          <div data-setting-section="threads-memory">
+            <MemoryCard />
+          </div>
+          <div data-setting-section="threads-archive">
+            <SectionHead title="Archived threads" help="Hidden from the sidebar. Restore them, or delete them from Glitter." action={s.threads.some((thread) => thread.archived) ? (
+              <button
+                type="button"
+                className="ghost-btn small"
+                onClick={() => {
+                  const count = s.threads.filter((thread) => thread.archived).length;
+                  void s.confirm({ title: `Delete ${count} archived thread${count === 1 ? "" : "s"} from Glitter?`, body: ["Their saved conversations and delegated conversations are permanently deleted. This cannot be undone.", worktreeRemovalNote(s.threads, s.threads.filter((thread) => thread.archived).map((thread) => thread.sessionId))].filter(Boolean).join(" "), confirmLabel: "Delete all", danger: true }).then((ok) => {
+                    if (!ok) return;
+                    for (const thread of s.threads.filter((item) => item.archived)) s.deleteThread(thread.sessionId);
+                  });
+                }}
+              >
+                <Trash2 size={11} />Delete all
+              </button>
+            ) : undefined} />
+            <ul className="archive-list">
+              {s.threads.filter((thread) => thread.archived).slice().sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)).map((thread) => {
+                const workspace = s.workspaces.find((item) => item.path === thread.workspacePath);
+                return (
+                  <li key={thread.sessionId}>
+                    <AgentMark size={22} />
+                    <span className="model-copy">
+                      <span className="model-name">{thread.title}</span>
+                      <span className="model-meta">{workspace?.name ?? thread.workspacePath} · {relativeTime(thread.updatedAt)}</span>
+                    </span>
+                    <button type="button" className="ghost-btn small" onClick={() => s.archiveThread(thread.sessionId, false)}><ArchiveRestore size={11} />Restore</button>
+                    <button
+                      type="button"
+                      className="ghost-btn small"
+                      onClick={() => {
+                        void s.confirm({ title: `Delete “${thread.title}” from Glitter?`, body: ["Its saved conversation and delegated conversations are permanently deleted. This cannot be undone.", worktreeRemovalNote(s.threads, [thread.sessionId])].filter(Boolean).join(" "), confirmLabel: "Delete", danger: true }).then((ok) => { if (ok) void s.deleteThread(thread.sessionId); });
+                      }}
+                    >
+                      <Trash2 size={11} />Delete
+                    </button>
+                  </li>
+                );
+              })}
+              {!s.threads.some((thread) => thread.archived) ? <li className="missing"><ArchiveRestore size={22} aria-hidden="true" /><span><strong>Nothing archived</strong><span className="model-meta">Archived threads appear here. Your active threads are in the sidebar.</span></span></li> : null}
+            </ul>
+          </div>
         </div> : null}
         {page === "General" ? <>
-          <SectionHead title="Workspace" />
-          <section className="settings-card" aria-label="General">
-            <SettingRow label={<label htmlFor="editor-choice">Open files in</label>} help="Used by Open file in Changes, Files and the task monitor. An editor that is not installed reports an error instead of opening.">
-              <SelectMenu id="editor-choice" ariaLabel="Open files in" value={draft.editor ?? "default"} placeholder="System default" options={EDITOR_CHOICES.map((id) => ({ value: id, label: EDITOR_LABELS[id] }))} onChange={(value) => edit({ editor: value as EditorChoice })} />
-            </SettingRow>
-            <SettingRow label={<span id="notifications-label" className="setting-label">Notifications</span>} help="Notify when a turn finishes or needs approval while you’re elsewhere.">
-              <button type="button" role="switch" aria-labelledby="notifications-label" aria-checked={s.notifications !== false} className="toggle" onClick={() => void s.commitSettings({ notifications: !(s.notifications !== false) })}><i /></button>
-            </SettingRow>
-          </section>
-          <SectionHead title="Suggestions" />
-          <section className="settings-card" aria-label="Suggestions">
-            <SettingRow label={<span id="suggestions-label" className="setting-label">Smart suggestions</span>} help="On a new thread, the agent predicts what to do next from file names, branch and thread titles — file contents are never sent. At most once a minute per workspace, on the provider’s normal usage.">
-              <button type="button" role="switch" aria-labelledby="suggestions-label" aria-checked={draft.suggestionsEnabled === true} className="toggle" onClick={() => edit({ suggestionsEnabled: !draft.suggestionsEnabled })}><i /></button>
-            </SettingRow>
-            {draft.suggestionsEnabled ? <>
-              <SettingRow label={<label htmlFor="suggestions-model">Suggestion model</label>} help={suggestCatalog.error ?? undefined}>
-                <SelectMenu id="suggestions-model" ariaLabel="Suggestion model" icon={draft.suggestionsModelId && selectedSuggest ? <ModelIcon modelId={selectedSuggest.modelId} providerId={selectedSuggest.providerId} size={15} fallback={<AgentMark id={suggestionAgentId} size={15} />} /> : undefined} value={suggestModelValue} placeholder={suggestCatalog.loading ? "Loading models…" : "Cheapest available"} options={suggestModelOptions} disabled={suggestCatalog.loading} onChange={(value) => { const model = suggestByKey.get(value); if (model) edit({ suggestionsModelId: model.modelId }); else if (!value) edit({ suggestionsModelId: undefined }); }} />
+          <div data-setting-section="gen-workspace">
+            <SectionHead title="Workspace" />
+            <section className="settings-card" aria-label="General">
+              <SettingRow label={<label htmlFor="editor-choice">Open files in</label>} help="Used by Open file in Changes, Files and the task monitor. An editor that is not installed reports an error instead of opening.">
+                <SelectMenu id="editor-choice" ariaLabel="Open files in" value={draft.editor ?? "default"} placeholder="System default" options={EDITOR_CHOICES.map((id) => ({ value: id, label: EDITOR_LABELS[id] }))} onChange={(value) => edit({ editor: value as EditorChoice })} />
               </SettingRow>
-            </> : null}
-          </section>
+              <SettingRow label={<span id="notifications-label" className="setting-label">Notifications</span>} help="Notify when a turn finishes or needs approval while you’re elsewhere.">
+                <button type="button" role="switch" aria-labelledby="notifications-label" aria-checked={s.notifications !== false} className="toggle" onClick={() => void s.commitSettings({ notifications: !(s.notifications !== false) })}><i /></button>
+              </SettingRow>
+            </section>
+          </div>
+          <div data-setting-section="gen-suggestions">
+            <SectionHead title="Suggestions" />
+            <section className="settings-card" aria-label="Suggestions">
+              <SettingRow label={<span id="suggestions-label" className="setting-label">Smart suggestions</span>} help="On a new thread, the agent predicts what to do next from file names, branch and thread titles — file contents are never sent. At most once a minute per workspace, on the provider’s normal usage.">
+                <button type="button" role="switch" aria-labelledby="suggestions-label" aria-checked={draft.suggestionsEnabled === true} className="toggle" onClick={() => edit({ suggestionsEnabled: !draft.suggestionsEnabled })}><i /></button>
+              </SettingRow>
+              {draft.suggestionsEnabled ? <>
+                <SettingRow label={<label htmlFor="suggestions-model">Suggestion model</label>} help={suggestCatalog.error ?? undefined}>
+                  <SelectMenu id="suggestions-model" ariaLabel="Suggestion model" icon={draft.suggestionsModelId && selectedSuggest ? <ModelIcon modelId={selectedSuggest.modelId} providerId={selectedSuggest.providerId} size={15} fallback={<AgentMark id={suggestionAgentId} size={15} />} /> : undefined} value={suggestModelValue} placeholder={suggestCatalog.loading ? "Loading models…" : "Cheapest available"} options={suggestModelOptions} disabled={suggestCatalog.loading} onChange={(value) => { const model = suggestByKey.get(value); if (model) edit({ suggestionsModelId: model.modelId }); else if (!value) edit({ suggestionsModelId: undefined }); }} />
+                </SettingRow>
+              </> : null}
+            </section>
+          </div>
         </> : null}
         {page === "Theme" ? <ThemePanel draft={draft} onChange={edit} zoom={s.zoom} onZoom={s.zoomBy} /> : null}
         {page === "Shortcuts" ? <>
-          <CustomCommandsCard commands={draft.customCommands ?? []} onChange={(customCommands) => edit({ customCommands })} />
-          <ShortcutsPanel overrides={draft.shortcutOverrides ?? {}} onChange={(shortcutOverrides) => edit({ shortcutOverrides })} />
+          <div data-setting-section="short-commands">
+            <CustomCommandsCard commands={draft.customCommands ?? []} onChange={(customCommands) => edit({ customCommands })} />
+          </div>
+          <div data-setting-section="short-keys">
+            <ShortcutsPanel overrides={draft.shortcutOverrides ?? {}} onChange={(shortcutOverrides) => edit({ shortcutOverrides })} />
+          </div>
         </> : null}
-        {page === "Usage" ? <Suspense fallback={null}><UsageView embedded actionsHost={usageActionsHost} /></Suspense> : null}
+        {page === "Usage" ? <div data-setting-section="usage-telemetry"><Suspense fallback={null}><UsageView embedded actionsHost={usageActionsHost} /></Suspense></div> : null}
         {page === "Diagnostics" ? <>
-          <SectionHead title="This app" action={<span className="row diagnostics-actions">
-            <button type="button" className="ghost-btn small" onClick={() => void copyDiagnostics()}>Copy diagnostics</button>
-            {isTauri() ? <button type="button" className="ghost-btn small" onClick={() => void openLogFolder().then((path) => setNotice(`Opened logs. Current file: ${path}`)).catch((error) => setNotice(describeError("Could not open the log folder", error)))}><FolderOpen size={11} />Open logs</button> : null}
-          </span>} />
-          <div className="diagnostics">
-            <Fact label="Glitter">{APP_VERSION}{s.preview ? " · preview mode, commands unavailable" : ""}</Fact>
-            <Fact label="Agent" title={thread?.sessionId}>{thread ? `${AGENT_LABELS.harness} · ${thread.title} · ${thread.status}` : `${AGENT_LABELS[defaultsAgentId]} (no thread open)`}</Fact>
-            <Fact label="Workspace" title={workspace?.path}>{workspace?.name ?? "none open"}</Fact>
-            <Fact label="Workspace trust" title="Trusted workspaces load their skills and rules">{!workspace?.grantId ? "—" : workspace.trusted ? "trusted — skills and rules load" : "untrusted — skills and rules do not load"}{workspace?.grantId ? <>{" · "}<button type="button" className="text-btn" onClick={() => { if (workspace.trusted) { void s.confirm({ title: `Stop trusting ${workspace.name}?`, body: "Its skills and rules will no longer load.", confirmLabel: "Stop trusting", danger: true }).then((ok) => { if (ok) void s.untrustWorkspace(workspace.id); }); } else { void s.openTrustDialog(workspace.id); } }}>{workspace.trusted ? "untrust" : "trust this workspace"}</button></> : null}</Fact>
-            <Fact label="Workspaces">{s.workspaces.length}</Fact>
-            <Fact label="Threads in memory">{s.threads.length}</Fact>
-            <Fact label="Agent process">{s.hostInfo ? "running" : "not started"}</Fact>
-            <Fact label="Command sandbox" title={s.hostInfo?.isolation?.cwd}>{s.hostInfo?.isolation ? `${s.hostInfo.isolation.osSandbox} (${s.hostInfo.isolation.platform}) · ${s.hostInfo.isolation.env} environment` : "unknown until the agent starts"}</Fact>
+          <div data-setting-section="diag-health">
+            <SectionHead title="This app" action={<span className="row diagnostics-actions">
+              <button type="button" className="ghost-btn small" onClick={() => void copyDiagnostics()}>Copy diagnostics</button>
+              {isTauri() ? <button type="button" className="ghost-btn small" onClick={() => void openLogFolder().then((path) => setNotice(`Opened logs. Current file: ${path}`)).catch((error) => setNotice(describeError("Could not open the log folder", error)))}><FolderOpen size={11} />Open logs</button> : null}
+            </span>} />
+            <div className="diagnostics">
+              <Fact label="Glitter">{APP_VERSION}{s.preview ? " · preview mode, commands unavailable" : ""}</Fact>
+              <Fact label="Agent" title={thread?.sessionId}>{thread ? `${AGENT_LABELS.harness} · ${thread.title} · ${thread.status}` : `${AGENT_LABELS[defaultsAgentId]} (no thread open)`}</Fact>
+              <Fact label="Workspace" title={workspace?.path}>{workspace?.name ?? "none open"}</Fact>
+              <Fact label="Workspace trust" title="Trusted workspaces load their skills and rules">{!workspace?.grantId ? "—" : workspace.trusted ? "trusted — skills and rules load" : "untrusted — skills and rules do not load"}{workspace?.grantId ? <>{" · "}<button type="button" className="text-btn" onClick={() => { if (workspace.trusted) { void s.confirm({ title: `Stop trusting ${workspace.name}?`, body: "Its skills and rules will no longer load.", confirmLabel: "Stop trusting", danger: true }).then((ok) => { if (ok) void s.untrustWorkspace(workspace.id); }); } else { void s.openTrustDialog(workspace.id); } }}>{workspace.trusted ? "untrust" : "trust this workspace"}</button></> : null}</Fact>
+              <Fact label="Workspaces">{s.workspaces.length}</Fact>
+              <Fact label="Threads in memory">{s.threads.length}</Fact>
+              <Fact label="Agent process">{s.hostInfo ? "running" : "not started"}</Fact>
+              <Fact label="Command sandbox" title={s.hostInfo?.isolation?.cwd}>{s.hostInfo?.isolation ? `${s.hostInfo.isolation.osSandbox} (${s.hostInfo.isolation.platform}) · ${s.hostInfo.isolation.env} environment` : "unknown until the agent starts"}</Fact>
+            </div>
+          </div>
+          <div data-setting-section="diag-about" className="about">
+            <SectionHead title="About & privacy" />
+            <div className="settings-card">
+              <div className="about-identity"><span className="about-mark"><img src="/spark.svg" alt="" /></span><div><h4>Glitter</h4><span className="about-version">Version {APP_VERSION}</span></div></div>
+              <div className="about-copy">
+                <h5>What Glitter is</h5>
+                <p>An independent agent harness. Its agent runs on this Mac and calls the providers you connect. You can use your ChatGPT plan, an API key, or a local server. The same agent runs in the terminal as <code>glitter</code>.</p>
+              </div>
+              <div className="about-copy">
+                <h5>Privacy and your data</h5>
+                <p>Prompts and the workspace context the agent reads go only to the provider that thread uses, under that provider’s data policy. Credentials stay in your Mac’s Keychain. Threads, usage and logs are kept on this Mac.</p>
+              </div>
+            </div>
           </div>
         </> : null}
-        {page === "About" ? <div className="about">
-          <div className="settings-card">
-            <div className="about-identity"><span className="about-mark"><img src="/spark.svg" alt="" /></span><div><h4>Glitter</h4><span className="about-version">Version {APP_VERSION}</span></div></div>
-          </div>
-          <SectionHead title="What Glitter is" />
-          <p>An independent agent harness. Its agent runs on this Mac and calls the model providers you connect, with your own keys. The same agent runs in the terminal as <code>glitter</code>. Not affiliated with any model provider.</p>
-          <SectionHead title="Privacy and your data" />
-          <p>Prompts and the workspace context the agent reads go only to the provider that thread uses, under that provider’s data policy. Keys stay in your Mac’s keychain. Threads, usage and logs are kept on this Mac.</p>
-        </div> : null}
           </div>
         </div>
       </fieldset>

@@ -13,6 +13,7 @@ export type BrandMark =
 const PROVIDER_SLUG: Record<string, string> = {
   anthropic: "claude",
   openai: "openai",
+  chatgpt: "openai",
   google: "gemini",
   openrouter: "openrouter",
   cline: "cline",
@@ -29,6 +30,7 @@ const PROVIDER_SLUG: Record<string, string> = {
 const PROVIDER_GLYPH: Record<string, { glyph: string; tone: string }> = {
   anthropic: { glyph: "A", tone: "anthropic" },
   openai: { glyph: "OA", tone: "openai" },
+  chatgpt: { glyph: "OA", tone: "openai" },
   google: { glyph: "Ge", tone: "gemini" },
   openrouter: { glyph: "OR", tone: "openrouter" },
   cline: { glyph: "Cl", tone: "cline" },

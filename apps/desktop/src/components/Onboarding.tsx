@@ -5,6 +5,7 @@ import { isTauri } from "../lib/format";
 import { useModalDialog } from "../lib/dialogFocus";
 import { usePresence } from "../lib/presence";
 import { readyAgents, useAppStore } from "../lib/store";
+import { ChatGptSignInButton } from "./ChatGptPlan";
 import { EmberTiles } from "./EmberTiles";
 
 export function Onboarding() {
@@ -15,6 +16,11 @@ export function Onboarding() {
     preview: state.preview,
     settingsOpen: state.settingsOpen,
     error: state.error,
+    chatGptStatus: state.chatGptStatus,
+    chatGptError: state.chatGptError,
+    chatGptBusy: state.chatGptBusy,
+    signInChatGpt: state.signInChatGpt,
+    cancelChatGpt: state.cancelChatGpt,
     refreshDetection: state.refreshDetection,
     chooseProject: state.chooseProject,
     enterPreview: state.enterPreview,
@@ -25,7 +31,7 @@ export function Onboarding() {
   const [error, setError] = useState("");
   const [checking, setChecking] = useState(false);
   const browserPreview = !isTauri();
-  // The agent is ready once a model provider has a key.
+  // Detection counts connected plans and API providers.
   const ready = readyAgents(s).length > 0;
   // The window opens before detection finishes. Until it has, "no key" is not
   // a fact yet, so none of these welcome states may show.
@@ -49,18 +55,25 @@ export function Onboarding() {
     </h2>
     <p>
       {browserPreview ? "The browser preview never calls a model provider. Use the Glitter desktop window to work for real, or explore the interface here."
-        : needsSetup ? "Glitter’s agent runs on this Mac and calls the model provider you choose — Anthropic, OpenAI, OpenRouter and more — with your own API key. Keys stay in your Mac’s keychain."
+        : needsSetup ? "Connect your ChatGPT plan or add an API key for a model provider. Glitter stores your credentials in your Mac’s Keychain."
         : needsProject ? "Your agent is ready. Open a workspace, then start a thread."
         : "Glitter is an agent harness for your code. Connect a model provider to start."}
     </p>
     {(error || s.error) && <p role="alert">{error || s.error}</p>}
+    {needsSetup && (s.chatGptError || s.chatGptStatus?.error) ? <p role="alert">{s.chatGptError || s.chatGptStatus?.error}</p> : null}
+    {needsSetup && s.chatGptStatus?.pending ? <p role="status">Finish signing in in your browser, then return to Glitter.</p> : null}
     <div className="row" style={{ justifyContent: "flex-start", flexWrap: "wrap" }}>
       {browserPreview ? (
         <button className="primary" onClick={s.enterPreview}>Explore the interface</button>
       ) : needsProject ? (
         <button className="primary" onClick={() => { setDismissed(true); void s.chooseProject(); }}>Open a workspace</button>
       ) : (
-        <button className="primary" onClick={openProviders}>Add a provider key</button>
+        <>
+          {s.chatGptStatus?.pending ? <button type="button" className="chip" disabled={s.chatGptBusy} onClick={() => void s.cancelChatGpt()}>Cancel sign-in</button>
+            : s.chatGptStatus?.accounts.length ? <button type="button" className="primary" onClick={openProviders}>Manage ChatGPT accounts</button>
+              : <ChatGptSignInButton disabled={s.chatGptBusy} onClick={() => void s.signInChatGpt()} />}
+          <button type="button" className="secondary" onClick={openProviders}>Add a provider key</button>
+        </>
       )}
       {!browserPreview && !needsProject ? (
         <button className="chip" disabled={checking} onClick={() => { setChecking(true); setError(""); void s.refreshDetection().catch((cause) => setError(describeError("Could not continue", cause))).finally(() => setChecking(false)); }}>{checking ? "Checking…" : "Recheck"}</button>

@@ -2,6 +2,7 @@ import { realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { createInterface, type Interface } from "node:readline";
+import { AcpServer } from "./acp/server.js";
 import { HarnessHost, type HarnessModel } from "./harness/host.js";
 import { mcpConfigFingerprints } from "./harness/mcp-config.js";
 import type { McpAuthorization } from "./harness/mcp.js";
@@ -55,12 +56,20 @@ async function main(argv: string[]): Promise<number> {
     authorization = { workspaceTrusted: true, ...fingerprints };
   }
 
-  // A headless text run prints the reply on stdout and its steps on stderr; JSON runs print only their JSON.
-  const renderer = !args.print
-    ? new Renderer(process.stdout, process.stdout, { verbose: args.verbose })
-    : args.outputFormat === "text" ? new Renderer(process.stdout, process.stderr, { verbose: args.verbose }) : new Renderer(null, null, { verbose: false });
+  // ACP owns stdout as a JSON-RPC stream: no renderer text may reach it, and
+  // host events go to the ACP adapter instead of the terminal Session.
+  const isAcp = args.command === "acp";
+  let acpServer: AcpServer | undefined;
+  const renderer = isAcp
+    ? new Renderer(null, null, { verbose: false })
+    : !args.print
+      ? new Renderer(process.stdout, process.stdout, { verbose: args.verbose })
+      : args.outputFormat === "text" ? new Renderer(process.stdout, process.stderr, { verbose: args.verbose }) : new Renderer(null, null, { verbose: false });
   const session = new Session(renderer, args);
-  const host = new HarnessHost((event, payload) => session.event(event, payload as Json), new SessionStore(dataDir), fetch, {}, () => authorization);
+  const host = new HarnessHost((event, payload) => {
+    if (isAcp) acpServer?.onHostEvent(event, payload as Json);
+    else session.event(event, payload as Json);
+  }, new SessionStore(dataDir), fetch, {}, () => authorization);
   session.host = host;
   host.setCredentials(credentials);
   host.setMcpOAuthTokens(keychainMcpOAuthTokens({ keychain: args.keychain }));
@@ -68,6 +77,7 @@ async function main(argv: string[]): Promise<number> {
   if (ruleProblems.length && !args.print) renderer.notice(`Some saved permission rules were skipped: ${ruleProblems.join(" ")}`);
   if (defaults.limits) host.setLimits(defaults.limits);
   if (defaults.hooks) host.setHooks(defaults.hooks);
+  if (defaults.diagnostics) host.setDiagnostics(defaults.diagnostics);
   if (defaults.fallbacks) host.setFallbacks(defaults.fallbacks);
 
   try {
@@ -80,6 +90,18 @@ async function main(argv: string[]): Promise<number> {
     }
     if (args.command === "models") return await listModels(host);
     if (args.command === "sessions") return await listSessions(host, workspaceRoot);
+    if (isAcp) {
+      acpServer = new AcpServer({
+        host,
+        approvalMode: args.permission ? PERMISSIONS[args.permission] : defaults.approvalMode ?? "onRequest",
+        modelId: args.model ?? defaults.modelId,
+        effort: args.effort ?? defaults.effort,
+        validateWorkspace: (cwd) => workspaceProblem(cwd),
+      });
+      // Resolves when the editor closes stdin; the finally below then stops the host.
+      await acpServer.run();
+      return 0;
+    }
 
     const approvalMode = args.permission ? PERMISSIONS[args.permission] : defaults.approvalMode ?? "onRequest";
     const opened = await session.open({ workspaceRoot, approvalMode, modelId: args.model ?? (args.resume || args.continueLast ? undefined : defaults.modelId), effort: args.effort ?? defaults.effort });
@@ -91,20 +113,27 @@ async function main(argv: string[]): Promise<number> {
   }
 }
 
-function workspaceOf(cwd: string | undefined): string {
+/** Why a folder cannot be a workspace, or null. Shared with the ACP `session/new` guard. */
+function workspaceProblem(cwd: string | undefined): string | null {
   const path = resolve(cwd ?? process.cwd());
   let real: string;
   try {
     real = realpathSync(path);
-    if (!statSync(real).isDirectory()) throw new Error("not a folder");
+    if (!statSync(real).isDirectory()) return `${path} is not a folder.`;
   } catch {
-    throw new UsageError(`${path} is not a folder.`);
+    return `${path} is not a folder.`;
   }
-  if (real === "/" || real === realpathSync(homedir())) {
-    process.stderr.write(`glitter: working in ${real} gives the agent your whole ${real === "/" ? "disk" : "home folder"}. Run it inside a project folder instead.\n`);
-    process.exit(2);
-  }
-  return real;
+  if (real === "/" || real === realpathSync(homedir())) return `working in ${real} gives the agent your whole ${real === "/" ? "disk" : "home folder"}. Run it inside a project folder instead.`;
+  return null;
+}
+
+function workspaceOf(cwd: string | undefined): string {
+  const path = resolve(cwd ?? process.cwd());
+  const problem = workspaceProblem(cwd);
+  if (!problem) return realpathSync(path);
+  if (problem.endsWith("is not a folder.")) throw new UsageError(problem);
+  process.stderr.write(`glitter: ${problem}\n`);
+  process.exit(2);
 }
 
 async function listModels(host: HarnessHost): Promise<number> {

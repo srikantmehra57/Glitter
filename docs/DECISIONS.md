@@ -400,6 +400,23 @@ must respect. Don't log routine changes here; they belong in git history and
   bundle ships `cli.js`, and `npm run install:cli` writes a launcher that runs
   it with the bundled Node rather than a system Node.
 
+### ChatGPT plan usage sends requests through the built-in agent
+
+- **Date:** 2026-11-25
+- **Decision:** The desktop app uses the public [Sign in with ChatGPT flow for
+  open-source clients](https://developers.openai.com/siwc/token-sharing-open-source).
+  The bundled bridge verifies the loopback OAuth result and renews the active
+  account's tokens. Rust opens the system browser and stores the registrations
+  and credentials in a single Keychain entry. The renderer receives account
+  labels and consent status. Model discovery and inference use the active
+  account's bearer token against OpenAI's public API.
+- **Consequences:** The `chatgpt` provider keeps library selections distinct
+  from the `openai` API-key provider. Its picker shows saved models available
+  on the active account. Calls use the stateless streaming Responses API with
+  local tools declared in the input. Plan usage errors stop the selected run
+  and the user can review their limits in ChatGPT Settings. OAuth management
+  runs in the desktop bridge.
+
 ### A Harness session has one writer, even across processes
 
 - **Date:** 2026-11-15
@@ -746,6 +763,79 @@ must respect. Don't log routine changes here; they belong in git history and
   compatibility remain open. Whether hooks improve task outcomes is unmeasured
   (D1).
 
+### Diagnostics are opt-in commands matched to edited file extensions
+
+- **Date:** 2026-11-20
+- **Decision:** Settings → Permissions exposes post-edit diagnostics: an enable
+  switch and a list of { extensions, command } rules. After a successful
+  `write_file`, `edit_file` or `multi_edit`, the harness runs the commands whose
+  extensions match the changed file's path (case-insensitive suffix match, so
+  `.d.ts` works) in the workspace seatbelt sandbox with no network. Rules are
+  bounded to 12, ten dot-prefixed extensions of at most 16 bytes each and a
+  4,096-byte command; a command gets a 60 s timeout and a 100 KB output cap. A
+  failing or unstartable command is reported as a notice and never fails the
+  turn. The settings travel through the same serialized bridge pipeline as
+  hooks, rules, limits and fallbacks, are re-applied on a bridge restart, and
+  are read by the CLI.
+- **Model-visible output:** A bounded slice is appended to that edit's tool
+  result under a label that says it is informational and not instructions. Each
+  rule contributes at most 2,000 characters and all rules on one edit at most
+  4,000, using the same discipline as post-tool hooks. The command itself is
+  never sent to the model because it can hold a secret; the user's notice is the
+  source of truth and includes the exit status. Diagnostics do not run for
+  read-only delegated children. This extends the hook output path rather than
+  adding a second injection point into the tool result.
+- **Rationale:** Compilers and linters already exist in a project's toolchain;
+  feeding their errors back automatically saves the agent a bash round trip and
+  lets it self-correct. Keeping the feed opt-in and command-based avoids shipping
+  an LSP client with its own process lifecycle, and running it in the existing
+  offline sandbox keeps the trust boundary unchanged. A user can express the
+  same command as a hook, but a hook matches a tool name, cannot be turned off
+  with one switch and is not scoped to the file just edited.
+- **Residuals:** No automatic language-server discovery, no structured
+  file/line/severity parsing and no pre-edit diagnostics. Whether the feed
+  improves task success or token use is unmeasured (D1/D2.6).
+
+### The built-in agent speaks ACP as a CLI mode
+
+- **Date:** 2026-11-21
+- **Decision:** `glitter acp` serves the Agent Client Protocol v1 as newline-
+  delimited JSON-RPC on stdin/stdout, so editors such as Zed can drive the same
+  HarnessHost the app and the terminal CLI use. It supports `initialize`,
+  `session/new`, `session/prompt`, `session/cancel`, `session/close` and
+  `shutdown`, streams `session/update` notifications (message/thought chunks,
+  tool calls and plans), and maps `approval` events to
+  `session/request_permission`: `allow_once`, `allow_always` (only for a choice
+  that actually carries a thread-scoped grant) and `reject_once`. Only a valid
+  selection of an offered choice is honored. An invalid response denies a
+  pending call; a retracted approval (`approvalResolved`, Stop or expiry)
+  ignores queued and late answers.
+  The adapter streams the first text item and its later deltas, not the
+  terminal item's full text. Permission requests for visible tools share the
+  transcript item id with tool updates; Harness still decides by approval id.
+  The editor session's cwd goes through the same guard that refuses `/` and the
+  home folder in the terminal CLI. `configOptions` is empty: model, effort and
+  approval mode are chosen with CLI flags or in Settings, not per editor session.
+- **Trust boundary:** This is another trusted host process, like the `glitter`
+  CLI — it reads the same Keychain credentials, applies the same saved rules,
+  protected paths, limits, hooks, diagnostics and fallbacks, uses the same
+  per-session leases and runs the same offline seatbelt. No bridge verb, native
+  command or webview capability was added. stdout carries only JSON-RPC; the
+  renderer is null and human diagnostics go to stderr, so terminal output can
+  never corrupt the protocol stream. The old decision to retire third-party ACP
+  *agents* is unchanged: Glitter still runs only Harness; this adds an ACP
+  *client* surface for that agent.
+- **Rationale:** ACP is the cheap entry into editors — no VS Code/JetBrains
+  extension to ship — and reusing the CLI's host setup keeps the sandboxed
+  agent, scoped approvals, per-session store writer and credential handling in
+  exactly one implementation. A dedicated VS Code extension remains open if an
+  editor needs richer UI than ACP provides.
+- **Residuals:** `session/list` and `session/load` are not implemented or
+  advertised. No `fs/read_text_file`/`fs/write_text_file`, image prompts or
+  editor-side config options; permission requests carry a coarse tool kind,
+  not the full approval subject. A scripted client drives the
+  deterministic tests; no live Zed/OpenHands round-trip has been run.
+
 ### A thread opens on its newest transcript page
 
 - **Date:** 2026-11-16
@@ -1039,9 +1129,11 @@ must respect. Don't log routine changes here; they belong in git history and
   `text/event-stream` connection to the configured URL, waits for an `endpoint`
   event, verifies that the announced POST endpoint has the exact same origin as
   the configured URL, and routes JSON-RPC responses and catalog-change
-  notifications arriving on the SSE stream. Both stdio and HTTP exchanges also
-  list `resources/list` and `prompts/list` when the server advertises
-  `capabilities.resources` or `capabilities.prompts` during `initialize()`,
+  notifications arriving on the SSE stream. One opening deadline covers the
+  GET response headers and the endpoint event; it is cleared on handshake
+  completion so it does not limit the lifetime of a healthy stream. Both
+  stdio and HTTP exchanges list `resources/list` and `prompts/list` when the
+  server advertises `capabilities.resources` or `capabilities.prompts` during `initialize()`,
   refresh them on `notifications/resources/list_changed` and
   `notifications/prompts/list_changed`, and expose deferred `mcp_read_resource`
   and `mcp_get_prompt` tools discovered through `tool_search`. Both tools use
@@ -2738,3 +2830,31 @@ must respect. Don't log routine changes here; they belong in git history and
   protected workspace `.glitter/**` rules, and shares the same store between
   the desktop app and CLI without exposing secrets or raw shell access to
   other repositories' memories.
+
+### Seam replaces Frost & Ember
+
+- **Date:** 2026-11-24
+- **Decision:** The visual identity is **Seam**, built from the Glitter mark:
+  matte stone surfaces (Obsidian dark, Basalt and true black intensities,
+  Travertine light) and one hairline of molten light — the seam — as the only
+  signal for what is chosen, focused or live. Type has two voices: the system
+  sans for words (the user's messages, titles, the agent's answer) and mono
+  for the agent's work, with small mono capitals as engraved labels. There is
+  no serif: a display serif was tried for titles and the user's messages and
+  removed on request the same day. Primary buttons and Send are ink slabs in every
+  accent; the accent never fills a button. The chrome uses the app's own glyph
+  set (`components/Glyph.tsx`) and lucide is drawn at the same hairline. A new
+  thread is the workspace's title page with four numbered suggestion cards on a
+  composer that stays docked at the foot; the launch assembles the mark. This
+  supersedes "Frost & Ember: glass chrome, solid reading surfaces, ember
+  accent"; its rule that reading surfaces are never translucent still holds.
+- **Reason:** The previous look leaned on patterns common to AI products —
+  gradient accent fills, centred "what should we build" prompts, sparkle marks,
+  chip rows, glowing frames. Deriving the system from the mark gives Glitter a
+  recognisable identity, and setting the user's message as the heading of each
+  turn lets a long thread read as a document.
+- **Consequences:** Saved theme, intensity and accent values are unchanged (the
+  `ember` id now means molten gold). Appearance → Font sets every word in the
+  interface, titles included. A circle added to the chrome must join the `corner-shape: round`
+  list. The seam's only loop is the bead on a running composer; everything else
+  that lights does so once.

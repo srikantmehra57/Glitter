@@ -42,6 +42,37 @@ pub fn grants_store(raw: &str) -> Result<(), String> {
     Err("Secure credential storage is unavailable on this platform".into())
 }
 
+/// A single Keychain record keeps ChatGPT registrations and rotating tokens
+/// atomic. These functions are only used by the bundled bridge handshake.
+pub fn chatgpt_credentials() -> Result<Option<serde_json::Value>, String> {
+    let _guard = CREDENTIAL_LOCK.lock().map_err(|_| "Credential store lock failed")?;
+    #[cfg(target_os = "macos")]
+    match chatgpt_entry()?.get_password() {
+        Ok(value) => serde_json::from_str(&value).map(Some).map_err(|_| "Saved ChatGPT accounts could not be read.".into()),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(_) => Err("Could not read ChatGPT accounts from the Keychain. Unlock it and try again.".into()),
+    }
+    #[cfg(not(target_os = "macos"))]
+    Err("Secure credential storage is unavailable on this platform".into())
+}
+
+pub fn save_chatgpt_credentials(value: &serde_json::Value) -> Result<(), String> {
+    let _guard = CREDENTIAL_LOCK.lock().map_err(|_| "Credential store lock failed")?;
+    let raw = value.to_string();
+    if !value.is_object() || raw.len() > 512 * 1024 {
+        return Err("The ChatGPT account record is invalid or too large.".into());
+    }
+    #[cfg(target_os = "macos")]
+    return chatgpt_entry()?.set_password(&raw).map_err(|_| "Could not save the ChatGPT accounts in the Keychain.".into());
+    #[cfg(not(target_os = "macos"))]
+    Err("Secure credential storage is unavailable on this platform".into())
+}
+
+#[cfg(target_os = "macos")]
+fn chatgpt_entry() -> Result<keyring::Entry, String> {
+    keyring::Entry::new(SERVICE, "chatgpt-accounts").map_err(|_| "Could not access the system credential store".into())
+}
+
 /// Model providers the built-in harness may hold a key for. The bridge's
 /// `harness/providers.ts` is the catalog; this list only bounds what the
 /// renderer may store, so a forged id can never mint a new entry. Custom

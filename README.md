@@ -12,10 +12,9 @@ commands, set reasoning effort, and review its changes in one window.
 ## Overview
 
 Glitter is for developers who want a focused GUI for long agent sessions. Its
-built-in **Harness** agent calls the model provider you choose with your own API
-key and runs its own tools in your workspace, so no agent CLI has to be
-installed — a hosted provider, an OpenAI-compatible or Anthropic endpoint you
-name yourself, or a model served on this Mac by Ollama or LM Studio.
+built-in **Harness** agent calls the model provider you choose and runs tools
+in your workspace. Connect with a ChatGPT plan, your own API key, a custom
+endpoint, or a model served on this Mac by Ollama or LM Studio.
 
 Harness is the app's agent. Earlier builds could also drive Muse and ACP agent
 CLIs; those integrations are no longer included. Their histories remain in the
@@ -51,6 +50,11 @@ are no Windows or Linux versions. No signed build has been published yet; see [K
   (OpenAI-compatible or Anthropic) and keyed in the keychain. Settings → Models
   is a model library: switch models or whole providers in and out of the picker,
   and **Test** a model to see how long it answers in, or why it fails.
+- **Sign in with ChatGPT.** In **Settings → Models & providers**, choose
+  **Continue with ChatGPT**. After granting permission in your browser, open
+  the **ChatGPT plan** catalog and add a model to your library. When you select
+  that model for a thread, eligible requests use your ChatGPT plan. Manage your
+  limits in [ChatGPT usage settings](https://chatgpt.com/settings/usage).
 - **Workspaces and threads.** Open local folders through the native picker. The
   sidebar groups threads under their workspace, flags the ones that are running
   or need you, and searches across every workspace at once. Pin, rename,
@@ -125,7 +129,7 @@ are no Windows or Linux versions. No signed build has been published yet; see [K
 | UI | React 19, TypeScript, Zustand, design tokens in CSS on a Tailwind v4 theme layer, lucide-react |
 | Agent bridge | Node (bundled runtime), line-delimited JSON over stdio |
 | Browser verification | Playwright 1.64 driving an installed, native-pinned Chromium; fresh incognito contexts and raster-only panel frames |
-| Built-in harness | HTTPS to Anthropic Messages and OpenAI-compatible Chat Completions; tools confined to the workspace and the seatbelt sandbox |
+| Built-in harness | HTTPS to Anthropic Messages, OpenAI Responses and OpenAI-compatible Chat Completions, with tools confined by workspace permissions and the OS sandbox |
 | Storage | `glitter.json` for settings, the OS keychain for secrets and workspace grants, JSONL for harness threads |
 | Tests | `node:test`, Vitest + Testing Library, `cargo test` with Tauri's mock runtime |
 | Website | Vite, three.js, Lenis (`apps/website`) |

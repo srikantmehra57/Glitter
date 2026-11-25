@@ -1242,7 +1242,7 @@ test('denial feedback waits for acknowledgement and stays with its original thre
   store.setState({ selectedSessionId: 's2', composer: 'Other thread draft' });
   denial.resolve({});
   await deciding;
-  assert.deepEqual(calls.map(([method]) => method), ['decideApproval', 'harnessRules', 'harnessRules', 'harnessLimits', 'harnessHooks', 'harnessFallbacks', 'steerTurn']);
+  assert.deepEqual(calls.map(([method]) => method), ['decideApproval', 'harnessRules', 'harnessRules', 'harnessLimits', 'harnessHooks', 'harnessDiagnostics', 'harnessFallbacks', 'steerTurn']);
   assert.equal(calls[2][1].grantId, 'g1');
   assert.equal(calls.at(-1)[1].sessionId, 's1');
   assert.equal(calls.at(-1)[1].text, 'Use the existing helper');
@@ -1271,7 +1271,7 @@ test('an uncertain steer is never duplicated and can be reclaimed without replac
     return {};
   };
   await store.getState().decide('a1', 'deny', 'Keep the public API');
-  assert.deepEqual(calls, ['decideApproval', 'harnessRules', 'harnessRules', 'harnessLimits', 'harnessHooks', 'harnessFallbacks', 'steerTurn']);
+  assert.deepEqual(calls, ['decideApproval', 'harnessRules', 'harnessRules', 'harnessLimits', 'harnessHooks', 'harnessDiagnostics', 'harnessFallbacks', 'steerTurn']);
   const feedback = store.getState().threads[0].approvalFeedback[0];
   assert.equal(feedback.state, 'uncertain');
   store.getState().reclaimApprovalFeedback('s1', feedback.id);

@@ -152,6 +152,8 @@ export type AppDefaults = {
   limits?: { maxSteps?: number; maxSubagentSteps?: number; approvalTtlMs?: number; retryElapsedMs?: number };
   /** Settings → Permissions' post-tool hooks; absent means none. The host bounds the set. */
   hooks?: { tool: string; command: string }[];
+  /** Settings → Permissions' post-edit diagnostics; absent means disabled. The host bounds the set. */
+  diagnostics?: { enabled: boolean; rules: { extensions: string[]; command: string }[] };
   /** Settings → Models & providers' fallback chain; absent means none. The host bounds it. */
   fallbacks?: string[];
 };
@@ -205,11 +207,24 @@ export function appDefaults(file = join(appDataDir(), "glitter.json"), workspace
       .map((id) => id.trim())
       .filter((id) => id && id.length <= 200))].slice(0, 5)
     : [];
+  const savedDiagnostics = settings.harnessDiagnostics;
+  const diagnostics = savedDiagnostics && typeof savedDiagnostics === "object" && !Array.isArray(savedDiagnostics) && (savedDiagnostics as Record<string, unknown>).enabled === true
+    ? {
+      enabled: true,
+      rules: (Array.isArray((savedDiagnostics as Record<string, unknown>).rules) ? (savedDiagnostics as Record<string, unknown>).rules as Array<Record<string, unknown>> : [])
+        .filter((rule) => typeof rule?.command === "string" && Array.isArray(rule.extensions))
+        .map((rule) => ({
+          extensions: (rule.extensions as unknown[]).filter((extension): extension is string => typeof extension === "string").map((extension) => extension.trim().toLowerCase()),
+          command: (rule.command as string).trim(),
+        })),
+    }
+    : undefined;
   return {
     ...(modelLibraryMigration ? { modelLibraryMigration } : {}),
     ...(Array.isArray(settings.protectedPaths) ? { protectedPaths: normalizeProtectedPaths(settings.protectedPaths) } : {}),
     ...(limits ? { limits } : {}),
     ...(hooks.length ? { hooks } : {}),
+    ...(diagnostics ? { diagnostics } : {}),
     ...(fallbacks.length ? { fallbacks } : {}),
     // Harness models are `provider/model`. An id saved for an earlier agent has no provider and is ignored.
     ...(modelId?.includes("/") ? { modelId } : {}),

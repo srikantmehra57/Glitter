@@ -148,6 +148,10 @@ struct PendingCall {
 const BRIDGE_METHODS: &[&str] = &[
     "ping",
     "detect",
+    "chatGptStatus",
+    "chatGptSignIn",
+    "chatGptCancel",
+    "chatGptSignOut",
     "startHost",
     "stopHost",
     "listSessions",
@@ -179,6 +183,7 @@ const BRIDGE_METHODS: &[&str] = &[
     "harnessLimits",
     "harnessRules",
     "harnessHooks",
+    "harnessDiagnostics",
     "harnessFallbacks",
     "orchestratorProbe",
     "browserOpen",
@@ -851,7 +856,43 @@ fn snapshot_barrier<R: Runtime>(app: &AppHandle<R>, payload: &Value) {
     });
 }
 
+/// Only the bundled process can call these operations. Neither the vault nor
+/// the authorization URL (which can carry an ID-token hint) is sent to the webview.
+fn chatgpt_native<R: Runtime>(app: &AppHandle<R>, pid: u32, payload: &Value) {
+    let Some(id) = payload.get("id").and_then(Value::as_str).filter(|id| uuid::Uuid::parse_str(id).is_ok()) else { return; };
+    let state = app.state::<AppState>();
+    let Ok(mut guard) = state.bridge.lock() else { return; };
+    let Some(bridge) = guard.as_mut().filter(|bridge| bridge.child.id() == pid) else { return; };
+    let result = match payload.get("operation").and_then(Value::as_str) {
+        Some("read") => credentials::chatgpt_credentials().map(|value| value.unwrap_or(Value::Null)),
+        Some("write") => credentials::save_chatgpt_credentials(&payload["vault"]).map(|()| Value::Null),
+        Some("openBrowser") => open_chatgpt_authorization(app, payload["url"].as_str().unwrap_or_default()).map(|()| Value::Null),
+        _ => Err("Unknown ChatGPT account operation.".into()),
+    };
+    let params = match result {
+        Ok(value) => json!({ "id": id, "ok": true, "value": value }),
+        Err(error) => json!({ "id": id, "ok": false, "error": error }),
+    };
+    let ack = json!({ "id": id, "method": "chatGptNativeResult", "params": params });
+    let _ = writeln!(bridge.stdin, "{ack}").and_then(|_| bridge.stdin.flush());
+}
+
+fn opens_chatgpt_authorization(url: &str) -> bool {
+    if url.len() > 48 * 1024 { return false; }
+    tauri::Url::parse(url).is_ok_and(|url| {
+        url.scheme() == "https" && url.host_str() == Some("auth.openai.com")
+            && url.port().is_none() && url.path() == "/api/accounts/authorize"
+            && url.username().is_empty() && url.password().is_none() && url.fragment().is_none()
+    })
+}
+
+fn open_chatgpt_authorization<R: Runtime>(app: &AppHandle<R>, url: &str) -> Result<(), String> {
+    if !opens_chatgpt_authorization(url) { return Err("Invalid ChatGPT sign-in address.".into()); }
+    app.opener().open_url(url, None::<&str>).map_err(|_| "Could not open the browser for ChatGPT sign-in.".into())
+}
+
 fn spawn_bridge_stdio<R: Runtime>(mut child: Child, app: &AppHandle<R>) -> Result<Bridge, String> {
+    let pid = child.id();
     let stdout = child.stdout.take().ok_or("Bridge stdout missing")?;
     let stderr = child.stderr.take().ok_or("Bridge stderr missing")?;
     let stdin = child.stdin.take().ok_or("Bridge stdin missing")?;
@@ -866,6 +907,10 @@ fn spawn_bridge_stdio<R: Runtime>(mut child: Child, app: &AppHandle<R>) -> Resul
                         continue;
                     }
                     if let Ok(value) = serde_json::from_str::<Value>(&line) {
+                        if value.get("event").and_then(Value::as_str) == Some("chatGptNative") {
+                            chatgpt_native(&handle, pid, &value["payload"]);
+                            continue;
+                        }
                         if value.get("event").and_then(Value::as_str) == Some("snapshotBarrier") {
                             snapshot_barrier(&handle, &value["payload"]);
                             continue;
@@ -1010,6 +1055,7 @@ fn spawn_bridge<R: Runtime>(app: &AppHandle<R>, state: &AppState) -> Result<Brid
         cmd.arg(script);
         process::isolate_command(&mut cmd);
         cmd.env("GLITTER_SNAPSHOT_BARRIER", "1");
+        cmd.env("GLITTER_CHATGPT_AUTH", "1");
         cmd.env("PATH", augmented_path());
         harness_env(app, &mut cmd);
         browser_env(state, &mut cmd);
@@ -1026,6 +1072,7 @@ fn spawn_bridge<R: Runtime>(app: &AppHandle<R>, state: &AppState) -> Result<Brid
         cmd.arg(script);
         process::isolate_command(&mut cmd);
         cmd.env("GLITTER_SNAPSHOT_BARRIER", "1");
+        cmd.env("GLITTER_CHATGPT_AUTH", "1");
         cmd.env("PATH", augmented_path());
         harness_env(app, &mut cmd);
         browser_env(state, &mut cmd);
@@ -1073,7 +1120,7 @@ fn bridge_request_impl<R: Runtime>(state: &AppState, app: &AppHandle<R>, id: Str
     let mut params = dto::validate_params(&method, &params)?;
     // Every Harness verb carries the keychain's provider keys; the renderer
     // never sees them. Detection and browser control call no provider.
-    if !matches!(method.as_str(), "ping" | "detect" | "browserOpen" | "browserControl" | "browserClose") {
+    if !matches!(method.as_str(), "ping" | "detect" | "chatGptStatus" | "chatGptSignIn" | "chatGptCancel" | "chatGptSignOut" | "browserOpen" | "browserControl" | "browserClose") {
         inject_provider_keys(&mut params)?;
     }
     if matches!(method.as_str(), "startSession" | "resumeSession" | "sendTurn" | "harnessMcp" | "harnessMcpOAuthStart") {

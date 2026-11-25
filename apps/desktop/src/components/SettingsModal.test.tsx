@@ -39,12 +39,12 @@ describe("settings navigation", () => {
     expect(screen.queryByText("Your model library replaces hide switches")).not.toBeInTheDocument();
   });
 
-  it("titles the usage page Usage stats, with the app scope beside it", () => {
+  it("titles the usage page Usage, with one line under it", () => {
     seedStore({ settingsTab: "Usage" });
     render(<SettingsModal />);
-    expect(screen.getByRole("heading", { name: "Usage stats" })).toBeInTheDocument();
-    expect(screen.getByText("App usage")).toBeInTheDocument();
-    expect(screen.getByRole("region", { name: "Usage stats" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Usage" })).toBeInTheDocument();
+    expect(screen.getByText("Tokens and estimated spend, counted on this Mac as each turn finishes.")).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Usage" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Usage" })).toHaveAttribute("aria-current", "page");
   });
 
@@ -61,16 +61,17 @@ describe("settings navigation", () => {
 
   it("remembers the last tab after closing and remounting, with explicit links taking precedence", () => {
     const view = render(<SettingsModal />);
-    fireEvent.click(screen.getByRole("button", { name: "About" }));
+    fireEvent.click(screen.getByRole("button", { name: "Diagnostics" }));
     fireEvent.click(screen.getByRole("button", { name: "Close settings" }));
     expect(useAppStore.getState().settingsOpen).toBe(false);
     view.unmount();
     act(() => useAppStore.getState().setSettingsOpen(true));
     render(<SettingsModal />);
-    expect(screen.getByRole("region", { name: "About" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Diagnostics & about" })).toBeInTheDocument();
+    expect(screen.getByText("About & privacy")).toBeInTheDocument();
     fireEvent.change(screen.getByRole("textbox", { name: "Search settings" }), { target: { value: "about" } });
     act(() => useAppStore.getState().setSettingsOpen(true, "Threads"));
-    expect(screen.getByRole("region", { name: "Threads" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Threads & memory" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Threads" })).toHaveAttribute("aria-current", "page");
   });
 
@@ -400,8 +401,7 @@ describe("settings navigation", () => {
       refreshModelLibrary: vi.fn(async () => {}),
     });
     render(<SettingsModal />);
-    expect(await screen.findByText("2 models in the picker")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Test Claude Sonnet 5" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Test Claude Sonnet 5" }));
     expect(testModel).toHaveBeenCalledWith("harness", expect.objectContaining({ modelId: "anthropic/claude-sonnet-5" }));
     expect(await screen.findByText("820 ms")).toBeInTheDocument();
     // The row's own entry seeds the dialog: the context the user set, not the catalog's.
@@ -410,7 +410,7 @@ describe("settings navigation", () => {
     expect(screen.getByLabelText(/Context window/)).toHaveValue("");
   });
 
-  it("opens a provider's model list from the connected rail", async () => {
+  it("lists a connected provider's models on its card", async () => {
     seedStore({
       settingsTab: "Models & providers", modelsLoading: false,
       providerStatus: [{ id: "openai", configured: true, keyHint: null, baseUrl: null }],
@@ -420,9 +420,8 @@ describe("settings navigation", () => {
       refreshModelLibrary: vi.fn(async () => {}),
     });
     render(<SettingsModal />);
-    const rail = screen.getByRole("navigation", { name: "Connected providers" });
-    expect(within(rail).getByRole("button", { name: /OpenAI/ })).toHaveAttribute("aria-current", "true");
-    expect(await screen.findByRole("button", { name: "Edit GPT-5" })).toBeInTheDocument();
+    const card = screen.getByRole("region", { name: "OpenAI" });
+    expect(await within(card).findByRole("button", { name: "Edit GPT-5" })).toBeInTheDocument();
   });
 
   it("keeps notifications on a General tab, saved on toggle", async () => {
@@ -650,5 +649,31 @@ describe("settings navigation", () => {
     expect(await screen.findByText("No providers connected")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Add a provider" }));
     expect(useAppStore.getState().settingsTab).toBe("Models & providers");
+  });
+
+  it("houses post-tool hooks and post-edit diagnostics on the Automation page", () => {
+    seedStore({ settingsTab: "Automation" });
+    render(<SettingsModal />);
+    expect(screen.getByRole("region", { name: "Hooks & diagnostics" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Hooks" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Diagnostics" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Post-tool hooks" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Post-edit diagnostics" })).toBeInTheDocument();
+  });
+
+  it("jumps directly to a setting section from the sidebar search", () => {
+    render(<SettingsModal />);
+    fireEvent.change(screen.getByRole("textbox", { name: "Search settings" }), { target: { value: "spend cap" } });
+    const jumpGroup = screen.getByRole("region", { name: "Jump to setting" });
+    fireEvent.click(within(jumpGroup).getByRole("button", { name: /Run limits & spend cap/ }));
+    expect(useAppStore.getState().settingsTab).toBe("Permissions");
+  });
+
+  it("filters keyboard shortcuts by action or key", () => {
+    seedStore({ settingsTab: "Shortcuts" });
+    render(<SettingsModal />);
+    fireEvent.change(screen.getByRole("textbox", { name: "Filter shortcuts" }), { target: { value: "palette" } });
+    expect(screen.getByText(/Command palette/i)).toBeInTheDocument();
+    expect(screen.queryByText(/^Focus composer$/)).toBeNull();
   });
 });

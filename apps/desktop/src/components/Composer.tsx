@@ -1,7 +1,9 @@
 import { memo, useEffect, useId, useMemo, useRef, useState, type ReactNode, type DragEvent as ReactDragEvent } from "react";
 import { describeError } from "../lib/errors";
 import { useShallow } from "zustand/react/shallow";
-import { ArrowUp, AtSign, FileText, FileUp, GitBranch, Hammer, Lock, Paperclip, Play, RotateCcw, ShieldAlert, ShieldCheck, Square, Terminal, TriangleAlert, X } from "lucide-react";
+import { CHATGPT_PROVIDER_ID } from "../../../../packages/glitter-harness/src/chatgpt-plan";
+import { FileText, FileUp, GitBranch, Hammer, Lock, Play, RotateCcw, ShieldAlert, ShieldCheck, Terminal, TriangleAlert, X } from "lucide-react";
+import { AttachGlyph, MentionGlyph, SendGlyph, StopGlyph } from "./Glyph";
 import { AGENT_LABELS, APPROVAL_DESCRIPTIONS, APPROVAL_LABELS, APPROVAL_ORDER, approvalModeForAgent, type ApprovalMode, type ContextRef, type OrchestratorGoal, type Thread, type TranscriptItem } from "../lib/types";
 import { defaultTier, isPeak, modelFor, tiersFor } from "../lib/effort";
 import { contextComposition, formatShare, formatTokens, humanizeModelLabel, isTauri, uid } from "../lib/format";
@@ -14,6 +16,7 @@ import { groupUsage, ledgerSlices } from "../lib/usageLedger";
 import { customProviders, isSearchProviderId, providerName } from "../lib/providers";
 import { orchestratorFromSettings } from "../lib/orchestrator";
 import { ModelPicker, modelKey } from "./ModelPicker";
+import { ChatGptUsageLink } from "./ChatGptPlan";
 import { EffortPicker } from "./EffortPicker";
 import { GoalPicker, type OrchestratorOverride } from "./GoalPicker";
 import { SelectMenu } from "./SelectMenu";
@@ -156,6 +159,9 @@ function ComposerView({ above }: { above?: ReactNode }) {
     : s.orchestratorEnabled ? settingsOrchestrator ?? null
     : null;
   const orchestratorOn = Boolean(orchestrator);
+  const chatGptModel = !orchestratorOn && (model?.modelId ?? config.modelId)?.startsWith(`${CHATGPT_PROVIDER_ID}/`);
+  const chatGptConnected = s.providerStatus?.some((row) => row.id === CHATGPT_PROVIDER_ID && row.configured);
+  const chatGptLimited = thread?.status === "error" && thread.notice?.key === "chatgpt-plan-limit";
   // The next message's requested shape; Auto lets the policy decide. A new
   // thread or mode clears it, and a delivered message returns it to Auto.
   const [override, setOverride] = useState<OrchestratorOverride>("auto");
@@ -498,13 +504,16 @@ function ComposerView({ above }: { above?: ReactNode }) {
           }}
         >
           <div className="composer-status" role="status">
+            {chatGptLimited ? <span className="status-issue"><span>ChatGPT plan usage limit reached</span><ChatGptUsageLink primary /></span>
+              : chatGptModel && chatGptConnected ? <span className="status-plan"><span>Using ChatGPT plan</span><ChatGptUsageLink /></span>
+                : chatGptModel ? <span className="status-issue"><span>Connect your ChatGPT plan to use this model.</span><button type="button" className="text-btn" onClick={() => s.setSettingsOpen(true, "Models & providers")}>Open Settings</button></span> : null}
             {!s.booting && (s.modelsError || (!s.modelsLoading && !s.models.length)) ? <span className="status-issue"><span>{s.modelsError || "No models found."}</span><button className="ghost-btn small" onClick={() => void s.refreshModels().catch((error) => useAppStore.setState({ modelsError: describeError("Could not load models", error) }))}>Retry</button></span> : null}
             {canContinue && !thread?.hasItems ? <span className="status-actions">
               <button className="ghost-btn small" onClick={() => void s.continueThread()}><Play size={11} />Continue</button>
               {canStopRecovery ? <button className="ghost-btn small" onClick={() => s.stopRecovery()}>Leave stopped</button> : null}
               <button className="ghost-btn small" onClick={() => void s.retryLast()}><RotateCcw size={11} />Retry last prompt</button>
             </span> : null}
-            {thread?.notice && !running ? <span className={`status-notice ${thread.notice.level}`}><TriangleAlert size={11} aria-hidden="true" />{thread.notice.message}</span> : null}
+            {thread?.notice && !running && thread.notice.key !== "chatgpt-plan-limit" ? <span className={`status-notice ${thread.notice.level}`}><TriangleAlert size={11} aria-hidden="true" />{thread.notice.message}</span> : null}
             {statusText ? <span>{statusText}</span> : null}
           </div>
           {thread?.worktree ? <p className="work-location" title={thread.worktree.path}><GitBranch size={12} aria-hidden="true" />Worktree on <code>{thread.worktree.branch}</code>, started from {thread.worktree.base}. <button type="button" className="text-btn" disabled={running || busy} title="Apply this worktree's changes to the workspace folder" onClick={() => void s.handoffWorktree()}>Apply to Local</button></p> : null}
@@ -772,12 +781,12 @@ function ComposerView({ above }: { above?: ReactNode }) {
           ) : null}
           <div className={`composer-foot${settling ? " settling" : ""}`}>
             <div className="composer-tools">
-            <button className="icon-btn" aria-label="Attach files" data-tooltip-side="top" data-tooltip-align="start" data-tooltip={!workspace ? "Open a workspace to attach files" : "Attach files or images — or drag & drop / paste them"} disabled={!workspace || s.submitting || s.starting} onClick={() => fileRef.current?.click()}><Paperclip size={15} /></button>
+            <button className="icon-btn" aria-label="Attach files" data-tooltip-side="top" data-tooltip-align="start" data-tooltip={!workspace ? "Open a workspace to attach files" : "Attach files or images — or drag & drop / paste them"} disabled={!workspace || s.submitting || s.starting} onClick={() => fileRef.current?.click()}><AttachGlyph size={16} /></button>
             <input ref={fileRef} type="file" accept="image/*,*/*" hidden multiple onChange={(event) => {
               if (event.target.files) ingestFiles(event.target.files);
               event.target.value = "";
             }} />
-            <button ref={mentionTriggerRef} className="icon-btn" aria-label="Add file reference" data-tooltip-side="top" data-tooltip-align="start" data-tooltip="Reference a file  @" aria-pressed={picker} disabled={!workspace || s.submitting} onClick={() => { setMentionDismissed(false); setPicker((open) => !open); }}><AtSign size={15} /></button>
+            <button ref={mentionTriggerRef} className="icon-btn" aria-label="Add file reference" data-tooltip-side="top" data-tooltip-align="start" data-tooltip="Reference a file  @" aria-pressed={picker} disabled={!workspace || s.submitting} onClick={() => { setMentionDismissed(false); setPicker((open) => !open); }}><MentionGlyph size={16} /></button>
             </div>
             <div className="composer-settings">
             <ModelPicker
@@ -917,8 +926,8 @@ function ComposerView({ above }: { above?: ReactNode }) {
                 </div>
               </div>
             ) : null}
-            {running ? <>{busySend && !empty ? <button className="send" disabled={busy || s.offline} aria-label={sendTitle} title={sendTitle} onClick={() => void submit({ disposition })}><ArrowUp size={16} strokeWidth={2.4} /></button> : null}<button className="send stop" aria-label="Stop" title="Stop  Esc" disabled={thread?.cancelRequested} onClick={() => void s.stopTurn()}><Square size={11} fill="currentColor" /></button></>
-              : <button className={`send${settling && !empty && !s.offline ? " settling" : ""}`} disabled={empty || locked || s.offline} aria-label="Send" title={sendTitle} onClick={() => void submit()}><ArrowUp size={16} strokeWidth={2.4} /></button>}
+            {running ? <>{busySend && !empty ? <button className="send" disabled={busy || s.offline} aria-label={sendTitle} title={sendTitle} onClick={() => void submit({ disposition })}><SendGlyph size={16} /></button> : null}<button className="send stop" aria-label="Stop" title="Stop  Esc" disabled={thread?.cancelRequested} onClick={() => void s.stopTurn()}><StopGlyph size={16} /></button></>
+              : <button className={`send${settling && !empty && !s.offline ? " settling" : ""}`} disabled={empty || locked || s.offline} aria-label="Send" title={sendTitle} onClick={() => void submit()}><SendGlyph size={16} /></button>}
             </div>
           </div>
         </div>

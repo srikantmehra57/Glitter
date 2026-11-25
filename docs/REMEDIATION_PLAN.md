@@ -18,19 +18,17 @@ knowledge stays in [DECISIONS.md](DECISIONS.md), [ARCHITECTURE.md](ARCHITECTURE.
 hangs and crashes) are implemented: every item is marked done below, and
 `npm run verify` passed on the change set on 2026-11-14 (845 Node tests with one
 skipped, 500 UI tests, 217 native tests). The skip is the real-Chromium browser
-test, which this check does not run. F2.1's cache implementation and automated
-verification are complete, with packaged checks still open. F2.3's toolchain
-implementation and automated verification are complete as of 2026-11-15, with
-real compiler and packaged checks still open. F2.4's delegated
+test, which this check does not run. F2.1's cache policy passed the packaged
+cold-cache startup check on 2026-11-19. F2.3's real compiler and toolchain
+checks passed in the Finder-launched app on the same date. F2.4's delegated
 approvals passed packaged bridge and headless native checkpoint checks on
-2026-11-20; the in-window interaction is still unrun. F2.5's reported-usage
-accounting is implemented and verified.
-F3.1's permanent deletion and F3.2's cross-process session leases passed
-packaged bridge/CLI checks on 2026-11-20; their desktop interactions are unrun.
-F3.3's model-library migration and one-time notice are implemented and
-automatically verified; the packaged upgrade is unrun. F3.4's automatic index
-repair passed a cold bundled-bridge check on 2026-11-20; the desktop recovery
-notice is unrun. D3.4 is implemented
+2026-11-20 and passed Allow once and Deny in the installed app on 2026-11-21.
+F2.5's reported-usage accounting is implemented and verified.
+F3.1's permanent deletion passed the packaged bridge/CLI check on 2026-11-20
+and the installed app's deletion and cold relaunch check on 2026-11-21.
+F3.2's desktop-to-CLI writer handoff, F3.3's one-time model migration notice
+and F3.4's cold index recovery banner passed in the installed app on
+2026-11-21. D3.4 is implemented
 2026-11-16 (transcript pagination, Orchestrator forks and delegated-child
 forks), and D3.3 gained a file-aware rewind at turn boundaries plus per-tool
 file checkpoints; packaged desktop interactions are unrun. D4.15's built-in first-party price table is
@@ -39,10 +37,12 @@ cross-provider tool-id normalization and per-thread browser pages are
 implemented the same day. D3.6's persistent shell state is implemented the same
 day, with the packaged desktop check unrun. D4.13's side chats are implemented
 the same day, with the packaged desktop interaction unrun. D4.6's per-thread
-spend cap and automatic fallback chains are implemented the same day. D4.3 (MCP depth: `tools/list_changed`, tool-result images, schema bounds, server-side cancel, session re-initialization, cross-turn activated tools, legacy SSE, resources/prompts, OAuth 2.1 + PKCE and multi-server profiling) is implemented as of 2026-11-18, with a live hosted packaged OAuth round-trip still unrun. D3.5 is recorded as macOS-only for this
-release line, with review triggers in DECISIONS.md. D4.10's workspace permission
-rules are implemented 2026-11-16: additive global and workspace lists,
-grant-bound synchronization, worktree/delegation inheritance and CLI parity.
+spend cap and automatic fallback chains are implemented the same day. D4.3 (MCP depth: `tools/list_changed`, tool-result images, schema bounds, server-side cancel, session re-initialization, cross-turn activated tools, legacy SSE, resources/prompts, OAuth 2.1 + PKCE and multi-server profiling) is implemented as of 2026-11-18, with a live hosted packaged OAuth round-trip still unrun. D4.5's opt-in post-edit diagnostics are implemented 2026-11-20 (extension-matched sandbox commands fed back as labelled data; no automatic language-server discovery or structured parsing yet). D4.7's ACP editor surface is implemented 2026-11-21 as the `glitter acp` CLI mode, reusing the same host, credentials and sandbox; no live editor round-trip has been run. D3.5 is recorded as macOS-only for this
+release line, with review triggers in DECISIONS.md. D4.10's desktop workspace
+permission rules are implemented: additive global and workspace lists,
+grant-bound synchronization and worktree/delegation inheritance. A 2026-11-24
+CLI audit found that cross-root resume/ACP sessions can inherit the initial
+root's rules and trust; that residual reopens CLI parity under D3.7.1.
 D4.1's initial read-only parallel exploration landed the same day with bounded,
 cancellable children; concurrent writers stay deferred pending D1 evidence and
 D6.5's merge strategy. Completed items are marked below, and partial work and accepted residuals are
@@ -567,14 +567,13 @@ other threads, or kills the process; cancellation and timeouts are truthful.
 
 ## Phase F2 — Make the agent usable on a real project
 
-**Status:** in progress (F2.6 and F2.7 done 2026-11-15; F2.1/F2.3 await maintainer-owned
-packaged/JDK checks; F2.2 done) · **Depends on:** F0, F1 · **Gate for:** daily-driver
-adoption.
+**Status:** all items implemented and verified; remaining packaged coverage is
+recorded below · **Depends on:** F0, F1 · **Gate for:** daily-driver adoption.
 
 The agent must install dependencies, undo on a normal repo, find the user's
 toolchains, and delegate usefully in the default mode.
 
-- [ ] **F2.1 Writable package-manager caches or an escape hatch (C4, H11).** The
+- [x] **F2.1 Writable package-manager caches or an escape hatch (C4, H11).** The
       same decision governs stdio MCP servers, which start in this sandbox: the
       bundled `npx -y …` servers likely cannot start uncached (reproduce in the
       app first; the scripted attempt was blocked). Allow the
@@ -595,10 +594,18 @@ toolchains, and delegate usefully in the default mode.
       and bookkeeping), and an uncached npm-exec MCP tool exchange. All fixtures
       use temporary data and no external registry or provider. `npm run verify`
       passed: 852 Node tests (851 passed, the live-browser test skipped), 500 UI
-      tests, 217 native tests and zero audit vulnerabilities. **Packaged app
-      reproduction and a bundled pinned server's uncached registry startup are
-      still unrun** (owner: repository maintainer); the fixture MCP server is
-      not evidence of those checks. F2.1 stays open until they pass.
+      tests, 217 native tests and zero audit vulnerabilities.
+      **Packaged verification passed 2026-11-19.** The installed 2026-11-17
+      Glitter build on macOS 27.2.1 installed the bundled Filesystem entry in a
+      disposable workspace. A project `.npmrc` directed npm to an empty
+      subdirectory of `~/.npm` outside the workspace and temporary write roots.
+      After a refresh, Extensions showed startup disabled pending approval.
+      Approving it started `@modelcontextprotocol/server-filesystem@2.1.0`
+      from the public registry. npm populated `_cacache` and `_npx` and
+      Extensions reported 14 discovered tools. The test used an empty thread
+      for the startup check. `npm run verify` passed on the source checkout
+      with 1,076 Node tests passed (one real-browser skip), 551 UI tests,
+      238 native tests and zero audit vulnerabilities.
 - [x] **F2.2 Snapshots that scale (C5).** Snapshot only the files a turn touches
       (plus their pre-turn state) instead of the whole workspace, so Undo works on
       large repos. Keep conflict detection and retention. Raise/remove the
@@ -653,7 +660,7 @@ toolchains, and delegate usefully in the default mode.
       grant; a sibling worktree's index and `HEAD` are not denied. A packaged
       desktop pass (a real thread in a linked worktree) has not been driven
       (owner: repository maintainer).
-- [ ] **F2.3 Toolchain PATH and environment (H7).** Extend `extra_bin_dirs()` with
+- [x] **F2.3 Toolchain PATH and environment (H7).** Extend `extra_bin_dirs()` with
       `~/.cargo/bin`, pyenv, rbenv, bun and a default nvm layout; preserve
       tool-specific variables (`JAVA_HOME`, `GOPATH`, `NVM_DIR`, …) or derive the
       agent environment from the user's login shell. Keep the secret scrub.
@@ -668,11 +675,24 @@ toolchains, and delegate usefully in the default mode.
       malformed/cyclic aliases and allowlist parity have regression coverage.
       `npm run verify` passed: 856 Node tests (855 passed, the live-browser test
       skipped), 500 UI tests, 221 native tests and zero audit vulnerabilities.
-      These fixtures do not claim real compiler builds. **Live verification
-      blocked:** a real `JAVA_HOME`-dependent build needs a configured JDK (none
-      found in the standard macOS/Homebrew locations), and the packaged
-      Finder-launch toolchain check is unrun (owner for both: repository
-      maintainer). F2.3 stays open until those checks pass.
+      **Real toolchains verified 2026-11-19.** On macOS 27.2.1 the installed
+      2026-11-17 Glitter sidecar launched a sandboxed stdio MCP fixture using
+      a controlled PATH and temporary toolchain roots. The fixture resolved
+      Cargo from `~/.cargo/bin`, compiled and passed an offline Rust test,
+      selected system Python with pyenv 2.8.15, ran TypeScript with Bun 1.4.5,
+      and used checksum-verified Corretto 21.0.13.1 to compile, package and
+      run a Java program. The control failed with `JAVA_HOME` unset.
+      `npm run verify` passed with 1,076 Node tests (one real-browser skip),
+      551 UI tests, 238 native tests and zero audit vulnerabilities.
+      **Finder launch verified 2026-11-19.** Quit Glitter, set the temporary
+      `JAVA_HOME`, `PYENV_ROOT` and `BUN_INSTALL` in the macOS login environment,
+      and opened the installed bundle from Finder. The approved workspace
+      MCP fixture inherited those values and resolved all four executables
+      through the native app's augmented PATH. The test supplied no PATH
+      override in the login environment or MCP configuration. It passed the offline Cargo
+      test, pyenv Python and Bun TypeScript checks, and the Java compilation,
+      JAR packaging and execution checks. Restored the login environment
+      and relaunched Glitter after removing the fixture workspace.
 - [x] **F2.4 Bubble child approvals to the parent (H6).** A delegated child's ask
       routes to the parent thread's approval card instead of failing closed, so
       subagents can run commands in Ask mode. Keep the child's narrowed tools and
@@ -699,8 +719,15 @@ toolchains, and delegate usefully in the default mode.
       The parent accepted the decision through native IPC. Rust saved a ready
       checkpoint for the allowed child's tool item; rewinding it removed the
       file the shell created. The denied shell produced neither a file nor a
-      checkpoint. The installed app's approval card still needs a manual
-      interaction (blocked without desktop controls; owner: repository maintainer).
+      checkpoint.
+      **In-app approval verified 2026-11-21.** The installed Glitter 0.1.0
+      bundle on macOS 27.2.1 (26B131) ran the `custom-1/claude-fixture` loopback
+      provider in a disposable workspace and macOS profile. In Ask mode the
+      parent showed the named delegated task and command. Its card offered
+      **Allow once** and two denial actions, **Deny** and **Deny and explain…**.
+      The corresponding marker was absent while each request was pending.
+      Clicking **Allow once** wrote `checked` to `allowed.txt`. Clicking **Deny**
+      finished the parent turn with `denied.txt` absent.
       `npm run verify` passed: 1,076 Node tests passed (one real-browser skip),
       551 UI tests, 239 native tests and zero audit vulnerabilities.
 - [x] **F2.5 Bill failed attempts to the ledger (M4).** Accumulate usage from
@@ -728,8 +755,19 @@ toolchains, and delegate usefully in the default mode.
       Regression coverage includes settings persistence and UI, concurrent
       changes, native validation, CLI loading and a capped turn. `npm run verify`
       passed: 873 Node tests (one real-browser test skipped), 502 UI tests,
-      222 native tests and zero audit vulnerabilities. A packaged desktop pass
-      has not been driven (owner: repository maintainer).
+      222 native tests and zero audit vulnerabilities.
+      **Packaged verification passed 2026-11-19.** In the installed app, a
+      scripted loopback provider observed exactly two calls for a capped turn,
+      one call for a capped delegated run, and one attempt on a rate limit with
+      retries set to zero. An unanswered approval expired after 30 seconds and
+      the command left the fixture file untouched. The check found that the
+      expired tool result still reported ten minutes. The result now uses the
+      configured timeout captured when the card appeared. The rebuilt app
+      retained all four settings across restart and reported 30 seconds on
+      retest. The original settings were restored and the test provider and
+      workspace removed. `npm run verify` passed on the fix with 1,076 Node
+      tests passed (one real-browser skip), 551 UI tests, 238 native tests and
+      zero audit vulnerabilities.
 
 **Primary surfaces:** `isolation.ts`, `snapshots.rs`, `lib.rs`
 (`extra_bin_dirs`/`command`), `process.rs`, `harness/host.ts` (delegation, usage),
@@ -757,7 +795,7 @@ the user's toolchains, and delegates usefully in the default permission mode.
 
 ## Phase F3 — Thread lifecycle and data ownership (fix side)
 
-**Status:** implementation complete; packaged desktop checks remain open ·
+**Status:** implementation complete and packaged desktop checks verified ·
 **Depends on:** F1 · **Gate for:** trust in local data handling. (Conversation
 fork/export/edit-resend is D3.4.)
 
@@ -781,9 +819,15 @@ fork/export/edit-resend is D3.4.)
       children created with the F2.4 loopback fixture. Their JSONL logs and
       their rows in the primary and backup indexes were gone; the bundled
       bridge and a fresh bundled CLI process listed only the untouched sibling.
-      The allowed command's workspace file remained. The in-window deletion
-      and confirmation remain blocked without desktop controls
-      (owner: repository maintainer).
+      The allowed command's workspace file remained.
+      **In-app deletion verified 2026-11-21.** In the same installed bundle
+      and disposable profile as F2.4, opened the parent and confirmed
+      **Delete** from its thread menu. The parent and both delegated child
+      JSONL logs and their rows in the primary and backup indexes were gone
+      before and after a cold relaunch. The desktop and bundled CLI listed
+      only the sibling in the fixture workspace. The sibling reopened with
+      its saved reply and its transcript matched the original hash. The
+      approved command's workspace marker was still present.
 - [x] **F3.2 Cross-process session lock.** Add a per-session writer lease so the
        app and CLI cannot append divergent histories to one thread; a second
        writer is refused with a clear error, not a README warning.
@@ -803,8 +847,12 @@ fork/export/edit-resend is D3.4.)
        resume a thread owned by the bundled bridge without making a model call.
        After a bridge close, the CLI continued the same thread using the
        loopback provider. The reopened bridge exported both the original and
-       CLI turns. In-window close and reopen remain blocked without desktop
-       controls (owner: repository maintainer).
+       CLI turns.
+       **In-app handoff verified 2026-11-21.** With the F2.4 thread open in
+       Glitter, the bundled CLI refused to resume it and the loopback
+       model call count stayed fixed. Quitting the app let the CLI append a
+       turn to the same session. Relaunching Glitter reopened the thread and
+       displayed both original turns and the CLI's new prompt and reply.
        `npm run verify` passed on the F3.1–F3.2 smoke-check change: 1,076 Node
        tests passed (one real-browser skip), 551 UI tests and 239 native tests.
 - [x] **F3.3 Settings migration notice (L4).** Tell users once that
@@ -819,10 +867,24 @@ fork/export/edit-resend is D3.4.)
        retry. If an earlier build already erased the preferences, the notice
        says they are unavailable and asks for review rather than inventing a
        restoration. Tests cover persistence, native bounds, dispatch, import
-       ordering/failure, UI acknowledgement and a real CLI listing.
-       `npm run verify` passed: 905 Node tests (904 passed, one real-browser test
-       skipped), 505 UI tests, 234 native tests and zero audit vulnerabilities.
-       A packaged upgrade interaction is unrun (owner: repository maintainer).
+        ordering/failure, UI acknowledgement and a real CLI listing.
+        `npm run verify` passed: 905 Node tests (904 passed, one real-browser test
+        skipped), 505 UI tests, 234 native tests and zero audit vulnerabilities.
+        **Bundled CLI verified 2026-11-20.** `scripts/verify-packaged-model-migration.mjs`
+        used the installed Glitter 0.1.0 bundle on macOS 27.2.1 with a disposable
+        home and two loopback catalogs. A control listed all fixture models.
+        Legacy hide keys removed both the hidden model and the hidden provider's
+        automatic import from the saved library without changing explicit
+        additions. A fresh CLI process repeated the filtering from an already
+        acknowledged receipt, with the stale library restored for that trial.
+        **In-app upgrade verified 2026-11-21.** The installed app opened a
+        disposable profile seeded with legacy hide settings and four model
+        entries. The automatic imports for the hidden model and hidden
+        provider were removed from the saved library. The visible import and
+        explicit addition were preserved. Models & providers showed the
+        migration notice. After clicking **Got it** and relaunching, the
+        notice stayed dismissed and the saved receipt still held both
+        exclusions.
 - [x] **F3.4 Long-thread read performance (L2, M13).** Page or stream the JSONL
       projection instead of loading the whole log; make the index incremental or
       repairable in-app.
@@ -846,8 +908,14 @@ fork/export/edit-resend is D3.4.)
       emitted a storage warning. The fixture verified that the bad index was
       set aside byte-for-byte, the surviving transcript and its export were
       unchanged, and a fresh bundled CLI listed only the survivor. The deleted
-      family stayed gone. This check did not re-test long-log performance or
-      drive the in-window recovery notice (owner: repository maintainer).
+      family stayed gone.
+      **In-app index recovery verified 2026-11-21.** Quit the installed app
+      after saving two fixture threads. With a verified backup in place,
+      damaged the disposable primary index and relaunched. Glitter listed
+      both threads, reopened the selected thread with its saved reply, and
+      showed the recovery banner. Clicking Dismiss cleared it. The repaired
+      index matched the backup, the quarantined copy held the exact damaged
+      bytes, and all four parent and child logs had their original hashes.
       `npm run verify` passed on the checkout: 1,076 Node tests passed (one
       real-browser skip), 551 UI tests, 239 native tests and zero audit vulnerabilities.
 
@@ -1089,7 +1157,7 @@ showing a measured improvement over the D1 baseline.
 
 ## Phase D3 — Basic parity (incomplete without these)
 
-**Status:** in progress (Markdown and full-fidelity JSON export, whole-thread, Orchestrator and delegated-child forks, canonical edit-and-resend, transcript pagination, turn and per-tool file rewind, persistent shell state and the macOS-only platform decision implemented) · **Depends on:** F0–F2; D1 for any quality claim ·
+**Status:** in progress (Markdown and full-fidelity JSON export, whole-thread, Orchestrator and delegated-child forks, canonical edit-and-resend, transcript pagination, turn and per-tool file rewind, persistent shell state and the macOS-only platform decision implemented; CLI parity and root-safe CLI policy planned under D3.7) · **Depends on:** F0–F2; D1 for any quality claim ·
 **Gate for:** any "top-3" claim.
 
 - [ ] **D3.1 Signed, notarized releases + auto-updater.** Gatekeeper blocks every
@@ -1127,9 +1195,16 @@ showing a measured improvement over the D1 baseline.
       secret); the user still gets the notice, including the command on failure.
       Evidence: `tests/harness.test.mjs` (the provider request contains the
       labelled, bounded output but not the command). Gates: `npm run typecheck
-      -w @glitter/harness` and the focused Node test. Residuals, open:
-      pre-tool/blocking hooks and Claude Code-style hook compatibility. A
-      packaged desktop hook interaction is unrun (owner: repository maintainer).
+       -w @glitter/harness` and the focused Node test. Residuals, open:
+       pre-tool/blocking hooks and Claude Code-style hook compatibility. A
+       packaged desktop hook interaction is unrun (owner: repository maintainer).
+       **Packaged bridge verified 2026-11-20.** The installed bundle ran a
+       matching `bash` hook after its tool created a fixture file and did not
+       run a hook for `write_file`. An intentional exit 7 produced a warning
+       without failing the tool or turn. The loopback provider's next request
+       contained the labelled, truncated hook output as tool-result data but
+       not the hook command. This did not exercise Settings or hook
+       reapplication on desktop restart.
 - [x] **D3.3 Checkpoints and `/rewind`.** Per-tool-call checkpoints beyond per-turn
       Undo, building on F2.2's scoped snapshots; rewind to any step.
       **Conversation rewind implemented 2026-11-16** (decision: "Rewind forks the
@@ -1183,10 +1258,19 @@ showing a measured improvement over the D1 baseline.
       upgrade Phase 5; redo Harness export (the old Markdown export rode the
       retired Muse CLI).
       **Done 2026-11-16**, with packaged desktop interactions unrun below:
-      whole-thread, Orchestrator and delegated-child forks; boundary fork and
-      edit-and-resend; Markdown and full-fidelity JSON export; transcript
-      pagination; and failure preservation for drafts and queued intent. Each
-      piece records its own evidence and residual.
+       whole-thread, Orchestrator and delegated-child forks; boundary fork and
+       edit-and-resend; Markdown and full-fidelity JSON export; transcript
+       pagination; and failure preservation for drafts and queued intent. Each
+       piece records its own evidence and residual.
+       **Packaged bridge verified 2026-11-20.** The installed Glitter 0.1.0
+       bundle resumed a fixture conversation with a two-item page limit.
+       Following its cursor returned older transcript items in JSON-export
+       order with no gaps or duplicates. A fork before the second turn kept
+       the first turn's model history and paired tool call and result, excluded
+       later turns and the child transcript, and left the source log and a
+       local workspace edit unchanged. The fork reopened with the same model.
+       This did not drive the menus, scroll anchoring, Orchestrator or child
+       forks, edit-and-resend gesture, or native save dialog.
       - Fork at an explicit conversation boundary: clone canonical records +
         metadata into a new session without mutating the source; preserve valid
         tool pairing, delegated-parent exclusions, permissions and worktree
@@ -1366,24 +1450,169 @@ showing a measured improvement over the D1 baseline.
       directory is ignored, unsetting drops a variable, and two tool calls in
       one turn share the state). Gates: `npm run typecheck`, `npm test`
       (1021: 1020 passed, one real-browser skip) and `npm run build:bridge`.
-      Residuals: shell aliases/functions and variables
-      outside the allowlist do not persist; state does not survive an app
-      restart; a packaged desktop check is unrun (owner: repository maintainer).
+       Residuals: shell aliases/functions and variables
+       outside the allowlist do not persist; state does not survive an app
+       restart; a packaged desktop check is unrun (owner: repository maintainer).
+       **Packaged bridge verified 2026-11-20.** In the installed Glitter 0.1.0
+       bundle, an offline shell in Auto mode changed into a fixture directory
+       and exported `VIRTUAL_ENV` and an unlisted variable. The next turn's
+       relative write landed in that directory with the same `VIRTUAL_ENV`
+       and no unlisted value. Closing and reopening the same thread reset its
+       shell to the workspace root and cleared the captured environment.
+       This exercised the bundled runtime, not the desktop interaction.
+- [ ] **D3.7 CLI parity and root-safe policy.** Make the terminal CLI a first-class
+      client of the same Harness sessions without creating a second lifecycle,
+      permission or consent implementation. Parity means shared canonical state
+      and safe lifecycle operations, not reproducing every native GUI surface.
+      **Audit baseline (2026-11-24).** Four read-only reviews covered CLI
+      capabilities, session lifecycle, security/config parity and test coverage.
+      The CLI already shares `HarnessHost`/`SessionStore`, provider credentials,
+      model library, rules, protected paths, limits, hooks, diagnostics,
+      fallbacks, trust flags, MCP OAuth reads, headless output and ACP. The
+      verified gaps, in implementation order, are:
+
+      | Priority | Verified gap | Evidence |
+      |---|---|---|
+      | 1 | Initial-workspace rules and `--trust`/MCP authorization are flattened process-wide, then reused by cross-root resume, `/resume` and ACP `session/new` | `cli.ts:46-57,69-72,173-211,532-537`; `cli/config.ts:171-186`; `acp/server.ts:237-247`; `host.ts:1849-1852,4432-4433` |
+      | 2 | A running CLI keeps startup settings; a deny/protected-path revocation made while it runs does not reach the host before the next guard | `cli.ts:48,76-81`; desktop reapplies at `store.ts:2901-2906,3170-3174` |
+      | 3 | No CLI fork, export, delete, bounded history, conversation rewind, rename/pin/archive or side-chat controls, although host primitives exist for most of them | `cli.ts:370-381`; `host.ts:955-975,1171-1175,1224-1320` |
+      | 4 | Headless questions are reported but cannot be answered; attachments, structured skill invocation and queue/steer/replace are absent | `cli.ts:223-234,325-358,433-455`; `host.ts:2065-2119` |
+      | 5 | MCP management, memory management, Orchestrator creation/control and OAuth token write-back are absent; legacy custom-endpoint migration and settings normalization differ | `host.ts:1557-1580,1967-2063`; `mcp.ts:863-875`; `cli/config.ts:99-103,182-220` |
+      | 6 | ACP cannot load/list saved sessions, expose per-session config or accept images | `acp/server.ts:233-250` |
+      | 7 | Whole-process CLI tests cover listing/resume/headless/basic chat, but not lifecycle commands, trust/MCP authorization or startup setter wiring | `tests/cli.test.mjs:42-154,158-419` |
+
+      **Parity contract.** Reuse the existing host and store; preserve PID-bound
+      writer leases and settled-source checks; bind rules, trust and MCP digests
+      to a canonical session root; keep deny guards ahead of policy and recheck
+      them after approval; never let management commands require a model provider;
+      keep exports bounded and redacted; make destructive operations explicit;
+      and record accepted native-only differences instead of implying parity.
+
+   - [ ] **D3.7.1 Root-bind CLI rules, trust and MCP consent (first slice).**
+         Start with failing regressions that open workspace A, then resume or ACP-open
+         workspace B and prove B inherits neither A's allow rules nor A's trust,
+         `AGENTS.md`/skills or MCP fingerprints. Split global and workspace rules in
+         `cli/config.ts`, register workspace rules with
+         `setPermissionRules(rules, undefined, permissionWorkspaceRoot)`, and pass
+         the resolved source root on start/resume, including app-managed worktrees.
+         Replace the single CLI authorization object with per-session/root
+         authorization: resolve the stored canonical root before installing policy;
+         `--trust` and `--mcp` bind only when that root is the explicit `-C` target;
+         a cross-root switch starts untrusted with MCP off; close/delete clears the
+         binding. ACP `session/new` uses the same binder and cannot carry consent
+         consent from the process's initial cwd. No new settings format or native UI
+         is needed. Acceptance: initial-worktree inheritance still works, a resumed
+         workspace B is isolated, ACP roots are isolated, and no stale digest can
+         authorize a changed configuration.
+   - [ ] **D3.7.2 Keep live CLI policy current and normalize it once.** Reapply
+         rules, protected paths, limits, hooks, diagnostics and fallbacks before
+         resume, send and approval, and react to settings changes while a CLI is
+         running. Serialize reloads, report skipped/revoked values, and never let a
+         malformed or unreadable update broaden policy. Share the desktop's bounds
+         and control-character rules for permission entries, hooks, diagnostics and
+         fallback ids rather than maintaining divergent parsers. Acceptance: a deny
+         or protected-path change made while an approval waits is visible to the
+         final guard, and the same settings fixture normalizes identically in the
+         desktop persistence path and CLI.
+   - [ ] **D3.7.3 Add provider-independent fork and export commands.** Implement
+         `glitter fork <id> [--json]` and
+         `glitter export <id> [--format markdown|json] [--output <path>] [--force]`
+         on top of `forkSession`/`exportSession`. Resolve ids within the current
+         `-C` workspace, preserve literal prompts after `--`, and make listing/fork/
+         export work with no configured provider; export may read keychain values
+         solely for redaction. Fork prints the new id, leaves the source
+         byte-for-byte unchanged and restores no files. Export uses the existing
+         bounded, redacted parent-only projection, writes mode-0600 output atomically,
+         refuses overwrite unless `--force`, never follows an output symlink, and
+         permits raw stdout only when it is not a TTY. Acceptance: parser errors use
+         exit 2, runtime/busy/mismatch failures use exit 1, no provider call occurs,
+         and source logs/workspace files stay unchanged.
+   - [ ] **D3.7.4 Interactive history and conversation rewind.** Add `/history`,
+         an id-selectable `/resume`, `/fork` and `/export`, using `sessionHistory`,
+         `historyLimit` and `forkSession(cutTurnId)`. Render untrusted transcript
+         text through `safeText`, cap each page and preserve older-page cursors.
+         `/rewind` may clone the conversation before a selected turn and return its
+         text to the prompt; file restoration stays native-only. Acceptance: scripted
+         stdin covers page boundaries, fork provenance, source preservation, failed
+         resume and no duplicate turns.
+   - [ ] **D3.7.5 Deletion and shared thread metadata.** Do not expose CLI delete
+         until one cleanup contract covers canonical logs/index, native snapshots,
+         worktrees and desktop-local state; `HarnessHost.deleteSession` alone removes
+         only the conversation and descendants. Then add `/delete` and
+         `glitter delete <id> --yes` with typed confirmation, descendant deletion,
+         idempotency and writer-lease refusal. Rename/pin/archive require a shared
+         `SessionMeta` contract and migration from desktop `threadMeta`; record that
+         decision in DECISIONS.md before implementation. Acceptance: deleting from
+         either surface leaves no resurrection, orphaned worktree/snapshot or
+         cross-process writer, and never changes workspace files.
+   - [ ] **D3.7.6 Headless answers and composer inputs.** Define a validated
+         `--answers-file` contract for pending `ask_user`/plan-review questions,
+         keyed by session and question id. It must not implicitly approve tools;
+         headless approvals remain denied unless `--permission-mode full-access` is
+         explicit. Add bounded `--image` input, structured skill invocation and
+         documented `@` references, then interactive queue/steer/replace using the
+         existing host fields. Acceptance: malformed/stale answers fail closed,
+         images respect provider limits, and JSON/NDJSON output stays bounded,
+         redacted and machine-readable with stable exit codes.
+   - [ ] **D3.7.7 Extension, memory and Orchestrator controls.** Add MCP
+         list/status/add/remove/OAuth-start and memory list/save/delete commands on
+         the existing host methods, preserving trust, digest-bound consent and
+         secret redaction. Persist `mcpOAuthSave`/`mcpOAuthClear` through an atomic
+         keychain read-merge-write, and carry legacy `custom` credentials into the
+         minted-id scheme. Load persisted Orchestrator defaults for new CLI threads
+         and add an explicit `/orchestrator` control using `setOrchestrator`.
+         Acceptance: rotated tokens survive restart, project memory requires trust,
+         MCP changes never bypass consent, and manual/routed model selection cannot
+         silently diverge.
+   - [ ] **D3.7.8 ACP saved-session and config parity.** Add ACP load/list and
+         config-option mapping for model, effort and mode; report approval policy
+         without letting an editor escalate beyond the CLI-bound mode, then add
+         image support and any filesystem methods as separate protocol changes.
+         Reuse CLI root binding and writer leases; do not make editor-supplied paths
+         or configuration a new trust authority. Acceptance: an editor can reopen a
+         saved thread, sees the same bounded replay/config contract as the terminal,
+         and cross-root or revoked consent still fails closed.
+
+      **Explicit non-goals for this phase.** Native GUI browser/review/terminal
+      surfaces, Git and worktree creation UI, snapshot Undo/Reapply and file
+      restoration, extension-store/GitHub plugin installation, appearance and
+      notifications remain desktop-only. The D4.6 spend cap remains client-side
+      until host enforcement is designed. Cross-platform packaging stays D3.5;
+      concurrent writer subagents stay D4.1/D6.5. These are accepted differences,
+      not hidden parity claims.
+
+      **Validation.** Each slice starts with focused failing tests, then runs
+      `node --test tests/cli.test.mjs tests/acp.test.mjs`, the affected host/bridge
+      suites, `npm run typecheck -w @glitter/harness` and `npm run build:bridge`.
+      Desktop-shared normalization adds `npm run typecheck`, `npm test` and
+      `npm run test:ui`. Update HELP, README, AGENT_GUIDE and CHANGELOG for shipped
+      commands; record consent/cleanup ownership in DECISIONS.md. Extend
+      `scripts/verify-packaged-approval.mjs` for bundled lifecycle and root-isolation
+      checks. The full `npm run verify`, live provider calls and packaged desktop
+      interactions run only when explicitly requested/available.
+
+      **Exit gate.** A user can manage the same canonical threads from the app and
+      CLI without provider keys for management operations, cross-root policy/trust
+      leakage, stale grants, divergent metadata or orphaned native state; lifecycle
+      output is bounded and safe; and every remaining desktop-only difference is
+      documented and tested as an intentional boundary.
 
 **Primary surfaces:** RELEASING.md + release CI, `harness/registry.ts` (hooks),
 `snapshots.rs` + timeline (checkpoints), `harness/store.ts`/`host.ts`/`index.ts`/
 `lib.rs`/`dto.rs`/`lib/commands.ts`/`store.ts`/`AgentTimeline.tsx` + export
-components + mocks (lifecycle), platform sandbox code, `harness/tools.ts`/shells.
+components + mocks (lifecycle), platform sandbox code, `harness/tools.ts`/shells,
+`cli.ts` + `cli/args.ts`/`cli/config.ts`/`cli/render.ts` + `acp/server.ts` (CLI).
 
 **Exit gate:** a stranger can install a signed build, update it, hook their own
-checks, rewind to any step, fork/export/edit-resend a Harness thread safely, and
-trust a published task-success baseline.
+checks, rewind to any step, fork/export/edit-resend a Harness thread safely,
+manage the same threads from the terminal without cross-root policy or trust
+leakage, and trust a published task-success baseline.
 
 ---
 
 ## Phase D4 — Competitive parity (good to have)
 
-**Status:** in progress (D4.2, D4.3, D4.6, D4.10, D4.13, D4.15 and D4.16 done; D4.1's read-only parallel exploration, artifact/evidence references and model-side child-transcript inspection implemented with concurrent writers deferred; D4.15 is independent of the D1 baseline) · **Depends on:** D1–D3 · **Gate for:** feature-count
+**Status:** in progress (D4.2, D4.3, D4.5, D4.6, D4.7, D4.13, D4.15 and D4.16 done; D4.10's desktop rules are done but its CLI root-isolation residual is reopened under D3.7.1; D4.1's read-only parallel exploration, artifact/evidence references and model-side child-transcript inspection implemented with concurrent writers deferred; D4.15 is independent of the D1 baseline) · **Depends on:** D1–D3 · **Gate for:** feature-count
 parity with the leaders.
 
 - [ ] **D4.1 Parallel subagents on existing worktrees.** Former upgrade Phase
@@ -1567,8 +1796,35 @@ parity with the leaders.
       Residual: automatic end-of-turn background extraction/consolidation is not
       run implicitly; agents save memories explicitly via `memory_save` or the
       user edits them in Settings → Threads.
-- [ ] **D4.5 Language-server diagnostics.** Feed compiler/linter errors back after
+- [x] **D4.5 Language-server diagnostics.** Feed compiler/linter errors back after
       edits automatically instead of via bash.
+      **Implemented 2026-11-20** (decision: "Diagnostics are opt-in commands
+      matched to edited file extensions" in DECISIONS.md). Settings →
+      Permissions gained a Diagnostics card: an enable switch and up to 12
+      rules of { extensions, command }, applied through the same serialized
+      bridge pipeline as hooks and read by the CLI. After a successful
+      `write_file`, `edit_file` or `multi_edit`, the harness runs the rules whose
+      extensions suffix-match the changed path (case-insensitive, so `.d.ts`
+      works) in the offline workspace seatbelt with no network, a 60 s timeout
+      and a 100 KB output cap. A bounded slice is appended to that edit's tool
+      result under an informational-not-instructions label (2,000 chars per
+      rule, 4,000 per edit); the command is never echoed, the user gets a notice
+      with the exit status, and a failing or unstartable command never fails the
+      turn. Read-only delegated children skip diagnostics. This extends the
+      D3.2 hook output path; it does not add a second injection point. Evidence:
+      `tests/harness.test.mjs` (labelled bounded model output with the command
+      redacted, extension matching, non-fatal failure, `setDiagnostics` bounds),
+      `tests/bridge-dispatch.test.mjs`, `tests/state-hardening.test.mjs`
+      (pipeline order), `harnessDiagnostics.test.ts`,
+      `DiagnosticsCard.test.tsx` and native DTO/allowlist validation.
+      `npm run verify` passed on the combined change set: 1,084 Node tests
+      passed (one real-browser skip), 560 UI tests, 239 native tests and zero
+      audit vulnerabilities. One UI run hit a pre-existing midnight-rollover
+      flake in `Sidebar.test.tsx` (the fixture's turn is `Date.now() - 60_000`);
+      it passed in isolation and in the successful full run. Residuals:
+      no automatic language-server discovery, structured file/line/severity
+      parsing or pre-edit diagnostics; no packaged desktop interaction; quality
+      and token effects unmeasured (D1/D2.6).
 - [x] **D4.6 Model fallback chains + per-thread spend caps.** Automatic failover on
       `RATE_LIMIT`/outage and a budget that stops a runaway thread; the cost ledger
       exists.
@@ -1612,23 +1868,64 @@ parity with the leaders.
       their models); unknown capabilities are attempted; if every fallback
       fails the original error is surfaced. A packaged desktop interaction is
       unrun (owner: repository maintainer).
-- [ ] **D4.7 IDE surface or ACP.** VS Code/JetBrains extension, or Agent Client
+- [x] **D4.7 IDE surface or ACP.** VS Code/JetBrains extension, or Agent Client
       Protocol support (Zed/OpenHands speak ACP) as the cheap entry into editors.
+      **ACP server implemented 2026-11-21** (decision: "The built-in agent speaks
+      ACP as a CLI mode" in DECISIONS.md). `glitter acp` serves ACP v1 as
+      newline-delimited JSON-RPC over stdin/stdout with the same HarnessHost,
+      credentials, saved settings, permission rules, seatbelt and per-session
+      store writer as the terminal CLI. It handles `initialize`, `session/new`,
+      `session/prompt`, `session/cancel`, `session/close` and `shutdown`; streams
+      `session/update` (message/thought chunks, tool calls, plans); and maps
+      `approval` to `session/request_permission` with allow-once, allow-always
+      only for a real thread-scoped grant, and reject-once. Retracted approvals
+      ignore late answers. Session cwd reuses the terminal CLI's guard against
+      `/` and the home folder. No new bridge verb, native command or webview
+      capability: stdout is reserved for JSON-RPC, the renderer is null and
+      human diagnostics go to stderr. Evidence: `tests/acp.test.mjs` (protocol,
+      streaming, permission mapping, retraction, cancel, error handling) and
+      `tests/cli.test.mjs` (argument parsing and a whole-run scripted editor
+      session against the bundled CLI). The stdio regression checks every reply
+      chunk, one tool id from the first event to approval and final status, and
+      that only the approved command runs. It sends an unoffered choice first
+      and verifies that the same process and session handle the next prompt.
+      **Compatibility check 2026-11-21.** [ACP TCK 0.5.0 at `7c71c4d1`](https://github.com/agentclientprotocol/acp-tck/tree/7c71c4d1af0994e73bdc100c9f7f6b98f2319cda)
+      ran its v1 suite against the built CLI with a disposable home and a
+      loopback provider. It reported `CONFORMANT`: all 39 mandatory requirements
+      passed, and there were no capability failures. The session-list checks
+      skipped because `initialize` no longer advertises the unsupported method.
+      The initial run found eight advisory failures. After making invalid
+      approval replies deny the tool without exiting, `ACP-PERM-002` passed
+      on rerun; no other requirement changed status. The remaining seven
+      advisory failures cover agent identity, error codes, closing an unknown
+      session and client-supplied stdio MCP. These were not live editor or
+      provider runs.
+      Residuals: no `session/list`, `session/load`, filesystem methods, image
+      prompts, editor-side config options or live Zed/OpenHands round-trip.
+      A VS Code/JetBrains extension remains open if editors need richer UI
+      than ACP.
 - [ ] **D4.8 Semantic code search.** Embeddings/repository map for large codebases;
       ripgrep-backed, `.gitignore`-aware search as the floor (builds on F1.3).
 - [ ] **D4.9 CI integration + automated PR review.** GitHub Actions/GitLab agent
       runs and PR review (Codex review, Bugbot are default expectations).
-- [x] **D4.10 Per-project permission rules.**
-      **Implemented 2026-11-16** (decision: "Workspace permission rules add to
-      global rules" in DECISIONS.md). Settings → Permissions → Rules for edits
-      global lists or a workspace's additional lists, saved in app settings by
-      canonical root. Denies from either scope win; protected files stay global.
-      The existing rules sync sends workspace lists through grant-bound native
-      authorization, waits for the newest settings and resets on bridge restart.
-      Each thread retains its own scope, including worktree and delegated runs;
-      the CLI reads the same lists and app-managed worktree layout. Repository
-      files cannot grant permissions. Moving a folder or opening an arbitrary
-      subfolder/external worktree does not inherit the old folder's rules.
+- [ ] **D4.10 Per-project permission rules.**
+      **Desktop implementation done 2026-11-16** (decision: "Workspace permission
+      rules add to global rules" in DECISIONS.md). Settings → Permissions → Rules
+      for edits global lists or a workspace's additional lists, saved in app
+      settings by canonical root. Denies from either scope win; protected files
+      stay global. The existing rules sync sends workspace lists through
+      grant-bound native authorization, waits for the newest settings and resets
+      on bridge restart. Each thread retains its own scope, including worktree
+      and delegated runs; the CLI reads the same lists and app-managed worktree
+      layout for its initial root. Repository files cannot grant permissions.
+      Moving a folder or opening an arbitrary subfolder/external worktree does
+      not inherit the old folder's rules.
+      **CLI residual found 2026-11-24.** The CLI flattens the initial root's
+      scoped rules into global rules and reuses one trust/MCP authorization for
+      cross-root resume, `/resume` and ACP `session/new`. Workspace A's allow or
+      `--trust` can therefore govern workspace B. This reopens CLI parity until
+      D3.7.1 proves canonical-root isolation; the desktop implementation and its
+      grant-bound evidence below remain valid.
       Evidence: harness tests for isolated open threads, scoped allows, deny
       precedence, resumed worktrees, delegated reads, search filtering and a
       deny added during approval; CLI and bridge-dispatch tests; settings and
@@ -1744,7 +2041,8 @@ recovery or total budget bounds.
 
 ## Phase D5 — Production readiness
 
-**Status:** not started · **Depends on:** D1–D4 · **Gate for:** release claims.
+**Status:** in progress (partial resource, fault and package coverage) ·
+**Depends on:** D1–D4 · **Gate for:** release claims.
 
 Turn the preceding work into repeatable release evidence, not a claim that unit
 coverage equals real-world reliability. (Former upgrade Phase 7 +
@@ -1766,10 +2064,22 @@ production-readiness backlog/verification.)
       regression also found that expiry timers retained pruned background-shell
       output; timers are now cleared on pruning, explicit removal and teardown,
       including late close events. Fake-process tests additionally check the
-      eight-running-shell limit per session, teardown, the 2 Mi-character output
-      buffer and reporting of dropped unread output. These checks do not prove
-      multi-hour sessions or bounds on total heap, OS processes, listeners or
-      retained artifacts. The remaining D5.1 coverage stays open.
+       eight-running-shell limit per session, teardown, the 2 Mi-character output
+       buffer and reporting of dropped unread output. A real loopback legacy
+       MCP SSE regression (`tests/mcp-sse-lifecycle.test.mjs`) found that a
+       direct POST reply left its unused SSE waiter's abort listener attached.
+       Waiter settlement now clears its timer and listener on stream replies,
+       direct replies, HTTP errors and timeout. The regression alternates 96
+       calls, returns to the original listener count after each and after a
+       timed-out reply, and confirms the shared stream still handles a call.
+       The same fixture reproduces a healthy legacy stream dropping when its
+       GET opening deadline expired. The deadline now covers headers and the
+       endpoint event only. Advancing it after setup leaves tool calls working
+       until teardown; advancing it with either handshake step stalled aborts
+       the connection.
+       These checks do not prove multi-hour sessions, repeated reconnects,
+       or global bounds on heap, OS processes, listeners or retained artifacts.
+       The remaining D5.1 coverage stays open.
 - [ ] **D5.2 Crash/fault and adversarial suites (7.2).** Provider hangs, malformed
       streams, filesystem errors, full quotas, process death, revoked grants,
       changed MCP configuration, malicious tool text, repeated stop/resume. Keep
@@ -1789,11 +2099,20 @@ production-readiness backlog/verification.)
       sandbox enforcement, provider credentials, cancellation, approvals, restart
       recovery, compaction, fork/export, child inspection. Record macOS/version/
       model/provider and every skip. Includes the packaged desktop smoke test.
-      **Partial coverage:** F2.4 records a bundled-bridge approval check and
-      a headless native capture/rewind check with a scripted provider, not an
-      in-window interaction. F3.1–F3.2 cover bundled bridge/CLI handoff and
-      durable deletion in an isolated store; F3.4 checks cold index recovery
-      against the same fixture.
+      **Partial coverage:** F2.4 covers the installed app's Allow once and
+      Deny actions, bundled-bridge approvals, and headless native capture and
+      rewind. F3.1 covers durable deletion through the bundled bridge and CLI,
+      and confirms that the installed app's Delete action removes the parent
+      and delegated logs across a cold relaunch.
+      F3.2–F3.4 cover the in-app writer handoff, one-time model migration
+      notice, and cold index recovery with the loopback provider and a
+      disposable profile. D3.4 adds packaged bridge
+      coverage of boundary forks, paging, and JSON export; D3.6 checks shell
+      state across turns and a thread reopen. D3.2 checks matching and failed
+      post-tool hooks and the actual follow-up request to a fixture provider.
+      `npm run verify` passed on 2026-11-21 with 1,094 Node, 560 UI and
+      239 native tests passing. The opt-in real Chromium test was skipped.
+      npm audit reported zero vulnerabilities.
       See [RELEASING.md](RELEASING.md#4-package) for the command.
 - [ ] **D5.4 No-regression baseline comparison (7.4).** Require no correctness or
       safety regression vs the frozen D1 baseline; report task success with run
@@ -1949,8 +2268,8 @@ The technical chain of events. Describe systems and decisions, not people.
 3. **F2** (usable on a real project) — unlocks daily-driver adoption.
 4. **F3** (lifecycle/ownership fix side) and **D1** (live baseline) in parallel;
    D1 is blocked on keys/spend, so start its offline scaffolding immediately.
-5. **D2** (long-session coherence) and **D3** (basic parity), prioritizing D3.1
-   signed releases and D3.4 lifecycle.
+5. **D2** (long-session coherence) and **D3** (basic parity), prioritizing D3.7.1
+   root-safe CLI policy, then D3.1 signed releases and D3.4/D3.7 lifecycle parity.
 6. **D4** (competitive parity), prioritizing D4.1 parallel subagents.
 7. **D5** (production readiness) gates any release claim.
 8. **D6** (exceptional), betting on D6.1 cloud agents + D6.6 published evals.
@@ -1979,6 +2298,11 @@ a permission to serialize independent investigation.
 
 On 2026-11-14 this plan absorbed the unfinished, still-relevant work from the
 older plans and became the single source of truth.
+
+On 2026-11-24 the CLI parity audit was folded into D3.7 rather than creating a
+competing plan. It also reopened the CLI portion of D4.10: cross-root resume and
+ACP sessions can inherit the initial workspace's rules/trust, so D3.7.1 must
+land before CLI permission parity is claimed again.
 
 **Merged and removed:**
 

@@ -35,24 +35,24 @@ describe("Settings visual contracts", () => {
     );
   });
 
-  it("keeps the shared reading column and compact page heading", () => {
-    contains(declarations(".settings-section-body"), "padding: 28px 40px 80px");
-    contains(declarations(".settings-column"), "max-width: 760px");
-    contains(declarations(".settings-page-usage .settings-column"), "max-width: 960px");
-    contains(declarations(".settings-section-head"), "border-bottom: 0");
+  it("keeps the shared reading column and a page head closed by a hairline", () => {
+    contains(declarations(".settings-section-body"), "padding: 20px 48px 96px");
+    contains(declarations(".settings-column"), "max-width: 720px");
+    contains(declarations(".settings-page-usage .settings-column"), "max-width: 880px");
+    contains(declarations(".settings-section-head"), "border-bottom: 1px solid var(--border)");
     contains(declarations(".settings-section-head h3"), "font-size: var(--text-2xl)");
   });
 
-  it("pins compact card and control geometry, including the switch hit area", () => {
+  it("pins raised card and control geometry, including the switch hit area", () => {
     contains(declarations(".settings-nav-group button"), "height: 32px");
     contains(declarations(".settings-search"), "height: 32px");
     contains(
       declarations(".settings-card"),
       "border: 1px solid var(--border)",
-      "border-radius: var(--r-sm)",
-      "background: transparent",
+      "border-radius: var(--r-md)",
+      "background: var(--settings-card-bg)",
     );
-    contains(declarations(".setting-row"), "min-height: 56px", "padding: 12px 16px");
+    contains(declarations(".setting-row"), "min-height: 60px", "padding: 14px 18px");
     contains(declarations(".settings-dialog .select-trigger"), "min-height: 32px");
     contains(
       declarations(".settings-dialog .ghost-btn.small, .settings-dialog .secondary.small"),

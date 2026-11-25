@@ -15,6 +15,20 @@ superseded, including the retired Muse and ACP integrations.
 
 ### Added
 
+- **Sign in with ChatGPT.** Connect your ChatGPT plan from onboarding or
+  Settings → Models & providers, then add a model from your account's catalog.
+  The desktop app manages account switching, token renewal and sign-out.
+- **ACP editor support.** `glitter acp` serves the Agent Client Protocol over
+  stdio, so editors such as Zed can run the built-in agent in a workspace with
+  the same sandbox, saved settings, approvals and thread storage as the app and
+  the terminal CLI. Tool activity streams into the editor; permission requests
+  appear as ACP permission prompts.
+- **Post-edit diagnostics.** Settings → Permissions can now run a compiler or
+  linter command after an edit to a matching file extension. Commands run in the
+  offline workspace sandbox with bounded output and never fail the turn; their
+  errors are shown as a notice and fed back to the agent as labelled data, so it
+  can correct the change without a separate shell call. The `glitter` CLI reads
+  the same settings.
 - **Durable cross-session memory.** Glitter now persists bounded project and
   global memories (`memory_search`, `memory_save`, `memory_delete`) across
   restarts and linked worktrees in `<harnessDir>/memory/`, injects a cache-stable
@@ -162,6 +176,52 @@ superseded, including the retired Muse and ACP integrations.
   stays unpriced rather than guessed.
 
 ### Changed
+
+- **Settings, redesigned page by page.** Every page now uses raised section
+  cards with clear headings and 40px between sections, under a page head
+  closed by a hairline. Models & providers drops the overview strip, anchor
+  chips and provider pills: each provider is one card whose actions sit on a
+  single row, with its models listed under its name, and Web search is a normal
+  section. Safety & permissions shows protected files and tool rules as compact
+  chips, with allow and deny in one card and the rule syntax behind a
+  disclosure. Orchestrator puts the switch and goal on one card and moves the
+  Router behind **Advanced**. The model dialog's fields have room again and its
+  **Advanced settings** uses a caret. Diagnostics & about folds the About text
+  into one card.
+- **Usage you can read at a glance.** The page is now a summary in plain
+  words (tokens used, estimated spend, share read from cache, streak) with a
+  token bar that explains cached input, fresh input and output; tokens per
+  day split by model; a **By model** table with turns, tokens, share and spend;
+  workspaces and tools; and **Recent turns** with their model calls. The token
+  flow diagram, hour grid and effort chart are gone.
+- **The ongoing task's checklist stays in view.** While a turn works through a
+  plan, the checklist docks above the composer, open by default, with the
+  current step highlighted and kept in view; its head folds it to one line.
+
+- **Seam, a new design system.** The whole interface is redrawn around the
+  Glitter mark: matte stone surfaces (Obsidian dark, Travertine light) and one
+  hairline of molten light — the seam — marking the open thread, the chosen
+  row, the focused composer and a running turn. Your messages head each turn,
+  set slightly larger and heavier than the agent's answer, and the agent's work
+  is in mono. Primary buttons and Send are ink slabs; the
+  accent is no longer a gradient fill.
+- **A new home for new threads.** A new thread opens on the workspace's title
+  page — its name set large, then one quiet line with its branch and changed
+  files — with four one-line suggestion cards above the composer, which now
+  stays docked at the bottom. The page is set entirely in the interface face,
+  and the composer's status line (such as **Using ChatGPT plan**) lines up with
+  the text you type.
+- **The launch assembles the mark.** The start-up screen draws the seam, closes
+  the two halves of the monolith around it and tracks the name in, with a bead
+  of light travelling the seam while workspaces restore.
+- **Conversation chrome redrawn.** The title bar gains a project selector for
+  switching workspaces and groups its panel controls into one cluster; the
+  sidebar marks the open thread with the seam; the composer's top edge is the
+  seam, and a running turn sends a bead along it; reasoning effort reads as six
+  rising notches; the model picker, autocomplete, select menus, steps (now
+  stitched on a spine), receipts, the changed-files card, approval cards, the
+  prompt rail (a numbered index), the terminal, the browser and the Overview
+  panel all follow the new system. The chrome uses Glitter's own glyph set.
 
 - **Browser pages are per thread.** Each thread gets its own in-app Chromium
   page, so one thread's browsing no longer takes over another's. Switching
@@ -319,6 +379,25 @@ superseded, including the retired Muse and ACP integrations.
 
 ### Fixed
 
+- A thread's ⋯ menu near the top or foot of the sidebar no longer runs under
+  the list's edge; it opens toward the side with more room and scrolls inside
+  itself.
+- A message's time stays on the message's edge instead of sitting after its
+  hidden hover actions.
+
+- **Invalid ACP approval replies deny the tool without closing the session.**
+  A reply must select an offered choice. Unrecognized replies no longer stop
+  the ACP subprocess.
+- **ACP streams complete replies and keeps approvals with their tool calls.**
+  Editors receive every text and thought chunk, and the approval and final
+  status refer to the same visible tool call. The handshake no longer
+  advertises session listing before it is supported.
+- **Approval expiry reports the configured timeout.** The tool result names
+  the timeout set when the approval appeared, even if the setting changes
+  while the approval is pending.
+- **Legacy MCP SSE stays connected and cleans up finished calls.** The opening
+  timeout no longer disconnects an established stream. Direct replies, HTTP
+  failures, and timeouts no longer leave unused reply timers or turn listeners.
 - **Switching providers mid-thread.** Tool-call ids from another provider that
   fall outside a conservative safe shape are rewritten at the wire boundary,
   with each result following its call, so a strict provider no longer rejects

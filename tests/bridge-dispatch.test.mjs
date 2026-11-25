@@ -68,6 +68,7 @@ export class HarnessHost {
   async setApprovalMode(sessionId, mode) { return { mode }; }
   setPermissionRules(rules, protectedPaths, workspaceRoot) { return { rules, protectedPaths, workspaceRoot }; }
   setHooks(hooks) { return { hooks }; }
+  setDiagnostics(settings) { return { ...settings, rules: settings.rules.filter((rule) => Array.isArray(rule.extensions) && typeof rule.command === 'string') }; }
   async memoryList(options) { return { op: 'list', options }; }
   async memorySave(options) { return { op: 'save', options }; }
   async memoryDelete(options) { return { op: 'delete', options }; }
@@ -469,6 +470,18 @@ test('post-tool hooks keep only entries with a tool and a command', async () => 
       { tool: '*', command: 'echo done' },
     ] });
     assert.deepEqual(response.result.hooks, [{ tool: 'edit_file', command: 'npm run format' }, { tool: '*', command: 'echo done' }]);
+  });
+});
+
+test('post-edit diagnostics keep only rules with extensions and a command', async () => {
+  await withBridge(async (bridge) => {
+    const response = await bridge.request('harnessDiagnostics', { enabled: true, rules: [
+      { extensions: ['.ts'], command: 'npm run typecheck' },
+      { extensions: '.ts', command: 'echo wrong' },
+      { extensions: ['.py'], command: 7 },
+    ] });
+    assert.equal(response.result.enabled, true);
+    assert.deepEqual(response.result.rules, [{ extensions: ['.ts'], command: 'npm run typecheck' }]);
   });
 });
 

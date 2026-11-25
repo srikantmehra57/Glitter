@@ -1,9 +1,10 @@
-import type { UsageSlice } from "./usageLedger";
+import { workspaceName } from "./format";
+import { groupUsage, type UsageCall, type UsageSlice } from "./usageLedger";
 
 /**
- * The usage page's charts. Pure so the year map, the trend and the streaks
- * can be checked without rendering. The map is one year of days, Sunday
- * columns, the same shape in every grain; only the colour's meaning changes.
+ * Usage telemetry math. Pure so every chart, alluvial stream, skyline,
+ * cadence matrix, tool symphony and effort economics breakdown can be tested
+ * independently of React.
  */
 
 const compactNumber = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
@@ -19,7 +20,8 @@ export const addDays = (date: Date, days: number) => {
 };
 
 const sundayOf = (date: Date) => addDays(date, -startOfDay(date).getDay());
-const tokensOf = (slice: UsageSlice) => slice.inputTokens + slice.outputTokens;
+const tokensOf = (slice: Pick<UsageSlice, "inputTokens" | "outputTokens">) => slice.inputTokens + slice.outputTokens;
+const DAY_MS = 86_400_000;
 
 /** A stat-strip length: "0 m", "12 m", "3 h", "2 d". */
 export function formatSpan(ms: number): string {
@@ -31,6 +33,7 @@ export function formatSpan(ms: number): string {
 }
 
 export type ActivityGrain = "daily" | "weekly" | "cumulative";
+export type TelemetryRange = 7 | 30 | 90 | 365;
 
 export type ActivityCell = { key: string; label: string; tokens: number; level: number };
 export type ActivityMap = { cells: ActivityCell[]; columns: number; labels: { text: string; column: number }[] };
@@ -254,4 +257,262 @@ export function smoothPath(points: Array<{ x: number; y: number }>): string {
     path += ` C ${move(c1)}, ${move(c2)}, ${move(points[index + 1])}`;
   }
   return path;
+}
+
+// ─── Telemetry Atlas / Flight Recorder analytics ─────────────────────────────
+
+export function sliceWorkspaceKey(slice: UsageSlice): string {
+  if (slice.workspace) return slice.workspace;
+  return slice.wholeDay ? "__archive__" : "__unscoped__";
+}
+
+export function workspaceLabelFor(key: string): string {
+  if (key === "__archive__") return "Earlier archive";
+  if (key === "__unscoped__") return "Other";
+  if (key === "__other__") return "Other workspaces";
+  return workspaceName(key);
+}
+
+/** Filter slices by day window and optional workspace or model cross-filter. */
+export function filterSlicesByRange(
+  slices: readonly UsageSlice[],
+  now: Date,
+  days: TelemetryRange,
+  filters: { workspace?: string | null; modelId?: string | null; knownModels?: ReadonlySet<string> } = {},
+): UsageSlice[] {
+  const start = addDays(now, -(days - 1)).getTime();
+  const end = now.getTime();
+  return slices.filter((slice) => {
+    if (slice.at < start || slice.at > end) return false;
+    if (filters.workspace && sliceWorkspaceKey(slice) !== filters.workspace) return false;
+    if (filters.modelId) {
+      if (filters.modelId === "other") {
+        if (slice.modelId && filters.knownModels?.has(slice.modelId)) return false;
+      } else if (slice.modelId !== filters.modelId) {
+        return false;
+      }
+    }
+    return true;
+  });
+}
+
+export type TokenEconomy = {
+  totalTokens: number;
+  inputTokens: number;
+  freshInputTokens: number;
+  cachedTokens: number;
+  outputTokens: number;
+  cacheHitRate: number;
+  cacheLeverage: number;
+  outputYield: number;
+  turns: number;
+  estimatedTurns: number;
+  longestDurationMs: number;
+  activeDays: number;
+};
+
+export function computeTokenEconomy(slices: readonly UsageSlice[]): TokenEconomy {
+  let inputTokens = 0;
+  let cachedTokens = 0;
+  let outputTokens = 0;
+  let turns = 0;
+  let estimatedTurns = 0;
+  let longestDurationMs = 0;
+  const days = new Set<number>();
+
+  for (const slice of slices) {
+    inputTokens += slice.inputTokens;
+    cachedTokens += Math.min(slice.cachedTokens, slice.inputTokens);
+    outputTokens += slice.outputTokens;
+    turns += slice.turns;
+    estimatedTurns += slice.estimatedTurns;
+    if (slice.durationMs > longestDurationMs) longestDurationMs = slice.durationMs;
+    days.add(startOfDay(new Date(slice.at)).getTime());
+  }
+
+  const freshInputTokens = Math.max(0, inputTokens - cachedTokens);
+  const totalTokens = inputTokens + outputTokens;
+  const cacheHitRate = inputTokens > 0 ? cachedTokens / inputTokens : 0;
+  const cacheLeverage = freshInputTokens > 0 ? inputTokens / freshInputTokens : (cachedTokens > 0 ? 1 : 0);
+  const outputYield = freshInputTokens > 0 ? (outputTokens / freshInputTokens) * 1000 : 0;
+
+  return {
+    totalTokens,
+    inputTokens,
+    freshInputTokens,
+    cachedTokens,
+    outputTokens,
+    cacheHitRate,
+    cacheLeverage,
+    outputYield,
+    turns,
+    estimatedTurns,
+    longestDurationMs,
+    activeDays: days.size,
+  };
+}
+
+export type SkylineStack = { modelId: string; label: string; slot: number; tokens: number };
+export type SkylineBar = {
+  key: string;
+  label: string;
+  shortLabel: string;
+  totalTokens: number;
+  stacks: SkylineStack[];
+};
+
+/**
+ * Stacked model skyline across the active window: daily columns up to 90d,
+ * weekly columns for the full year (53 weeks).
+ */
+export function buildModelSkyline(
+  slices: readonly UsageSlice[],
+  now: Date,
+  days: TelemetryRange,
+  modelSlots: ReadonlyMap<string, number>,
+  formatModel: (id: string) => string,
+): { bars: SkylineBar[]; maxTokens: number; unit: "day" | "week" } {
+  const unit: "day" | "week" = days === 365 ? "week" : "day";
+  const today = startOfDay(now);
+
+  const ranked = groupUsage([...slices], (slice) => slice.modelId || "unknown");
+  const topIds = new Set(ranked.slice(0, 5).map((group) => group.id));
+
+  if (unit === "day") {
+    const dates = Array.from({ length: days }, (_, index) => addDays(today, index - (days - 1)));
+    const bucketIndex = new Map(dates.map((date, index) => [date.getTime(), index]));
+    const buckets: Array<Map<string, number>> = dates.map(() => new Map());
+
+    for (const slice of slices) {
+      const idx = bucketIndex.get(startOfDay(new Date(slice.at)).getTime());
+      if (idx == null) continue;
+      const modelId = slice.modelId && topIds.has(slice.modelId) ? slice.modelId : "other";
+      const map = buckets[idx];
+      map.set(modelId, (map.get(modelId) ?? 0) + tokensOf(slice));
+    }
+
+    const bars: SkylineBar[] = dates.map((date, idx) => {
+      const stacks = [...buckets[idx].entries()]
+        .filter(([, tokens]) => tokens > 0)
+        .sort((a, b) => b[1] - a[1])
+        .map(([modelId, tokens]) => ({
+          modelId,
+          label: modelId === "other" ? "Other" : formatModel(modelId),
+          slot: modelId === "other" ? 0 : (modelSlots.get(modelId) ?? 0),
+          tokens,
+        }));
+      const totalTokens = stacks.reduce((sum, item) => sum + item.tokens, 0);
+      return {
+        key: date.toISOString(),
+        label: `${date.toLocaleDateString([], { month: "short", day: "numeric" })} · ${formatCount(totalTokens)} tokens`,
+        shortLabel: date.toLocaleDateString([], { month: "short", day: "numeric" }),
+        totalTokens,
+        stacks,
+      };
+    });
+    return { bars, maxTokens: Math.max(1, ...bars.map((bar) => bar.totalTokens)), unit };
+  }
+
+  // Weekly skyline (53 weeks across the year)
+  const { start } = yearWindow(now);
+  const weekStarts = Array.from({ length: YEAR_WEEKS }, (_, week) => addDays(start, week * 7));
+  const startMs = weekStarts[0].getTime();
+  const buckets: Array<Map<string, number>> = weekStarts.map(() => new Map());
+
+  for (const slice of slices) {
+    const day = startOfDay(new Date(slice.at)).getTime();
+    const weekIdx = Math.floor((day - startMs) / (7 * DAY_MS));
+    if (weekIdx < 0 || weekIdx >= YEAR_WEEKS) continue;
+    const modelId = slice.modelId && topIds.has(slice.modelId) ? slice.modelId : "other";
+    const map = buckets[weekIdx];
+    map.set(modelId, (map.get(modelId) ?? 0) + tokensOf(slice));
+  }
+
+  const bars: SkylineBar[] = weekStarts.map((weekStart, idx) => {
+    const stacks = [...buckets[idx].entries()]
+      .filter(([, tokens]) => tokens > 0)
+      .sort((a, b) => b[1] - a[1])
+      .map(([modelId, tokens]) => ({
+        modelId,
+        label: modelId === "other" ? "Other" : formatModel(modelId),
+        slot: modelId === "other" ? 0 : (modelSlots.get(modelId) ?? 0),
+        tokens,
+      }));
+    const totalTokens = stacks.reduce((sum, item) => sum + item.tokens, 0);
+    return {
+      key: weekStart.toISOString(),
+      label: `Week of ${weekStart.toLocaleDateString([], { month: "short", day: "numeric" })} · ${formatCount(totalTokens)} tokens`,
+      shortLabel: weekStart.toLocaleDateString([], { month: "short", day: "numeric" }),
+      totalTokens,
+      stacks,
+    };
+  });
+  return { bars, maxTokens: Math.max(1, ...bars.map((bar) => bar.totalTokens)), unit };
+}
+
+export type ToolDiscipline = {
+  id: "explore" | "modify" | "execute" | "external";
+  label: string;
+  count: number;
+  share: number;
+  slot: number;
+};
+
+export type ToolSymphony = {
+  totalRuns: number;
+  disciplines: ToolDiscipline[];
+  topTools: Array<{ name: string; count: number; discipline: ToolDiscipline["id"] }>;
+};
+
+const EXPLORE_TOOLS = new Set(["read_file", "read", "grep", "codebase_search", "list_files", "glob"]);
+const MODIFY_TOOLS = new Set(["edit_file", "multi_edit", "write_file", "write", "str_replace", "apply_patch"]);
+const EXECUTE_TOOLS = new Set(["bash", "shell", "bash_output", "kill_shell"]);
+
+export function classifyTool(tool: string): ToolDiscipline["id"] {
+  if (EXPLORE_TOOLS.has(tool)) return "explore";
+  if (MODIFY_TOOLS.has(tool)) return "modify";
+  if (EXECUTE_TOOLS.has(tool)) return "execute";
+  return "external";
+}
+
+export function buildToolSymphony(slices: readonly UsageSlice[]): ToolSymphony {
+  const counts: Record<string, number> = {};
+  const byDisc: Record<ToolDiscipline["id"], number> = { explore: 0, modify: 0, execute: 0, external: 0 };
+
+  for (const slice of slices) {
+    for (const [tool, count] of Object.entries(slice.tools)) {
+      if (count <= 0) continue;
+      counts[tool] = (counts[tool] ?? 0) + count;
+      byDisc[classifyTool(tool)] += count;
+    }
+  }
+
+  const totalRuns = Object.values(byDisc).reduce((sum, n) => sum + n, 0);
+  const disciplines: ToolDiscipline[] = ([
+    { id: "explore", label: "Explore & read", slot: 1 },
+    { id: "modify", label: "Edit & write", slot: 3 },
+    { id: "execute", label: "Shell & test", slot: 2 },
+    { id: "external", label: "Web & MCP", slot: 4 },
+  ] as const).map((meta) => ({
+    ...meta,
+    count: byDisc[meta.id],
+    share: totalRuns ? byDisc[meta.id] / totalRuns : 0,
+  }));
+
+  const topTools = Object.entries(counts)
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, 6)
+    .map(([name, count]) => ({ name, count, discipline: classifyTool(name) }));
+
+  return { totalRuns, disciplines, topTools };
+}
+
+export function callsForSlices(slices: readonly UsageSlice[], calls: readonly UsageCall[]): UsageCall[] {
+  const allowed = new Set<string>();
+  for (const slice of slices) {
+    for (const call of slice.calls ?? []) {
+      allowed.add(`${call.at}:${call.modelId}:${call.outputTokens}`);
+    }
+  }
+  return calls.filter((call) => allowed.has(`${call.at}:${call.modelId}:${call.outputTokens}`));
 }

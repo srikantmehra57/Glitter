@@ -8,6 +8,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 
 /**
@@ -45,6 +46,8 @@ test('arguments select chat, headless and listing runs', () => {
   );
   assert.equal(parseArgs(['models']).command, 'models');
   assert.equal(parseArgs(['sessions']).command, 'sessions');
+  assert.equal(parseArgs(['acp']).command, 'acp');
+  assert.equal(parseArgs(['-p', 'acp']).prompt, 'acp', 'a headless prompt is never a subcommand');
   assert.equal(parseArgs(['-p', 'models']).prompt, 'models', 'a headless prompt is never a subcommand');
   assert.equal(parseArgs(['--permission-mode=full-access']).permission, 'full-access');
   assert.equal(parseArgs(['-C', '/tmp/x', '-c']).continueLast, true);
@@ -112,6 +115,10 @@ test('app defaults come from the app settings file, and unusable ones are droppe
   assert.deepEqual(appDefaults(file), { rules: [], limits: { maxSteps: 12, retryElapsedMs: 0 } });
   await writeFile(file, JSON.stringify({ settings: { harnessFallbacks: [' a/b ', 'a/b', 7, '', 'c/d', 'e/f', 'g/h', 'i/j'] } }));
   assert.deepEqual(appDefaults(file).fallbacks, ['a/b', 'c/d', 'e/f', 'g/h', 'i/j'], 'the CLI reads the same bounded chain');
+  await writeFile(file, JSON.stringify({ settings: { harnessDiagnostics: { enabled: true, rules: [{ extensions: ['.TS'], command: ' tsc ' }, { extensions: '.ts', command: 'wrong' }] } } }));
+  assert.deepEqual(appDefaults(file).diagnostics, { enabled: true, rules: [{ extensions: ['.ts'], command: 'tsc' }] }, 'the CLI reads the same post-edit diagnostics');
+  await writeFile(file, JSON.stringify({ settings: { harnessDiagnostics: { enabled: false, rules: [{ extensions: ['.ts'], command: 'tsc' }] } } }));
+  assert.equal(appDefaults(file).diagnostics, undefined, 'a disabled diagnostics setting is not applied');
   assert.equal(appDataDir('/Users/me', 'darwin'), '/Users/me/Library/Application Support/com.glitter.desktop');
 });
 
@@ -187,10 +194,10 @@ test('CLI listing respects acknowledged model-import exclusions from the app set
 });
 
 const frames = (events) => events.map((data) => `event: ${data.type}\ndata: ${JSON.stringify(data)}\n\n`).join('');
-const text = (words) => frames([
+const text = (...chunks) => frames([
   { type: 'message_start', message: { usage: { input_tokens: 10 } } },
   { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
-  { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: words } },
+  ...chunks.map((text) => ({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } })),
   { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 3 } },
 ]);
 const tool = (id, name, input) => frames([
@@ -304,6 +311,99 @@ test('a chat answers approvals and slash commands from its input', async () => {
   assert.match(result.stdout, /Permissions\s+ask/);
   assert.match(result.stdout, /Continue with: glitter -r h-/);
   assert.equal(existsSync(join(cwd, 'approved.txt')), true, 'the approved command ran');
+});
+
+test('glitter acp streams complete replies and stays usable after an unoffered approval choice', async () => {
+  // Put the invalid decision first: the remaining prompts use the same process and session.
+  const cases = [
+    { file: 'unoffered.txt', choice: null, status: 'failed' },
+    { file: 'approved.txt', choice: 'allow_once', status: 'completed' },
+    { file: 'denied.txt', choice: 'reject_once', status: 'failed' },
+  ];
+  const chunks = ['Hello from ', 'ACP.'];
+  const api = await provider(cases.flatMap(({ file }, index) => [
+    tool(`tu_${index}`, 'bash', { command: `touch ${file}` }),
+    text(...chunks),
+  ]));
+  const cwd = await project();
+  const home = join(temporary, 'home');
+  await mkdir(home, { recursive: true });
+  const child = spawn(process.execPath, [cli, '--no-keychain', 'acp', '--permission-mode=ask', '-m', 'anthropic/claude-test'], {
+    cwd,
+    env: { PATH: process.env.PATH, HOME: home, NO_COLOR: '1', GLITTER_HARNESS_DIR: join(temporary, 'harness'), ANTHROPIC_API_KEY: 'sk-ant-test', ANTHROPIC_BASE_URL: api.url },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  const stream = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  const updates = [];
+  let stderr = '';
+  child.stderr.setEncoding('utf8').on('data', (chunk) => { stderr += chunk; });
+  const send = (message) => child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);
+  const waitFor = async (predicate) => {
+    for (;;) {
+      const next = await stream.next();
+      if (next.done) throw new Error(`ACP stdout closed before the expected frame. ${stderr}`);
+      const line = JSON.parse(next.value);
+      assert.equal(line.jsonrpc, '2.0');
+      if (line.method === 'session/update') updates.push(line.params);
+      if (predicate(line)) return line;
+    }
+  };
+  const closed = new Promise((done) => child.on('close', done));
+  const timer = setTimeout(() => child.kill('SIGKILL'), 30_000);
+  try {
+    send({ id: 1, method: 'initialize', params: { protocolVersion: 1 } });
+    const init = await waitFor((line) => line.id === 1);
+    assert.equal(init.result.protocolVersion, 1);
+    send({ id: 2, method: 'session/new', params: { cwd, mcpServers: [] } });
+    const opened = await waitFor((line) => line.id === 2);
+    const { sessionId } = opened.result;
+    assert.ok(sessionId);
+    for (const [index, { file, choice, status }] of cases.entries()) {
+      const promptId = 3 + index;
+      const first = updates.length;
+      const command = `touch ${file}`;
+      const target = join(cwd, file);
+      send({ id: promptId, method: 'session/prompt', params: { sessionId, prompt: [{ type: 'text', text: `Make ${file}` }] } });
+      const request = await waitFor((line) => line.method === 'session/request_permission');
+      assert.equal(request.params.sessionId, sessionId);
+      assert.equal(request.params.toolCall.rawInput.command, command);
+      assert.equal(existsSync(target), false, 'the tool is still waiting for approval');
+      const started = updates.slice(first).find(({ update }) => update.sessionUpdate === 'tool_call');
+      assert.ok(started, 'the editor knows the tool call before it is asked');
+      assert.equal(started.sessionId, sessionId);
+      const { toolCallId } = started.update;
+      assert.equal(request.params.toolCall.toolCallId, toolCallId, 'the request updates the existing call');
+      assert.equal(request.params.toolCall.status, 'pending');
+
+      let optionId = '_unoffered-option';
+      if (choice) {
+        const option = request.params.options.find(({ kind }) => kind === choice);
+        assert.ok(option);
+        optionId = option.optionId;
+      } else {
+        assert.ok(!request.params.options.some((option) => option.optionId === optionId));
+      }
+      send({ id: request.id, result: { outcome: { outcome: 'selected', optionId } } });
+      const reply = await waitFor((line) => line.id === promptId);
+      assert.deepEqual(reply.result, { stopReason: 'end_turn' });
+      assert.equal(existsSync(target), choice === 'allow_once');
+      const turn = updates.slice(first).map(({ update }) => update);
+      assert.deepEqual(turn.filter(({ sessionUpdate }) => sessionUpdate.startsWith('tool_call')).map((update) => [update.sessionUpdate, update.toolCallId, update.status]), [
+        ['tool_call', toolCallId, 'in_progress'],
+        ['tool_call_update', toolCallId, status],
+      ]);
+      assert.deepEqual(turn.filter(({ sessionUpdate }) => sessionUpdate === 'agent_message_chunk').map(({ content }) => content.text), chunks);
+      if (status === 'failed') {
+        assert.match(JSON.stringify(api.requests[2 * index + 1].messages.at(-1)), /The user denied this tool call/);
+      }
+    }
+    assert.equal(api.requests.length, 2 * cases.length);
+  } finally {
+    child.stdin.end();
+    await closed;
+    clearTimeout(timer);
+  }
+  assert.equal(await closed, 0, stderr);
 });
 
 test('without a provider, or in the home folder, the CLI explains and stops', async () => {

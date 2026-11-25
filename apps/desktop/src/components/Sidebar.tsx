@@ -1,6 +1,7 @@
 import { memo, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { Archive, Bug, ChartColumn, ChevronRight, ChevronsUpDown, Copy, Download, ExternalLink, FileText, Folder, FolderOpen, GitBranch, GitFork, Keyboard, LoaderCircle, LogOut, Mail, MailOpen, MessagesSquare, MoreHorizontal, Palette, PanelLeft, Pencil, Pin, PinOff, Plus, RotateCcw, Search, Settings, ShieldCheck, SquarePen, Trash2, X } from "lucide-react";
+import { Archive, Bug, ChartColumn, ChevronRight, ChevronsUpDown, Copy, Download, ExternalLink, FileText, Folder, FolderOpen, GitBranch, GitFork, Keyboard, LoaderCircle, LogOut, Mail, MailOpen, MessagesSquare, MoreHorizontal, Palette, Pencil, Pin, PinOff, RotateCcw, Settings, ShieldCheck, Trash2, X } from "lucide-react";
+import { ComposeGlyph, MeasureGlyph, PlusGlyph, SearchGlyph, SidebarGlyph, TuneGlyph } from "./Glyph";
 import { formatTokens, isMacPlatform, needsAttention, relativeTime, threadMatches, worktreeRemovalNote } from "../lib/format";
 import { openPath } from "../lib/bridge";
 import { describeError } from "../lib/errors";
@@ -8,7 +9,6 @@ import { shortcutText } from "../lib/commands";
 import { copyAppLogPath, copySessionId, copyThreadLogPath, copyThreadPath, exportThreadJson, exportThreadMarkdown, openAppConfig, openThreadFolder, reportThreadIssue } from "../lib/threadActions";
 import { activeWorkspace, currentWorkspace, readyAgents, useAppStore } from "../lib/store";
 import { threadChangeCounts } from "../lib/agent";
-import { AgentMark } from "./AgentPicker";
 import { EXIT_FAST_MS, usePresence } from "../lib/presence";
 
 /** The sidebar column closes over --dur-3 (styles.css `.app` grid transition). */
@@ -147,7 +147,7 @@ function SidebarUsage({ showToday = false }: { showToday?: boolean }) {
       data-tooltip-align={showToday ? "end" : undefined}
       onClick={() => useAppStore.getState().setSettingsOpen(true, "Usage")}
     >
-      <ChartColumn size={showToday ? 15 : 16} />
+      <MeasureGlyph size={16} />
       {showToday && chip ? <span aria-hidden="true">{chip}</span> : null}
     </button>
   );
@@ -229,9 +229,16 @@ function ThreadItemView({ row, active, menuOpen, renaming, dragging, dropTarget,
     const node = menuRef.current;
     const list = node?.closest(".scroll");
     if (!node || !list) return;
-    const room = list.getBoundingClientRect().bottom - node.parentElement!.getBoundingClientRect().bottom;
+    const listRect = list.getBoundingClientRect();
+    const rowRect = node.parentElement!.getBoundingClientRect();
+    const below = listRect.bottom - rowRect.bottom - 8;
+    const above = rowRect.top - listRect.top - 8;
     // Measured with the export group open, so expanding it later never runs off the end.
-    setMenuUp(room < node.scrollHeight + 4 * 32 + 8);
+    const up = below < node.scrollHeight + 4 * 32 && above > below;
+    setMenuUp(up);
+    // The menu never outgrows the side it opens on: past that it scrolls inside
+    // itself, so the list's edge (or the Workspaces header) can never clip it.
+    node.style.setProperty("--menu-room", `${Math.max(160, Math.floor(up ? above : below))}px`);
   }, [menuOpen]);
   // Opening lands focus on the first item, as the role="menu" contract says.
   useEffect(() => {
@@ -290,7 +297,7 @@ function ThreadItemView({ row, active, menuOpen, renaming, dragging, dropTarget,
                 workspace's folder, so every title starts on the same line as
                 the names above it. The thread's state rides at the row's end,
                 in the time's slot — a running thread has no time. */}
-            <span className="thread-mark" title={agentName}><AgentMark size={15} /></span>
+            <span className="thread-mark" title={agentName} aria-hidden="true" />
             <span className="title"><span className="title-text">{row.title}</span></span>
             {row.pinned ? <Pin size={11} className="pin-mark" aria-label="Pinned" /> : null}
             {row.branch ? <span className="thread-branch" title={`Worktree on ${row.branch}`}><GitBranch size={10} aria-hidden="true" />{row.branch}</span> : null}
@@ -777,7 +784,7 @@ export function Sidebar({ onOpenThreads }: { onOpenThreads?: () => void } = {}) 
           data-tooltip={`${s.sidebarCollapsed ? "Show sidebar" : "Hide sidebar"}  ${shortcutText("toggle-sidebar")}`}
           data-tooltip-align="start"
           onClick={() => s.setSidebarCollapsed(!s.sidebarCollapsed)}
-        ><PanelLeft size={16} /></button>
+        ><SidebarGlyph size={16} /></button>
         <button
           className="icon-btn"
           aria-label="Search threads"
@@ -791,12 +798,12 @@ export function Sidebar({ onOpenThreads }: { onOpenThreads?: () => void } = {}) 
             s.setThreadSearchOpen(true);
             window.setTimeout(() => document.getElementById("thread-search")?.focus(), 0);
           }}
-        ><Search size={16} /></button>
+        ><SearchGlyph size={16} /></button>
         {railPop.mounted ? (
           <div className={`sidebar-rail-more${railPop.closing ? " closing" : ""}`} aria-hidden={railPop.closing || undefined} inert={railPop.closing}>
-            <button className="icon-btn" aria-label="New thread" data-tooltip={`New thread  ${shortcutText("new-thread")}`} disabled={s.starting || !workspace} onClick={newThread}><SquarePen size={16} /></button>
-            <button className="icon-btn" aria-label="Open workspace" data-tooltip={`Open workspace  ${shortcutText("open-workspace")}`} onClick={() => void s.chooseProject()}><Plus size={16} /></button>
-            <button className="icon-btn" aria-label="Settings" data-tooltip={`Settings  ${shortcutText("settings")}`} onClick={() => openSettings()}><Settings size={16} /></button>
+            <button className="icon-btn" aria-label="New thread" data-tooltip={`New thread  ${shortcutText("new-thread")}`} disabled={s.starting || !workspace} onClick={newThread}><ComposeGlyph size={16} /></button>
+            <button className="icon-btn" aria-label="Open workspace" data-tooltip={`Open workspace  ${shortcutText("open-workspace")}`} onClick={() => void s.chooseProject()}><PlusGlyph size={16} /></button>
+            <button className="icon-btn" aria-label="Settings" data-tooltip={`Settings  ${shortcutText("settings")}`} onClick={() => openSettings()}><TuneGlyph size={16} /></button>
             <SidebarUsage />
           </div>
         ) : null}
@@ -810,14 +817,14 @@ export function Sidebar({ onOpenThreads }: { onOpenThreads?: () => void } = {}) 
           the work waiting on you. */}
       <div className="sidebar-tools">
         <button type="button" className="nav-row new-thread" aria-label="New thread" disabled={s.starting || !workspace} onClick={newThread}>
-          <SquarePen size={15} />
+          <ComposeGlyph size={15} />
           <span aria-hidden="true">New thread</span>
           <kbd aria-hidden="true">{shortcutText("new-thread")}</kbd>
         </button>
         {/* Search folds behind its title-bar icon, and grows in when opened. It stays while it holds a query. */}
         <Collapse open={searchShown}>{() => (
           <label className="search-field">
-            <Search size={13} aria-hidden="true" />
+            <SearchGlyph size={13} />
             <input
               id="thread-search"
               value={s.threadSearch}
@@ -856,7 +863,7 @@ export function Sidebar({ onOpenThreads }: { onOpenThreads?: () => void } = {}) 
         <span>Workspaces</span>
         <span className="section-actions">
           {archivedCount ? <button className="icon-btn small" aria-label={`Archived threads (${archivedCount})`} data-tooltip="Archived threads" onClick={() => s.setSettingsOpen(true, "Threads")}><Archive size={13} /></button> : null}
-          <button className="icon-btn small" aria-label="Open workspace" data-tooltip={`Open workspace  ${shortcutText("open-workspace")}`} data-tooltip-align="end" onClick={() => void s.chooseProject()}><Plus size={14} /></button>
+          <button className="icon-btn small" aria-label="Open workspace" data-tooltip={`Open workspace  ${shortcutText("open-workspace")}`} data-tooltip-align="end" onClick={() => void s.chooseProject()}><PlusGlyph size={14} /></button>
         </span>
       </div>
 
@@ -913,7 +920,7 @@ export function Sidebar({ onOpenThreads }: { onOpenThreads?: () => void } = {}) 
                     : null}
                 </button>
                 <div className="row-actions">
-                  <button className="icon-btn small" aria-label={`New thread in ${item.name}`} data-tooltip={active ? `New thread  ${shortcutText("new-thread")}` : "New thread"} disabled={s.starting || !item.grantId} onClick={() => newThreadIn(item)}><SquarePen size={13} /></button>
+                  <button className="icon-btn small" aria-label={`New thread in ${item.name}`} data-tooltip={active ? `New thread  ${shortcutText("new-thread")}` : "New thread"} disabled={s.starting || !item.grantId} onClick={() => newThreadIn(item)}><ComposeGlyph size={14} /></button>
                   <button
                     id={`workspace-more-${item.id}`}
                     className="icon-btn small"
@@ -1026,7 +1033,7 @@ export function Sidebar({ onOpenThreads }: { onOpenThreads?: () => void } = {}) 
               </div>
             ) : null}
             <SidebarUsage showToday />
-            <button type="button" className="icon-btn" aria-label="Settings" data-tooltip={`Settings  ${shortcutText("settings")}`} data-tooltip-side="top" data-tooltip-align="end" onClick={() => openSettings()}><Settings size={16} /></button>
+            <button type="button" className="icon-btn" aria-label="Settings" data-tooltip={`Settings  ${shortcutText("settings")}`} data-tooltip-side="top" data-tooltip-align="end" onClick={() => openSettings()}><TuneGlyph size={16} /></button>
           </div>
         </div>
       </div>

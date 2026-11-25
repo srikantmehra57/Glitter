@@ -6,7 +6,7 @@ export type OutputFormat = "text" | "json" | "stream-json";
 export type PermissionName = "read-only" | "ask" | "auto" | "full-access";
 
 export type CliArgs = {
-  command: "chat" | "models" | "sessions" | "help" | "version";
+  command: "chat" | "models" | "sessions" | "acp" | "help" | "version";
   /** Headless: run one prompt and exit. */
   print: boolean;
   prompt: string;
@@ -75,7 +75,7 @@ export function parseArgs(argv: readonly string[]): CliArgs {
     words.push(raw);
   }
   // A leading subcommand word, only when nothing else would make it a prompt.
-  if (args.command === "chat" && !args.print && words.length === 1 && (words[0] === "models" || words[0] === "sessions")) {
+  if (args.command === "chat" && !args.print && words.length === 1 && (words[0] === "models" || words[0] === "sessions" || words[0] === "acp")) {
     args.command = words[0];
     words.length = 0;
   }
@@ -109,6 +109,7 @@ Usage
   glitter -p "prompt" [options]     Run one prompt, print the reply and exit.
   glitter models                    List the models your providers offer.
   glitter sessions                  List this folder's threads.
+  glitter acp                       Serve the Agent Client Protocol over stdio.
 
 Options
   -p, --print                 Run headless. Reads the prompt from stdin when none is given.

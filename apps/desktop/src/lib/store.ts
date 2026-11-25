@@ -5,10 +5,12 @@ import { readTokenSpeed, recordTokenSpeed } from "./tokenSpeed";
 import { LazyStore } from "@tauri-apps/plugin-store";
 import { SettingsPersistence, settingsFields } from "./settingsPersistence";
 import { modelLibraryExclusions } from "../../../../packages/glitter-harness/src/model-library-migration";
+import { activeChatGptPlan, CHATGPT_PROVIDER_ID, type ChatGptStatus } from "../../../../packages/glitter-harness/src/chatgpt-plan";
 import { TRANSCRIPT_PAGE_SIZE } from "../../../../packages/glitter-harness/src/protocol";
 import { effectiveProtectedPaths, normalizeHarnessRules, normalizeWorkspaceHarnessRules } from "./permissionRules";
 import { normalizeHarnessLimits } from "./harnessLimits";
 import { normalizeHarnessHooks } from "./harnessHooks";
+import { normalizeHarnessDiagnostics } from "./harnessDiagnostics";
 import { normalizeHarnessFallbacks } from "./harnessFallbacks";
 import { composeLineComments, LINE_COMMENT_LIMIT, type LineComment } from "./lineComments";
 import { rememberCommand } from "./palette";
@@ -20,7 +22,7 @@ import { formatCost, usageSpendUsd } from "./cost";
 import { persistableDrafts, rememberPrompt, NewerSessionMemoryError, SessionMemoryPersistence, SESSION_MEMORY_VERSION, type Draft, type SessionMemory, type ThreadMeta } from "./sessionMemory";
 import { bridge, catalogInstall, catalogList, catalogRemove, githubInstall, libraryCheckUpdates, libraryList, libraryRemove, librarySetEnabled, marketplaceAdd, marketplaceAvatars, marketplaceRefresh, marketplaceRemove, gitCommit, gitDiscardAll, gitDiscardFiles, gitDiscardHunk, gitGraph as readGitGraph, gitInit, gitReview, gitBranches, gitPull, gitPullRequest, gitPush, gitSnapshot, gitStage, gitSwitch, gitWorktreeCreate, gitWorktreeHandoff, gitWorktreeRemove, turnSnapshots, restoreTurnSnapshot, rewindSnapshotStep, forgetTurnSnapshots, listWorkspaceFiles, listProviderModels, mcpOAuthDisconnect, mcpOAuthStatus as readMcpOAuthStatus, modelLibraryList, modelLibraryPut, modelLibraryRemove, MOCK_FILES, mockThreads, mockWorkspaceFile, mockWorktree, openUrl, providerKeysGet, readWorkspaceFile, onBridgeEvent, onWindowCloseRequested, persistStoreDocument, preserveLegacyMuseKey, pickFolder, readDroppedPaths, removeGrant, repairStoreDocument, setInterfaceZoom, setWindowAppearance, setMenuShortcuts, setWorkspaceTrust, trustPreview, verifyGrants, type BridgeEventPayloads } from "./bridge";
 import { MOCK_AGENTS, MOCK_GIT, MOCK_GIT_GRAPH, mockGitReview } from "./mock";
-import { isCustomProviderId, KEYED_PROVIDER_IDS, type ProviderStatus } from "./providers";
+import { isCustomProviderId, KEYED_PROVIDER_IDS, withChatGptProvider, type ProviderStatus } from "./providers";
 import { clampTier, modelFor, tiersFor } from "./effort";
 import { orchestratorStart } from "./orchestrator";
 import { dropHunk, parseUnifiedDiff, reviewTarget } from "./diff";
@@ -94,6 +96,9 @@ let harnessLimitsQueue: Promise<void> = Promise.resolve();
 /** The post-tool hooks the running bridge was last told. A new process starts with none. */
 let harnessHooksApplied: string | null = null;
 let harnessHooksQueue: Promise<void> = Promise.resolve();
+/** The post-edit diagnostics the running bridge was last told. A new process starts with none. */
+let harnessDiagnosticsApplied: string | null = null;
+let harnessDiagnosticsQueue: Promise<void> = Promise.resolve();
 /** The fallback chain the running bridge was last told. A new process starts with none. */
 let harnessFallbacksApplied: string | null = null;
 let harnessFallbacksQueue: Promise<void> = Promise.resolve();
@@ -109,6 +114,7 @@ const detectionSettled = () => detectionInFlight?.catch(() => {}) ?? Promise.res
 /** A model listing already on its way for this agent/session; a second caller shares it. */
 let modelsInFlight: { key: string; promise: Promise<void> } | null = null;
 let providersVersion = 0;
+let chatGptRevision = 0;
 let providerWrites: Promise<unknown> = Promise.resolve();
 /** Library/key changes supersede even a listing for the same session. */
 function invalidateModelCatalog() {
@@ -118,6 +124,44 @@ function invalidateModelCatalog() {
   const listing = (modelListings.get("harness") ?? 0) + 1;
   modelListings.set("harness", listing);
   modelCatalogAt.set("harness", listing);
+}
+
+function updateChatGptStatus(status: ChatGptStatus, firstPlanUse = false) {
+  if (!status || !Array.isArray(status.accounts)) return;
+  ++chatGptRevision;
+  const state = useAppStore.getState();
+  const changedAccount = activeChatGptPlan(state.chatGptStatus) !== activeChatGptPlan(status);
+  if (changedAccount) invalidateModelCatalog();
+  useAppStore.setState({
+    chatGptStatus: status,
+    chatGptError: null,
+    ...(state.providerStatus ? { providerStatus: withChatGptProvider(state.providerStatus, status) } : {}),
+    ...(changedAccount ? { models: state.models.filter((model) => model.providerId !== CHATGPT_PROVIDER_ID) } : {}),
+  });
+  if (changedAccount) {
+    void state.refreshDetection().catch(() => {});
+    void state.refreshModels(true);
+  }
+  if (firstPlanUse) void state.confirm({
+    title: "You’re using your ChatGPT plan",
+    body: "Choose a ChatGPT plan model in Settings → Models & providers. Eligible requests for that model use your plan. You can review your limits in ChatGPT settings.",
+    info: true,
+    confirmLabel: "Got it",
+  });
+}
+
+async function chatGptAction(label: string, request: () => Promise<ChatGptStatus>) {
+  if (useAppStore.getState().chatGptBusy) return;
+  useAppStore.setState({ chatGptBusy: true, chatGptError: null });
+  const revision = chatGptRevision;
+  try {
+    const status = await request();
+    if (revision === chatGptRevision) updateChatGptStatus(status);
+  } catch (error) {
+    useAppStore.setState({ chatGptError: describeError(label, error) });
+  } finally {
+    useAppStore.setState({ chatGptBusy: false });
+  }
 }
 /** The last catalog each agent listed. Switching to a thread on another agent shows it at once while the fresh listing loads. */
 const modelCatalogs = new Map<AgentId, Model[]>();
@@ -299,6 +343,13 @@ type AppStore = Settings & {
   /** Re-read the provider keychain status (connection, key hint, custom names and wires). */
   refreshProviders: () => Promise<void>;
   changeProvider: (provider: string, change: { key?: string; baseUrl?: string; name?: string; wire?: string; clear?: boolean }) => Promise<string>;
+  chatGptStatus: ChatGptStatus | null;
+  chatGptBusy: boolean;
+  chatGptError: string | null;
+  refreshChatGpt: () => Promise<void>;
+  signInChatGpt: (accountId?: string, consent?: boolean) => Promise<void>;
+  cancelChatGpt: () => Promise<void>;
+  signOutChatGpt: (accountId: string) => Promise<void>;
   /** The model library: the entries the user added, as the harness persists them. */
   modelLibrary: UserModelEntry[] | null;
   /** The model library's read error; the page shows it instead of an empty list. */
@@ -492,6 +543,8 @@ type AppStore = Settings & {
   harnessLimitsError: string | null;
   /** Post-tool hooks the bridge could not apply at the last call. */
   harnessHooksError: string | null;
+  /** Post-edit diagnostics the bridge could not apply at the last call. */
+  harnessDiagnosticsError: string | null;
   /** Fallback models the bridge could not apply at the last call. */
   harnessFallbacksError: string | null;
   /** Tell the harness host the saved limits. Never rejects: a send proceeds with the previous limits. */
@@ -500,6 +553,8 @@ type AppStore = Settings & {
   applyHarnessRules: (force?: boolean) => Promise<void>;
   /** Tell the harness host the saved post-tool hooks. Never rejects: a send proceeds with the previous hooks. */
   applyHarnessHooks: (force?: boolean) => Promise<void>;
+  /** Tell the harness host the saved post-edit diagnostics. Never rejects: a send proceeds with the previous diagnostics. */
+  applyHarnessDiagnostics: (force?: boolean) => Promise<void>;
   /** Tell the harness host the saved fallback chain. Never rejects: a send proceeds with the previous chain. */
   applyHarnessFallbacks: (force?: boolean) => Promise<void>;
   refreshDetection: () => Promise<void>;
@@ -1268,6 +1323,9 @@ export const useAppStore = create<AppStore>((set, get) => ({
   detection: null,
   providerStatus: null,
   providerStatusError: null,
+  chatGptStatus: null,
+  chatGptBusy: false,
+  chatGptError: null,
   modelLibrary: null,
   modelLibraryError: null,
   hostInfo: null,
@@ -1288,6 +1346,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   harnessRulesError: null,
   harnessLimitsError: null,
   harnessHooksError: null,
+  harnessDiagnosticsError: null,
   harnessFallbacksError: null,
   catalogEntries: [],
   catalogSkillsRoot: null,
@@ -1428,6 +1487,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
         const detecting = get().refreshDetection();
         detecting.catch(() => {});
         void get().refreshProviders();
+        void get().refreshChatGpt();
         // The model library backs every picker; it also refreshes the models.
         void get().refreshModelLibrary();
         // Selection, draft and the changes dock need nothing from the host.
@@ -1600,6 +1660,33 @@ export const useAppStore = create<AppStore>((set, get) => ({
     await operation;
   },
 
+  applyHarnessDiagnostics: async (force = false) => {
+    if (get().preview) return;
+    if (force) harnessDiagnosticsApplied = null;
+    const apply = async () => {
+      try {
+        for (;;) {
+          const generation = harnessRulesGeneration;
+          const diagnostics = normalizeHarnessDiagnostics(get().harnessDiagnostics);
+          const signature = JSON.stringify(diagnostics);
+          if (harnessDiagnosticsApplied === signature) return;
+          await bridge("harnessDiagnostics", { agentId: "harness", ...diagnostics });
+          if (generation !== harnessRulesGeneration) throw new Error("The agent connection restarted while applying diagnostics.");
+          harnessDiagnosticsApplied = signature;
+          if (JSON.stringify(normalizeHarnessDiagnostics(get().harnessDiagnostics)) !== signature) continue;
+          set({ harnessDiagnosticsError: null });
+          return;
+        }
+      } catch (error) {
+        harnessDiagnosticsApplied = null;
+        set({ harnessDiagnosticsError: sentenceAfter(describeError("Could not apply the diagnostics", error), "Open threads may still use the previous diagnostics.") });
+      }
+    };
+    const operation = harnessDiagnosticsQueue.then(apply);
+    harnessDiagnosticsQueue = operation;
+    await operation;
+  },
+
   applyHarnessFallbacks: async (force = false) => {
     if (get().preview) return;
     if (force) harnessFallbacksApplied = null;
@@ -1630,7 +1717,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   refreshProviders: async () => {
     const version = ++providersVersion;
     try {
-      const rows = await providerKeysGet(KEYED_PROVIDER_IDS);
+      const rows = withChatGptProvider(await providerKeysGet(KEYED_PROVIDER_IDS), get().chatGptStatus);
       if (version === providersVersion) {
         const changed = JSON.stringify(rows) !== JSON.stringify(get().providerStatus);
         set({ providerStatus: rows, providerStatusError: null });
@@ -1651,7 +1738,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       // A status read already on its way must not resurrect a removed provider.
       ++providersVersion;
       const previous = get().providerStatus ?? [];
-      const rows = await providerKeySet(KEYED_PROVIDER_IDS, provider, change);
+      const rows = withChatGptProvider(await providerKeySet(KEYED_PROVIDER_IDS, provider, change), get().chatGptStatus);
       ++providersVersion;
       invalidateModelCatalog();
       set({
@@ -1664,6 +1751,19 @@ export const useAppStore = create<AppStore>((set, get) => ({
     providerWrites = run.catch(() => {});
     return run;
   },
+
+  refreshChatGpt: async () => {
+    const revision = chatGptRevision;
+    try {
+      const status = await bridge<ChatGptStatus>("chatGptStatus");
+      if (revision === chatGptRevision) updateChatGptStatus(status);
+    } catch (error) {
+      if (revision === chatGptRevision) set({ chatGptError: describeError("Could not read ChatGPT accounts", error) });
+    }
+  },
+  signInChatGpt: (accountId, consent = false) => chatGptAction("Could not start ChatGPT sign-in", () => bridge<ChatGptStatus>("chatGptSignIn", { ...(accountId ? { accountId } : {}), consent })),
+  cancelChatGpt: () => chatGptAction("Could not cancel ChatGPT sign-in", () => bridge<ChatGptStatus>("chatGptCancel")),
+  signOutChatGpt: (accountId) => chatGptAction("Could not sign out of ChatGPT", () => bridge<ChatGptStatus>("chatGptSignOut", { accountId })),
 
   refreshModelLibrary: async () => {
     try {
@@ -2865,6 +2965,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       await get().applyHarnessRules();
       await get().applyHarnessLimits();
       await get().applyHarnessHooks();
+      await get().applyHarnessDiagnostics();
       await get().applyHarnessFallbacks();
       const opened = await bridge<{ agentConfig?: AgentSessionConfig; alreadyOpen?: boolean; history?: { cursor: string | null; exhausted: boolean } }>("resumeSession", { agentId: "harness", sessionId, historyLimit: TRANSCRIPT_PAGE_SIZE });
       // A reopened thread keeps the app's permission mode.
@@ -2958,6 +3059,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
         await get().applyHarnessRules();
         await get().applyHarnessLimits();
         await get().applyHarnessHooks();
+        await get().applyHarnessDiagnostics();
         await get().applyHarnessFallbacks();
       await get().applyHarnessFallbacks();
         let opened: { sessionId: string; agentConfig?: AgentSessionConfig };
@@ -3132,6 +3234,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       await get().applyHarnessRules();
       await get().applyHarnessLimits();
       await get().applyHarnessHooks();
+      await get().applyHarnessDiagnostics();
       await get().applyHarnessFallbacks();
       // A leading `/selector` invokes a session skill for real: the typed
       // spelling matches the catalog verbatim (unknown stays plain text),
@@ -3298,6 +3401,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       await get().applyHarnessRules();
       await get().applyHarnessLimits();
       await get().applyHarnessHooks();
+      await get().applyHarnessDiagnostics();
       await get().applyHarnessFallbacks();
       if (!get().preview) await bridge("respondUserInput", { sessionId, userInputId, response });
       update({ userInputs: get().threads.find((item) => item.sessionId === sessionId)?.userInputs?.filter((request) => request.userInputId !== userInputId) });
@@ -4027,6 +4131,7 @@ async function deliverApprovalFeedback(sessionId: string): Promise<void> {
     await useAppStore.getState().applyHarnessRules();
     await useAppStore.getState().applyHarnessLimits();
     await useAppStore.getState().applyHarnessHooks();
+    await useAppStore.getState().applyHarnessDiagnostics();
     await useAppStore.getState().applyHarnessFallbacks();
     let steered = false;
     if (thread.status === "running" && !state.preview) {
@@ -4431,6 +4536,10 @@ export function bindBridgeEvents() {
         if (active) void useAppStore.getState().refreshHarnessMcp(active, true).catch(() => {});
       }
     }
+    if (event === "chatGptStatusChanged") {
+      const data = payload as BridgeEventPayloads["chatGptStatusChanged"];
+      updateChatGptStatus(data.status, data.firstPlanUse);
+    }
     if (event === "accountChanged") {
       void useAppStore.getState().refreshDetection().catch(() => {});
     }
@@ -4528,6 +4637,9 @@ export function bindBridgeEvents() {
         status: failed ? "error" : "idle",
         queuedTurns: (thread.queuedTurns ?? []).filter((entry) => entry.turnId !== data.turnId),
         error: failed ? data.outcome.params?.error?.message ?? data.outcome.params?.reason ?? `Turn ended: ${data.outcome.kind} (${terminal ?? "outcome unknown"})` : cancelled ? null : thread.error,
+        ...(data.outcome.params?.error?.code === "CHATGPT_PLAN_LIMIT"
+          ? { notice: { level: "warning" as const, message: "ChatGPT plan usage limit reached", key: "chatgpt-plan-limit" } }
+          : thread.notice?.key === "chatgpt-plan-limit" ? { notice: null } : {}),
         lastOutcome: cancelled ? "cancelled" : failed ? "failed" : "completed",
         plan: cancelled ? settlePlan(thread.plan, "cancelled") : failed ? settlePlan(thread.plan, "failed") : thread.plan,
         items: cancelled ? settleItems(thread.items, "cancelled", true) : failed ? settleItems(thread.items, "failed") : thread.items,

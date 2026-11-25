@@ -90,7 +90,7 @@ it("points an empty library at Models & providers", () => {
   const onManageModels = vi.fn();
   render(<ModelPicker models={[]} loading={false} disabled={false} onChange={vi.fn()} onManageModels={onManageModels} />);
   fireEvent.click(screen.getByRole("button", { name: "Model" }));
-  expect(screen.getByText("No models yet. Add a provider key to see its models.")).toBeInTheDocument();
+  expect(screen.getByText("No models yet. Add a model in Settings → Models & providers.")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Manage models & providers" }));
   expect(onManageModels).toHaveBeenCalled();
 });

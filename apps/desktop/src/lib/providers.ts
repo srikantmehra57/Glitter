@@ -7,6 +7,8 @@
  * status, so any number of them can coexist.
  */
 
+import { activeChatGptPlan, CHATGPT_API_ROOT, CHATGPT_PROVIDER_ID, type ChatGptStatus } from "../../../../packages/glitter-harness/src/chatgpt-plan";
+
 /** The two wires a model provider can speak. */
 export type ProviderWire = "openai" | "anthropic";
 
@@ -43,6 +45,8 @@ export const PROVIDERS: ProviderEntry[] = [
   { id: "lmstudio", name: "LM Studio", detail: "Models served by LM Studio on this Mac. No key needed.", local: true, defaultUrl: "http://localhost:1234/v1" },
 ];
 
+export const CHATGPT_PROVIDER: ProviderEntry = { id: CHATGPT_PROVIDER_ID, name: "ChatGPT plan", detail: "Use the model access included in your ChatGPT plan.", defaultUrl: CHATGPT_API_ROOT };
+
 /** The wire a built-in provider speaks; custom endpoints carry their own. */
 export function providerFixedWire(id: string): ProviderWire {
   return id === "anthropic" ? "anthropic" : "openai";
@@ -78,6 +82,12 @@ export function isCustomProviderId(id: string): boolean {
 /** What the renderer may know about a saved provider credential: never the key itself. */
 export type ProviderStatus = { id: string; configured: boolean; keyHint: string | null; baseUrl: string | null; name?: string | null; wire?: string | null };
 
+export function withChatGptProvider(rows: ProviderStatus[], status: ChatGptStatus | null): ProviderStatus[] {
+  const keys = rows.filter((row) => row.id !== CHATGPT_PROVIDER_ID);
+  if (!activeChatGptPlan(status)) return keys;
+  return [...keys, { id: CHATGPT_PROVIDER_ID, configured: true, keyHint: null, baseUrl: CHATGPT_API_ROOT }];
+}
+
 const WIRE_LABEL: Record<ProviderWire, string> = { openai: "OpenAI-compatible", anthropic: "Anthropic Messages" };
 
 /** The wire a status row names, narrowed from the string the keychain sends. */
@@ -110,6 +120,7 @@ const LAB_NAMES: Record<string, string> = { opencode: "OpenCode Zen", meta: "Met
 /** A provider's or lab's display name; a custom endpoint takes the name the user gave it. */
 export function providerName(id?: string, customs: ReadonlyArray<{ id: string; name: string }> = []): string {
   if (!id) return "Models";
+  if (id === CHATGPT_PROVIDER_ID) return CHATGPT_PROVIDER.name;
   const custom = customs.find((row) => row.id === id);
   if (custom) return custom.name;
   return PROVIDERS.find((provider) => provider.id === id)?.name ?? LAB_NAMES[id] ?? id.charAt(0).toUpperCase() + id.slice(1);
@@ -118,7 +129,7 @@ export function providerName(id?: string, customs: ReadonlyArray<{ id: string; n
 /** The provider ids a catalog uses: Settings order, other labs, then custom endpoints by minted id. */
 export function providerIds(models: ReadonlyArray<{ providerId?: string }>): string[] {
   const ids = [...new Set(models.map((model) => model.providerId).filter((id): id is string => Boolean(id)))];
-  const order = PROVIDER_IDS;
+  const order = [...PROVIDER_IDS, CHATGPT_PROVIDER_ID];
   const rank = (id: string) => {
     const at = order.indexOf(id);
     if (at >= 0) return at;

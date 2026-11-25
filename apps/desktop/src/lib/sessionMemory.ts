@@ -179,9 +179,10 @@ type Store = {
   save(): Promise<unknown>;
 };
 
-/** Account, Agents and Providers held the agent connection; it now lives under Models & providers. */
+/** Account, Agents and Providers held the agent connection; it now lives under Models & providers. About moved into Diagnostics & about. */
 function settingsTabOf(saved: string | undefined): SettingsTab {
   if (saved === "Account" || saved === "Agents" || saved === "Providers") return "Models & providers";
+  if (saved === "About") return "Diagnostics";
   return SETTINGS_TABS.find((tab) => tab === saved) ?? "Models & providers";
 }
 
