@@ -8,19 +8,24 @@ import type { ComposerImage, ContextRef, TokenSpeed } from "../lib/types";
 import { Markdown } from "./Markdown";
 import { SelectMenu, type SelectMenuOption } from "./SelectMenu";
 
-function MessageHeader({ speaker, recordedAt, status, actions }: { speaker: "You" | "Agent"; recordedAt?: string; status?: string; actions?: ReactNode }) {
+/** The recorded local 24-hour time, with the full date and time on hover; nothing when missing or invalid. */
+function MessageTime({ recordedAt }: { recordedAt?: string }) {
   const date = recordedAt ? new Date(recordedAt) : null;
-  const time = date && !Number.isNaN(date.getTime()) ? date : null;
+  if (!date || Number.isNaN(date.getTime())) return null;
+  return (
+    <time className="msg-time" dateTime={recordedAt} title={date.toLocaleString()}>
+      {date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })}
+    </time>
+  );
+}
+
+function MessageHeader({ speaker, recordedAt, status, actions }: { speaker: "Agent"; recordedAt?: string; status?: string; actions?: ReactNode }) {
   const responding = status === "Responding";
   const partial = status === "Partial reply";
   return (
     <header className="msg-head">
       <span className="msg-speaker">{speaker}</span>
-      {time ? (
-        <time className="msg-time" dateTime={recordedAt} title={time.toLocaleString()}>
-          {time.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })}
-        </time>
-      ) : null}
+      <MessageTime recordedAt={recordedAt} />
       {status ? (
         <span className={`msg-state${responding ? " responding" : partial ? " partial" : ""}`} role={responding ? "status" : undefined}>
           {responding ? <i className="msg-state-dot" aria-hidden="true" /> : null}
@@ -87,7 +92,6 @@ export function PendingMessage({ text, images }: { text: string; images: Compose
   return (
     <article className="msg user pending" aria-label="Your message">
       <div className="bubble">
-        <MessageHeader speaker="You" />
         <MessageAttachments images={images} />
         {text ? <div className="bubble-body"><Markdown>{text}</Markdown></div> : null}
       </div>
@@ -164,21 +168,10 @@ function UserMessageView({ step }: { step: AgentStep }) {
   if (branches) options.push({ value: "rewind", label: "Rewind to here", icon: <Undo2 size={14} /> });
   if (branches && canRestoreFiles) options.push({ value: "restore", label: "Rewind and restore files", icon: <History size={14} /> });
 
+  const actions = canResend || options.length > 0;
   return (
     <article className={`msg user${editing ? " editing" : ""}`} aria-label="Your message" data-item={step.id}>
       <div className="bubble">
-        <MessageHeader speaker="You" recordedAt={item.recordedAt} status={editing ? "Editing" : undefined} actions={!editing && (canResend || options.length > 0) ? <>
-          {text ? <CopyMessage text={text} /> : null}
-          {canResend ? <button ref={editButton} type="button" className="icon-btn msg-action-btn" aria-label="Edit and resend" data-tooltip="Edit" data-tooltip-side="top" data-tooltip-align="end" disabled={busy} onClick={() => {
-            setDraft(text);
-            setEditing(true);
-          }}><Pencil size={13} aria-hidden="true" /></button> : null}
-          {options.length ? <SelectMenu id={menuId} className="action-menu message-more" ariaLabel="More message actions" placeholder="" icon={<Ellipsis size={15} aria-hidden="true" />} options={options} disabled={busy} onChange={(value) => {
-            if (value === "resend") resend(text);
-            else if (sessionId && value === "restore") void rewindToMessage(sessionId, item.itemId, { restoreFiles: true });
-            else if (sessionId && value === "rewind") void rewindToMessage(sessionId, item.itemId);
-          }} /> : null}
-        </> : null} />
         <MessageAttachments images={item.images} refs={item.refs} />
         {editing ? (
           <form className="msg-edit" onSubmit={(event) => { event.preventDefault(); save(); }}>
@@ -221,6 +214,23 @@ function UserMessageView({ step }: { step: AgentStep }) {
           </form>
         ) : text ? <div className="bubble-body"><Markdown>{text}</Markdown></div> : null}
       </div>
+      {!editing && (item.recordedAt || actions) ? (
+        <footer className="msg-foot">
+          <MessageTime recordedAt={item.recordedAt} />
+          {actions ? <div className="msg-actions" role="group" aria-label="Message actions">
+            {text ? <CopyMessage text={text} /> : null}
+            {canResend ? <button ref={editButton} type="button" className="icon-btn msg-action-btn" aria-label="Edit and resend" data-tooltip="Edit" data-tooltip-side="top" data-tooltip-align="end" disabled={busy} onClick={() => {
+              setDraft(text);
+              setEditing(true);
+            }}><Pencil size={13} aria-hidden="true" /></button> : null}
+            {options.length ? <SelectMenu id={menuId} className="action-menu message-more" ariaLabel="More message actions" placeholder="" icon={<Ellipsis size={15} aria-hidden="true" />} options={options} disabled={busy} onChange={(value) => {
+              if (value === "resend") resend(text);
+              else if (sessionId && value === "restore") void rewindToMessage(sessionId, item.itemId, { restoreFiles: true });
+              else if (sessionId && value === "rewind") void rewindToMessage(sessionId, item.itemId);
+            }} /> : null}
+          </div> : null}
+        </footer>
+      ) : null}
     </article>
   );
 }

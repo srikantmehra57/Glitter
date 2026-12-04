@@ -253,10 +253,50 @@ describe("AgentTimeline", () => {
     expect(sentTime).toHaveAttribute("datetime", sentAt);
     expect(sentTime).toHaveClass("msg-time");
     expect(sentTime.closest(".msg-actions")).toBeNull();
+    expect(sentTime.closest(".msg-foot")).not.toBeNull();
     expect(within(agentMessage).getByText(label(answeredAt))).toHaveAttribute("datetime", answeredAt);
     expect(within(userMessage).getByRole("button", { name: "Copy message" })).toHaveAttribute("data-tooltip-side", "top");
     expect(within(userMessage).getByRole("button", { name: "Copy message" })).toHaveAttribute("data-tooltip-align", "end");
     expect(within(agentMessage).getByRole("button", { name: "Copy message" })).toHaveAttribute("data-tooltip-align", "end");
+  });
+
+  it("gives your message no header and puts its time and actions in a footer below the bubble", () => {
+    const sentAt = "2026-10-25T00:47:00+05:30";
+    mount(thread({ items: [item({ itemId: "u1", kind: "userMessage", turnId: "t1", text: "Ship the redesign", recordedAt: sentAt })] }));
+    const userMessage = screen.getByRole("article", { name: "Your message" });
+    expect(userMessage.querySelector(".msg-head")).toBeNull();
+    expect(within(userMessage).queryByText("You")).toBeNull();
+
+    const bubble = userMessage.querySelector(".bubble") as HTMLElement;
+    const footer = userMessage.querySelector(".msg-foot") as HTMLElement;
+    expect(footer).not.toBeNull();
+    expect(bubble.contains(footer)).toBe(false);
+    // The footer follows the bubble in document (and reading) order.
+    expect(bubble.compareDocumentPosition(footer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(bubble).queryByRole("group", { name: "Message actions" })).toBeNull();
+    expect(within(bubble).queryByRole("time")).toBeNull();
+    expect(footer.querySelector("time.msg-time")).toHaveAttribute("datetime", sentAt);
+
+    const actions = within(footer).getByRole("group", { name: "Message actions" });
+    expect(within(actions).getByRole("button", { name: "Copy message" })).toBeInTheDocument();
+    expect(within(actions).getByRole("button", { name: "Edit and resend" })).toBeInTheDocument();
+    expect(within(actions).getByRole("button", { name: "More message actions" })).toBeInTheDocument();
+  });
+
+  it("reaches your message's actions by keyboard and hides the footer while editing", async () => {
+    mount(thread({ items: [item({ itemId: "u1", kind: "userMessage", turnId: "t1", text: "Ship the redesign" })] }));
+    const user = userEvent.setup();
+    const userMessage = screen.getByRole("article", { name: "Your message" });
+    await user.tab();
+    expect(within(userMessage).getByRole("button", { name: "Copy message" })).toHaveFocus();
+    await user.tab();
+    expect(within(userMessage).getByRole("button", { name: "Edit and resend" })).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("textbox", { name: "Edit message" })).toHaveFocus();
+    expect(userMessage.querySelector(".msg-foot")).toBeNull();
+    await user.keyboard("{Escape}");
+    expect(userMessage.querySelector(".msg-foot")).not.toBeNull();
+    expect(within(userMessage).getByRole("button", { name: "Edit and resend" })).toHaveFocus();
   });
 
   it("puts no provider mark on a turn, live or settled", () => {

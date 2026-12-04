@@ -211,13 +211,12 @@ reading prose in replies (`.prose`, 14px body with its own heading steps).
 | `--text-xl` | 18px | Modal headings |
 | `--text-2xl` | 22px | Empty-state and Settings page headings |
 | `--text-3xl` | 28px | Onboarding heading, the launch wordmark |
-| `--text-prompt` | 15px | Your message in the thread (weight 500) |
 | `--text-display` | 40px | The workspace title on a new thread (weight 600) |
 
 | Role | Face | Size | Weight | Tracking |
 |---|---|---|---|---|
 | Workspace title (new thread) | sans | `--text-display` | 600 | -0.035em |
-| Your message | sans | `--text-prompt` | 500 | -0.012em |
+| Your message | sans | `--text-md` | 400 | -0.01em |
 | Thread title (title bar) | sans | `--text-md` | 600 | -0.01em |
 | Answer headings | sans | 21 / 18 / 15.5px | 600 | -0.018em |
 | Settings page title | sans | `--text-2xl` | 600 | -0.025em |
@@ -529,12 +528,17 @@ Chat sections separate through quiet tonal fills (`--chat-fill`,
 `--chat-fill-strong`, `--chat-fill-recessed`) derived from the active theme’s
 surface ladder rather than outlined wireframe boxes. A prompt sits on the
 trailing edge in a borderless `--chat-fill-strong` block with `--r-lg` corners,
-hugging its content up to 640px (expanding up to 680px while editing). Its head
-names **You** and the recorded 24-hour time separated by a middle dot, with
-Copy and Edit in `--tertiary` (lifting on hover/focus and turning `--success`
-briefly when copied). The **More message actions** menu holds Resend and the
-available rewind actions. Attached file chips and image thumbnails sit cleanly
-above the body. The message uses the sans at `--text-prompt`, weight 500; inline code
+hugging its content up to 640px (expanding up to 680px while editing). It has
+no header and no **You** label: the trailing edge and the fill say who sent it.
+Beneath the block, on the trailing edge, a 24px footer holds the recorded
+24-hour time and then Copy, Edit and the **More message actions** menu (Resend
+and the available rewind actions), all in `--tertiary` (lifting on hover/focus
+and turning `--success` briefly when copied). The footer keeps its height but
+stays transparent until the message is hovered or holds focus (or its menu is
+open, or a copy result shows), fading in over `--dur-2` with a 2px settle; on
+touch screens it is always shown. Attached file chips and image thumbnails sit
+cleanly above the body. The message uses the body size, the sans at
+`--text-md`, weight 400 — no larger than the answer beside it; inline code
 and file references stay in the sans on a quiet chip, and only a fenced
 code block uses `--font-code`. Subsequent turns separate through open
 whitespace rather than horizontal divider rules; threads spanning multiple
