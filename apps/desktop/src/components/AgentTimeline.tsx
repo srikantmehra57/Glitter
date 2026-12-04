@@ -1,10 +1,10 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
 import {
-  Activity, AlignLeft, BellRing, Check, CircleDot, ChevronRight, CircleAlert, CircleSlash, Copy, Eye, FilePen, FileText, FoldVertical, Globe, Info, Lightbulb, ListChecks,
+  Activity, AlignLeft, BellRing, Check, CircleDashed, CircleDot, ChevronRight, CircleAlert, CircleSlash, Copy, Eye, FilePen, FileText, FoldVertical, Globe, Info, Lightbulb, ListChecks,
   LoaderCircle, Play, RotateCcw, Search, SquareTerminal, Target, Undo2, Workflow, Wrench, X,
 } from "lucide-react";
 import { Orb } from "./Orb";
-import { ACTIVITY_KINDS, activitySummary, activityTitle, agentCounts, backgroundAgents, computeVirtualWindow, estimateRunHeight, groupAgentRuns, parseWorkflowMessage, relativeToWorkspace, runSummary, showTerminalReceipt, stabilizeRuns, withoutSupersededChecklists, type AgentState, type AgentRun, type AgentStep, type AgentStepKind, type AgentStepStatus } from "../lib/agent";
+import { ACTIVITY_KINDS, activitySummary, activityTitle, agentCounts, backgroundAgents, computeVirtualWindow, estimateRunHeight, groupAgentRuns, openPlanSteps, parseWorkflowMessage, relativeToWorkspace, runSummary, showTerminalReceipt, stabilizeRuns, withoutSupersededChecklists, type AgentState, type AgentRun, type AgentStep, type AgentStepKind, type AgentStepStatus } from "../lib/agent";
 import { copyText, formatArgs, formatDuration, formatTokens, humanizeModelLabel, humanizeProvider, humanizeToolName, summarizeArgs } from "../lib/format";
 import { estimateCallCost, formatCost } from "../lib/cost";
 import { formatTokenSpeed, TOKEN_SPEED_ESTIMATE } from "../lib/tokenSpeed";
@@ -649,17 +649,25 @@ function ReceiptView({ run, isLast }: { run: AgentRun; isLast: boolean }) {
   const reviewAction = <button type="button" className="ghost-btn small" title="Open this turn’s changes in the Changes panel" onClick={() => { setInspectorTab("changes"); setDockOpen(true); }}>Review</button>;
   if (run.status === "completed") {
     const hasAnswer = Boolean(settledAnswerId(run.steps));
-    if (!fileCount && !stats && !hasAnswer) return null;
+    // A turn that ended with plan steps still open did not finish its task, so
+    // it never reads as Done; the last one offers Continue to pick it up.
+    const left = undone ? 0 : openPlanSteps(run);
+    if (!fileCount && !stats && !hasAnswer && !left) return null;
+    const label = undone ? "Undone" : left ? "Ended early" : "Done";
+    const statusTitle = undone ? "Files restored to their state before this turn. Thread history is kept."
+      : left ? `The agent ended this turn with ${left} plan step${left === 1 ? "" : "s"} still open.` : undefined;
     return (
-      <section className="receipt completed" aria-label="Done">
+      <section className="receipt completed" aria-label={left ? label : "Done"}>
         <div className="receipt-head">
           {/* An undone turn says so in place of Done; its files are back to their state before it. */}
-          <span className={`receipt-status${undone ? " undone" : ""}`} title={undone ? "Files restored to their state before this turn. Thread history is kept." : undefined}>
-            <span className="receipt-icon">{undone ? <Undo2 size={11} aria-hidden="true" /> : <Check size={11} strokeWidth={2.6} aria-hidden="true" />}</span>
-            <strong>{undone ? "Undone" : "Done"}</strong>
+          <span className={`receipt-status${undone ? " undone" : left ? " unfinished" : ""}`} title={statusTitle}>
+            <span className="receipt-icon">{undone ? <Undo2 size={11} aria-hidden="true" /> : left ? <CircleDashed size={11} strokeWidth={2.4} aria-hidden="true" /> : <Check size={11} strokeWidth={2.6} aria-hidden="true" />}</span>
+            <strong>{label}</strong>
+            {left ? <span className="receipt-left">{left} step{left === 1 ? "" : "s"} left</span> : null}
           </span>
           {metrics}
           <span className="receipt-actions">
+            {left && isLast && !busy ? <button type="button" className="ghost-btn small" title="Ask the agent to finish the open plan steps" onClick={() => void continueThread()}><Play size={12} aria-hidden="true" />Continue</button> : null}
             {snapshotActions}
             {reviewAction}
           </span>

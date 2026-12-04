@@ -342,6 +342,38 @@ describe("AgentTimeline", () => {
     expect(screen.getByText("Sidebar fixes").closest("li")).toHaveClass("pending");
   });
 
+  it("says a turn that ended with plan steps open ended early and offers Continue", async () => {
+    const plan = [
+      { id: "p1", text: "Read the docs", status: "completed" as const },
+      { id: "p2", text: "Redesign the shell", status: "inProgress" as const },
+      { id: "p3", text: "Update tests", status: "pending" as const },
+    ];
+    const items = [
+      item({ itemId: "u1", kind: "userMessage", turnId: "t1", text: "go" }),
+      item({ itemId: "p", kind: "taskChecklist", turnId: "t1", status: "completed", plan }),
+      item({ itemId: "m1", kind: "agentMessage", turnId: "t1", text: "Started on it." }),
+    ];
+    const continueThread = vi.fn(async () => {});
+    useAppStore.setState({ continueThread });
+    mount(thread({ lastTurnId: "t1", lastOutcome: "completed", items }));
+    expect(screen.queryByRole("region", { name: "Done" })).toBeNull();
+    const receipt = within(screen.getByRole("region", { name: "Ended early" }));
+    expect(receipt.getByText("2 steps left")).toBeInTheDocument();
+    const user = userEvent.setup();
+    await user.click(receipt.getByRole("button", { name: "Continue" }));
+    expect(continueThread).toHaveBeenCalledTimes(1);
+  });
+
+  it("still says Done when every plan step is complete", () => {
+    mount(thread({ lastTurnId: "t1", lastOutcome: "completed", items: [
+      item({ itemId: "u1", kind: "userMessage", turnId: "t1", text: "go" }),
+      item({ itemId: "p", kind: "taskChecklist", turnId: "t1", status: "completed", plan: [{ id: "p1", text: "Edit", status: "completed" }] }),
+      item({ itemId: "m1", kind: "agentMessage", turnId: "t1", text: "All done." }),
+    ] }));
+    expect(screen.getByRole("region", { name: "Done" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Continue" })).toBeNull();
+  });
+
   it("offers Copy and Retry on the settled answer only, not on the notes between steps", () => {
     const items = [
       item({ itemId: "u1", kind: "userMessage", turnId: "t1", text: "Fix the flaky login test" }),

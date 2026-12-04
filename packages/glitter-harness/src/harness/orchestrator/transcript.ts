@@ -1,4 +1,5 @@
 import type { ChatMessage } from "../wire.js";
+import { isChecklistNote } from "../checklist.js";
 
 /** The only conversation shape shared between providers: app-owned plain text. */
 export type NeutralTranscriptEntry = {
@@ -82,7 +83,7 @@ export function neutralEntries(messages: readonly ChatMessage[]): NeutralTranscr
       const images = message.content.filter((part) => part.type === "image").length;
       const attachment = images ? `[${images} image attachment${images === 1 ? "" : "s"}]` : "";
       const shown = [text, attachment].filter(Boolean).join("\n");
-      if (shown) entries.push({ kind: "user", text: shown });
+      if (shown && !isChecklistNote(text)) entries.push({ kind: "user", text: shown });
     } else if (message.role === "assistant" && message.text.trim()) {
       entries.push({ kind: "answer", text: message.text.trim() });
     }

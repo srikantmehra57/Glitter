@@ -454,6 +454,11 @@ superseded, including the retired Muse and ACP integrations.
 - **A running turn shows only what matters.** Tool calls, thoughts and notes fold
   into one Activity row while the agent works, instead of piling up as rows. The
   checklist, the live status line and the agent's answer carry the progress.
+- **Turns that end with the Plan unfinished.** An agent that tries to end its
+  turn with checklist steps still open is sent back to finish or update them,
+  at most three times a turn; a stop straight after that note, such as a
+  question for you, still ends the turn. A turn that ends with steps open says
+  **Ended early · N steps left** with Continue instead of Done.
 - **Stale plan after Continue.** When a stopped task is continued, its unfinished
   Plan card no longer stays behind in the thread beside the new live plan.
   Finished plans remain as history.

@@ -601,6 +601,16 @@ export function mergeHistoryItems(existing: TranscriptItem[], older: TranscriptI
   return [...older.map((item) => held.get(item.itemId) ?? item), ...existing.filter((item) => !pageIds.has(item.itemId))];
 }
 
+/** Steps of a run's latest checklist that were never completed. A turn that
+ * ends with any left did not finish its plan, whatever its outcome says. */
+export function openPlanSteps(run: AgentRun): number {
+  for (let index = run.steps.length - 1; index >= 0; index -= 1) {
+    const plan = run.steps[index].item.kind === "taskChecklist" ? run.steps[index].item.plan : undefined;
+    if (plan?.length) return plan.filter((row) => row.status === "pending" || row.status === "inProgress").length;
+  }
+  return 0;
+}
+
 export function dockedChecklist(thread: Thread | undefined) {
   if (thread?.status !== "running" || !thread.activeTurnId) return undefined;
   const item = thread.items.find((entry) => entry.kind === "taskChecklist" && entry.turnId === thread.activeTurnId);

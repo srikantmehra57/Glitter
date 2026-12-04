@@ -722,6 +722,11 @@ update in that turn. Revising or reordering steps keeps it there. Reopening a
 thread restores those cards, and a history fork keeps them up to its cut. A
 follow-up docks a checklist only after it writes its own.
 
+A turn that completes with plan steps still pending or in progress never reads
+as Done: its receipt says **Ended early** with a `--warning`-tinted dashed-circle
+mark and `· N steps left` in `--secondary`, and the thread's latest such turn
+offers a quiet **Continue** before Undo and Review. Undone wins over Ended early.
+
 ### Waiting decision cards (Approvals, Questions, Plan review)
 
 When a turn pauses for permission, clarification, or plan sign-off, a single

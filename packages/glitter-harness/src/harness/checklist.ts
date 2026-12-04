@@ -22,3 +22,24 @@ export function checklistRows(todos: unknown): Array<{ content: string; status: 
     return [{ content: row.content, status }];
   });
 }
+
+/** How many times one turn is sent back to finish its open checklist steps. */
+export const CHECKLIST_NUDGES = 3;
+
+export const CHECKLIST_NOTE = "[harness-checklist]";
+
+/** A user-role message the harness wrote, which is not the user's words. */
+export function isChecklistNote(text: string): boolean {
+  return text.trimStart().startsWith(CHECKLIST_NOTE);
+}
+
+/** The note a turn gets when it tries to end with checklist steps still open. */
+export function checklistReminder(open: string[]): string {
+  const shown = open.slice(0, 12).map((text) => `- ${text.length > 200 ? `${text.slice(0, 200)}…` : text}`);
+  if (open.length > shown.length) shown.push(`- …and ${open.length - shown.length} more`);
+  return [
+    `${CHECKLIST_NOTE} Note from the harness, not the user: your checklist still has ${open.length} unfinished step${open.length === 1 ? "" : "s"}:`,
+    ...shown,
+    "Continue with the next step now. If a step is already done, mark it completed with todo_write. If a step should not be done, remove it with todo_write and say why. If you cannot go on without the user, say what you need in one short reply without tool calls and the turn will end.",
+  ].join("\n");
+}

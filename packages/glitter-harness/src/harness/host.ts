@@ -20,7 +20,7 @@ import { MemoryStore, memoryExtension, type MemoryDeleteInput, type MemorySaveIn
 import { DELEGATE_LEAF_PROFILE, DELEGATE_PROFILE, DELEGATE_READONLY_PROFILE, MAX_DELEGATED_STEPS, MAX_DELEGATION_DEPTH, MAX_PARALLEL_TASKS, delegationExtension, type DelegationRequest, type DelegationResult, type ParallelDelegationResult, type ParallelTask } from "./delegation.js";
 import { ASK_USER_TOOL, EXIT_PLAN_TOOL, planReviewQuestion, questionRequest, settlement, type Asked, type PendingQuestion } from "./questions.js";
 import { discoverSkills, expandInvocation, skillIcon, skillsExtension } from "./skills.js";
-import { checklistItem } from "./checklist.js";
+import { CHECKLIST_NUDGES, checklistItem, checklistReminder, isChecklistNote } from "./checklist.js";
 import { SessionStore, COMPACTION_RECORD_VERSION, type BuilderSessionRecord, type DeletionReceipt, type DelegationPolicy, type PendingSteer, type SessionMeta, type WorkspaceRestore } from "./store.js";
 import { TRANSCRIPT_PAGE_MAX, TRANSCRIPT_PAGE_SIZE } from "../protocol.js";
 import { EXPORT_LOG_LIMIT, exportSecretValues, renderThreadJson, renderThreadMarkdown } from "./export.js";
@@ -2697,7 +2697,7 @@ export class HarnessHost {
       const message = messages[index];
       if (message.role === "user") {
         const text = this.userText(message);
-        if (text) recent.unshift({ role: "user", text });
+        if (text && !isChecklistNote(text)) recent.unshift({ role: "user", text });
       } else if (message.role === "assistant") {
         const text = message.text.trim();
         if (text) recent.unshift({ role: "assistant", text });
@@ -3033,6 +3033,7 @@ export class HarnessHost {
           noticeCap: stepCap,
           active,
           offered,
+          holdChecklist: true,
           ...(activeRoute && last
             ? { stage: { routeId: activeRoute.record.routeId, record: last, role: activeRoute.role, stage: activeRoute.stage, model: { providerId: activeRoute.providerId, modelId: activeRoute.modelId }, ...(activeRoute.effort ? { effort: activeRoute.effort } : {}) } }
             : {}),
@@ -3119,6 +3120,8 @@ export class HarnessHost {
     emitText?: boolean;
     /** A hard whitelist; a hallucinated tool call is refused without running. */
     allowedTools?: ReadonlySet<string>;
+    /** The turn's own loop: a reply that would end it with checklist steps still open is sent back once to finish them. */
+    holdChecklist?: boolean;
   }): Promise<{ text: string; capped: boolean; asked: boolean; cancelled: boolean; steps: number }> {
     const sessionId = live.meta.sessionId;
     const history = input.history ?? {
@@ -3132,6 +3135,8 @@ export class HarnessHost {
     let capped = false;
     let asked = false;
     let steps = 0;
+    let checklistNudges = 0;
+    let nudgedLast = false;
     for (let step = 0; step < input.stepCap; step += 1) {
       if (input.signal.aborted) return { text, capped, asked, cancelled: true, steps };
       // Steering that arrived during tools waits until the results are in the history.
@@ -3229,9 +3234,22 @@ export class HarnessHost {
         if (isTruncatedStop(stopReason)) throw new Error("The model's response was cut off by a provider limit and is incomplete. Retry the request or choose a model with more capacity.");
         // A steer that arrived while the model was writing should still be answered.
         if (live.steering.length) continue;
+        // Stopping with checklist steps still open reads as finished while the
+        // plan says otherwise. Send it back to finish or reconcile the list; a
+        // second stop straight after the note is deliberate and ends the turn.
+        const open = input.holdChecklist && live.checklist?.turnId === input.turnId
+          ? live.checklist.plan.filter((row) => row.status !== "completed")
+          : [];
+        if (open.length && !nudgedLast && checklistNudges < CHECKLIST_NUDGES && step < input.stepCap - 1) {
+          checklistNudges += 1;
+          nudgedLast = true;
+          await history.push({ role: "user", content: [{ type: "text", text: checklistReminder(open.map((row) => row.text)) }] });
+          continue;
+        }
         text = reply.text;
         break;
       }
+      nudgedLast = false;
       const calls = reply.toolCalls;
       const reminders = calls.map((call) => this.observeRepeat(live, call.name, call.input));
       const stopped = (index: number) => ({ id: calls[index].id, name: calls[index].name, output: this.withRepeat("The user stopped this turn.", reminders[index]), isError: true as const });

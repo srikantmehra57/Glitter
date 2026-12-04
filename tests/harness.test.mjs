@@ -878,6 +878,35 @@ test('per-turn checklists revise in place and survive stop, paging, reopen and a
   assert.deepEqual(events.filter(({ event, payload }) => event === 'item' && payload.item.kind === 'taskChecklist').map(({ payload }) => payload.item), cards);
 });
 
+test('a turn that stops with checklist steps open is sent back to finish them until it stops twice in a row', async () => {
+  const root = await workspace();
+  const store = new SessionStore(await seededStore());
+  const checklist = (id, rows) => toolReply(id, 'todo_write', { todos: rows.map(([content, status]) => ({ content, status })) });
+  const { calls, fetchImpl } = anthropicStub([
+    () => checklist('p1', [['Read', 'in_progress'], ['Edit', 'pending']]),
+    () => textReply('Read it, stopping here'),
+    () => checklist('p2', [['Read', 'completed'], ['Edit', 'in_progress']]),
+    () => textReply('Edit is next'),
+    () => textReply('Need your call on the edit'),
+  ]);
+  const { instance, events } = host(fetchImpl, store);
+  const { sessionId } = await instance.startSession({ workspaceRoot: root, modelId: 'anthropic/claude-sonnet-9' });
+  const turn = await instance.sendTurn({ sessionId, text: 'Do the task' });
+  const done = await until(events, ({ event }) => event === 'turnCompleted');
+  assert.equal(done.payload.outcome.params.terminal, 'completed');
+  assert.equal(calls.length, 5, 'each stop after progress is sent back; a stop straight after the note ends the turn');
+  assert.doesNotMatch(JSON.stringify(calls[1].body.messages), /harness-checklist/);
+  const note = JSON.stringify(calls[2].body.messages);
+  assert.match(note, /harness-checklist/);
+  assert.match(note, /not the user/);
+  assert.match(note, /2 unfinished steps/);
+  assert.match(JSON.stringify(calls[4].body.messages.at(-1)), /1 unfinished step:/, 'the second note lists only what is still open');
+  const { items } = await store.read(sessionId);
+  assert.ok(!items.some((item) => item.kind === 'userMessage' && /harness-checklist/.test(item.text ?? '')), 'the note never shows as a user message');
+  const card = items.find((item) => item.kind === 'taskChecklist' && item.turnId === turn.turnId);
+  assert.deepEqual(card.plan.map((row) => row.status), ['completed', 'inProgress']);
+});
+
 test('older logs recover only confirmed checklist writes and retain their place on fork', async () => {
   const store = new SessionStore(await seededStore());
   const { instance } = host(anthropicStub([]).fetchImpl, store);
