@@ -579,7 +579,7 @@ describe("AgentTimeline", () => {
     expect(screen.queryByText(/Changed 0 files/)).toBeNull();
   });
 
-  it("keeps a live turn's work open, then folds it above the answer once the turn settles", () => {
+  it("folds a live turn's work into one Activity row, and keeps it folded once the turn settles", () => {
     const items = [
       item({ itemId: "u1", kind: "userMessage", turnId: "t1", text: "Fix the flaky login test" }),
       item({ itemId: "m1", kind: "agentMessage", turnId: "t1", text: "Reading the guide first" }),
@@ -587,9 +587,11 @@ describe("AgentTimeline", () => {
       item({ itemId: "m2", kind: "agentMessage", turnId: "t1", text: "Found the race" }),
     ];
     const view = mount(thread({ status: "running", activeTurnId: "t1", items }));
-    expect(screen.getByText("Reading the guide first").closest(".trace-note")).not.toBeNull();
-    expect(document.querySelector(".trace-head")).toBeNull();
+    expect(screen.queryByText("Reading the guide first")).toBeNull();
+    expect(document.querySelector(".trace-head")).not.toBeNull();
     expect(screen.queryByTestId("agent-mark")).toBeNull();
+    fireEvent.click(document.querySelector(".trace-head")!);
+    expect(screen.getByText("Reading the guide first").closest(".trace-note")).not.toBeNull();
     view.unmount();
     mount(thread({ lastTurnId: "t1", lastOutcome: "completed", items }));
     expect(screen.queryByText("Reading the guide first")).toBeNull();
@@ -635,6 +637,7 @@ describe("AgentTimeline", () => {
     const note = (id: string) => document.querySelector(`[data-item="${id}"]`) as HTMLElement;
     const expanded = (id: string) => note(id)?.querySelector(".trace-note-head")?.getAttribute("aria-expanded");
     const view = mount(source(first));
+    fireEvent.click(document.querySelector(".trace-head")!);
     expect(expanded("m1")).toBe("false");
     expect(expanded("m2"), "the newest note stays one line").toBe("false");
     expect(screen.queryByText("It is in the refresh path.")).toBeNull();
@@ -680,6 +683,8 @@ describe("AgentTimeline", () => {
         item({ itemId: "x1", tool: "grep", turnId: "t1", status: "inProgress", args: JSON.stringify({ pattern: "later" }) }),
       ],
     }));
+    expect(screen.queryByRole("button", { name: /Ran 2 tools/ })).toBeNull();
+    fireEvent.click(document.querySelector(".trace-head")!);
     const head = screen.getByRole("button", { name: /Ran 2 tools/ });
     expect(head).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByText("src/a.ts")).toBeNull();
@@ -701,8 +706,10 @@ describe("AgentTimeline", () => {
         item({ itemId: "x1", tool: "grep", turnId: "t1", status: "inProgress", args: JSON.stringify({ pattern: "later" }) }),
       ],
     }));
-    const head = screen.getByRole("button", { name: /Ran 2 tools/ });
     expect(screen.getByText("1 failure")).toBeInTheDocument();
+    fireEvent.click(document.querySelector(".trace-head")!);
+    const head = screen.getByRole("button", { name: /Ran 2 tools/ });
+    expect(screen.getAllByText("1 failure")).toHaveLength(2);
     expect(head).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByText("npm test")).toBeNull();
     await userEvent.setup().click(head);

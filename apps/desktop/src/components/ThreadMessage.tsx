@@ -3,6 +3,8 @@ import { Check, CircleAlert, Copy, Ellipsis, FileText, FolderOpen, GitFork, Hist
 import type { AgentStep } from "../lib/agent";
 import { copyText, shortcutLabel } from "../lib/format";
 import { currentThread, useAppStore } from "../lib/store";
+import { stableMarkdown } from "../lib/streamText";
+import { useStreamReveal } from "../lib/useStreamReveal";
 import { formatTokenSpeed, readTokenSpeed, TOKEN_SPEED_ESTIMATE } from "../lib/tokenSpeed";
 import type { ComposerImage, ContextRef, TokenSpeed } from "../lib/types";
 import { Markdown } from "./Markdown";
@@ -19,7 +21,7 @@ function MessageTime({ recordedAt }: { recordedAt?: string }) {
   );
 }
 
-function MessageHeader({ speaker, recordedAt, status, actions }: { speaker: "Agent"; recordedAt?: string; status?: string; actions?: ReactNode }) {
+function MessageHeader({ speaker, recordedAt, status, meta, actions }: { speaker: "Agent"; recordedAt?: string; status?: string; meta?: ReactNode; actions?: ReactNode }) {
   const responding = status === "Responding";
   const partial = status === "Partial reply";
   return (
@@ -32,6 +34,7 @@ function MessageHeader({ speaker, recordedAt, status, actions }: { speaker: "Age
           {status}
         </span>
       ) : null}
+      {meta}
       {actions ? <div className="msg-actions" role="group" aria-label="Message actions">{actions}</div> : null}
     </header>
   );
@@ -237,6 +240,11 @@ function UserMessageView({ step }: { step: AgentStep }) {
 
 export const UserMessage = memo(UserMessageView);
 
+/** Three soft points in a slow wave: the reply has started but no word is ready yet. */
+function TypingDots() {
+  return <span className="typing-dots" role="status" aria-label="Writing"><i /><i /><i /></span>;
+}
+
 function StreamingTokenSpeed({ speed }: { speed: TokenSpeed }) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -252,14 +260,19 @@ function AgentMessageView({ step, final, partial, canRetry, tokenSpeed }: { step
   const retryLast = useAppStore((state) => state.retryLast);
   const busy = useAppStore(selectThreadBusy);
   const text = step.detail ?? "";
+  // Paced, word-whole reveal with a short fade per word (lib/streamText.ts).
+  const reveal = useStreamReveal(text, !final && step.item.status !== "completed");
+  const source = reveal.writing ? stableMarkdown(reveal.text) : text;
+  const settling = reveal.writing || reveal.fresh < reveal.text.length;
   return (
-    <article className={`msg agent${!final ? " streaming" : ""}${partial ? " partial" : ""}`} aria-label="Agent reply" data-item={step.id}>
-      <MessageHeader speaker="Agent" recordedAt={final ? step.item.recordedAt : undefined} status={partial ? "Partial reply" : final ? undefined : "Responding"} actions={final ? <>
+    <article className={`msg agent${!final ? " streaming" : ""}${reveal.writing ? " writing" : ""}${partial ? " partial" : ""}`} aria-label="Agent reply" data-item={step.id}>
+      <MessageHeader speaker="Agent" recordedAt={final ? step.item.recordedAt : undefined} status={partial ? "Partial reply" : final ? undefined : "Responding"} meta={!final && tokenSpeed ? <StreamingTokenSpeed speed={tokenSpeed} /> : null} actions={final ? <>
         {text ? <CopyMessage text={text} /> : null}
         {canRetry ? <button type="button" className="icon-btn msg-action-btn" aria-label="Retry last turn" data-tooltip="Retry last turn" data-tooltip-side="top" data-tooltip-align="end" disabled={busy} onClick={() => void retryLast()}><RotateCcw size={13} aria-hidden="true" /></button> : null}
       </> : null} />
-      <div className="agent-message-body"><Markdown>{text}</Markdown></div>
-      {!final && tokenSpeed ? <StreamingTokenSpeed speed={tokenSpeed} /> : null}
+      <div className="agent-message-body">
+        {source.trim() ? <Markdown fresh={settling ? reveal.fresh : undefined}>{source}</Markdown> : reveal.writing ? <TypingDots /> : null}
+      </div>
     </article>
   );
 }

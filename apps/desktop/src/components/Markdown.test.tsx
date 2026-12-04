@@ -80,3 +80,23 @@ describe("Markdown file links", () => {
   });
 });
 
+
+describe("Markdown while a reply is written", () => {
+  it("fades in only the words past the fresh offset, and leaves settled text plain", () => {
+    const { container, rerender } = render(<Markdown fresh={6}>{"Hello there **bold** friend"}</Markdown>);
+    const fresh = [...container.querySelectorAll(".fresh-word")].map((node) => node.textContent);
+    expect(fresh).toEqual(["there", "bold", "friend"]);
+    expect(container.querySelector("p")).toHaveTextContent("Hello there bold friend");
+    rerender(<Markdown>{"Hello there **bold** friend"}</Markdown>);
+    expect(container.querySelector(".fresh-word")).toBeNull();
+    expect(container.querySelectorAll("p span")).toHaveLength(0);
+  });
+
+  it("keeps an earlier, settled block out of the fade and leaves code blocks whole", () => {
+    const source = "First block.\n\n```ts\nconst a = 1;\n```\n\nLast words";
+    const { container } = render(<Markdown fresh={source.indexOf("```")}>{source}</Markdown>);
+    expect(container.querySelector("p")?.querySelector(".fresh-word")).toBeNull();
+    expect(container.querySelector("pre .fresh-word")).toBeNull();
+    expect([...container.querySelectorAll(".fresh-word")].map((node) => node.textContent)).toEqual(["Last", "words"]);
+  });
+});

@@ -204,6 +204,15 @@ superseded, including the retired Muse and ACP integrations.
 
 ### Changed
 
+- **Replies write themselves smoothly.** Streamed text no longer lands in
+  bursts or shakes the thread. It is revealed at a steady reading pace, whole
+  words at a time, each word sliding in from the left and sharpening into
+  place. Three soft dots show the reply has started, and a breathing point
+  follows the last word while it is written. Half-written markdown already has
+  its final shape (code blocks, lists and tables no longer flicker), the thread
+  glides down to new lines instead of jumping, and the thinking block folds
+  away as the reply takes its place. The tokens-per-second rate now sits in the
+  reply's header. In the browser preview, a reply streams like a real one.
 - **No more monospace in the interface.** Labels, section headings, counts,
   paths, branch names, timestamps, prices, shortcuts, chips and inline code now
   use the interface font (and follow Appearance → Font), with tabular figures
@@ -442,6 +451,12 @@ superseded, including the retired Muse and ACP integrations.
 
 ### Fixed
 
+- **A running turn shows only what matters.** Tool calls, thoughts and notes fold
+  into one Activity row while the agent works, instead of piling up as rows. The
+  checklist, the live status line and the agent's answer carry the progress.
+- **Stale plan after Continue.** When a stopped task is continued, its unfinished
+  Plan card no longer stays behind in the thread beside the new live plan.
+  Finished plans remain as history.
 - **Browser verification.** Glitter can use Chromium from existing Playwright
   caches and shows setup guidance when it cannot find a browser. The pane starts
   streaming as soon as its first page opens. Workspace removal closes its draft
@@ -451,9 +466,6 @@ superseded, including the retired Muse and ACP integrations.
 - Edited messages and their attachments follow their fork if the user switches threads during resend.
 - Turning off diagnostics preserves the configured rules. Hook and diagnostics changes reach the running agent when saved. After reconnecting, Glitter reapplies hooks, diagnostics and fallback models.
 - The CLI checks the modification stamp of its default settings file before rereading it.
-- **Stale plan after Continue.** When a stopped task is continued, its unfinished
-  Plan card no longer stays behind in the thread beside the new live plan.
-  Finished plans remain as history.
 - A settings file that cannot be read or parsed no longer stops `glitter` or
   `glitter acp` from starting: the command runs on the default policy, says so,
   and picks up a repaired file at the next checkpoint.

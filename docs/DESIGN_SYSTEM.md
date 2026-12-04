@@ -431,8 +431,32 @@ not literal milliseconds:
 - **The seam.** A seam draws out from its centre when what it marks becomes
   chosen or focused (`scaleX`/`scaleY` from about 0.2 over `--dur-3`–`--dur-4`)
   and fades when it is released. While a turn runs, a brighter bead travels the
-  composer's seam left to right (`seam-travel`, 2.6s). That bead is the only
-  looping light in the thread; nothing else pulses.
+  composer's seam left to right (`seam-travel`, 2.6s). Besides that bead, only
+  a reply being written has a live mark (the waiting dots and the pen, below);
+  nothing else pulses.
+- **A reply being written.** Text never appears in the bursts it arrives in.
+  `lib/streamText.ts` reveals it at a steady reading pace (at least 55
+  characters a second), easing out of any backlog on a 420ms time constant, and
+  once the stream ends it drains what is left at 320 characters a second or
+  faster. It reveals whole words: a word still arriving is held back. Each new
+  word comes in from the left over 520ms (`word-in`: slides 0.34em, sharpens
+  from a 3px blur and fades up, `--ease-out`), so lines fill left to right like
+  a pen moving. Inline code fades as one word; code blocks appear whole. Words
+  past the fade return to plain inline text. Before the first word is ready the
+  reply shows three seam points in a slow wave (`typing-dots`); while it is
+  written a 7px breathing seam point (the pen) follows the last word. Partial
+  markdown is drawn in its finished shape (`stableMarkdown`): an open code
+  fence is closed, a bare `##`, `-` or `1.` waits for its words, a table
+  appears once its rule line is in and then row by row, and an unclosed `**` or
+  inline code span is closed. A reply that is already finished when it mounts
+  (history, a remount while scrolling) shows whole and never animates; reduced
+  motion shows text as it arrives.
+- **Following the latest.** While the reader is at the bottom, the thread
+  glides down to new lines (a fifth of the remaining distance each frame)
+  instead of jumping; a jump larger than the view lands at once. The glide's
+  own scrolling never counts as the reader scrolling away. The live status
+  block folds its height and the gap above it as it leaves, so the reply that
+  replaces it settles in place.
 
 - **Rows and controls.** Hover, selected and focus states transition over
   `--dur-1`. Buttons scale down slightly while pressed.
@@ -583,12 +607,15 @@ A user message or settled answer with a real `recordedAt` shows its local
 invalid timestamps are omitted. Action tooltips open above the controls
 and align inward from the trailing edge.
 
-While the turn runs, each note and each group stays one line until opened.
-Settled work with multiple activity rows gets one borderless **Activity** row
+While the turn runs, its tool calls, thoughts and notes already sit behind that
+same single **Activity** row (a spinner replaces its mark while live), folded
+until opened, so the thread shows only the checklist, agents, errors, the live
+status line and the answer, as in Claude Code. A turn with one row of work shows
+that row on its own. Work with multiple activity rows gets one borderless **Activity** row
 directly on the canvas (taking `--hover` only on hover or when open, with bare
 monochrome icons and danger text only on the failure count). It shows **Worked
 for 3m 21s** when timing is available (summed step time is marked `~`), step and
-update counts, and any failure count. It starts folded on completed, stopped and
+update counts, and any failure count. It starts folded on running, completed, stopped and
 interrupted turns and open on failed turns; when opened, a soft left guide rail
 connects the expanded rows to the header. A single row reads on its own. Find in
 thread opens the activity and note that hold the match; the floating Find bar
@@ -661,8 +688,9 @@ panel with a **Thinking** header and Copy chip. A compaction is omitted there:
 that seam is already marked in the trace above.
 
 While reply or reasoning text is streaming, the working facts may add `~N tok/s`
-after the token count. Once the answer is visible, the rate moves beneath that
-streaming answer in the same quiet fact style. The renderer estimates it from
+after the token count. Once the answer is visible, the rate moves into that
+answer's header, beside **Responding**, so nothing beneath the reply appears
+or disappears as it ends; it is set in the same quiet fact style. The renderer estimates it from
 the same characters-per-token heuristic and active stream time, independently
 of provider or CLI usage data; gaps between chunks are capped at one second.
 The live rate hides while waiting or stopping, and after two quiet seconds,

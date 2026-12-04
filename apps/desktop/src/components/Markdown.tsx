@@ -87,6 +87,56 @@ function InlineCode({ className, children }: { className?: string; children?: Re
 
 const REMARK_PLUGINS = [remarkGfm];
 
+type HastNode = {
+  type: string;
+  tagName?: string;
+  value?: string;
+  properties?: Record<string, unknown>;
+  children?: HastNode[];
+  position?: { start: { offset?: number } };
+};
+
+/**
+ * While a reply is written, every word of the block being written is its own
+ * span, and a word revealed in the last moment carries `fresh-word`, which fades
+ * it in from the left. Every word gets a span — not only the fresh ones — so the
+ * spans keep their places as words settle and React never hands one word's
+ * half-finished fade to another. Code blocks are left whole; inline code fades
+ * as one word.
+ */
+function freshWords(node: HastNode, from: number) {
+  if (!node.children) return;
+  const children: HastNode[] = [];
+  for (const child of node.children) {
+    const offset = child.position?.start.offset;
+    if (child.type === "element" && child.tagName === "pre") {
+      children.push(child);
+    } else if (child.type === "element" && child.tagName === "code") {
+      if (offset != null && offset >= from) {
+        const existing = child.properties?.className;
+        child.properties = { ...child.properties, className: [...(Array.isArray(existing) ? existing : existing ? [existing] : []), "fresh-word"] };
+      }
+      children.push(child);
+    } else if (child.type === "text" && offset != null && child.value && /\S/.test(child.value)) {
+      let at = offset;
+      for (const part of child.value.split(/(\s+)/)) {
+        if (!part) continue;
+        if (/^\s+$/.test(part)) children.push({ type: "text", value: part });
+        else children.push({ type: "element", tagName: "span", properties: at >= from ? { className: ["fresh-word"] } : {}, children: [{ type: "text", value: part }] });
+        at += part.length;
+      }
+    } else {
+      freshWords(child, from);
+      children.push(child);
+    }
+  }
+  node.children = children;
+}
+
+function rehypeFreshWords(options: { from: number }) {
+  return (tree: HastNode) => freshWords(tree, options.from);
+}
+
 const COMPONENTS: Components = {
   a: ({ href, children }) => (
     <a
@@ -105,23 +155,36 @@ const COMPONENTS: Components = {
   table: ({ children }) => <div className="table-wrap"><table>{children}</table></div>,
 };
 
-/** One top-level block, parsed and rendered on its own; unchanged blocks are skipped outright. */
-function MarkdownBlockView({ source }: { source: string }) {
-  return <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={COMPONENTS}>{source}</ReactMarkdown>;
+/**
+ * One top-level block, parsed and rendered on its own; unchanged blocks are
+ * skipped outright. `fresh` is set only while some of the block's words are
+ * still fading in (an offset into `source`).
+ */
+function MarkdownBlockView({ source, fresh }: { source: string; fresh?: number }) {
+  const rehype = useMemo(() => fresh == null ? undefined : [[rehypeFreshWords, { from: fresh }] as [typeof rehypeFreshWords, { from: number }]], [fresh]);
+  return <ReactMarkdown remarkPlugins={REMARK_PLUGINS} rehypePlugins={rehype} components={COMPONENTS}>{source}</ReactMarkdown>;
 }
 
 const MarkdownBlock = memo(MarkdownBlockView);
 
 /**
- * A streamed reply is re-rendered on every frame. Cut into blocks (see
+ * A streamed reply is re-rendered on every frame. `fresh` (an offset into the
+ * text) marks where words still fading in begin; see `useStreamReveal`. Cut into blocks (see
  * `splitMarkdownBlocks`), only the block being written changes — the rest of the
  * reply is not parsed or rendered again.
  */
-function MarkdownView({ children }: { children: string }) {
+function MarkdownView({ children, fresh }: { children: string; fresh?: number }) {
   const blocks = useMemo(() => splitMarkdownBlocks(children), [children]);
+  let start = 0;
   return (
     <div className="prose">
-      {blocks.map((block, index) => <MarkdownBlock key={index} source={block} />)}
+      {blocks.map((block, index) => {
+        const at = start;
+        start += block.length;
+        // Only a block with words past `fresh` re-renders; settled blocks keep their memo.
+        const from = fresh != null && at + block.length > fresh ? Math.max(0, fresh - at) : undefined;
+        return <MarkdownBlock key={index} source={block} fresh={from} />;
+      })}
     </div>
   );
 }

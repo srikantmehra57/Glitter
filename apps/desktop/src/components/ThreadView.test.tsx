@@ -39,7 +39,7 @@ describe("thread layout", () => {
     expect(screen.getByRole("region", { name: "Plan" }).closest(".conversation")).not.toBeNull();
   });
 
-  it("keeps a stopped checklist in its run through a quick follow-up and a second planned task", () => {
+  it("keeps a stopped checklist through a quick follow-up, then drops it once a second planned task writes its own", () => {
     const first = useAppStore.getState().threads[0];
     const history = first.items.map((item) => item.plan ? { ...item, status: "cancelled", plan: [
       { id: "a", text: "Inspect", status: "completed" as const },
@@ -59,9 +59,9 @@ describe("thread layout", () => {
       { ...quick, itemId: "second-user", turnId: "second", text: "Next task" },
       { itemId: "second:checklist", turnId: "second", kind: "taskChecklist", status: "inProgress", plan: [{ id: "x", text: "Document", status: "inProgress" }] },
     ] }] }));
-    expect(screen.getAllByRole("region", { name: "Plan" })).toHaveLength(1);
+    expect(screen.queryByRole("region", { name: "Plan" })).toBeNull();
     expect(within(screen.getByRole("region", { name: "Task checklist" })).getByText("Document")).toBeInTheDocument();
-    expect(within(original).getByText("1 of 3")).toBeInTheDocument();
+    expect(original.isConnected).toBe(false);
   });
 
   it("shows a read-only side chat banner with a close action", () => {

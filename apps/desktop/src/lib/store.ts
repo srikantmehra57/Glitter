@@ -3295,11 +3295,31 @@ export const useAppStore = create<AppStore>((set, get) => ({
       set({ threads: get().threads.map((item) => item.sessionId === sessionId ? { ...applyItem(item, userItem), status: "running", error: null, activeTurnId: get().preview ? userItem.turnId : null, cancelRequested: false, activity: "working", lastOutcome: undefined, recoveryDismissed: false, turnStartedAt: Date.now(), turnStartOutput: item.usage?.outputTokens ?? 0, turnStartPrompt: item.usage?.promptTokens ?? 0, turnStartCache: cacheTokens(item.usage), turnStats: undefined, tokenSpeed: undefined, turnCalls: [], ...(options?.resetTaskState ? { goal: null } : {}) } : item) });
       try {
         if (get().preview) {
+          // The preview streams a reply through the same delta path as the host
+          // (bursty chunks, buffered per frame) so reveal and scroll motion can be
+          // seen and tuned without a provider.
           const id = sessionId;
-          previewTimers.set(id, window.setTimeout(() => {
+          const replyId = uid();
+          const bursts = previewReplyBursts(PREVIEW_REPLY);
+          let next = 0;
+          const running = () => get().threads.find((item) => item.sessionId === id)?.status === "running";
+          const finish = () => {
             previewTimers.delete(id);
-            set({ threads: get().threads.map((item) => item.sessionId === id && item.status === "running" ? { ...applyItem(item, { itemId: uid(), kind: "agentMessage", status: "completed", turnId: userItem.turnId, recordedAt: new Date().toISOString(), text: "Preview response — open the desktop app and add a provider key to work in a real workspace." }), status: "idle", lastTurnId: userItem.turnId, lastOutcome: "completed", activeTurnId: null, unread: get().selectedSessionId !== id, activity: undefined } : item) });
-          }, 1600));
+            flushDeltas();
+            set({ threads: get().threads.map((item) => item.sessionId === id && item.status === "running" ? { ...applyItem(item, { itemId: replyId, kind: "agentMessage", status: "completed", turnId: userItem.turnId, recordedAt: new Date().toISOString(), text: PREVIEW_REPLY }), status: "idle", lastTurnId: userItem.turnId, lastOutcome: "completed", activeTurnId: null, unread: get().selectedSessionId !== id, activity: undefined } : item) });
+          };
+          const tick = () => {
+            if (!running()) { previewTimers.delete(id); return; }
+            if (next >= bursts.length) { finish(); return; }
+            const burst = bursts[next++];
+            for (const delta of burst.chunks) bufferDelta({ sessionId: id, itemId: replyId, delta });
+            previewTimers.set(id, window.setTimeout(tick, burst.wait));
+          };
+          previewTimers.set(id, window.setTimeout(() => {
+            if (!running()) { previewTimers.delete(id); return; }
+            set({ threads: get().threads.map((item) => item.sessionId === id ? applyItem(item, { itemId: replyId, kind: "agentMessage", status: "inProgress", turnId: userItem.turnId, text: "" }) : item) });
+            tick();
+          }, 1400));
         } else {
           const result = await bridge<{ turnId: string; deduped?: boolean }>("sendTurn", { agentId: "harness", sessionId, text: skillPart ? composePrompt("", refs) : payload, reasoningEffort: thread?.config?.effort, images: images.map(({ mediaType, base64Data }) => ({ mediaType, base64Data })), ...(skillPart ? { skill: skillPart } : {}), ...(options?.shape ? { forcedShape: options.shape } : {}) });
           const latest = get().threads.find((item) => item.sessionId === sessionId);
@@ -4266,6 +4286,50 @@ async function cancelSession(sessionId: string, turnId?: string) {
  * other event flushes the buffer synchronously first, so it never observes a
  * stale item.
  */
+/** What the browser preview streams back: prose, emphasis, inline code, a list, a fenced block and a table — every shape a real reply takes mid-stream. */
+const PREVIEW_REPLY = `This is the **browser preview**, so the reply is simulated — but it streams through the same path as a real one, a few tokens at a time.
+
+## What happens next
+
+Open the desktop app and add a provider key in **Settings → Models & providers**. Then:
+
+1. Pick a workspace folder.
+2. Describe the change you want, in your own words.
+3. Review the diff in the side panel before you commit.
+
+Replies can carry code, like \`npm run verify\` inline or a whole block:
+
+\`\`\`ts
+export function greet(name: string) {
+  return \`Hello, \${name}!\`;
+}
+\`\`\`
+
+| Shortcut | Action |
+| --- | --- |
+| ⌘N | New thread |
+| ⌘K | Command palette |
+
+That's everything — preview replies end here.`;
+
+/** Cut a reply into the bursty rhythm of a real stream: a few small chunks at once, then a short, uneven pause. */
+function previewReplyBursts(text: string): Array<{ chunks: string[]; wait: number }> {
+  const bursts: Array<{ chunks: string[]; wait: number }> = [];
+  let seed = 7;
+  const rand = () => { seed = (seed * 9301 + 49297) % 233280; return seed / 233280; };
+  for (let at = 0; at < text.length;) {
+    const chunks: string[] = [];
+    const count = 2 + Math.floor(rand() * 5);
+    for (let index = 0; index < count && at < text.length; index += 1) {
+      const size = 2 + Math.floor(rand() * 7);
+      chunks.push(text.slice(at, at + size));
+      at += size;
+    }
+    bursts.push({ chunks, wait: 40 + Math.floor(rand() * 160) });
+  }
+  return bursts;
+}
+
 const deltaBuffer = new Map<string, Map<string, { text: string; output: string }>>();
 let deltaFlushScheduled = false;
 

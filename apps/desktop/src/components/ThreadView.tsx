@@ -12,7 +12,7 @@ import { WorkLocation } from "./WorkLocation";
 import { TerminalPane } from "./TerminalPane";
 import { BrowserPane } from "./BrowserPane";
 import { shortcutText } from "../lib/commands";
-import { EXIT_FAST_MS, usePresence, useRetained } from "../lib/presence";
+import { EXIT_FAST_MS, motionReduced, usePresence, useRetained } from "../lib/presence";
 import { Collapse } from "./Presence";
 import { currentThread, currentWorkspace, needsGrant, needsWorkspace, turnTokens, useAppStore } from "../lib/store";
 import { formatDuration, formatTokens } from "../lib/format";
@@ -128,6 +128,29 @@ export function ThreadView() {
   const following = useRef(true);
   const positions = useRef(new Map<string, { top: number; follow: boolean }>());
   const [showLatest, setShowLatest] = useState(false);
+  // Following the bottom glides instead of jumping: as a reply grows, the view
+  // eases down to it a little each frame, so new lines arrive without a lurch.
+  // `glidedTo` is where the glide last put scrollTop, so its own scroll events
+  // are not mistaken for the reader scrolling away.
+  const glide = useRef<number | null>(null);
+  const glidedTo = useRef<number | null>(null);
+  const glideToBottom = useCallback((node: HTMLDivElement) => {
+    if (glide.current != null) return;
+    const step = () => {
+      const target = node.scrollHeight - node.clientHeight;
+      const gap = target - node.scrollTop;
+      if (!following.current || gap <= 0.5) {
+        glide.current = null;
+        return;
+      }
+      // A jump bigger than the view (a long paste, reopening a thread) or reduced motion lands at once.
+      node.scrollTop = motionReduced() || gap > node.clientHeight ? target : node.scrollTop + Math.max(1, gap * 0.2);
+      glidedTo.current = node.scrollTop;
+      glide.current = requestAnimationFrame(step);
+    };
+    glide.current = requestAnimationFrame(step);
+  }, []);
+  useEffect(() => () => { if (glide.current != null) cancelAnimationFrame(glide.current); }, []);
   // Active plans float above the composer by default; completed plans return to their place in the thread.
   const checklist = dockedChecklist(thread);
   const findOpen = useAppStore((state) => state.findOpen);
@@ -178,15 +201,16 @@ export function ThreadView() {
     const inner = content.current;
     if (!node || !inner) return;
     const follow = () => {
-      if (following.current) node.scrollTop = node.scrollHeight;
+      if (following.current) glideToBottom(node);
       else setShowLatest(node.scrollHeight - node.scrollTop - node.clientHeight > 80);
     };
+    if (following.current) node.scrollTop = node.scrollHeight;
     follow();
     const observer = new ResizeObserver(follow);
     observer.observe(inner);
     observer.observe(node);
     return () => observer.disconnect();
-  }, [thread?.sessionId, empty]);
+  }, [thread?.sessionId, empty, glideToBottom]);
   const activeAgentId: AgentId = "harness";
   const activeAgentName = s.agents.find((agent) => agent.id === activeAgentId)?.name ?? AGENT_LABELS[activeAgentId];
   useEffect(() => { document.title = `${thread?.title ?? (workspace ? "No thread selected" : "Welcome")} · ${activeAgentName}`; }, [activeAgentName, thread?.title, workspace?.name]);
@@ -379,8 +403,13 @@ export function ThreadView() {
     ) : <div className="conversation" ref={scroller} role="region" aria-label="Thread messages" tabIndex={0} onScroll={() => {
         const node = scroller.current;
         if (!node) return;
-        following.current = node.scrollHeight - node.scrollTop - node.clientHeight < 80;
-        setShowLatest(!following.current);
+        // The glide's own step is not the reader scrolling: keep following.
+        const ours = glidedTo.current != null && Math.abs(node.scrollTop - glidedTo.current) < 2;
+        if (!ours) {
+          glidedTo.current = null;
+          following.current = node.scrollHeight - node.scrollTop - node.clientHeight < 80;
+          setShowLatest(!following.current);
+        }
         if (thread) positions.current.set(thread.sessionId, { top: node.scrollTop, follow: following.current });
       }}><div className="conversation-inner" ref={content} role="log" aria-label="Thread transcript" aria-live="off">
         {thread ? <AgentTimeline key={`timeline-${thread.sessionId}`} thread={thread} scrollContainerRef={scroller} dockedChecklistId={checklist?.itemId} /> : null}

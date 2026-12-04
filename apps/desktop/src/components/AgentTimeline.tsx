@@ -511,7 +511,7 @@ function Trace({ entries, steps, holds, foldable, run, isLast }: { entries: Trac
   return <>
     {foldable ? (
       <button type="button" className={`trace-head${open ? " open" : ""}${summary.failures ? " failed" : ""}`} aria-expanded={open} data-holds={holds.join(" ")} onClick={() => { setToggled(true); setOpen(!open); }}>
-        <Activity size={14} className="card-glyph" aria-hidden="true" />
+        {run.status === "running" ? <LoaderCircle size={13} className="card-glyph spin" aria-hidden="true" /> : <Activity size={14} className="card-glyph" aria-hidden="true" />}
         <span className="trace-title">Activity</span>
         <span className="trace-meta">
           {duration ? <span>Worked for {duration}</span> : null}
@@ -966,8 +966,10 @@ function RunViewView({ run, header, dateLabel, dockedChecklistId, isLast, onHeig
   if (live && isLast) buffer = [];
   flush();
   if (header && !placed) blocks.unshift(<div key="run-header" className="run-header">{header}</div>);
+  // Tool calls, thoughts and notes fold into one Activity row while the turn runs, too;
+  // the checklist, agents, errors and the live status line carry the progress.
   // One line is already its own summary; a fold over it would only add a click.
-  const foldable = !live && entries.filter((entry) => !entry.loose).length > 1;
+  const foldable = entries.filter((entry) => !entry.loose).length > 1;
   return (
     <section ref={rootRef} className={`run ${run.status}`} data-run={run.id}>
       {dateLabel ? (
@@ -999,8 +1001,15 @@ export function WorkingIndicator({ label, paused, peak, meta, live, agentName = 
   const thought = live?.find((step) => step.kind === "reasoning" && step.status === "running");
   // A compaction is a seam in the trace above, never a step in the live list.
   const actions = live?.filter((step) => step !== thought && step.kind !== "compaction") ?? [];
+  // Leaving, the block folds its own height away (from what it measures now),
+  // so the reply above it settles into place instead of the thread jumping.
+  const wrap = useRef<HTMLDivElement>(null);
+  const [height, setHeight] = useState<number | null>(null);
+  // scrollHeight, not offsetHeight: the closing animation already clamps the
+  // box's height, so offsetHeight would read the animation's start value back.
+  useLayoutEffect(() => { if (closing && wrap.current) setHeight(wrap.current.scrollHeight); }, [closing]);
   return (
-    <div className={`working-wrap${paused ? " paused" : " active"}${peak ? " peak" : ""}${open && live ? " open" : ""}${closing ? " closing" : ""}`} inert={closing}>
+    <div ref={wrap} className={`working-wrap${paused ? " paused" : " active"}${peak ? " peak" : ""}${open && live ? " open" : ""}${closing ? " closing" : ""}`} style={closing && height != null ? { "--working-h": `${height}px` } as React.CSSProperties : undefined} inert={closing}>
       <span className="visually-hidden" role="status" aria-live="polite">{label}</span>
       <button type="button" className={`working ${peak ? "peak" : ""}`} aria-expanded={live ? open : undefined} disabled={!live} onClick={() => setOpen(!open)}>
         <Orb state={paused ? "breathing" : thinkingOrb !== "auto" ? thinkingOrb : peak ? "solving" : "working"} size={20} speed={peak && !paused ? 1.9 : 1} paused={paused} aria-label={agentName} />
