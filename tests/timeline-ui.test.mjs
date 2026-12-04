@@ -14,7 +14,7 @@ async function bundle(entry) {
   return import(pathToFileURL(outfile).href);
 }
 
-const { dockedChecklist, showTerminalReceipt, groupAgentRuns, hasVisibleReply, estimateTurnTokens, trailingWork, describeLive, stepFromItem: toStep, agentCounts, backgroundAgents, describeAgents, computeVirtualWindow, estimateRunHeight, stabilizeRuns, editedPaths, activitySummary, activityTitle } = await bundle('apps/desktop/src/lib/agent.ts');
+const { dockedChecklist, showTerminalReceipt, groupAgentRuns, hasVisibleReply, estimateTurnTokens, trailingWork, describeLive, stepFromItem: toStep, agentCounts, backgroundAgents, describeAgents, computeVirtualWindow, estimateRunHeight, stabilizeRuns, withoutSupersededChecklists, editedPaths, activitySummary, activityTitle } = await bundle('apps/desktop/src/lib/agent.ts');
 const { formatTokens, formatDuration, formatBytes } = await bundle('apps/desktop/src/lib/format.ts');
 
 test('only an unfinished checklist belonging to the active turn docks', () => {
@@ -24,6 +24,15 @@ test('only an unfinished checklist belonging to the active turn docks', () => {
   assert.equal(dockedChecklist({ ...thread, activeTurnId: 't2' }), undefined);
   assert.equal(dockedChecklist({ ...thread, status: 'idle' }), undefined);
   assert.equal(dockedChecklist({ ...thread, items: [{ ...checklist, plan: [] }] }), undefined);
+});
+
+test('a continued task replaces its stale unfinished checklist but finished plans stay', () => {
+  const plan = (status) => [{ id: 'p', text: 'Inspect', status }];
+  const stale = { itemId: 't1:checklist', kind: 'taskChecklist', turnId: 't1', status: 'completed', plan: plan('pending') };
+  const done = { itemId: 't2:checklist', kind: 'taskChecklist', turnId: 't2', status: 'completed', plan: plan('completed') };
+  const latest = { itemId: 't3:checklist', kind: 'taskChecklist', turnId: 't3', status: 'inProgress', plan: plan('inProgress') };
+  assert.deepEqual(withoutSupersededChecklists([stale, done, latest]), [done, latest]);
+  assert.deepEqual(withoutSupersededChecklists([done, stale]), [done, stale]);
 });
 
 test('terminal receipts show only for the latest idle run', () => {

@@ -4,7 +4,7 @@ import {
   LoaderCircle, Play, RotateCcw, Search, SquareTerminal, Target, Undo2, Workflow, Wrench, X,
 } from "lucide-react";
 import { Orb } from "./Orb";
-import { ACTIVITY_KINDS, activitySummary, activityTitle, agentCounts, backgroundAgents, computeVirtualWindow, estimateRunHeight, groupAgentRuns, parseWorkflowMessage, relativeToWorkspace, runSummary, showTerminalReceipt, stabilizeRuns, type AgentState, type AgentRun, type AgentStep, type AgentStepKind, type AgentStepStatus } from "../lib/agent";
+import { ACTIVITY_KINDS, activitySummary, activityTitle, agentCounts, backgroundAgents, computeVirtualWindow, estimateRunHeight, groupAgentRuns, parseWorkflowMessage, relativeToWorkspace, runSummary, showTerminalReceipt, stabilizeRuns, withoutSupersededChecklists, type AgentState, type AgentRun, type AgentStep, type AgentStepKind, type AgentStepStatus } from "../lib/agent";
 import { copyText, formatArgs, formatDuration, formatTokens, humanizeModelLabel, humanizeProvider, humanizeToolName, summarizeArgs } from "../lib/format";
 import { estimateCallCost, formatCost } from "../lib/cost";
 import { formatTokenSpeed, TOKEN_SPEED_ESTIMATE } from "../lib/tokenSpeed";
@@ -1052,7 +1052,7 @@ export function AgentTimeline({ thread, scrollContainerRef, dockedChecklistId }:
     if (!thread.historyLoading) historyScroll.current = null;
   }, [thread.historyLoading]);
   const runs = useMemo(() => {
-    const next = stabilizeRuns(previousRuns.current, groupAgentRuns(thread.items, { activeTurnId: thread.activeTurnId, lastTurnId: thread.lastTurnId, lastOutcome: thread.lastOutcome, waiting: Boolean(thread.pendingApproval || thread.userInputs?.length), threadRunning: thread.status === "running" }));
+    const next = stabilizeRuns(previousRuns.current, groupAgentRuns(withoutSupersededChecklists(thread.items), { activeTurnId: thread.activeTurnId, lastTurnId: thread.lastTurnId, lastOutcome: thread.lastOutcome, waiting: Boolean(thread.pendingApproval || thread.userInputs?.length), threadRunning: thread.status === "running" }));
     previousRuns.current = next;
     return next;
   }, [thread.items, thread.activeTurnId, thread.lastTurnId, thread.lastOutcome, thread.pendingApproval, thread.userInputs, thread.status]);

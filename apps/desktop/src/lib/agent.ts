@@ -607,6 +607,21 @@ export function dockedChecklist(thread: Thread | undefined) {
   return item?.status === "inProgress" && item.plan?.some((row) => row.status === "pending" || row.status === "inProgress") ? item : undefined;
 }
 
+/** Continuing a stopped task starts a new turn with a fresh checklist, so the
+ * unfinished one it replaces would sit stale in the transcript. Finished plans
+ * stay as history; an unfinished one gives way once a later turn writes its own. */
+export function withoutSupersededChecklists(items: TranscriptItem[]): TranscriptItem[] {
+  let newer = false;
+  const superseded = new Set<string>();
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const item = items[index];
+    if (item.kind !== "taskChecklist") continue;
+    if (newer && item.plan?.some((row) => row.status !== "completed")) superseded.add(item.itemId);
+    newer = true;
+  }
+  return superseded.size ? items.filter((item) => !superseded.has(item.itemId)) : items;
+}
+
 /** Estimate run height in pixels before it has been measured in the DOM. */
 export function estimateRunHeight(run: AgentRun): number {
   let est = 70;

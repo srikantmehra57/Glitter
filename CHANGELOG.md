@@ -451,6 +451,9 @@ superseded, including the retired Muse and ACP integrations.
 - Edited messages and their attachments follow their fork if the user switches threads during resend.
 - Turning off diagnostics preserves the configured rules. Hook and diagnostics changes reach the running agent when saved. After reconnecting, Glitter reapplies hooks, diagnostics and fallback models.
 - The CLI checks the modification stamp of its default settings file before rereading it.
+- **Stale plan after Continue.** When a stopped task is continued, its unfinished
+  Plan card no longer stays behind in the thread beside the new live plan.
+  Finished plans remain as history.
 - A settings file that cannot be read or parsed no longer stops `glitter` or
   `glitter acp` from starting: the command runs on the default policy, says so,
   and picks up a repaired file at the next checkpoint.
