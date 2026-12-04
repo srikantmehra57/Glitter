@@ -20,6 +20,7 @@ import { MemoryStore, memoryExtension, type MemoryDeleteInput, type MemorySaveIn
 import { DELEGATE_LEAF_PROFILE, DELEGATE_PROFILE, DELEGATE_READONLY_PROFILE, MAX_DELEGATED_STEPS, MAX_DELEGATION_DEPTH, MAX_PARALLEL_TASKS, delegationExtension, type DelegationRequest, type DelegationResult, type ParallelDelegationResult, type ParallelTask } from "./delegation.js";
 import { ASK_USER_TOOL, EXIT_PLAN_TOOL, planReviewQuestion, questionRequest, settlement, type Asked, type PendingQuestion } from "./questions.js";
 import { discoverSkills, expandInvocation, skillIcon, skillsExtension } from "./skills.js";
+import { playbooksExtension } from "./playbooks.js";
 import { CHECKLIST_NUDGES, checklistItem, checklistReminder, isChecklistNote } from "./checklist.js";
 import { SessionStore, COMPACTION_RECORD_VERSION, type BuilderSessionRecord, type DeletionReceipt, type DelegationPolicy, type PendingSteer, type SessionMeta, type WorkspaceRestore } from "./store.js";
 import { TRANSCRIPT_PAGE_MAX, TRANSCRIPT_PAGE_SIZE } from "../protocol.js";
@@ -538,6 +539,8 @@ export class HarnessHost {
     store.onRepair = (message) => this.emit("agentNotice", { scope: "storage", level: "warning", message });
     this.tuning = resolveOrchestratorTuning(this.limits.tuning);
     this.registry.register(BUILTIN_EXTENSION);
+    // Before skills: an installed skill reads as depth on top of the built-in practice.
+    this.registry.register(playbooksExtension);
     this.registry.register(delegationExtension(this));
     this.registry.register(skillsExtension(this.homeDir));
     this.registry.register(webExtension({ credentials: () => this.credentials, fetchImpl: () => this.fetchImpl }));

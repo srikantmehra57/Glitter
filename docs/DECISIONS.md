@@ -7,6 +7,31 @@ must respect. Don't log routine changes here; they belong in git history and
 
 ---
 
+### Common working practice is built into the prompt, not loaded as skills
+
+- **Date:** 2026-12-05
+- **Decision:** Harness carries a fixed set of playbooks in every turn's stable
+  system prompt (`harness/playbooks.ts`): engineering, debugging, code review,
+  testing with Playwright, the modern web platform, frontend design, plain
+  writing, product thinking and system design. The text is condensed and
+  written for Glitter, not copied from any skill set. It is registered after
+  the built-in tools and before skills, and project rules are appended after
+  it, so an installed skill adds depth and a repository's `AGENTS.md` wins.
+- **Why:** This practice applies to most turns. Offered only as skills, it
+  costs a tool call each time it is loaded, and a model that must decide to
+  load guidance often does not. Static text in the cached prefix is paid for
+  once per thread.
+- **Consequences:**
+  - The section is bounded by `PLAYBOOKS_MAX_CHARS` (8,000), pinned by a test,
+    because every request carries it, delegated children included. Detail
+    belongs in the bundled store skills (`playwright-testing`, `web-platform`,
+    `plain-writing`, `product-spec` and the existing ones), not here.
+  - The playbooks cannot be switched off. A user who disagrees with one writes
+    the opposite rule in `~/.glitter/AGENTS.md` or the project's `AGENTS.md`,
+    which the prompt places later and tells the model to prefer.
+
+---
+
 ### Toolchains are discovered without running shell startup files
 
 - **Date:** 2026-11-15

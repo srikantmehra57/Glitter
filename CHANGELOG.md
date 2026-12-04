@@ -15,6 +15,19 @@ superseded, including the retired Muse and ACP integrations.
 
 ### Added
 
+- **Built-in playbooks.** Harness now works from a built-in set of practices on
+  every turn, without loading a skill: understanding code before changing it,
+  minimal verified changes, root-cause debugging, correctness-first review,
+  stable Playwright tests, current web platform features and Core Web Vitals,
+  deliberate frontend design, plain writing without the tells of generated
+  text, product specs and system design. Your own and your project's
+  `AGENTS.md` still take precedence.
+
+- **Four new skills in the store.** Playwright testing, Modern web platform,
+  Plain writing and Product spec give the agent depth on demand. The Frontend
+  bundle now includes Modern web platform and Playwright testing, and Docs and
+  release includes Plain writing.
+
 - **Per-turn task checklists.** Each turn keeps its own Plan in the transcript.
   Revising the steps, reopening a thread, or forking its history preserves the
   card with the work it describes.

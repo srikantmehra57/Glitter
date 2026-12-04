@@ -40,9 +40,10 @@ export { createHash } from 'node:crypto';
 export { builtInPrice, mergeModelCost } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/pricing.ts'))};
 export { MemoryStore, memoryExtension, MAX_ENTRIES_PER_SCOPE, MAX_MEMORY_PROMPT_CHARS } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/memory.ts'))};
 export { diagnostics } from ${JSON.stringify(resolve('packages/glitter-harness/src/redaction.ts'))};
+export { PLAYBOOKS_PROMPT, PLAYBOOKS_MAX_CHARS } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/playbooks.ts'))};
 `);
 await build({ entryPoints: [join(temporary, 'entry.ts')], bundle: true, platform: 'node', format: 'esm', outfile, logLevel: 'silent' });
-const { heldShells, webExtension, htmlToText, searchProvider, fetchTool, isPrivateOrLocalAddress, isPrivateOrLocalHost, webUrl, anthropicReasoning, cacheHistory, claudeThinking, HarnessHost, SessionStore, BUILTIN_TOOLS, editProblem, ExtensionRegistry, parseScript, isReadOnly, assessCommand, covers, scopesFor, runGuards, decide, catalogPrompt, discoverSkills, parseFrontmatter, confine, globRegex, runTool, scheduleToolCalls, encodeSegment, writeConfined, repairHistory, interruptedOutput, classifyStreamError, parseRetryAfter, isTruncatedStop, retryBudgetOpen, effortTiers, nativeProviderCredentials, resolveProvider, classifyProviderFailure, McpManager, mcpExtension, createHash, diagnosticEvent, mcpConfigFingerprints, readMcpServers, readMcpConfig, addMcpServer, removeMcpServer, mcpToolName, mcpToolResult, mcpInputSchemaProblem, builtInPrice, mergeModelCost, safeToolIds, anthropicMessages, openAiMessages, responsesInput, UNKNOWN_CONTEXT_WINDOW, UNKNOWN_OUTPUT_TOKENS, budgetWindow, clipRecency, contextBudget, estimateRequestTokens, fitHistory, fitRequest, headTail, outputReserve, requestOutputTokens, skeleton, transcriptOf, summaryRequest, SUMMARY_SYSTEM, summaryCharLimit, COMPACTION_RECORD_VERSION, compileRules, parseRule, compileProtectedPaths, DEFAULT_PROTECTED_PATHS, APP_PROTECTED_PATHS, appProtectedPathProblem, protectedPathProblem, modelCapabilities, capabilityGaps, entryKey, normalizeEntry, normalizeLibrary, seedFromSessions, MemoryStore, memoryExtension, MAX_ENTRIES_PER_SCOPE, MAX_MEMORY_PROMPT_CHARS, diagnostics } = await import(pathToFileURL(outfile).href);
+const { heldShells, webExtension, htmlToText, searchProvider, fetchTool, isPrivateOrLocalAddress, isPrivateOrLocalHost, webUrl, anthropicReasoning, cacheHistory, claudeThinking, HarnessHost, SessionStore, BUILTIN_TOOLS, editProblem, ExtensionRegistry, parseScript, isReadOnly, assessCommand, covers, scopesFor, runGuards, decide, catalogPrompt, discoverSkills, parseFrontmatter, confine, globRegex, runTool, scheduleToolCalls, encodeSegment, writeConfined, repairHistory, interruptedOutput, classifyStreamError, parseRetryAfter, isTruncatedStop, retryBudgetOpen, effortTiers, nativeProviderCredentials, resolveProvider, classifyProviderFailure, McpManager, mcpExtension, createHash, diagnosticEvent, mcpConfigFingerprints, readMcpServers, readMcpConfig, addMcpServer, removeMcpServer, mcpToolName, mcpToolResult, mcpInputSchemaProblem, builtInPrice, mergeModelCost, safeToolIds, anthropicMessages, openAiMessages, responsesInput, UNKNOWN_CONTEXT_WINDOW, UNKNOWN_OUTPUT_TOKENS, budgetWindow, clipRecency, contextBudget, estimateRequestTokens, fitHistory, fitRequest, headTail, outputReserve, requestOutputTokens, skeleton, transcriptOf, summaryRequest, SUMMARY_SYSTEM, summaryCharLimit, COMPACTION_RECORD_VERSION, compileRules, parseRule, compileProtectedPaths, DEFAULT_PROTECTED_PATHS, APP_PROTECTED_PATHS, appProtectedPathProblem, protectedPathProblem, modelCapabilities, capabilityGaps, entryKey, normalizeEntry, normalizeLibrary, seedFromSessions, MemoryStore, memoryExtension, MAX_ENTRIES_PER_SCOPE, MAX_MEMORY_PROMPT_CHARS, diagnostics, PLAYBOOKS_PROMPT, PLAYBOOKS_MAX_CHARS } = await import(pathToFileURL(outfile).href);
 
 const authorization = async (root, home) => ({ workspaceTrusted: true, ...await mcpConfigFingerprints(root, home) });
 
@@ -917,7 +918,7 @@ test('a turn still completing Plan steps at the step limit gets another window; 
     () => toolReply('r2', 'list_files', { path: '.' }),
     () => textReply('never reached'),
   ]);
-  const { instance, events } = host(fetchImpl, new SessionStore(await seededStore()));
+  const { instance, events } = host(fetchImpl, new SessionStore(await seededStore()), { homeDir: await mkdtemp(join(temporary, 'home-')) });
   instance.setLimits({ maxSteps: 2 });
   const { sessionId } = await instance.startSession({ workspaceRoot: root, modelId: 'anthropic/claude-sonnet-9' });
   await instance.sendTurn({ sessionId, text: 'Do the task' });
@@ -6538,7 +6539,7 @@ test('the harness publishes the catalog each turn and loads a skill only when as
   await rm(join(root, '.agents'), { recursive: true });
   await instance.sendTurn({ sessionId, text: 'again' });
   await settled(events, 2);
-  assert.doesNotMatch(calls[4].body.system[0].text, /review/, 'the next turn publishes the new catalog, not the old one');
+  assert.doesNotMatch(calls[4].body.system[0].text, /^- review:/m, 'the next turn publishes the new catalog, not the old one');
   assert.equal(calls[4].body.tools.some((tool) => tool.name === 'skill'), false, 'with no skills there is no skill tool');
 });
 
@@ -9499,14 +9500,14 @@ test('an output maximum larger than the context allowance is reduced with one no
   const { calls, fetchImpl } = anthropicStub([() => textReply('Done.'), () => textReply('Done again.')]);
   const { instance, events } = host(fetchImpl, new SessionStore(await seededStore()));
   t.after(() => instance.stop());
-  await instance.modelLibraryPut({ providerId: 'anthropic', model: 'claude-sonnet-9', contextWindow: 20_000, maxOutputTokens: 50_000 });
+  await instance.modelLibraryPut({ providerId: 'anthropic', model: 'claude-sonnet-9', contextWindow: 24_000, maxOutputTokens: 50_000 });
   const { sessionId } = await instance.startSession({ workspaceRoot: await workspace(), modelId: 'anthropic/claude-sonnet-9' });
   await instance.sendTurn({ sessionId, text: 'hello' });
   await until(events, ({ event }) => event === 'turnCompleted');
   await instance.sendTurn({ sessionId, text: 'again' });
   await settled(events, 2);
-  assert.deepEqual(calls.map(({ body }) => body.max_tokens), [10_000, 10_000]);
-  const notices = events.filter(({ event, payload }) => event === 'agentNotice' && /10,000 output tokens/.test(payload.message ?? ''));
+  assert.deepEqual(calls.map(({ body }) => body.max_tokens), [12_000, 12_000]);
+  const notices = events.filter(({ event, payload }) => event === 'agentNotice' && /12,000 output tokens/.test(payload.message ?? ''));
   assert.equal(notices.length, 1, 'the adjusted cap is explained without repeating on each call');
 });
 
@@ -10368,4 +10369,25 @@ test('HarnessHost shares project memory across worktrees, preserves stable cache
   const afterDelete = await hostB.memoryList({ sessionId: wtSession.sessionId });
   assert.equal(afterDelete.project.length, 0);
   await hostB.stop();
+});
+
+test('built-in playbooks ride every turn in the cached prefix, bounded, before skills and project rules', async () => {
+  assert.ok(PLAYBOOKS_PROMPT.length <= PLAYBOOKS_MAX_CHARS, `playbooks stayed bounded at ${PLAYBOOKS_PROMPT.length} chars`);
+  for (const topic of ['Engineering', 'Debugging', 'Code review', 'Testing and Playwright', 'Modern web platform', 'Frontend design', 'Writing', 'Product thinking', 'System design']) {
+    assert.match(PLAYBOOKS_PROMPT, new RegExp(`^${topic}`, 'm'), `${topic} is covered`);
+  }
+  const root = await workspace();
+  await writeFile(join(root, 'AGENTS.md'), 'Project rule: tabs, never spaces.');
+  const { instance } = host(anthropicStub([]).fetchImpl, new SessionStore(await seededStore()));
+  const { sessionId } = await instance.startSession({ workspaceRoot: root, modelId: 'anthropic/claude-sonnet-9' });
+  const live = instance.sessions.get(sessionId);
+  for (const [mode, delegationDepth, workspaceTrusted] of [['build', 0, true], ['plan', 0, false], ['build', 1, true]]) {
+    const turn = instance.registry.snapshot({ sessionId, turnId: `pb-${mode}-${delegationDepth}`, workspaceRoot: root, mode, delegationDepth, workspaceTrusted });
+    const system = await instance.systemPrompt(live, turn);
+    assert.ok(system.stable.includes(PLAYBOOKS_PROMPT), `${mode} turn at depth ${delegationDepth} carries the playbooks`);
+    assert.ok(!system.volatile.includes('Built-in playbooks'), 'the playbooks never join the volatile half');
+    if (workspaceTrusted && delegationDepth === 0) {
+      assert.ok(system.stable.indexOf(PLAYBOOKS_PROMPT) < system.stable.indexOf('Project rule: tabs'), 'project rules follow, so they win');
+    }
+  }
 });
