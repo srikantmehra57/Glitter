@@ -46,7 +46,7 @@ export function RunLimitsCard({ limits, onChange, spendCapUsd, onSpendCapChange,
   return <>
     <SectionHead title="Run limits" help="How far the agent goes before it hands back. Safe defaults; raise them for long or unattended work, lower them to stop a stuck run sooner." />
     <section className="settings-card" aria-label="Run limits">
-      <SettingRow label={<label htmlFor="limit-max-steps" className="setting-label">Steps per turn</label>} help="Model round-trips one message may take. The default is 80; a very long run stops with a notice and asks you to continue.">
+      <SettingRow label={<label htmlFor="limit-max-steps" className="setting-label">Steps per turn</label>} help="Model round-trips one message may take. The default is 80. A run still completing its Plan steps gets this many again, up to 400; otherwise it stops with a notice and asks you to continue.">
         <LimitInput id="limit-max-steps" value={current.maxSteps} min={1} max={400} suffix="steps" onCommit={(steps) => onChange({ ...current, maxSteps: steps })} />
       </SettingRow>
       <SettingRow label={<label htmlFor="limit-max-subagent-steps" className="setting-label">Steps per delegated run</label>} help="Model round-trips one delegated task may take. The default is 24.">

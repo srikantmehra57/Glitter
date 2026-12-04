@@ -333,6 +333,8 @@ type RouteResolution = {
 
 type Live = {
   checklist?: ReturnType<typeof checklistItem>;
+  /** The step-limit notice of a turn, re-sent once the turn ends so the reason it stopped stays in view. */
+  capNotice?: { turnId: string; message: string };
   meta: SessionMeta;
   messages: ChatMessage[];
   workspaceRestoreIds?: Set<string>;
@@ -3080,6 +3082,9 @@ export class HarnessHost {
       // A checkpoint that cannot be written leaves the log saying the turn is still open, which resume reconciles; the app must still hear the turn ended.
       await this.store.append(sessionId, [{ type: "checkpoint", checkpoint: { kind: "turn", turnId, state: turnState } }]).catch((error: unknown) => this.saveFailed(live, "the end of this turn", error));
       if (!live.muted) this.emit("agentNotice", { sessionId, message: null });
+      // A turn the step limit stopped says so after it ends; otherwise it reads as finished.
+      if (live.capNotice?.turnId === turnId && !live.muted) this.emit("agentNotice", { sessionId, level: "warning", message: live.capNotice.message });
+      live.capNotice = undefined;
       // After the notice is cleared, or the warning would vanish with it.
       if (turn) this.reportHookFailures(turn, finished);
       live.settledTurnId = turnId;
@@ -3137,7 +3142,29 @@ export class HarnessHost {
     let steps = 0;
     let checklistNudges = 0;
     let nudgedLast = false;
-    for (let step = 0; step < input.stepCap; step += 1) {
+    // The step limit guards against a run that goes nowhere. A turn still
+    // completing its Plan's steps when it reaches the limit gets another
+    // window, up to the hard ceiling; one that made no Plan progress stops.
+    let stepCap = input.stepCap;
+    const planDone = () => (live.checklist?.turnId === input.turnId ? live.checklist.plan.filter((row) => row.status === "completed").length : 0);
+    const planOpen = () => (live.checklist?.turnId === input.turnId ? live.checklist.plan.some((row) => row.status !== "completed") : false);
+    let doneAtWindow = planDone();
+    const extendForPlan = () => {
+      // A delegated child keeps its parent's budget; only the user's own turn stretches.
+      if (!input.holdChecklist || live.meta.delegation || !planOpen() || input.signal.aborted) return false;
+      const done = planDone();
+      const next = Math.min(HARNESS_LIMITS_BOUNDS.maxSteps.max, stepCap + input.stepCap);
+      if (done <= doneAtWindow || next <= stepCap) return false;
+      doneAtWindow = done;
+      stepCap = next;
+      return true;
+    };
+    const reachCap = () => {
+      if (extendForPlan()) return;
+      capped = true;
+      this.stageCapNotice(live, stepCap === input.stepCap ? input.noticeCap : stepCap);
+    };
+    for (let step = 0; step < stepCap; step += 1) {
       if (input.signal.aborted) return { text, capped, asked, cancelled: true, steps };
       // Steering that arrived during tools waits until the results are in the history.
       await this.flushSteering(live, input.history?.push);
@@ -3224,10 +3251,7 @@ export class HarnessHost {
         });
         const message: ChatMessage = { role: "tool", results };
         await history.push(message);
-        if (step === input.stepCap - 1) {
-          capped = true;
-          this.stageCapNotice(live, input.noticeCap);
-        }
+        if (step === stepCap - 1) reachCap();
         continue;
       }
       if (!reply.toolCalls?.length) {
@@ -3240,7 +3264,7 @@ export class HarnessHost {
         const open = input.holdChecklist && live.checklist?.turnId === input.turnId
           ? live.checklist.plan.filter((row) => row.status !== "completed")
           : [];
-        if (open.length && !nudgedLast && checklistNudges < CHECKLIST_NUDGES && step < input.stepCap - 1) {
+        if (open.length && !nudgedLast && checklistNudges < CHECKLIST_NUDGES && step < stepCap - 1) {
           checklistNudges += 1;
           nudgedLast = true;
           await history.push({ role: "user", content: [{ type: "text", text: checklistReminder(open.map((row) => row.text)) }] });
@@ -3283,11 +3307,8 @@ export class HarnessHost {
       }
       const message: ChatMessage = { role: "tool", results };
       await history.push(message);
-      if (input.afterTools) await input.afterTools(results, { step, stepsLeft: input.stepCap - step - 1, calls });
-      if (step === input.stepCap - 1) {
-        capped = true;
-        this.stageCapNotice(live, input.noticeCap);
-      }
+      if (input.afterTools) await input.afterTools(results, { step, stepsLeft: stepCap - step - 1, calls });
+      if (step === stepCap - 1) reachCap();
     }
     return { text, capped, asked, cancelled: input.signal.aborted, steps };
   }
@@ -4119,7 +4140,9 @@ export class HarnessHost {
   }
 
   private stageCapNotice(live: Live, cap: number) {
-    if (!live.muted) this.emit("agentNotice", { sessionId: live.meta.sessionId, level: "warning", message: `${HARNESS_NAME} stopped after ${cap} steps. Send a message to continue.` });
+    const message = `${HARNESS_NAME} stopped after ${cap} steps. Send a message to continue.`;
+    live.capNotice = { turnId: live.turnId, message };
+    if (!live.muted) this.emit("agentNotice", { sessionId: live.meta.sessionId, level: "warning", message });
   }
 
   private collectObservation(collect: BuildObservations, result: CallResult, live?: Live) {

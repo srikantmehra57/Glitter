@@ -459,6 +459,11 @@ superseded, including the retired Muse and ACP integrations.
   at most three times a turn; a stop straight after that note, such as a
   question for you, still ends the turn. A turn that ends with steps open says
   **Ended early · N steps left** with Continue instead of Done.
+- **Long plans no longer stop at the step limit mid-plan.** A turn that reaches
+  its Steps per turn limit while still completing Plan steps gets the same
+  number of steps again, up to 400; a turn that made no Plan progress still
+  stops. The "stopped after N steps" notice now stays in view after the turn
+  ends instead of being cleared with it.
 - **Stale plan after Continue.** When a stopped task is continued, its unfinished
   Plan card no longer stays behind in the thread beside the new live plan.
   Finished plans remain as history.

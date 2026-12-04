@@ -907,6 +907,27 @@ test('a turn that stops with checklist steps open is sent back to finish them un
   assert.deepEqual(card.plan.map((row) => row.status), ['completed', 'inProgress']);
 });
 
+test('a turn still completing Plan steps at the step limit gets another window; one without progress stops and says so', async () => {
+  const root = await workspace();
+  const checklist = (id, rows) => toolReply(id, 'todo_write', { todos: rows.map(([content, status]) => ({ content, status })) });
+  const { calls, fetchImpl } = anthropicStub([
+    () => checklist('p1', [['Read', 'in_progress'], ['Edit', 'pending']]),
+    () => checklist('p2', [['Read', 'completed'], ['Edit', 'in_progress']]),
+    () => toolReply('r1', 'read_file', { path: 'hello.txt' }),
+    () => toolReply('r2', 'list_files', { path: '.' }),
+    () => textReply('never reached'),
+  ]);
+  const { instance, events } = host(fetchImpl, new SessionStore(await seededStore()));
+  instance.setLimits({ maxSteps: 2 });
+  const { sessionId } = await instance.startSession({ workspaceRoot: root, modelId: 'anthropic/claude-sonnet-9' });
+  await instance.sendTurn({ sessionId, text: 'Do the task' });
+  const doneAt = events.indexOf(await until(events, ({ event }) => event === 'turnCompleted'));
+  assert.equal(calls.length, 4, 'a step completed in the first window earns a second; the second made no Plan progress');
+  const notices = events.slice(0, doneAt).filter(({ event }) => event === 'agentNotice').map(({ payload }) => payload.message);
+  assert.match(notices.find((message) => message) ?? '', /stopped after 4 steps/);
+  assert.match(notices.at(-1) ?? '', /stopped after 4 steps/, 'the limit notice outlives the end-of-turn clear');
+});
+
 test('older logs recover only confirmed checklist writes and retain their place on fork', async () => {
   const store = new SessionStore(await seededStore());
   const { instance } = host(anthropicStub([]).fetchImpl, store);
