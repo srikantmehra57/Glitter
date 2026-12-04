@@ -826,6 +826,10 @@ export class HarnessHost {
 
   /** The listed row call sites fit against: catalog metadata with the library's choices on top. */
   private async listedFor(modelId: string): Promise<CatalogModel | undefined> {
+    // Load the library here rather than trust the cache: a turn can run before
+    // `start()` (or anything else) has read it, and an unread library would drop
+    // the user's saved window and output cap for the provisional budget.
+    await this.library().catch(() => []);
     const rows = await this.loadCatalog(false).catch(() => [] as CatalogModel[]);
     return this.withLibrary(rows, modelId);
   }

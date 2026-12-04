@@ -2184,6 +2184,27 @@ test('the provisional window stops oversized input and accepts it after the user
   assert.equal(calls[0].max_tokens, 10_000, 'the explicit window replaces the provisional reserve');
 });
 
+test('a saved custom endpoint window reaches the turn even before the library was read', async (t) => {
+  const root = await mkdtemp(join(temporary, 'store-'));
+  // Written to disk only: nothing in this host has read the library before the turn.
+  await writeFile(join(root, 'models.json'), JSON.stringify([{ providerId: 'custom-1', model: 'Ling-3.2-flash', contextWindow: 1_000_000, source: 'user', addedAt: '2026-01-01T00:00:00.000Z' }]));
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    if (String(url).endsWith('/models')) return Response.json({ data: [{ id: 'Ling-3.2-flash' }] });
+    calls.push(JSON.parse(init.body));
+    return sse([{ choices: [{ delta: { content: 'ok' }, finish_reason: 'stop' }] }, '[DONE]']);
+  };
+  const events = [];
+  const instance = new HarnessHost((event, payload) => events.push({ event, payload }), new SessionStore(root), fetchImpl);
+  instance.setCredentials({ 'custom-1': { key: 'k', baseUrl: 'https://llm.example/v1', name: 'Gateway', wire: 'openai' } });
+  t.after(() => instance.stop());
+  const { sessionId } = await instance.startSession({ workspaceRoot: await workspace(), modelId: 'custom-1/Ling-3.2-flash' });
+  await instance.sendTurn({ sessionId, text: 'hi' });
+  assert.equal((await until(events, ({ event }) => event === 'turnCompleted')).payload.outcome.params.terminal, 'completed');
+  assert.equal(events.some(({ event, payload }) => event === 'agentNotice' && /unknown context window|provisional/.test(String(payload.message ?? ''))), false, 'the saved window is used, not the provisional budget');
+  assert.ok(calls[0].max_tokens > UNKNOWN_OUTPUT_TOKENS, 'the output reserve comes from the saved 1,000,000-token window');
+});
+
 test('a large output maximum is reduced and identified as provisional when the window is unknown', async (t) => {
   const calls = [];
   const fetchImpl = async (url, init) => {
