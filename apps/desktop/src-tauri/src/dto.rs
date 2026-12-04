@@ -259,6 +259,26 @@ struct CloseSessionParams {
     session_id: String,
 }
 
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SetSessionMetadataParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agent_id: Option<AgentId>,
+    session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    custom_title: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pinned: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    archived: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    order: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    only_if_absent: Option<bool>,
+}
+
 /// A fork of a settled thread, optionally cut before a turn (edit-and-resend).
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1403,6 +1423,15 @@ pub fn validate_params(method: &str, params: &Value) -> Result<Value, String> {
             check_id(method, "sessionId", &parsed.session_id)?;
             emit(method, &parsed)
         }
+        "setSessionMetadata" => {
+            let parsed: SetSessionMetadataParams = parse(method, body)?;
+            check_id(method, "sessionId", &parsed.session_id)?;
+            if let Some(title) = parsed.title.as_deref() {
+                required(method, "title", title)?;
+                capped(method, "title", title, 800)?;
+            }
+            emit(method, &parsed)
+        }
         "exportSession" => {
             let parsed: ExportSessionParams = parse(method, body)?;
             check_id(method, "sessionId", &parsed.session_id)?;
@@ -1895,6 +1924,7 @@ mod tests {
             ("compactSession", json!({ "sessionId": "s-1" })),
             ("closeSession", json!({ "sessionId": "s-1" })),
             ("deleteSession", json!({ "sessionId": "s-1" })),
+            ("setSessionMetadata", json!({ "sessionId": "s-1", "title": "Renamed", "pinned": true, "archived": false, "order": 12, "onlyIfAbsent": true })),
             ("exportSession", json!({ "sessionId": "s-1" })),
             ("exportSession", json!({ "sessionId": "h-1", "format": "json" })),
             ("exportSession", json!({ "sessionId": "h-1", "format": "markdown" })),
@@ -2136,6 +2166,9 @@ mod tests {
         assert!(validate_params("compactSession", &json!({ "sessionId": "s", "turnId": "t" })).is_err());
         assert!(validate_params("closeSession", &json!({ "sessionId": "s", "turnId": "t" })).is_err());
         assert!(validate_params("deleteSession", &json!({ "sessionId": "s", "workspaceRoot": "/foreign" })).is_err());
+        assert!(validate_params("setSessionMetadata", &json!({ "sessionId": "s", "workspaceRoot": "/foreign" })).is_err());
+        assert!(validate_params("setSessionMetadata", &json!({ "sessionId": "s", "title": "x".repeat(801) })).is_err());
+        assert!(validate_params("setSessionMetadata", &json!({ "sessionId": "s", "pinned": "yes" })).is_err());
         assert!(validate_params("readChildSession", &json!({ "sessionId": "h-1" })).is_err());
         assert!(validate_params("readChildSession", &json!({ "sessionId": "h-1", "childSessionId": "h-2", "excludeItems": "no" })).is_err());
         for agent in ["muse", "opencode", "grok", "gemini", "qwen", "goose", "cline", "chatgpt"] {

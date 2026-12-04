@@ -32,12 +32,12 @@ export function EffortGauge({ tier, size = 16 }: { tier: ReasoningEffort; size?:
   const lit = Math.round(level * NOTCHES);
   return (
     <span className="effort-gauge" data-level={lit} data-peak={level >= 1 || undefined} aria-hidden="true">
-      <svg width={size} height={size} viewBox="0 0 16 16">
+      <svg width={size} height={size} viewBox="0 0 18 16">
         {Array.from({ length: NOTCHES }, (_, index) => {
-          const x = 1.75 + index * 2.5;
-          const height = 3.5 + index * 1.5;
+          const x = 1.75 + index * 2.9;
+          const height = 3 + index * 1.65;
           const state = index + 1 < lit ? "on" : index + 1 === lit ? "head" : "off";
-          return <line key={index} className={`effort-notch ${state}`} x1={x} x2={x} y1={12.5} y2={12.5 - height} />;
+          return <line key={index} className={`effort-notch ${state}`} x1={x} x2={x} y1={13} y2={13 - height} />;
         })}
       </svg>
     </span>

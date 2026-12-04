@@ -22,37 +22,47 @@ beforeEach(() => {
   } });
 });
 
-it("keeps Changes primary and opens Environment from More views", () => {
+it("holds Changes, Files and Overview as three tabs of one panel", () => {
   render(<ReviewDock />);
-  expect(screen.queryByRole("tablist", { name: "Changes view" })).toBeNull();
-  expect(screen.getByRole("region", { name: "Changes" })).toBeInTheDocument();
+  const tabs = screen.getByRole("tablist", { name: "Side panel views" });
+  expect(within(tabs).getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Changes2", "Files", "Overview"]);
+  expect(screen.getByRole("tab", { name: /^Changes/ })).toHaveAttribute("aria-selected", "true");
+  expect(screen.getByRole("tabpanel", { name: "Changes" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "More views" })).toBeNull();
   expect(screen.queryByText("Modified")).toBeNull();
 
-  fireEvent.click(screen.getByRole("button", { name: "More views" }));
-  expect(screen.queryByRole("option", { name: /^Files/ })).toBeNull();
-  expect(screen.queryByRole("option", { name: /^Monitor/ })).toBeNull();
-  fireEvent.click(screen.getByRole("option", { name: /^Environment/ }));
-  expect(useAppStore.getState().inspectorTab).toBe("environment");
-  expect(screen.getByRole("region", { name: "Environment" })).toBeInTheDocument();
-  expect(screen.getByText("This computer")).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Back to changes" }));
-  expect(screen.getByRole("region", { name: "Changes" })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("tab", { name: "Overview" }));
+  expect(useAppStore.getState().inspectorTab).toBe("activity");
+  expect(screen.getByRole("tabpanel", { name: "Overview" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Commit or push" })).toBeNull();
+
+  // Arrow keys walk the strip and choose as they go.
+  fireEvent.keyDown(screen.getByRole("tab", { name: "Overview" }), { key: "ArrowLeft" });
+  expect(useAppStore.getState().inspectorTab).toBe("files");
+  expect(screen.getByRole("tab", { name: "Files" })).toHaveFocus();
+  fireEvent.keyDown(screen.getByRole("tab", { name: "Files" }), { key: "ArrowLeft" });
   expect(useAppStore.getState().inspectorTab).toBe("changes");
+  expect(screen.getByRole("tabpanel", { name: "Changes" })).toBeInTheDocument();
 });
 
-it("opens the shared commit dialog and a real Git Graph from Environment", async () => {
+it("opens the shared commit dialog from the commit bar and History from Git actions", async () => {
   render(<ReviewDock />);
-  fireEvent.click(screen.getByRole("button", { name: "More views" }));
-  fireEvent.click(screen.getByRole("option", { name: /^Environment/ }));
+  expect(screen.getByText("2 files")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Commit or push" }));
   expect(screen.getByRole("dialog", { name: "Commit or push" })).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Close commit or push dialog" }));
   await waitFor(() => expect(screen.queryByRole("dialog", { name: "Commit or push" })).toBeNull());
 
-  fireEvent.click(screen.getByRole("button", { name: "Git Graph" }));
-  expect(screen.getByRole("region", { name: "Git Graph" })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Git actions" }));
+  fireEvent.click(screen.getByRole("option", { name: /^History/ }));
+  expect(useAppStore.getState().inspectorTab).toBe("graph");
+  expect(screen.getByRole("tabpanel", { name: "History" })).toBeInTheDocument();
+  // History is a detail of Changes: its tab stays chosen and Back returns to the list.
+  expect(screen.getByRole("tab", { name: /^Changes/ })).toHaveAttribute("aria-selected", "true");
   expect(await screen.findByLabelText("Commit history graph")).toHaveTextContent("Add Environment inspector view");
-  expect(screen.getByRole("button", { name: "Refresh Git graph" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Refresh history" })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Back to changes" }));
+  expect(useAppStore.getState().inspectorTab).toBe("changes");
 });
 
 it("shows Git Graph failures in place and retries the owning scope", () => {

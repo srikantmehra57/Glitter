@@ -92,6 +92,17 @@ test('D4.7: session/new opens a real harness session and refuses an unsafe cwd',
   input.end();
 });
 
+test('D3.7.1: session/new resolves the canonical settings root for the editor cwd', async () => {
+  const host = stubHost();
+  const { send, waitFor, input } = peer(host, { permissionRootFor: (cwd) => cwd === '/worktree' ? '/source' : cwd });
+  send({ id: 9, method: 'session/new', params: { cwd: '/worktree' } });
+  const opened = await waitFor((line) => line.id === 9);
+  input.end();
+  assert.equal(opened.result.sessionId, 's1');
+  assert.equal(host.calls[0][0], 'startSession');
+  assert.equal(host.calls[0][1].permissionWorkspaceRoot, '/source', 'an app-managed worktree uses its source root');
+});
+
 test('D4.7: a prompt streams message and thought deltas without replaying completed text', async () => {
   const host = stubHost();
   const { server, send, waitFor, lines, input } = peer(host);

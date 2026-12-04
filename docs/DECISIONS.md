@@ -955,12 +955,14 @@ must respect. Don't log routine changes here; they belong in git history and
   belong to the grant the panel names, so one workspace cannot reach another
   workspace's page.
 - **Lifecycle:** A page closes on browser close, on Stop during a browser
-  action, on host shutdown, or when Chromium disconnects. Pages persist while
-  their thread exists; a deleted thread's page is not closed explicitly yet and
-  closes with the app. A background thread's `reveal` does not hijack the
+  action, on thread deletion, on bridge shutdown, or when Chromium disconnects.
+  Revoking a workspace grant closes its draft and thread pages and settles the
+  affected sessions. A background thread's `reveal` does not hijack the
   selected thread's panel; selecting that thread shows its page.
-- **Scope:** One page per thread, not per turn or message; the panel shows one
-  page at a time. The real-Chromium isolation path is the opt-in browser test;
+- **Scope:** One page per thread and one panel view at a time. Sequential Build
+  delegates share their visible parent thread's page and use the existing parent
+  approval channel. Read-only exploration has no browser tool. The live browser
+  test covers Chromium isolation;
   the packaged desktop thread-switch interaction is unrun.
 
 ### A thread's shell keeps its directory and toolchain environment
@@ -2736,6 +2738,9 @@ must respect. Don't log routine changes here; they belong in git history and
 - **Authorization:** The native shell chooses a compatible installed Chromium,
   validates and digest-pins its executable, and supplies that identity to the
   bridge. No renderer-provided executable, profile or CDP endpoint is accepted.
+  The bridge build supplies the pinned Playwright revision. The native resolver
+  tries other revisions in the standard Playwright cache after the matching
+  installation and system browsers.
   Browser verbs require a live workspace grant and revocation closes the
   context. Production always enables Chromium's sandbox; only a direct test
   process can explicitly opt into a development-sandbox fallback, never the
@@ -2858,3 +2863,99 @@ must respect. Don't log routine changes here; they belong in git history and
   interface, titles included. A circle added to the chrome must join the `corner-shape: round`
   list. The seam's only loop is the bead on a running composer; everything else
   that lights does so once.
+
+### The CLI binds trust and rules to the session's canonical root
+
+- **Date:** 2026-11-25
+- **Decision:** `glitter` and `glitter acp` resolve each session's stored
+  workspace root before installing policy. Global rules and protected paths are
+  installed once; workspace rules are compiled per canonical root and passed to
+  `setPermissionRules(rules, undefined, root)`, never merged into the global
+  set. `CliRootPolicy` (`packages/glitter-harness/src/cli/policy.ts`) answers the
+  host's trust lookup with the root the host supplies: `--trust` and `--mcp`
+  authorize only the folder named by `-C` (or the process folder when `-C` is
+  absent), including an app-managed worktree's source root. Every other root —
+  a cross-root resume or an editor's `session/new` — is untrusted, with MCP off
+  and no stored digest. `permissionWorkspaceRoot` carries the canonical root on
+  start and resume, and the host's lookup callback now receives that root.
+- **Why:** The CLI previously installed one global rules array and returned one
+  trust object for every session id. A thread stored in workspace B could be
+  resumed from workspace A and inherit A's allow grants, `AGENTS.md`/skills and
+  reviewed MCP digest. The CLI has no native consent records, so it must derive
+  authority from the thread's own root on every open.
+- **Consequences:** Trust is a pure function of the canonical root rather than a
+  mutable session binding, so closing or deleting a session needs no cleanup and
+  a stale digest cannot authorize a changed MCP configuration (the manager
+  re-fingerprints on reconcile). A cross-root resume is intentionally colder
+  than a same-root one: the user repeats `--trust`/`--mcp` in that folder to
+  grant it. D3.7's remaining slices (fork/export, history, headless answers,
+  extension controls, ACP saved sessions) are unchanged.
+
+### Settings policy is normalized once for the app and the CLI
+
+- **Date:** 2026-11-25
+- **Decision:** `packages/glitter-harness/src/settings-policy.ts` owns the
+  bounds, control-character checks and normalization of permission rules,
+  protected paths, run limits, hooks, diagnostics and fallback ids. The desktop
+  `lib/` normalizers and the host's own setters import or re-export it, so a
+  settings document produces the same effective policy in Settings and in
+  `glitter`. `CliRootPolicy` reads `glitter.json` through that normalizer on
+  startup and checks its stamp before every resume, send and approval (including
+  the ACP host wrapper and the final approval guard). Reloads share one promise
+  chain. A changed document replaces the applied policy and reports skipped
+  entries; an unreadable or malformed document keeps the previous policy and
+  says so instead of falling back to defaults.
+- **Why:** The CLI's startup parser accepted values Settings would have dropped,
+  and a long-running terminal or editor session kept the rules and deny list it
+  started with. A deny or protected-path edit made while an approval card was
+  visible therefore never reached the guard that decided the tool call.
+- **Consequences:** Reloads only narrow or change policy through the same
+  normalization path; a corrupt file cannot widen a grant. The notice reports
+  what was skipped so revoked values are visible. Restoring a deleted settings
+  file takes effect at the next checkpoint, and an explicit `--trust`/`--mcp`
+  binding still belongs to the folder it named, not to a later root.
+
+### Thread deletion is a durable Harness contract with native asset cleanup
+
+- **Date:** 2026-12-03
+- **Decision:** `SessionMeta` is the shared source for a thread's `title`,
+  `customTitle`, `pinned`, `archived` and `order`; the desktop's `threadMeta`
+  keeps only renderer-local state such as unread, fork provenance and the
+  worktree descriptor. On hydration the desktop fills shared fields that are
+  absent, never overwriting a newer CLI or desktop value. Rename, pin and
+  archive use one grant-bound `setSessionMetadata` verb in every surface.
+- **Deletion:** `SessionStore` owns an atomic `deletions.json` receipt journal.
+  A deletion first writes a `pending` receipt naming the parent, every
+  delegated descendant, their workspace roots and whether native assets may
+  exist; after the logs and index rows are removed and the index backup is
+  scrubbed it writes `complete`. A complete receipt is an authoritative
+  tombstone: listing, metadata lookup and transcript reads cannot resurrect
+  that id, even if an older index backup is restored. Retrying an interrupted
+  deletion completes its receipt, and repeating a completed deletion returns
+  the same receipt.
+- **Native cleanup:** Only the native app removes turn snapshots and app-created
+  worktrees. The Harness emits `threadDeleted` with the completed receipt and
+  replays complete receipts on host start. The native side drains those
+  receipts idempotently, forgets each session's snapshots, and removes a
+  worktree only when no remaining Harness session uses its root. Ordinary
+  workspace roots are never removed. The desktop handles the same event by
+  dropping its row, draft and line comments and keeping a local deleted
+  tombstone, so a CLI deletion made while Glitter was closed is reconciled on
+  the next launch.
+- **CLI:** `glitter delete <id> --yes` and interactive `/delete` require typed
+  confirmation, delete descendants, refuse a live foreign writer and make no
+  provider call. If the thread was known to be native-managed, the CLI says that
+  Glitter will finish its cleanup; receipts conservatively request a native
+  check for older threads whose marker may be absent. It never deletes worktree
+  files or snapshot bytes itself. Cleanup failures are surfaced by the native app
+  and retried on the next receipt replay.
+- **Why:** The previous renderer-side cleanup could leave snapshots, worktrees
+  or drafts behind when deletion came from the CLI, and a restored index backup
+  could bring a deleted row back. A receipt separates canonical conversation
+  deletion from native asset ownership while giving both surfaces one
+  retryable, idempotent contract.
+- **Limits:** This is filesystem deletion, not secure erasure. Native cleanup
+  is deferred until Glitter runs for a CLI deletion made while the app is
+  closed; the receipt is durable and the CLI prints that fact. A custom
+  `GLITTER_HARNESS_DIR` has no native assets unless the desktop also uses that
+  store.

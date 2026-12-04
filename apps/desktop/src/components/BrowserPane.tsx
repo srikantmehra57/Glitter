@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent, type WheelEvent } from "react";
-import { ArrowLeft, ArrowRight, Globe2, LoaderCircle, RotateCcw, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, LoaderCircle, RotateCcw, X } from "lucide-react";
+import { BrowserGlyph } from "./Glyph";
 import { useShallow } from "zustand/react/shallow";
 import { bridge } from "../lib/bridge";
 import { browserPoint, normalizeBrowserAddress } from "../lib/browser";
@@ -36,6 +37,7 @@ export function BrowserPane() {
   const root = workspace?.path ?? "";
   const grantId = workspace?.grantId ?? null;
   const ready = state?.status === "ready";
+  const fixedViewport = state?.fixedViewport === true;
   const blocked = !isTauri() || preview
     ? "Browser control needs the desktop app with a real workspace."
     : !grantId ? "Open a workspace to use Browser." : null;
@@ -46,23 +48,22 @@ export function BrowserPane() {
 
   useEffect(() => {
     if (!open || blocked || !grantId || !root || !viewReady) return;
-    let cancelled = false;
-    void (async () => {
-      // Show this thread's page without launching a blank one on every switch.
-      const result = await controlBrowser({ action: "state" });
-      if (cancelled || result?.state.status !== "ready") return;
-      await controlBrowser({ action: "setStreaming", stream: true });
-    })();
+    // Check the thread's page and Chromium availability without launching.
+    void controlBrowser({ action: "state" });
+  }, [open, blocked, grantId, root, sessionId, viewReady, controlBrowser]);
+
+  useEffect(() => {
+    if (!open || blocked || !grantId || !viewReady || !ready) return;
+    void controlBrowser({ action: "setStreaming", stream: true });
     return () => {
-      cancelled = true;
       // Cleanup uses the captured grant and session: a switch must stop the old
       // page's stream, not accidentally subscribe the newly selected view.
       void bridge("browserControl", { action: "setStreaming", stream: false, grantId, ...(sessionId ? { sessionId } : {}) }).catch(() => {});
     };
-  }, [open, blocked, grantId, root, sessionId, viewReady, controlBrowser]);
+  }, [open, blocked, grantId, root, sessionId, viewReady, ready, controlBrowser]);
 
   useEffect(() => {
-    if (!open || !ready || !viewportRef.current) return;
+    if (!open || !ready || fixedViewport || !viewportRef.current) return;
     const node = viewportRef.current;
     let timer = 0;
     const resize = () => {
@@ -70,14 +71,14 @@ export function BrowserPane() {
       timer = window.setTimeout(() => {
         const rect = node.getBoundingClientRect();
         if (!(rect.width > 0 && rect.height > 0)) return;
-        void controlBrowser({ action: "resize", width: Math.max(320, Math.floor(rect.width)), height: Math.max(240, Math.floor(rect.height)) });
+        void controlBrowser({ action: "resize", width: Math.min(2560, Math.max(320, Math.floor(rect.width))), height: Math.min(1600, Math.max(240, Math.floor(rect.height))) });
       }, 160);
     };
     const observer = typeof ResizeObserver === "function" ? new ResizeObserver(resize) : null;
     observer?.observe(node);
     resize();
     return () => { observer?.disconnect(); window.clearTimeout(timer); };
-  }, [open, ready, root, controlBrowser]);
+  }, [open, ready, fixedViewport, root, sessionId, controlBrowser]);
 
   if (!pane.mounted) return null;
   const go = (event: FormEvent) => {
@@ -115,7 +116,7 @@ export function BrowserPane() {
 
   return <aside className={`browser-pane${pane.closing ? " closing" : ""}`} aria-label="Browser" aria-hidden={pane.closing || undefined} inert={pane.closing}>
     <header className="terminal-head browser-head">
-      <Globe2 size={14} aria-hidden="true" />
+      <BrowserGlyph size={14} />
       <span className="terminal-title">Browser</span>
       <span className="terminal-folder" title={state?.url || root}>{state?.title || (root ? workspace?.name : "Browser")}</span>
       {busy ? <LoaderCircle size={13} className="spin" aria-label="Browser is working" /> : null}
@@ -140,14 +141,14 @@ export function BrowserPane() {
       </form>
     </div>
     {blocked || addressError || error ? <div className="browser-notice" role="status">
-      <span>{blocked ?? addressError ?? error}</span>
+      <span>{blocked ?? (addressError || error)}</span>
       {!blocked && error ? <button type="button" className="ghost-btn small" onClick={() => void openBrowser()}>Retry</button> : null}
     </div> : null}
-    {blocked ? <div className="browser-empty"><Globe2 size={22} aria-hidden="true" /><p>{blocked}</p></div> : (
+    {blocked ? <div className="browser-empty"><BrowserGlyph size={22} /><p>{blocked}</p></div> : (
       <div ref={viewportRef} className={`browser-viewport${ready ? " ready" : ""}`} onClick={click} onWheel={wheel}>
         {frame && ready ? <img src={`data:${frame.mediaType};base64,${frame.data}`} alt={state.title ? `Current browser page: ${state.title}` : "Current browser page"} draggable={false} /> : (
           <div className="browser-empty">
-            {busy ? <LoaderCircle size={22} className="spin" aria-hidden="true" /> : <Globe2 size={22} aria-hidden="true" />}
+            {busy ? <LoaderCircle size={22} className="spin" aria-hidden="true" /> : <BrowserGlyph size={22} />}
             <strong>{state?.status === "closed" ? "Browser is closed" : busy ? "Starting Chromium…" : sessionId ? "Open a page in this thread" : "Open a page in this workspace"}</strong>
             <p>Enter a local server or web address above. This fresh browser is separate from your normal browser profile.</p>
             {state?.status === "closed" ? <button type="button" className="secondary" onClick={() => void openBrowser()}>Open Browser</button> : null}

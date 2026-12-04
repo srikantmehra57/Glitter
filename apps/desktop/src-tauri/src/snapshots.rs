@@ -1365,6 +1365,7 @@ impl Snapshots {
         // Thread deletion requests cancellation but cannot assert the process
         // has stopped. Keep a content-free running marker until its terminal.
         let ids: Vec<_> = self.records.values().filter(|r| r.grant == grant && r.info.session_id == session).map(|r| r.info.snapshot_id.clone()).collect();
+        if ids.is_empty() { return Ok(()); }
         for id in ids {
             let marker = self.active.get(session).filter(|active| *active == &id).and_then(|_| self.records.get(&id)).cloned();
             self.remove(&id)?;

@@ -478,15 +478,15 @@ test('opening a thread in an ungranted workspace fails closed', async () => {
 
 test('an agent process exit invalidates opened sessions and says so once', async () => {
   const store = await frontendStore();
-  store.setState({ threads: [{ ...thread('s', '/a'), status: 'running', activeTurnId: 'turn', plan: [{ id: 'p', text: 'Work', status: 'inProgress' }], items: [{ itemId: 'tool', kind: 'toolCall', status: 'inProgress', turnId: 'turn' }], userInputs: [{ userInputId: 'q' }] }] });
+  store.setState({ threads: [{ ...thread('s', '/a'), status: 'running', activeTurnId: 'turn', items: [{ itemId: 'plan', kind: 'taskChecklist', turnId: 'turn', status: 'inProgress', plan: [{ id: 'p', text: 'Work', status: 'inProgress' }] }, { itemId: 'tool', kind: 'toolCall', status: 'inProgress', turnId: 'turn' }], userInputs: [{ userInputId: 'q' }] }] });
   globalThis.storeEvent('bridgeExit', {});
   assert.match(store.getState().error, /The agent stopped/);
   assert.equal(store.getState().threads[0].opened, false);
   assert.equal(store.getState().threads[0].activeTurnId, null);
   assert.equal(store.getState().threads[0].lastTurnId, 'turn');
   assert.equal(store.getState().threads[0].lastOutcome, 'interrupted');
-  assert.equal(store.getState().threads[0].plan[0].status, 'cancelled');
-  assert.equal(store.getState().threads[0].items[0].status, 'cancelled');
+  assert.equal(store.getState().threads[0].items.find(item => item.kind === 'taskChecklist').status, 'cancelled');
+  assert.equal(store.getState().threads[0].items.find(item => item.kind === 'toolCall').status, 'cancelled');
   assert.deepEqual(store.getState().threads[0].userInputs, []);
 });
 
@@ -506,8 +506,8 @@ test('Stop that is still waiting on a tool says so and leaves the thread running
 test('preview cancellation settles the turn, plan, and running agents together', async () => {
   const store = await frontendStore();
   store.setState({ preview: true, selectedSessionId: 's', threads: [{ ...thread('s', '/a'), status: 'running', activeTurnId: 'turn', turnStartedAt: Date.now() - 1000,
-    plan: [{ id: 'p', text: 'Work', status: 'inProgress' }],
     items: [
+      { itemId: 'plan', kind: 'taskChecklist', turnId: 'turn', status: 'inProgress', plan: [{ id: 'p', text: 'Work', status: 'inProgress' }] },
       { itemId: 'u', kind: 'userMessage', status: 'completed', turnId: 'turn', text: 'Go' },
       { itemId: 'w', kind: 'workflow', status: 'inProgress', turnId: 'turn', children: [{ childId: 'a', attempt: 1, status: 'started' }] },
       { itemId: 't', kind: 'toolCall', status: 'inProgress', turnId: 'turn' },
@@ -519,8 +519,8 @@ test('preview cancellation settles the turn, plan, and running agents together',
   assert.equal(settled.lastTurnId, 'turn');
   assert.equal(settled.lastOutcome, 'cancelled');
   assert.equal(settled.pendingApproval, null);
-  assert.equal(settled.plan[0].status, 'cancelled');
-  assert.deepEqual(settled.items.map(item => item.status), ['completed', 'cancelled', 'cancelled']);
+  assert.equal(settled.items.find(item => item.kind === 'taskChecklist').status, 'cancelled');
+  assert.deepEqual(settled.items.map(item => item.status), ['cancelled', 'completed', 'cancelled', 'cancelled']);
 });
 const question = (id = 'q', sessionId = 's') => ({ sessionId, userInputId: id, turnId: 't', viewCursor: 'opaque', questions: [{ id: 'choice', header: 'Choose', question: 'Which?', options: [{ label: 'A' }, { label: 'B' }], selection: { mode: 'single' } }] });
 test('failed question response preserves pending questions; success removes only its own question', async () => {
@@ -739,6 +739,7 @@ async function questionComponent(request) {
   const { UserInputCard } = await bundle('apps/desktop/src/components/UserInputCard.tsx', {
     react: 'export const useState=(...args)=>globalThis.componentHooks.useState(...args); export const useRef=(...args)=>globalThis.componentHooks.useRef(...args); export const useEffect=(...args)=>globalThis.componentHooks.useEffect(...args); export const useId=(()=>{let n=0;return()=>`id-${++n}`})();',
     'react/jsx-runtime': 'export const jsx=(type,props,key)=>({type,props,key});export const jsxs=jsx;export const Fragment=Symbol.for("react.fragment");',
+    'lucide-react': 'const I=()=>null;export const MessageSquare=I;',
     '../lib/store': 'export const useAppStore=(selector)=>selector(globalThis.componentState);',
   });
   return { sent, render: () => runtime.render(UserInputCard, { request, disabled: false }) };
@@ -957,13 +958,14 @@ test('the modal guard covers non-native modal surfaces too', async () => {
   assert.doesNotMatch(app, /querySelector\("dialog\[open\]"\)/, 'no direct dialog-only probe may remain in the guard paths');
 });
 
-// Changes is one review surface; Diff, Files, and Monitor no longer need four
-// peer tabs, but the current view still needs an accessible region name.
-test('the changes dock names its single review region', async () => {
+// The side panel is one pane with three tabs (Changes, Files, Overview); Diff
+// and History are details of Changes, never peer tabs. The panel names its view.
+test('the side panel names its tab panel and keeps three tabs', async () => {
   const { readFileSync } = await import('node:fs');
   const source = readFileSync('apps/desktop/src/components/ReviewDock.tsx', 'utf8');
-  assert.match(source, /id="dock-panel" role="region" aria-label=\{viewTitle\}/);
-  assert.doesNotMatch(source, /role="tablist" aria-label="Changes view"/);
+  assert.match(source, /id="dock-panel" role="tabpanel" aria-label=\{viewTitle\}/);
+  assert.match(source, /role="tablist" aria-label="Side panel views"/);
+  assert.doesNotMatch(source, /value: "(diff|graph)", label/);
 });
 
 // A menu that closed on Tab left focus on the document body, because the
@@ -980,4 +982,13 @@ test('menus return focus to their trigger when dismissed by keyboard', async () 
     assert.match(modelPicker, new RegExp(`event\\.key === "${key}"[\\s\\S]{0,900}?\\.focus\\(\\)`),
       `ModelPicker restores focus when ${key} dismisses it`);
   }
+});
+
+test('the interface sets no text in a monospace face outside code-grid surfaces', async () => {
+  const { readFileSync } = await import('node:fs');
+  const css = ['apps/desktop/src/styles.css', 'apps/desktop/src/settings.css'].map((file) => readFileSync(file, 'utf8')).join('\n');
+  assert.doesNotMatch(css, /--font-mono/, 'the mono voice is retired; use --font-sans, or --font-code for a code grid');
+  assert.match(css, /:where\(code, kbd, samp, pre, tt\) \{ font-family: inherit; \}/);
+  const grids = css.split('\n').filter((line) => line.includes('var(--font-code)') && !line.trim().startsWith('--font-code'));
+  assert.ok(grids.length <= 12, `--font-code is only for code blocks, diffs and output (found ${grids.length} uses)`);
 });

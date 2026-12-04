@@ -1,8 +1,8 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { ShieldAlert, TriangleAlert } from "lucide-react";
+import { Check, ChevronRight, Clock, Copy, ShieldAlert, TriangleAlert } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { currentThread, useAppStore } from "../lib/store";
-import { describeApprovalScope, formatArgs, humanizeToolName, shortcutLabel, summarizeArgs } from "../lib/format";
+import { copyText, describeApprovalScope, formatArgs, humanizeToolName, shortcutLabel, summarizeArgs } from "../lib/format";
 import { approvalPreview } from "../lib/approvalPreview";
 import { usePresence, useRetained } from "../lib/presence";
 import { EditPreview } from "./EditPreview";
@@ -19,6 +19,9 @@ export function ApprovalCard() {
   const decide = useAppStore((s) => s.decide);
   const pickScope = useAppStore((s) => s.pickApprovalScope);
   const [feedback, setFeedback] = useState<{ approvalId: string; text: string } | null>(null);
+  const [copied, setCopied] = useState(false);
+  const copyTimer = useRef<number | null>(null);
+  useEffect(() => () => { if (copyTimer.current != null) window.clearTimeout(copyTimer.current); }, []);
   // The card stays mounted for one exit after the request resolves (the shared
   // `closing` convention); `shown` keeps drawing the last request during it.
   const { mounted, closing } = usePresence(Boolean(approval));
@@ -42,6 +45,7 @@ export function ApprovalCard() {
   // already moved focus into the card (or away from it) is left alone.
   const approvalId = approval?.approvalId ?? null;
   useEffect(() => {
+    setCopied(false);
     const node = card.current;
     if (!approvalId || !node) return;
     const prior = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -82,7 +86,7 @@ export function ApprovalCard() {
   return (
     <section
       ref={card}
-      className={`approval${closing ? " closing" : ""}`}
+      className={`approval${closing ? " closing" : ""}${expired ? " expired" : ""}`}
       role="alertdialog"
       aria-labelledby={titleId}
       aria-describedby={summary ? descId : undefined}
@@ -107,25 +111,57 @@ export function ApprovalCard() {
     >
       <header className="approval-head">
         <span className="approval-icon"><ShieldAlert size={14} aria-hidden="true" /></span>
-        <div>
+        <div className="approval-head-copy">
           <h3 id={titleId}>Allow {toolLabel}?</h3>
           {shown.delegatedTask ? <p className="muted">Delegated run: {shown.delegatedTask}</p> : null}
-          {subject ? <p className="muted">{subject}</p> : null}
-          {more ? <p className="muted">+{more} more waiting</p> : null}
+          {subject ? <p className="muted approval-subject">{subject}</p> : null}
         </div>
+        {(more > 0 || showCountdown) ? (
+          <div className="approval-head-badges">
+            {more ? <span className="approval-badge">+{more} more waiting</span> : null}
+            {showCountdown ? <span className="approval-badge approval-expiry"><Clock size={11} aria-hidden="true" />Expires in {countdown}</span> : null}
+          </div>
+        ) : null}
       </header>
       {preview ? <EditPreview preview={preview} /> : null}
-      {summary ? <pre className="cmd" id={descId}>{summary}</pre> : null}
-      {details ? <details className="approval-args"><summary>Full arguments</summary><pre className="cmd">{details}</pre></details> : null}
+      {summary ? (
+        <div className="approval-cmd">
+          <pre className="cmd" id={descId}>{summary}</pre>
+          <button
+            type="button"
+            className={`well-copy approval-cmd-copy${copied ? " copied" : ""}`}
+            aria-label={copied ? "Copied command" : "Copy command"}
+            disabled={disabled}
+            onClick={() => {
+              void copyText(summary).then((ok) => {
+                if (!ok) return;
+                setCopied(true);
+                if (copyTimer.current != null) window.clearTimeout(copyTimer.current);
+                copyTimer.current = window.setTimeout(() => setCopied(false), 1600);
+              });
+            }}
+          >
+            {copied ? <Check size={11} aria-hidden="true" /> : <Copy size={11} aria-hidden="true" />}
+            <span>{copied ? "Copied" : "Copy"}</span>
+          </button>
+        </div>
+      ) : null}
+      {details ? (
+        <details className="approval-args">
+          <summary><ChevronRight size={12} className="details-caret" aria-hidden="true" />Full arguments</summary>
+          <pre className="cmd">{details}</pre>
+        </details>
+      ) : null}
       {risk ? <p className="approval-risk"><TriangleAlert size={13} aria-hidden="true" /><span>{risk} It can only be allowed once.</span></p> : null}
-      {expired ? <p className="muted approval-expiry" role="status">This approval expired. Stop or re-run the turn.</p> : null}
-      <div className="choices">
-        {deny.map((choice, index) => (
-          <button key={choice.choiceId} disabled={disabled} className="secondary" onClick={() => void decide(shown.approvalId, choice.choiceId)}>{choice.label}{index === 0 ? <kbd>{shortcutLabel("⌫")}</kbd> : null}</button>
-        ))}
-        {feedbackChoice && !explaining ? <button type="button" className="secondary" disabled={disabled} onClick={() => setFeedback({ approvalId: shown.approvalId, text: "" })}>Deny and explain…</button> : null}
-        <span className="grow" />
-        {/* The allow side wraps as one group, so the thread choice stays beside the primary one. */}
+      {expired ? <p className="muted approval-expiry-notice" role="status">This approval expired. Stop or re-run the turn.</p> : null}
+      <div className="choices approval-footer">
+        <div className="approval-deny">
+          {deny.map((choice, index) => (
+            <button key={choice.choiceId} disabled={disabled} className="secondary" onClick={() => void decide(shown.approvalId, choice.choiceId)}>{choice.label}{index === 0 ? <kbd>{shortcutLabel("⌫")}</kbd> : null}</button>
+          ))}
+          {feedbackChoice && !explaining ? <button type="button" className="ghost-btn" disabled={disabled} onClick={() => setFeedback({ approvalId: shown.approvalId, text: "" })}>Deny and explain…</button> : null}
+        </div>
+        {/* The allow side stays grouped on the trailing edge and wraps cleanly as one unit. */}
         <div className="approval-allow">
           {buttons.map((choice, index) => (
             <button key={choice.choiceId} disabled={disabled} title={describeApprovalScope(choice.scope) || undefined} className={index === 0 ? "primary accent" : "secondary"} onClick={() => void decide(shown.approvalId, choice.choiceId)}>{choice.label}{index === 0 ? <kbd>{shortcutLabel("Y")}</kbd> : index === 1 && !grouped ? <kbd>{shortcutLabel("⇧Y")}</kbd> : null}</button>
@@ -161,7 +197,6 @@ export function ApprovalCard() {
         </div>
       </form> : null}
       {scopeNote ? <p className="muted approval-scope">{scopeNote}</p> : null}
-      {showCountdown ? <p className="muted approval-expiry">Expires in {countdown}</p> : null}
     </section>
   );
 }

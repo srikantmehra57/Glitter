@@ -24,6 +24,7 @@ export type BrowserState = {
   url: string;
   title: string;
   viewport: BrowserViewport;
+  fixedViewport?: boolean;
   error?: string;
 };
 export type BrowserStateEvent = BrowserState & { workspaceRoot: string; sessionId?: string; reveal?: boolean };

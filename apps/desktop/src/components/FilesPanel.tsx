@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { ArrowLeft, ChevronRight, Copy, ExternalLink, FileText, Folder, MessageSquarePlus } from "lucide-react";
+import { ArrowLeft, ChevronRight, Copy, ExternalLink, MessageSquarePlus, Search, X } from "lucide-react";
+import { FileIcon, FolderIcon } from "./FileIcon";
 import { useShallow } from "zustand/react/shallow";
 import { openPath } from "../lib/bridge";
 import { describeError } from "../lib/errors";
@@ -73,7 +74,7 @@ export function FilesPanel({ workspace }: { workspace: Workspace | undefined }) 
   const fileRow = (path: string, label: string, depth: number) => (
     <li key={path}>
       <button type="button" className="tree-row" style={{ paddingLeft: 10 + depth * 14 }} title={path} onClick={() => void s.openFile(path)}>
-        <FileText size={13} aria-hidden="true" />
+        <FileIcon path={path} size={14} />
         <span className="tree-name">{label}</span>
         {status.has(path) ? <span className={`tree-badge ${status.get(path) === "U" || status.get(path) === "A" ? "add" : status.get(path) === "D" ? "del" : ""}`} aria-label={`git status ${status.get(path)}`}>{status.get(path)}</span> : null}
       </button>
@@ -86,7 +87,7 @@ export function FilesPanel({ workspace }: { workspace: Workspace | undefined }) 
     return <li key={`dir:${node.path}`}>
       <button type="button" className="tree-row dir" style={{ paddingLeft: 10 + depth * 14 }} aria-expanded={open} onClick={() => toggle(node.path)}>
         <ChevronRight size={12} className={`caret ${open ? "open" : ""}`} aria-hidden="true" />
-        <Folder size={13} aria-hidden="true" />
+        <FolderIcon open={open} size={14} />
         <span className="tree-name">{node.name}</span>
       </button>
       {open ? <ul>{rows(node.children, depth + 1)}</ul> : null}
@@ -95,8 +96,13 @@ export function FilesPanel({ workspace }: { workspace: Workspace | undefined }) 
 
   return <div className="files-panel">
     <div className="files-controls">
-      <input aria-label="Filter files" placeholder="Filter files" value={filter} spellCheck={false} onChange={(event) => setFilter(event.target.value)} />
-      <label><input type="checkbox" checked={changedOnly} onChange={(event) => setChangedOnly(event.target.checked)} />Changed only</label>
+      <label className="files-search">
+        <Search size={13} aria-hidden="true" />
+        <input aria-label="Filter files" placeholder="Filter files" value={filter} spellCheck={false} onChange={(event) => setFilter(event.target.value)} onKeyDown={(event) => { if (event.key === "Escape" && filter) { event.preventDefault(); event.stopPropagation(); setFilter(""); } }} />
+        {filter ? <button type="button" className="files-search-clear" aria-label="Clear filter" onClick={() => setFilter("")}><X size={12} /></button> : null}
+      </label>
+      {/* A chip, not a form checkbox: it filters the tree the way a tab would. */}
+      <label className={`files-chip${changedOnly ? " on" : ""}`}><input type="checkbox" checked={changedOnly} onChange={(event) => setChangedOnly(event.target.checked)} />Changed only{status.size ? <span className="files-chip-count" aria-hidden="true">{status.size}</span> : null}</label>
     </div>
     {!workspace ? <p className="review-note">Open a workspace to browse files.</p>
       : !paths ? <p className="review-note">Loading files…</p>

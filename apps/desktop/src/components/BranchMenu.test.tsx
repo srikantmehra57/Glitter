@@ -25,8 +25,32 @@ describe("BranchMenu", () => {
     expect(screen.queryByRole("dialog", { name: "Branches" })).toBeNull();
 
     await user.click(screen.getByRole("button", { name: /Current branch: main/ }));
-    await user.type(screen.getByRole("textbox", { name: "New branch name" }), "feature/x{Enter}");
+    await user.type(screen.getByRole("textbox", { name: "Find or create a branch" }), "feature/x");
+    // A name that matches nothing filters the list away and offers Create.
+    expect(screen.queryByRole("button", { name: "dev" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Create feature/x" })).toBeInTheDocument();
+    await user.keyboard("{Enter}");
     expect(switchBranch).toHaveBeenLastCalledWith("feature/x", true);
+  });
+
+  it("filters the list and switches to an exact match on Enter", async () => {
+    const user = userEvent.setup();
+    const switchBranch = vi.fn(async () => {});
+    useAppStore.setState({ switchBranch, refreshBranches: vi.fn(async () => {}) });
+    render(<BranchMenu branch="main" worktree={false} locked={false} />);
+    const trigger = screen.getByRole("button", { name: /Current branch: main/ });
+    await user.click(trigger);
+    await user.type(screen.getByRole("textbox", { name: "Find or create a branch" }), "de");
+    expect(screen.getByRole("button", { name: "dev" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "main" })).toBeNull();
+    await user.type(screen.getByRole("textbox", { name: "Find or create a branch" }), "v{Enter}");
+    expect(switchBranch).toHaveBeenLastCalledWith("dev", false);
+    expect(screen.queryByRole("button", { name: /^Create/ })).toBeNull();
+
+    await user.click(trigger);
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "Branches" })).toBeNull();
+    expect(trigger).toHaveFocus();
   });
 
   it("asks before switching with uncommitted changes and shows why a switch was refused", async () => {

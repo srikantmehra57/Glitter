@@ -139,6 +139,7 @@ describe("message editing", () => {
     await user.click(screen.getAllByRole("button", { name: "Edit and resend" })[1]);
     await user.type(screen.getByRole("textbox", { name: "Edit message" }), " edited{Escape}");
     expect(screen.queryByRole("textbox", { name: "Edit message" })).toBeNull();
+    expect(screen.getAllByRole("button", { name: "Edit and resend" })[1]).toHaveFocus();
     expect(send).not.toHaveBeenCalled();
     expect(useAppStore.getState().composer).toBe("Keep this draft");
   });
@@ -178,7 +179,8 @@ describe("message editing", () => {
     seedStore({ rewindToMessage });
     mount(thread({ agentId: "harness", items: [item({ itemId: "u", kind: "userMessage", turnId: "t1", text: "Original" })] }));
     const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: "Rewind to here" }));
+    await user.click(screen.getByRole("button", { name: "More message actions" }));
+    await user.click(screen.getByRole("option", { name: "Rewind to here" }));
     expect(rewindToMessage).toHaveBeenCalledWith("s1", "u");
   });
 
@@ -190,14 +192,18 @@ describe("message editing", () => {
       snapshots: { t1: { snapshotId: "snap-1", sessionId: "s1", turnId: "t1", state: "ready", files: ["a.txt"], reason: null, createdAt: 1 } },
       items: [item({ itemId: "u", kind: "userMessage", turnId: "t1", text: "Original" })],
     }));
-    await userEvent.setup().click(screen.getByRole("button", { name: "Rewind and restore files" }));
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "More message actions" }));
+    await user.click(screen.getByRole("option", { name: "Rewind and restore files" }));
     expect(rewindToMessage).toHaveBeenCalledWith("s1", "u", { restoreFiles: true });
   });
 
-  it("hides the file-aware rewind when the turn has no saved file state", () => {
+  it("hides the file-aware rewind when the turn has no saved file state", async () => {
     seedStore({ rewindToMessage: vi.fn() });
     mount(thread({ agentId: "harness", items: [item({ itemId: "u", kind: "userMessage", turnId: "t1", text: "Original" })] }));
-    expect(screen.queryByRole("button", { name: "Rewind and restore files" })).toBeNull();
+    await userEvent.setup().click(screen.getByRole("button", { name: "More message actions" }));
+    expect(screen.getByRole("option", { name: "Rewind to here" })).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: "Rewind and restore files" })).toBeNull();
   });
 
   it("offers a file rewind on a tool call whose step was checkpointed", async () => {
@@ -249,9 +255,8 @@ describe("AgentTimeline", () => {
     expect(sentTime.closest(".msg-actions")).toBeNull();
     expect(within(agentMessage).getByText(label(answeredAt))).toHaveAttribute("datetime", answeredAt);
     expect(within(userMessage).getByRole("button", { name: "Copy message" })).toHaveAttribute("data-tooltip-side", "top");
-    // Your message sits on the column's left edge now, so its tooltips open inward from there too.
-    expect(within(userMessage).getByRole("button", { name: "Copy message" })).toHaveAttribute("data-tooltip-align", "start");
-    expect(within(agentMessage).getByRole("button", { name: "Copy message" })).toHaveAttribute("data-tooltip-align", "start");
+    expect(within(userMessage).getByRole("button", { name: "Copy message" })).toHaveAttribute("data-tooltip-align", "end");
+    expect(within(agentMessage).getByRole("button", { name: "Copy message" })).toHaveAttribute("data-tooltip-align", "end");
   });
 
   it("puts no provider mark on a turn, live or settled", () => {
@@ -270,13 +275,29 @@ describe("AgentTimeline", () => {
     }
   });
 
+  it("keeps the checklist between its surrounding steps when the trace expands", () => {
+    mount(thread({ items: [
+      item({ itemId: "u", kind: "userMessage", turnId: "a", text: "Make the change" }),
+      item({ kind: "agentMessage", turnId: "a", text: "Inspecting first" }),
+      item({ kind: "taskChecklist", turnId: "a", plan: [{ id: "p", text: "Make an edit", status: "completed" }] }),
+      item({ kind: "agentMessage", turnId: "a", text: "Checking the change" }),
+      item({ kind: "agentMessage", turnId: "a", text: "Finished" }),
+    ] }));
+    const card = screen.getByRole("region", { name: "Plan" });
+    fireEvent.click(document.querySelector(".trace-head")!);
+    const before = screen.getByText("Inspecting first");
+    const after = screen.getByText("Checking the change");
+    expect(before.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(card.compareDocumentPosition(after) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   it("stops the plan's working mark once the turn has stopped", () => {
     const plan = [{ id: "p1", text: "Sidebar fixes", status: "inProgress" as const }, { id: "p2", text: "Tooltips", status: "pending" as const }];
-    const items = [item({ itemId: "u1", kind: "userMessage", turnId: "t1", text: "go" }), item({ itemId: "m1", kind: "agentMessage", turnId: "t1", text: "On it" })];
-    const view = mount(thread({ status: "running", activeTurnId: "t1", plan, items }));
+    const items = [item({ itemId: "u1", kind: "userMessage", turnId: "t1", text: "go" }), item({ itemId: "p", kind: "taskChecklist", turnId: "t1", status: "inProgress", plan }), item({ itemId: "m1", kind: "agentMessage", turnId: "t1", text: "On it" })];
+    const view = mount(thread({ status: "running", activeTurnId: "t1", items }));
     expect(document.querySelector(".plan-item.inProgress .plan-mark.active")).not.toBeNull();
     view.unmount();
-    mount(thread({ status: "idle", lastTurnId: "t1", lastOutcome: "cancelled", plan, items }));
+    mount(thread({ status: "idle", lastTurnId: "t1", lastOutcome: "cancelled", items }));
     expect(document.querySelector(".plan .plan-mark.active")).toBeNull();
     expect(screen.getByText("Sidebar fixes").closest("li")).toHaveClass("pending");
   });
@@ -539,6 +560,29 @@ describe("AgentTimeline", () => {
     expect(screen.getByText("Reading the guide first")).toBeInTheDocument();
   });
 
+  it("draws no note row for a whitespace-only message between tool calls", () => {
+    const items = [
+      item({ itemId: "u1", kind: "userMessage", turnId: "t1", text: "How much of the plan is done?" }),
+      item({ itemId: "m1", kind: "agentMessage", turnId: "t1", text: "I'll look for the plan." }),
+      item({ itemId: "c1", tool: "read_file", turnId: "t1", args: "{}" }),
+      item({ itemId: "c2", tool: "read_file", turnId: "t1", args: "{}" }),
+      item({ itemId: "m2", kind: "agentMessage", turnId: "t1", text: "\n\n" }),
+      item({ itemId: "c3", tool: "read_file", turnId: "t1", args: "{}" }),
+      item({ itemId: "c4", tool: "read_file", turnId: "t1", args: "{}" }),
+      item({ itemId: "m3", kind: "agentMessage", turnId: "t1", text: "  " }),
+    ];
+    const view = mount(thread({ status: "running", activeTurnId: "t1", items }));
+    expect(document.querySelector('[data-item="m1"]')).not.toBeNull();
+    expect(document.querySelector('[data-item="m2"]')).toBeNull();
+    expect(document.querySelector('[data-item="m3"]')).toBeNull();
+    expect(document.querySelectorAll(".trace-note")).toHaveLength(1);
+    view.unmount();
+    // Settled, a trailing blank message is not taken for the answer either.
+    mount(thread({ lastTurnId: "t1", lastOutcome: "completed", items }));
+    expect(document.querySelector('[data-item="m3"]')).toBeNull();
+    expect(Array.from(document.querySelectorAll(".trace-note-summary")).every((node) => node.textContent?.trim())).toBe(true);
+  });
+
   it("keeps every note collapsed until it is opened, including the newest of a live turn", () => {
     const source = (items: TranscriptItem[]) => thread({ status: "running", activeTurnId: "t1", items });
     const first = [
@@ -713,14 +757,14 @@ describe("AgentTimeline", () => {
     expect(screen.queryByText(/Run failed/)).toBeNull();
   });
 
-  it("drills into a delegated child read-only, with no lifecycle buttons to drive it", async () => {
+  it("groups delegated agents by turn and opens each child's read-only transcript", async () => {
     const openChild = vi.fn(async () => {});
     seedStore({ openChild });
-    mount(thread({
+    const current = thread({
       items: [
         item({ itemId: "u1", kind: "userMessage", turnId: "t1", text: "audit the repo" }),
         item({
-          itemId: "child-card",
+          itemId: "child-finished",
           kind: "subagent",
           turnId: "t1",
           role: "delegate",
@@ -730,15 +774,45 @@ describe("AgentTimeline", () => {
           controlStatus: "resultReady",
           result: { summary: "Audit", text: "All clean.", artifactRefs: [], evidenceRefs: [] },
         }),
+        item({ itemId: "interleaved", kind: "toolCall", turnId: "t1", tool: "read_file", args: '{"path":"README.md"}' }),
+        item({ itemId: "child-running", kind: "subagent", turnId: "t1", childSessionId: "h-running", objective: "Check test coverage", status: "inProgress" }),
+        item({ itemId: "child-failed", kind: "subagent", turnId: "t1", objective: "Review integrations", status: "failed" }),
+        item({ itemId: "u2", kind: "userMessage", turnId: "t2", text: "audit the docs" }),
+        item({ itemId: "child-later", kind: "subagent", turnId: "t2", objective: "Review docs", status: "cancelled" }),
       ],
-      lastTurnId: "t1",
-      lastOutcome: "completed",
-    }));
+    });
+    const view = mount(current);
+    const regions = screen.getAllByRole("group", { name: "Delegated agents" });
+    expect(regions).toHaveLength(2);
+    const group = within(regions[0]);
+    expect(group.getByText("3 agents")).toBeInTheDocument();
+    expect(group.getByText("1 running · 1 done · 1 failed")).toBeInTheDocument();
+    expect(group.getAllByRole("listitem")).toHaveLength(3);
+    // Each agent is named for its work, and two of a kind are numbered apart.
+    expect(group.getByText("Reviewer 1")).toBeInTheDocument();
+    expect(group.getByText("Tester")).toBeInTheDocument();
+    expect(group.getByText("Reviewer 2")).toBeInTheDocument();
+    expect(group.getByText("Audit the repo")).toBeInTheDocument();
+    expect(group.getByText("Test coverage")).toBeInTheDocument();
+    expect(group.queryByText("Agent")).toBeNull();
+    expect(within(regions[1]).getByText("1 stopped")).toBeInTheDocument();
+    expect(group.queryByRole("button", { name: /^Transcript for .*Review integrations$/ })).toBeNull();
     expect(screen.queryByRole("button", { name: "Result" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Follow up" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
-    await userEvent.setup().click(screen.getByRole("button", { name: /Transcript/ }));
-    expect(openChild).toHaveBeenCalledWith("s1", "child-card");
+    const user = userEvent.setup();
+    await user.click(group.getByRole("button", { name: /^Transcript for .*Check test coverage$/ }));
+    await user.click(group.getByRole("button", { name: /^Transcript for .*Audit the repo$/ }));
+    expect(openChild.mock.calls).toEqual([["s1", "child-running"], ["s1", "child-finished"]]);
+
+    // A later stream event updates the same group and keeps its disclosure state.
+    await user.click(group.getByText("3 agents"));
+    expect(regions[0]).not.toHaveAttribute("open");
+    view.rerender(<AgentTimeline thread={{ ...current, items: current.items.map((entry) => (
+      entry.itemId === "child-running" ? { ...entry, status: "completed" } : entry
+    )) }} />);
+    expect(group.getByText("2 done · 1 failed")).toBeInTheDocument();
+    expect(regions[0]).not.toHaveAttribute("open");
   });
 });
 
@@ -869,5 +943,59 @@ describe("transcript history paging", () => {
     seedStore({ threads: [loading], selectedSessionId: loading.sessionId, loadEarlierHistory: vi.fn() });
     render(<AgentTimeline thread={loading} />);
     expect(screen.getByRole("button", { name: "Loading earlier messages…" })).toBeDisabled();
+  });
+});
+
+describe("chat polish interactions", () => {
+  beforeEach(resetStore);
+
+  it("offers inline copy on expanded thoughts, commands, outputs, and system errors", () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    mount(thread({
+      lastTurnId: "t1",
+      lastOutcome: "failed",
+      items: [
+        item({ itemId: "u1", kind: "userMessage", turnId: "t1", text: "Run checks" }),
+        item({ itemId: "r1", kind: "reasoning", turnId: "t1", text: "Check package scripts first." }),
+        item({ itemId: "c1", kind: "toolCall", tool: "bash", turnId: "t1", commandText: "npm test", visibleOutput: "28 passed", exitCode: 0, durationMs: 1200 }),
+        item({ itemId: "e1", kind: "systemMessage", turnId: "t1", text: "Upstream rate limit exceeded" }),
+      ],
+    }));
+
+    fireEvent.click(screen.getByRole("button", { name: /Ran 1 tool/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Thought\s*Check package scripts first\./ }));
+    fireEvent.click(screen.getByRole("button", { name: "Copy reasoning" }));
+    expect(writeText).toHaveBeenLastCalledWith("Check package scripts first.");
+
+    fireEvent.click(screen.getByRole("button", { name: /Ran\s*npm test/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Copy command" }));
+    expect(writeText).toHaveBeenLastCalledWith("npm test");
+    fireEvent.click(screen.getByRole("button", { name: "Copy command output" }));
+    expect(writeText).toHaveBeenLastCalledWith("28 passed");
+
+    fireEvent.click(screen.getByRole("button", { name: "Copy error message" }));
+    expect(writeText).toHaveBeenLastCalledWith("Upstream rate limit exceeded");
+  });
+
+  it("renders day separators only when a thread spans multiple calendar days", () => {
+    const singleDay = thread({
+      items: [
+        item({ itemId: "u1", kind: "userMessage", turnId: "t1", text: "Morning", recordedAt: "2026-09-21T09:00:00.000Z" }),
+        item({ itemId: "u2", kind: "userMessage", turnId: "t2", text: "Noon", recordedAt: "2026-09-21T12:00:00.000Z" }),
+      ],
+    });
+    const { rerender } = mount(singleDay);
+    expect(document.querySelectorAll(".run-date")).toHaveLength(0);
+
+    const multiDay = thread({
+      items: [
+        item({ itemId: "u1", kind: "userMessage", turnId: "t1", text: "Earlier day", recordedAt: "2026-09-19T12:00:00.000Z" }),
+        item({ itemId: "u2", kind: "userMessage", turnId: "t2", text: "Later day", recordedAt: "2026-09-21T12:00:00.000Z" }),
+      ],
+    });
+    seedStore({ threads: [multiDay], selectedSessionId: multiDay.sessionId });
+    rerender(<AgentTimeline thread={multiDay} />);
+    expect(document.querySelectorAll(".run-date")).toHaveLength(2);
   });
 });

@@ -7,7 +7,8 @@ import type { PendingQuestion } from "./questions.js";
 import type { ApprovalMode } from "./permission/policy.js";
 import type { OrchestratorPlan } from "./orchestrator/handoffs.js";
 import type { OrchestratorSettings, RouteRecord } from "./orchestrator/types.js";
-import type { ChatMessage, ContentPart } from "./wire.js";
+import { checklistItem, checklistRows } from "./checklist.js";
+import type { ChatMessage, ContentPart, ToolCall } from "./wire.js";
 import { TRANSCRIPT_PAGE_MAX, TRANSCRIPT_PAGE_SIZE } from "../protocol.js";
 
 export type PendingSteer = { itemId: string; text: string; images?: Array<{ mediaType: string; base64Data: string }> };
@@ -88,6 +89,13 @@ export type SessionMeta = {
   sessionId: string;
   workspaceRoot: string;
   title: string | null;
+  /** True when a person, rather than the first-message heuristic, owns the title. */
+  customTitle?: boolean;
+  pinned?: boolean;
+  archived?: boolean;
+  order?: number;
+  /** The desktop has attached native grant/snapshot state to this thread. */
+  nativeManaged?: boolean;
   createdAt: string;
   updatedAt: string;
   modelId?: string;
@@ -107,6 +115,18 @@ export type SessionMeta = {
    */
   usage?: { promptTokens: number; outputTokens: number; cacheReadTokens?: number; cacheWriteTokens?: number };
 };
+
+/** A retryable deletion receipt. `complete` is also the authoritative tombstone. */
+export type DeletionReceipt = {
+  receiptId: string;
+  sessionIds: string[];
+  workspaceRoots: string[];
+  nativeManaged: boolean;
+  state: "pending" | "complete";
+  createdAt: string;
+};
+
+type DeletionJournal = { version: 1; deletions: DeletionReceipt[] };
 
 /** The durable compaction record's schema version. Records written before it existed carry no version and read as this one. */
 export const COMPACTION_RECORD_VERSION = 1;
@@ -142,6 +162,59 @@ type Record_ =
    */
   | { type: "checkpoint"; checkpoint: Checkpoint };
 
+/** Older journals kept todo_write in model history only. Pair a call with its
+ * successful receipt before projecting a card. New journals carry the item
+ * itself before the receipt, so that item always wins. */
+function legacyChecklistReader() {
+  let turnId: string | undefined;
+  let canonical = false;
+  let openTurnId: string | undefined;
+  let recovered: ReturnType<typeof checklistItem> | undefined;
+  const pending = new Map<string, ToolCall>();
+  return (record: Record_) => {
+    const checkpoint = record.type === "checkpoint" && record.checkpoint?.kind === "turn" ? record.checkpoint : undefined;
+    if (checkpoint) openTurnId = checkpoint.state === "open" ? checkpoint.turnId : undefined;
+    const owner = checkpoint?.turnId ?? (record.type === "item" && record.item.kind === "userMessage" ? record.item.turnId : undefined);
+    if (typeof owner === "string" && owner !== turnId) {
+      turnId = owner;
+      recovered = undefined;
+      canonical = false;
+      pending.clear();
+    }
+    if (record.type === "item" && record.item.kind === "taskChecklist" && record.item.turnId === turnId) {
+      canonical = true;
+      pending.clear();
+    }
+    if (!turnId || canonical) return;
+    if (checkpoint && checkpoint.state !== "open" && recovered) {
+      return { ...recovered, status: checkpoint.state === "interrupted" ? "cancelled" : checkpoint.state };
+    }
+    if (record.type !== "message" && record.type !== "builderMessage" && record.type !== "leadMessage") return;
+    const message = record.message;
+    if (message.role === "assistant") {
+      for (const call of message.toolCalls ?? []) {
+        if (call.name === "todo_write") pending.set(call.id, call);
+      }
+    } else if (message.role === "tool" && pending.size) {
+      let update;
+      for (const result of message.results) {
+        const call = pending.get(result.id);
+        pending.delete(result.id);
+        if (call && result.name === "todo_write" && !result.isError && result.output?.startsWith("Plan updated (") && Array.isArray(call.input?.todos)) {
+          update = checklistItem(turnId, checklistRows(call.input.todos));
+        }
+      }
+      if (update) {
+        // Older forks omitted checkpoints. Their work is historical and its
+        // terminal outcome is unknown, so retain the rows without a live mark.
+        if (openTurnId !== turnId) update.status = "completed";
+        recovered = update;
+        return update;
+      }
+    }
+  };
+}
+
 /** A turn has started, or a later record says how it ended. `open` is the only non-terminal state. */
 export type TurnCheckpoint = { kind: "turn"; turnId: string; state: "open" | "completed" | "cancelled" | "failed" | "interrupted" };
 /** An approval decision. `pending` means the call had not been decided when the record was written. */
@@ -174,7 +247,13 @@ function parseIndex(contents: string, into: Map<string, SessionMeta>): Map<strin
   for (const meta of raw) {
     if (!meta || typeof meta !== "object" || typeof meta.sessionId !== "string" || !SESSION_ID.test(meta.sessionId)
       || typeof meta.workspaceRoot !== "string" || typeof meta.createdAt !== "string" || typeof meta.updatedAt !== "string"
-      || !(meta.title === null || typeof meta.title === "string") || into.has(meta.sessionId)) throw new Error("Invalid or duplicate session metadata.");
+      || !(meta.title === null || typeof meta.title === "string")
+      || (meta.customTitle !== undefined && typeof meta.customTitle !== "boolean")
+      || (meta.pinned !== undefined && typeof meta.pinned !== "boolean")
+      || (meta.archived !== undefined && typeof meta.archived !== "boolean")
+      || (meta.nativeManaged !== undefined && typeof meta.nativeManaged !== "boolean")
+      || (meta.order !== undefined && (typeof meta.order !== "number" || !Number.isSafeInteger(meta.order)))
+      || into.has(meta.sessionId)) throw new Error("Invalid or duplicate session metadata.");
     into.set(meta.sessionId, meta as SessionMeta);
   }
   return into;
@@ -387,13 +466,79 @@ export class SessionStore {
 
   async list(workspaceRoot?: string): Promise<SessionMeta[]> {
     const index = await this.readableIndex();
+    const deleted = await this.deletedSessionIds();
     return [...index.values()]
+      .filter((meta) => !deleted.has(meta.sessionId))
       .filter((meta) => !workspaceRoot || meta.workspaceRoot === workspaceRoot)
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
 
   async meta(sessionId: string): Promise<SessionMeta | undefined> {
+    if (await this.isDeleted(sessionId)) return undefined;
     return (await this.readableIndex()).get(sessionId);
+  }
+
+  private get deletionFile() { return join(this.root, "deletions.json"); }
+
+  private async deletionJournal(): Promise<DeletionJournal> {
+    let raw: string;
+    try { raw = await readFile(this.deletionFile, "utf8"); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return { version: 1, deletions: [] };
+      throw error;
+    }
+    let parsed: DeletionJournal;
+    try { parsed = JSON.parse(raw) as DeletionJournal; }
+    catch { throw new Error("The thread deletion journal is corrupt; it has not been ignored."); }
+    if (parsed.version !== 1 || !Array.isArray(parsed.deletions)) throw new Error("The thread deletion journal is corrupt; it has not been ignored.");
+    return parsed;
+  }
+
+  private async writeDeletionJournal(journal: DeletionJournal): Promise<void> {
+    const temporary = `${this.deletionFile}.${randomUUID()}.tmp`;
+    try {
+      await writeFile(temporary, JSON.stringify(journal), { mode: 0o600 });
+      await rename(temporary, this.deletionFile);
+    } finally { await rm(temporary, { force: true }); }
+  }
+
+  async beginDeletion(sessionIds: string[], workspaceRoots: string[], nativeManaged: boolean): Promise<DeletionReceipt> {
+    return this.locked(async () => {
+      const journal = await this.deletionJournal();
+      const receipt: DeletionReceipt = { receiptId: `del-${randomUUID()}`, sessionIds: [...new Set(sessionIds)], workspaceRoots: [...new Set(workspaceRoots)], nativeManaged, state: "pending", createdAt: new Date().toISOString() };
+      journal.deletions.push(receipt);
+      await this.writeDeletionJournal(journal);
+      return receipt;
+    });
+  }
+
+  async completeDeletion(receiptId: string): Promise<DeletionReceipt> {
+    return this.locked(async () => {
+      const journal = await this.deletionJournal();
+      const receipt = journal.deletions.find((entry) => entry.receiptId === receiptId);
+      if (!receipt) throw new Error("That thread deletion receipt no longer exists.");
+      receipt.state = "complete";
+      await this.writeDeletionJournal(journal);
+      return receipt;
+    });
+  }
+
+  async deletionReceipts(): Promise<DeletionReceipt[]> {
+    return (await this.deletionJournal()).deletions.filter((receipt) => receipt.state === "complete");
+  }
+
+  async deletionReceipt(sessionId: string): Promise<DeletionReceipt | undefined> {
+    const deletions = (await this.deletionJournal()).deletions;
+    for (let index = deletions.length - 1; index >= 0; index -= 1) if (deletions[index].sessionIds.includes(sessionId)) return deletions[index];
+    return undefined;
+  }
+
+  async deletedSessionIds(): Promise<Set<string>> {
+    return new Set((await this.deletionReceipts()).flatMap((receipt) => receipt.sessionIds));
+  }
+
+  async isDeleted(sessionId: string): Promise<boolean> {
+    return (await this.deletedSessionIds()).has(sessionId);
   }
 
   private writerFile(sessionId: string) { return `${this.file(sessionId)}.writer`; }
@@ -469,6 +614,7 @@ export class SessionStore {
 
   create(meta: SessionMeta): Promise<void> {
     return this.serial(() => this.withWriter(meta.sessionId, async () => {
+      if (await this.isDeleted(meta.sessionId)) throw new Error("That thread id belongs to a permanently deleted conversation.");
       // The log is created under the lock, after the index is read, so no
       // reader sees a log that its index does not name yet.
       await this.changeIndex(async (index) => {
@@ -504,6 +650,7 @@ export class SessionStore {
       let unreadable = 0;
       let badLast = false;
       let foundCut = !cutTurnId;
+      const recoverChecklist = legacyChecklistReader();
       for await (const line of this.lines(this.file(sourceId))) {
         if (!line.trim()) continue;
         if (badLast) { unreadable += 1; badLast = false; }
@@ -520,6 +667,8 @@ export class SessionStore {
         }
         flush();
         if (FORK_KEEP.has(record.type)) kept.push(cleanForkRecord(record));
+        const checklist = recoverChecklist(record);
+        if (checklist) kept.push(cleanForkRecord({ type: "item", item: checklist }));
       }
       if (badLast) unreadable += 1;
       if (unreadable) throw new Error("This thread's saved conversation is damaged or unreadable; it cannot be forked.");
@@ -644,6 +793,10 @@ export class SessionStore {
   /** Messages for the model and items for the transcript. A torn last line (a crash mid-write) is skipped. */
   async read(sessionId: string, options?: { maxBytes?: number; requirePresent?: boolean }): Promise<{ messages: ChatMessage[]; items: Array<Record<string, unknown>>; workspaceRestoreIds?: string[]; steering?: PendingSteer[]; question?: PendingQuestion; delegation?: DelegationPolicy; routes?: Array<{ turnId: string; route: RouteRecord }>; leadMessages?: ChatMessage[]; builder?: BuilderSessionRecord; damaged?: { lines: number; tornTail: boolean }; checkpoint: { turn?: TurnCheckpoint; approvals: ApprovalCheckpoint[] } }> {
     const path = this.file(sessionId);
+    if (await this.isDeleted(sessionId)) {
+      if (options?.requirePresent) throw new Error("This thread's saved conversation has been deleted.");
+      return { messages: [], items: [], checkpoint: { approvals: [] } };
+    }
     if (!existsSync(path)) {
       if (options?.requirePresent) throw new Error("This thread's saved conversation is unavailable.");
       return { messages: [], items: [], checkpoint: { approvals: [] } };
@@ -667,11 +820,14 @@ export class SessionStore {
     // was not the final (possibly torn) record.
     let unreadable = 0;
     let badLast = false;
+    const recoverChecklist = legacyChecklistReader();
     const project = (line: string) => {
       if (!line.trim()) return;
       if (badLast) { unreadable += 1; badLast = false; }
       let record: Record_;
       try { record = JSON.parse(line) as Record_; } catch { badLast = true; return; }
+      const checklist = recoverChecklist(record);
+      if (checklist) items.set(checklist.itemId, checklist);
       if (record.type === "message") messages.push(record.message);
       else if (record.type === "workspaceRestores" && Array.isArray(record.ids)) {
         for (const id of record.ids) if (typeof id === "string") workspaceRestoreIds.add(id);

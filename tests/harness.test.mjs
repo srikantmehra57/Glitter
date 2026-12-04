@@ -591,12 +591,58 @@ test('thread deletion removes persisted descendants and survives index recovery'
     await store.append(meta.sessionId, [{ type: 'message', message: { role: 'user', content: [{ type: 'text', text: 'saved' }] } }]);
   }
   await assert.rejects(instance.deleteSession({ sessionId, workspaceRoot: '/wrong' }), /does not belong/);
-  assert.deepEqual(await instance.deleteSession({ sessionId, workspaceRoot: root }), { deleted: true });
+  const deleted = await instance.deleteSession({ sessionId, workspaceRoot: root });
+  assert.equal(deleted.deleted, true);
+  assert.equal(deleted.receipt.state, 'complete');
+  assert.deepEqual(new Set(deleted.receipt.sessionIds), new Set([sessionId, child.sessionId, leaf.sessionId]));
   assert.deepEqual((await store.list()).map((meta) => meta.sessionId), ['h-keep-thread']);
   for (const id of [sessionId, child.sessionId, leaf.sessionId]) await assert.rejects(stat(join(directory, 'sessions', `${id}.jsonl`)), { code: 'ENOENT' });
   await writeFile(join(directory, 'index.json'), '{broken');
   assert.deepEqual((await new SessionStore(directory).list()).map((meta) => meta.sessionId), ['h-keep-thread'], 'backup recovery must not resurrect deleted sessions');
-  assert.deepEqual(await instance.deleteSession({ sessionId, workspaceRoot: root }), { deleted: true });
+  const again = await instance.deleteSession({ sessionId, workspaceRoot: root });
+  assert.equal(again.deleted, true);
+  assert.deepEqual(again.receipt, deleted.receipt, 'a repeated deletion returns the same receipt');
+  await assert.rejects(store.create({ ...parent, sessionId }), /permanently deleted/, 'a tombstone cannot be recreated');
+});
+
+test('host start replays completed deletion receipts for native and desktop cleanup', async () => {
+  const root = await workspace();
+  const directory = await seededStore();
+  const firstStore = new SessionStore(directory);
+  const first = host(async () => { throw new Error('no provider call expected'); }, firstStore);
+  const { sessionId } = await first.instance.startSession({ workspaceRoot: root, nativeManaged: true });
+  const deleted = await first.instance.deleteSession({ sessionId, workspaceRoot: root });
+  const second = host(async () => { throw new Error('no provider call expected'); }, new SessionStore(directory));
+  await second.instance.start();
+  const replayed = second.events.find(({ event }) => event === 'threadDeleted');
+  assert.equal(replayed.payload.receipt.receiptId, deleted.receipt.receiptId);
+  assert.deepEqual(replayed.payload.receipt.sessionIds, [sessionId]);
+  assert.equal(replayed.payload.receipt.nativeManaged, true);
+  assert.deepEqual(replayed.payload.remainingWorkspaceRoots, []);
+});
+
+test('shared session metadata is authoritative and migration only fills absent fields', async () => {
+  const root = await workspace();
+  const store = new SessionStore(await seededStore());
+  const { instance } = host(async () => { throw new Error('no provider call expected'); }, store);
+  const { sessionId } = await instance.startSession({ workspaceRoot: root });
+  await instance.setSessionMetadata({ sessionId, workspaceRoot: root, title: 'Shared title', customTitle: true, pinned: true, archived: true, order: 42 });
+  const row = (await instance.listSessions(root)).sessions.find((entry) => entry.sessionId === sessionId);
+  assert.equal(row.title, 'Shared title');
+  assert.equal(row.customTitle, true);
+  assert.equal(row.pinned, true);
+  assert.equal(row.archived, true);
+  assert.equal(row.order, 42);
+  await instance.setSessionMetadata({ sessionId, workspaceRoot: root, title: 'Stale migration', pinned: false, archived: false, order: 1, onlyIfAbsent: true });
+  const unchanged = (await instance.listSessions(root)).sessions.find((entry) => entry.sessionId === sessionId);
+  assert.equal(unchanged.title, 'Shared title');
+  assert.equal(unchanged.pinned, true);
+  assert.equal(unchanged.archived, true);
+  assert.equal(unchanged.order, 42);
+  await instance.setSessionMetadata({ sessionId, workspaceRoot: root, pinned: false, archived: false });
+  assert.equal((await store.meta(sessionId)).pinned, false);
+  await assert.rejects(instance.setSessionMetadata({ sessionId, workspaceRoot: '/wrong', title: 'Nope' }), /another workspace/);
+  await assert.rejects(instance.setSessionMetadata({ sessionId, workspaceRoot: root, title: 'bad\u0001title' }), /control characters/);
 });
 
 test('deletion waits for an active turn to settle before removing its log', async () => {
@@ -780,6 +826,79 @@ test('fork cancels in-progress items and refuses an unsettled or damaged source'
   await writeFile(join(directory, 'sessions', `${sessionId}.jsonl`), '{"type":"message","message":{broken\n');
   await assert.rejects(instance.forkSession({ sessionId, workspaceRoot: root }), /damaged/);
   await instance.stop();
+});
+
+test('per-turn checklists revise in place and survive stop, paging, reopen and a cut fork', async () => {
+  const root = await workspace();
+  const store = new SessionStore(await seededStore());
+  const checklist = (id, rows) => toolReply(id, 'todo_write', { todos: rows.map(([content, status]) => ({ content, status })) });
+  const { fetchImpl } = anthropicStub([
+    () => checklist('p1', [['Read', 'in_progress'], ['Edit', 'pending']]),
+    () => toolReply('read', 'read_file', { path: 'hello.txt' }),
+    () => checklist('p2', [['Read', 'completed'], ['Test', 'in_progress'], ['Edit', 'pending']]),
+    () => toolReply('ask', 'bash', { command: 'rm hello.txt' }),
+    () => textReply('Quick answer'),
+    () => checklist('p3', [['Document', 'completed']]),
+    () => textReply('Second task done'),
+  ]);
+  const { instance, events } = host(fetchImpl, store);
+  const { sessionId } = await instance.startSession({ workspaceRoot: root, modelId: 'anthropic/claude-sonnet-9' });
+  const first = await instance.sendTurn({ sessionId, text: 'First task' });
+  assert.ok(await until(events, ({ event }) => event === 'approval'));
+  const offset = events.length;
+  await instance.resumeSession({ sessionId, workspaceRoot: root, historyLimit: 1 });
+  const replay = events.slice(offset).filter(({ event }) => event === 'item').map(({ payload }) => payload.item);
+  assert.ok(replay.some((item) => item.turnId === first.turnId && item.kind === 'taskChecklist' && item.plan.length === 3));
+  await instance.cancelTurn({ sessionId });
+  await settled(events, 1);
+  await instance.sendTurn({ sessionId, text: 'Quick question' });
+  await settled(events, 2);
+  const third = await instance.sendTurn({ sessionId, text: 'Second task' });
+  await settled(events, 3);
+
+  const { items } = await store.read(sessionId);
+  const cards = items.filter((item) => item.kind === 'taskChecklist');
+  assert.deepEqual(cards.map((item) => [item.turnId, item.status]), [[first.turnId, 'cancelled'], [third.turnId, 'completed']]);
+  assert.deepEqual(cards[0].plan.map((row) => [row.text, row.status]), [['Read', 'completed'], ['Test', 'inProgress'], ['Edit', 'pending']]);
+  assert.ok(items.indexOf(cards[0]) < items.findIndex((item) => item.tool === 'read_file'));
+  const paged = [];
+  let before;
+  for (;;) {
+    const page = await instance.sessionHistory({ sessionId, before, limit: 2 });
+    paged.unshift(...page.items);
+    if (page.exhausted) break;
+    before = page.items[0].itemId;
+  }
+  assert.deepEqual(paged, items);
+  const fork = await instance.forkSession({ sessionId, workspaceRoot: root, cutTurnId: third.turnId });
+  assert.deepEqual((await store.read(fork.sessionId)).items.filter((item) => item.kind === 'taskChecklist'), [cards[0]]);
+  await instance.closeSession({ sessionId });
+  events.length = 0;
+  await instance.resumeSession({ sessionId, workspaceRoot: root });
+  assert.deepEqual(events.filter(({ event, payload }) => event === 'item' && payload.item.kind === 'taskChecklist').map(({ payload }) => payload.item), cards);
+});
+
+test('older logs recover only confirmed checklist writes and retain their place on fork', async () => {
+  const store = new SessionStore(await seededStore());
+  const { instance } = host(anthropicStub([]).fetchImpl, store);
+  const root = await workspace();
+  const { sessionId } = await instance.startSession({ workspaceRoot: root, modelId: 'anthropic/claude-sonnet-9' });
+  const call = (id, text) => ({ type: 'message', message: { role: 'assistant', text: '', toolCalls: [{ id, name: 'todo_write', input: { todos: [{ content: text, status: 'pending' }] } }] } });
+  const receipt = (id, isError = false) => ({ type: 'message', message: { role: 'tool', results: [{ id, name: 'todo_write', output: 'Plan updated (0 of 1 done).', isError }] } });
+  await store.append(sessionId, [
+    { type: 'checkpoint', checkpoint: { kind: 'turn', turnId: 'legacy', state: 'open' } },
+    { type: 'item', item: { itemId: 'user', kind: 'userMessage', turnId: 'legacy', status: 'completed' } },
+    call('a', 'Draft'), receipt('a'),
+    { type: 'item', item: { itemId: 'note', kind: 'agentMessage', turnId: 'legacy', status: 'completed' } },
+    call('b', 'Revised'), receipt('b'), call('c', 'Denied'), receipt('c', true), call('d', 'Never ran'),
+    { type: 'checkpoint', checkpoint: { kind: 'turn', turnId: 'legacy', state: 'cancelled' } },
+  ]);
+  const { items } = await store.read(sessionId);
+  assert.deepEqual(items.map((item) => item.itemId), ['user', 'legacy:checklist', 'note']);
+  assert.equal(items[1].plan[0].text, 'Revised');
+  assert.equal(items[1].status, 'cancelled');
+  const fork = await instance.forkSession({ sessionId, workspaceRoot: root });
+  assert.deepEqual((await store.read(fork.sessionId)).items, items);
 });
 
 test('fork cuts before a turn, keeping earlier history and tool pairing', async () => {

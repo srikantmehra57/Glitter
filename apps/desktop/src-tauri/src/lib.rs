@@ -16,6 +16,7 @@ use tauri_plugin_opener::OpenerExt;
 mod app_icon;
 mod catalog;
 mod credentials;
+mod deletions;
 mod dto;
 mod exec;
 mod framing;
@@ -166,6 +167,7 @@ const BRIDGE_METHODS: &[&str] = &[
     "compactSession",
     "closeSession",
     "deleteSession",
+    "setSessionMetadata",
     "exportSession",
     "sessionHistory",
     "forkSession",
@@ -520,14 +522,14 @@ fn snoop_bridge_event(state: &AppState, value: &Value) {
 /// Called after the grant leaves the map; the snoop path holds the grants
 /// lock across its check+insert, so a response racing revocation either lands
 /// first (and is dropped here) or sees the grant gone (and binds nothing).
-fn drop_grant_bindings(state: &AppState, grant_id: &str) {
+fn drop_grant_bindings(state: &AppState, grant_id: &str) -> Vec<String> {
     let Ok(sessions) = state.sessions.lock() else {
-        return;
+        return Vec::new();
     };
     let owned: Vec<String> = sessions.iter().filter(|(_, bound)| bound.as_str() == grant_id).map(|(id, _)| id.clone()).collect();
     drop(sessions);
     if owned.is_empty() {
-        return;
+        return owned;
     }
     if let Ok(mut sessions) = state.sessions.lock() {
         for id in &owned {
@@ -540,6 +542,7 @@ fn drop_grant_bindings(state: &AppState, grant_id: &str) {
     if let Ok(mut approvals) = state.approvals.lock() {
         approvals.retain(|_, (owner, _)| !owned.contains(owner));
     }
+    owned
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -936,6 +939,11 @@ fn spawn_bridge_stdio<R: Runtime>(mut child: Child, app: &AppHandle<R>) -> Resul
                             continue;
                         }
                         snoop_bridge_response(&handle.state::<AppState>(), &value);
+                        if value.get("event").and_then(Value::as_str) == Some("threadDeleted") {
+                            let cleanup_app = handle.clone();
+                            let payload = value.get("payload").cloned().unwrap_or(Value::Null);
+                            std::thread::spawn(move || deletions::cleanup(&cleanup_app, payload));
+                        }
                         snoop_bridge_event(&handle.state::<AppState>(), &value);
                         observe_snapshots(&handle, &value);
                         let _ = handle.emit("bridge-line", value);
@@ -992,38 +1000,54 @@ fn harness_env<R: Runtime>(app: &AppHandle<R>, cmd: &mut std::process::Command) 
     }
 }
 
-/// Chromium is an app-managed executable, not a renderer-selected program.
-/// Prefer the full browser matching the pinned Playwright registry, then a
-/// system channel, then the matching headless shell. The digest is pinned for
-/// this bridge process and checked again by the bridge before a relaunch.
+fn cached_browser_bins(cache: &Path, full: &str, shell: &str) -> Vec<PathBuf> {
+    let mut installed = Vec::new();
+    for entry in std::fs::read_dir(cache).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let Some((family, revision)) = name.to_str().and_then(|name| name.rsplit_once('-')) else { continue };
+        let Ok(revision) = revision.parse::<u32>() else { continue };
+        let relative = match family {
+            "chromium" => full,
+            "chromium_headless_shell" => shell,
+            _ => continue,
+        };
+        installed.push((revision, family == "chromium", entry.path().join(relative)));
+    }
+    installed.sort_unstable_by(|a, b| (b.0, b.1).cmp(&(a.0, a.1)));
+    installed.into_iter().map(|(_, _, path)| path).collect()
+}
+
+/// Prefer the bundled Playwright revision and system channels before trying
+/// other managed Chromium installations. Rust approves every candidate.
 fn resolve_browser_bin(state: &AppState) -> Option<PathBuf> {
-    // Playwright 1.64.1 (`node_modules/playwright-core/browsers.json`).
-    const CHROMIUM_REVISION: &str = "1248";
     let mut candidates = Vec::new();
     #[cfg(target_os = "macos")]
+    let (cache_dir, full, shell) = if cfg!(target_arch = "aarch64") {
+        ("Library/Caches/ms-playwright", "chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing", "chrome-headless-shell-mac-arm64/chrome-headless-shell")
+    } else {
+        ("Library/Caches/ms-playwright", "chrome-mac-x64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing", "chrome-headless-shell-mac-x64/chrome-headless-shell")
+    };
+    #[cfg(target_os = "linux")]
+    let (cache_dir, full, shell) = if cfg!(target_arch = "aarch64") {
+        (".cache/ms-playwright", "chrome-linux-arm64/chrome", "chrome-headless-shell-linux-arm64/chrome-headless-shell")
+    } else {
+        (".cache/ms-playwright", "chrome-linux64/chrome", "chrome-headless-shell-linux64/chrome-headless-shell")
+    };
+    let cache = dirs::home_dir().map(|home| home.join(cache_dir));
+    if let (Some(cache), Some(revision)) = (&cache, option_env!("GLITTER_CHROMIUM_REVISION")) {
+        candidates.push(cache.join(format!("chromium-{revision}")).join(full));
+        candidates.push(cache.join(format!("chromium_headless_shell-{revision}")).join(shell));
+    }
+    #[cfg(target_os = "macos")]
     {
-        let full = if cfg!(target_arch = "aarch64") { "chrome-mac-arm64" } else { "chrome-mac-x64" };
-        let shell = if cfg!(target_arch = "aarch64") { "chrome-headless-shell-mac-arm64" } else { "chrome-headless-shell-mac-x64" };
-        if let Some(home) = dirs::home_dir() {
-            let cache = home.join("Library/Caches/ms-playwright");
-            candidates.push(cache.join(format!("chromium-{CHROMIUM_REVISION}")).join(full).join("Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"));
-            candidates.push(cache.join(format!("chromium_headless_shell-{CHROMIUM_REVISION}")).join(shell).join("chrome-headless-shell"));
-        }
         candidates.extend([
             PathBuf::from("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
             PathBuf::from("/Applications/Chromium.app/Contents/MacOS/Chromium"),
             PathBuf::from("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"),
         ]);
     }
-    #[cfg(target_os = "linux")]
-    {
-        let full = if cfg!(target_arch = "aarch64") { "chrome-linux-arm64/chrome" } else { "chrome-linux64/chrome" };
-        let shell = if cfg!(target_arch = "aarch64") { "chrome-headless-shell-linux-arm64/chrome-headless-shell" } else { "chrome-headless-shell-linux64/chrome-headless-shell" };
-        if let Some(home) = dirs::home_dir() {
-            let cache = home.join(".cache/ms-playwright");
-            candidates.push(cache.join(format!("chromium-{CHROMIUM_REVISION}")).join(full));
-            candidates.push(cache.join(format!("chromium_headless_shell-{CHROMIUM_REVISION}")).join(shell));
-        }
+    if let Some(cache) = cache {
+        candidates.extend(cached_browser_bins(&cache, full, shell));
     }
     candidates.into_iter().find_map(|path| {
         if !path.is_file() {
@@ -1039,8 +1063,8 @@ fn browser_env(state: &AppState, cmd: &mut std::process::Command) {
     // With no authorized executable the bridge must not search ambient channels.
     cmd.env("GLITTER_NATIVE_BROWSER_CHECK", "1");
     if let Some(path) = resolve_browser_bin(state) {
-        cmd.env("GLITTER_BROWSER_BIN", &path);
         if let Ok(digest) = exec::sha256_file(&path) {
+            cmd.env("GLITTER_BROWSER_BIN", &path);
             cmd.env("GLITTER_BROWSER_SHA256", digest);
         }
     }
@@ -1179,7 +1203,7 @@ fn bridge_request_impl<R: Runtime>(state: &AppState, app: &AppHandle<R>, id: Str
         let object = params.as_object_mut().ok_or("Bridge parameters must be an object")?;
         object.insert("workspaceRoot".into(), Value::String(root.to_string_lossy().into_owned()));
     }
-    if matches!(method.as_str(), "resumeSession" | "deleteSession" | "exportSession" | "forkSession") {
+    if matches!(method.as_str(), "resumeSession" | "deleteSession" | "setSessionMetadata" | "exportSession" | "forkSession") {
         let session_id = params.get("sessionId").and_then(Value::as_str).unwrap_or("");
         let grant_id = require_session(state, session_id)?;
         // Resume takes a workspace root for its cwd: always substitute the
@@ -1217,8 +1241,9 @@ fn bridge_request_impl<R: Runtime>(state: &AppState, app: &AppHandle<R>, id: Str
             });
             if matches!(method.as_str(), "startSession" | "resumeSession") {
                 let scope = origin.clone().unwrap_or(grant_root(state, &grant_id)?);
-                params.as_object_mut().ok_or("Bridge parameters must be an object")?
-                    .insert("permissionWorkspaceRoot".into(), Value::String(scope.to_string_lossy().into_owned()));
+                let object = params.as_object_mut().ok_or("Bridge parameters must be an object")?;
+                object.insert("permissionWorkspaceRoot".into(), Value::String(scope.to_string_lossy().into_owned()));
+                object.insert("nativeManaged".into(), Value::Bool(true));
             }
             mcp_consent::inject(state, &grant_id, origin.as_deref(), &mut params)?;
         }
@@ -3466,9 +3491,7 @@ async fn remove_grant(app: AppHandle, grant_id: String) -> Result<(), String> {
         if let Some(legacy) = &legacy {
             legacy::prune_worktree_store(legacy);
         }
-        for id in &revoked {
-            drop_grant_bindings(&state, id);
-        }
+        let browser_sessions: HashMap<_, _> = revoked.iter().map(|id| (id, drop_grant_bindings(&state, id))).collect();
         // A shell left running in a folder the app no longer has access to would outlive the grant.
         if let Ok(mut terminals) = state.terminals.lock() {
             terminals.close_grants(&revoked);
@@ -3477,8 +3500,10 @@ async fn remove_grant(app: AppHandle, grant_id: String) -> Result<(), String> {
         // bridge just for cleanup, and never leave that workspace's page alive.
         let bridge_alive = state.bridge.lock().ok().is_some_and(|bridge| bridge.is_some());
         if bridge_alive {
-            for (_, root) in browser_roots.into_iter().filter(|(id, _)| revoked.contains(id)) {
-                let _ = send_bridge_request(&state, &app, &format!("browser-revoke-{}", uuid::Uuid::new_v4().simple()), "browserClose", json!({ "workspaceRoot": root }));
+            for (id, root) in browser_roots {
+                if let Some(sessions) = browser_sessions.get(&id) {
+                    let _ = send_bridge_request(&state, &app, &format!("browser-revoke-{}", uuid::Uuid::new_v4().simple()), "browserCloseWorkspace", json!({ "workspaceRoot": root, "sessionIds": sessions }));
+                }
             }
         }
         Ok(())
@@ -5107,6 +5132,17 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn managed_browser_cache_prefers_newer_revisions_and_full_chromium() {
+        let cache = std::env::temp_dir().join(format!("glitter-browser-cache-{}", uuid::Uuid::new_v4().simple()));
+        for name in ["chromium-999", "unrelated-2000", "chromium-1001", "chromium_headless_shell-1001"] {
+            std::fs::create_dir_all(cache.join(name)).unwrap();
+        }
+        let candidates = cached_browser_bins(&cache, "full", "shell");
+        assert_eq!(candidates, vec![cache.join("chromium-1001/full"), cache.join("chromium_headless_shell-1001/shell"), cache.join("chromium-999/full")]);
+        std::fs::remove_dir_all(cache).unwrap();
+    }
 
     #[test]
     fn snapshot_scan_releases_git_lock_and_detects_overlapping_mutations() {

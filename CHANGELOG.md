@@ -15,6 +15,33 @@ superseded, including the retired Muse and ACP integrations.
 
 ### Added
 
+- **Per-turn task checklists.** Each turn keeps its own Plan in the transcript.
+  Revising the steps, reopening a thread, or forking its history preserves the
+  card with the work it describes.
+
+- **`glitter fork` and `glitter export`.** Fork a thread of the current folder
+  and print the new id (`--json` for a machine-readable one); the source thread
+  is left exactly as it was. Export a thread's saved messages as Markdown
+  (default) or full-fidelity JSON, either piped to stdout or written to a file
+  only you can read with `--output <path>` (`--force` replaces an existing
+  file, and a symbolic link is never written through). Listing, forking and
+  exporting no longer need a model provider configured.
+- **Interactive terminal history and rewind.** `/history [id]` shows a bounded
+  page of saved entries and `/history older` walks backward without losing the
+  cursor; transcript text is stripped of terminal controls. `/resume`, `/fork`
+  and `/export` select a thread by id, and `/fork` reports which thread it
+  copied. `/rewind <turn-id-or-message-id>` forks the conversation before that
+  turn and puts its message back in the prompt; it never restores workspace
+  files, and the original thread stays unchanged.
+- **Shared thread deletion and metadata.** `glitter delete <id> --yes` and
+  interactive `/delete` permanently remove a thread and its delegated
+  conversations after typed confirmation. A durable deletion receipt prevents
+  resurrection and lets Glitter finish removing saved file states and app-made
+  worktrees, including deletions made while the app was closed. Rename, pin,
+  archive and sidebar order are shared `SessionMeta` fields, so the terminal and
+  desktop see the same values; older desktop-only metadata is migrated without
+  overwriting newer shared state.
+
 - **Sign in with ChatGPT.** Connect your ChatGPT plan from onboarding or
   Settings → Models & providers, then add a model from your account's catalog.
   The desktop app manages account switching, token renewal and sign-out.
@@ -176,6 +203,42 @@ superseded, including the retired Muse and ACP integrations.
   stays unpriced rather than guessed.
 
 ### Changed
+
+- **No more monospace in the interface.** Labels, section headings, counts,
+  paths, branch names, timestamps, prices, shortcuts, chips and inline code now
+  use the interface font (and follow Appearance → Font), with tabular figures
+  so numbers still line up. Monospace remains only where text must hold a
+  character grid: code blocks, diffs, the file viewer, the git graph, tool
+  output and the terminal.
+- **Agents have names and faces.** A delegated agent is no longer "Agent"
+  under the same robot. Each is named for what it was asked to do — Scout,
+  Reviewer, Tester, Debugger, Builder, Designer and more — with its own icon
+  and tint, a short task label ("Composer for focus traps"), and numbers when
+  two share a role. The face turns a ring while the agent works, marks a
+  failure, and dims when stopped; it shows in the thread, Overview and the
+  transcript dialog.
+- **Cleaner icons across the app.** Every line icon now draws one hairline at
+  any size. Settings is a gear, the globe and panel marks are simpler, the
+  command palette and browser use the same marks as the title bar, step icons
+  say what happened (an eye for reading, a lightbulb for reasoning), and files
+  show their type with a quiet tint in the Files tree and Overview.
+- **Compact agent activity.** Each turn groups delegated agents in one
+  collapsible list with shared status counts and a Transcript action on each
+  row that has a saved child session.
+
+- **One side panel instead of five.** The title bar now has three pane
+  buttons — Browser, Terminal and the side panel — instead of five. The side
+  panel holds **Changes**, **Files** and **Overview** as tabs. Overview
+  replaces Monitor and Environment and drops what they repeated (branch,
+  change counts, task status). Git Graph is now **History** in the Git actions
+  menu, and the More views menu is gone. Changes has one toolbar row and a
+  commit bar at its foot showing the totals. The branch picker's one field
+  finds a branch or creates a new one. The panel, branch chip and pane buttons
+  use borderless tonal fills.
+
+- **Thread redesign.** Prompts and replies show their speaker, recorded time
+  and message actions. Settled activity has one expandable summary. Live
+  work, checklist states, run recovery and Find in thread are easier to spot.
 
 - **Settings, redesigned page by page.** Every page now uses raised section
   cards with clear headings and 40px between sections, under a page head
@@ -379,6 +442,32 @@ superseded, including the retired Muse and ACP integrations.
 
 ### Fixed
 
+- **Browser verification.** Glitter can use Chromium from existing Playwright
+  caches and shows setup guidance when it cannot find a browser. The pane starts
+  streaming as soon as its first page opens. Workspace removal closes its draft
+  and thread pages. Build delegates can test in their parent thread, and agents
+  can set a fixed viewport and see HTTP status in navigation results.
+
+- Edited messages and their attachments follow their fork if the user switches threads during resend.
+- Turning off diagnostics preserves the configured rules. Hook and diagnostics changes reach the running agent when saved. After reconnecting, Glitter reapplies hooks, diagnostics and fallback models.
+- The CLI checks the modification stamp of its default settings file before rereading it.
+- A settings file that cannot be read or parsed no longer stops `glitter` or
+  `glitter acp` from starting: the command runs on the default policy, says so,
+  and picks up a repaired file at the next checkpoint.
+- A settings reload that fails to apply can no longer leave an approval
+  undecided; the previous policy stays in force and the next change is retried.
+
+- **CLI trust and workspace rules no longer cross roots.** `--trust`/`--mcp`
+  bind only to the folder named by `-C` (or the process folder). Resuming a
+  thread stored in another workspace — or opening one from an editor over ACP —
+  now starts untrusted with MCP off and uses only that workspace's saved rules.
+  App-managed worktrees still inherit their source workspace's rules and trust.
+- **Live settings changes reach a running CLI.** `glitter` and `glitter acp`
+  reapply saved rules, protected paths, limits, hooks, diagnostics and fallbacks
+  before a resume, a send and an approval, so a deny added while an approval
+  card is open is enforced by the final guard. Settings and the CLI now share
+  one normalizer; malformed updates keep the previous policy and report what was
+  skipped.
 - A thread's ⋯ menu near the top or foot of the sidebar no longer runs under
   the list's edge; it opens toward the side with more room and scrolls inside
   itself.

@@ -20,7 +20,8 @@ import { MemoryStore, memoryExtension, type MemoryDeleteInput, type MemorySaveIn
 import { DELEGATE_LEAF_PROFILE, DELEGATE_PROFILE, DELEGATE_READONLY_PROFILE, MAX_DELEGATED_STEPS, MAX_DELEGATION_DEPTH, MAX_PARALLEL_TASKS, delegationExtension, type DelegationRequest, type DelegationResult, type ParallelDelegationResult, type ParallelTask } from "./delegation.js";
 import { ASK_USER_TOOL, EXIT_PLAN_TOOL, planReviewQuestion, questionRequest, settlement, type Asked, type PendingQuestion } from "./questions.js";
 import { discoverSkills, expandInvocation, skillIcon, skillsExtension } from "./skills.js";
-import { SessionStore, COMPACTION_RECORD_VERSION, type BuilderSessionRecord, type DelegationPolicy, type PendingSteer, type SessionMeta, type WorkspaceRestore } from "./store.js";
+import { checklistItem } from "./checklist.js";
+import { SessionStore, COMPACTION_RECORD_VERSION, type BuilderSessionRecord, type DeletionReceipt, type DelegationPolicy, type PendingSteer, type SessionMeta, type WorkspaceRestore } from "./store.js";
 import { TRANSCRIPT_PAGE_MAX, TRANSCRIPT_PAGE_SIZE } from "../protocol.js";
 import { EXPORT_LOG_LIMIT, exportSecretValues, renderThreadJson, renderThreadMarkdown } from "./export.js";
 import { excludedFromModelImports, normalizeModelLibraryImport, type ModelLibraryImport } from "../model-library-migration.js";
@@ -31,6 +32,8 @@ import { webExtension } from "./web.js";
 import { COMPACT_AT, COMPACTION_TIMEOUT_MS, SUMMARY_SYSTEM, compactable, compactedHistory, lastUserContent, summaryCharLimit, summaryRequest } from "./compaction.js";
 import { compileRules, type CompiledRules, type PermissionRule } from "./permission/rules.js";
 import { compileProtectedPaths, DEFAULT_PROTECTED_PATHS, type ProtectedPaths } from "./permission/protected.js";
+import { HARNESS_DIAGNOSTIC_COMMAND_LENGTH, HARNESS_DIAGNOSTIC_EXTENSION_LENGTH, HARNESS_DIAGNOSTIC_EXTENSIONS_LIMIT, HARNESS_DIAGNOSTIC_RULES_LIMIT, HARNESS_HOOK_COMMAND_LENGTH, HARNESS_HOOK_LIMIT, HARNESS_HOOK_TOOL_LENGTH, HARNESS_LIMITS_BOUNDS, type DiagnosticRule, type DiagnosticsSettings, type UserHook } from "../settings-policy.js";
+export type { DiagnosticRule, DiagnosticsSettings, UserHook } from "../settings-policy.js";
 import { capabilityGaps, modelCapabilities } from "./capabilities.js";
 import { imageRequestProblem } from "./images.js";
 import { CONTEXT_WINDOW, ProviderError, interruptedOutput, isTransientProviderError, isTruncatedStop, parseContextLimit, requestOutputTokens, streamChat, truncatedToolResult, type AssistantMessage, type ChatMessage, type ChatRequest, type ContentPart, type ImagePart, type StreamEvent, type SystemPrompt, type ToolCall, type ToolSchema } from "./wire.js";
@@ -329,6 +332,7 @@ type RouteResolution = {
 };
 
 type Live = {
+  checklist?: ReturnType<typeof checklistItem>;
   meta: SessionMeta;
   messages: ChatMessage[];
   workspaceRestoreIds?: Set<string>;
@@ -465,10 +469,6 @@ type HostLimits = {
 };
 
 /** A user-configured post-tool hook: a shell command run after a matching tool finishes. */
-export type UserHook = { tool: string; command: string };
-const MAX_USER_HOOKS = 20;
-const HOOK_TOOL_LIMIT = 120;
-const HOOK_COMMAND_LIMIT = 4096;
 const HOOK_TIMEOUT_MS = 120_000;
 const HOOK_OUTPUT_MAX = 100_000;
 /** A bounded slice of hook output goes back to the model; the notice to the user keeps the full summary. */
@@ -476,12 +476,6 @@ const HOOK_MODEL_OUTPUT_MAX = 2_000;
 const HOOK_MODEL_TOTAL_MAX = 4_000;
 
 /** A user-configured diagnostics rule: a sandbox command run after an edit to a matching file. */
-export type DiagnosticRule = { extensions: string[]; command: string };
-export type DiagnosticsSettings = { enabled: boolean; rules: DiagnosticRule[] };
-const MAX_DIAGNOSTIC_RULES = 12;
-const DIAGNOSTIC_EXTENSIONS_MAX = 10;
-const DIAGNOSTIC_EXTENSION_LENGTH = 16;
-const DIAGNOSTIC_COMMAND_LIMIT = 4096;
 const DIAGNOSTIC_TIMEOUT_MS = 60_000;
 const DIAGNOSTIC_OUTPUT_MAX = 100_000;
 const DIAGNOSTIC_MODEL_OUTPUT_MAX = 2_000;
@@ -537,7 +531,7 @@ export class HarnessHost {
   /** Tools, prompt sections and hooks. Each turn works from a snapshot taken when it starts. */
   readonly registry = new ExtensionRegistry();
 
-  constructor(emit: Emit, private readonly store = new SessionStore(), private readonly fetchImpl: typeof fetch = fetch, private limits: HostLimits = {}, private readonly authorization: (sessionId: string) => McpAuthorization | undefined = () => undefined) {
+  constructor(emit: Emit, private readonly store = new SessionStore(), private readonly fetchImpl: typeof fetch = fetch, private limits: HostLimits = {}, private readonly authorization: (sessionId: string, workspaceRoot?: string) => McpAuthorization | undefined = () => undefined) {
     this.emit = emit;
     store.onRepair = (message) => this.emit("agentNotice", { scope: "storage", level: "warning", message });
     this.tuning = resolveOrchestratorTuning(this.limits.tuning);
@@ -605,6 +599,9 @@ export class HarnessHost {
     this.stopping = false;
     // The library is read (and seeded from past threads, once) before anything can ask for a model.
     await this.library();
+    // A CLI can delete while the desktop is closed. Replay durable receipts so
+    // native assets and renderer-local state are reconciled on the next launch.
+    for (const receipt of await this.store.deletionReceipts()) await this.emitThreadDeleted(receipt);
   }
 
   stop(): Promise<void> {
@@ -974,7 +971,7 @@ export class HarnessHost {
     // Delegated children belong to their parent's transcript, and a side chat is
     // a temporary view of one thread: neither is a sidebar thread.
     const rows = (await this.store.list(workspaceRoot)).filter((meta) => !meta.delegation && !meta.sideChat);
-    return { sessions: rows.map((meta) => ({ sessionId: meta.sessionId, name: meta.title, workspaceRoot: meta.workspaceRoot, updatedAt: meta.updatedAt, status: this.sessions.get(meta.sessionId)?.prompting ? "running" : "idle" })) };
+    return { sessions: rows.map((meta) => ({ sessionId: meta.sessionId, name: meta.title, title: meta.title, customTitle: meta.customTitle, pinned: meta.pinned, archived: meta.archived, order: meta.order, nativeManaged: meta.nativeManaged, workspaceRoot: meta.workspaceRoot, updatedAt: meta.updatedAt, status: this.sessions.get(meta.sessionId)?.prompting ? "running" : "idle" })) };
   }
 
   /** Export only the saved parent thread bound to the native workspace grant. */
@@ -1000,7 +997,7 @@ export class HarnessHost {
     return { markdown: renderThreadMarkdown(current.title, saved.items, secrets) };
   }
 
-  async startSession(options: { workspaceRoot: string; permissionWorkspaceRoot?: string; modelId?: string; effort?: string; mode?: string; approvalMode?: string; mcpAuthorization?: McpAuthorization; orchestrator?: unknown }) {
+  async startSession(options: { workspaceRoot: string; permissionWorkspaceRoot?: string; modelId?: string; effort?: string; mode?: string; approvalMode?: string; mcpAuthorization?: McpAuthorization; orchestrator?: unknown; nativeManaged?: boolean }) {
     if (this.stopping) throw new Error("Harness is stopping.");
     if (!options.workspaceRoot) throw new Error("A workspace is required.");
     const normalized = options.orchestrator === undefined ? undefined : normalizeOrchestratorSettings(options.orchestrator);
@@ -1020,6 +1017,7 @@ export class HarnessHost {
       ...(modelId ? { modelId } : {}),
       ...(!orchestrator && options.effort ? { effort: options.effort } : {}),
       mode: options.mode === "plan" ? "plan" : "build",
+      ...(options.nativeManaged ? { nativeManaged: true } : {}),
       ...(orchestrator ? { orchestrator } : {}),
     };
     this.opening.add(meta.sessionId);
@@ -1029,7 +1027,7 @@ export class HarnessHost {
       if (this.stopping) throw new Error("Harness is stopping.");
       const live = this.track(meta, [], options.approvalMode);
       live.permissionWorkspaceRoot = options.permissionWorkspaceRoot ?? meta.workspaceRoot;
-      live.mcpAuthorization = options.mcpAuthorization ?? this.authorization(live.meta.sessionId) ?? { workspaceTrusted: false };
+      live.mcpAuthorization = options.mcpAuthorization ?? this.authorization(live.meta.sessionId, live.meta.workspaceRoot) ?? { workspaceTrusted: false };
       return { sessionId: meta.sessionId, opening: { result: { session: { sessionId: meta.sessionId, workspaceRoot: meta.workspaceRoot, modelId: modelId ?? null, providerId: modelId ? splitModelId(modelId).providerId : null } } }, agentConfig: this.config(live) };
     } catch (error) {
       this.sessions.delete(meta.sessionId);
@@ -1039,12 +1037,12 @@ export class HarnessHost {
   }
 
   private track(meta: SessionMeta, messages: ChatMessage[], approvalMode?: string, activatedTools?: Set<string>): Live {
-    const live: Live = { meta, messages, mcpAuthorization: this.authorization(meta.sessionId) ?? { workspaceTrusted: false }, approvalMode: APPROVAL_MODES.has(approvalMode as ApprovalMode) ? approvalMode as ApprovalMode : "promptUnmatched", grants: [], prompting: false, controller: null, turnId: "idle", counter: 0, nonce: randomUUID().slice(0, 8), usage: { promptTokens: meta.usage?.promptTokens ?? 0, outputTokens: meta.usage?.outputTokens ?? 0, cacheReadTokens: meta.usage?.cacheReadTokens ?? 0, cacheWriteTokens: meta.usage?.cacheWriteTokens ?? 0 }, queue: [], steering: [], replacing: false, repeatCount: 0, leadMessages: [], activatedTools: activatedTools ?? restoredActivatedTools(messages) };
+    const live: Live = { meta, messages, mcpAuthorization: this.authorization(meta.sessionId, meta.workspaceRoot) ?? { workspaceTrusted: false }, approvalMode: APPROVAL_MODES.has(approvalMode as ApprovalMode) ? approvalMode as ApprovalMode : "promptUnmatched", grants: [], prompting: false, controller: null, turnId: "idle", counter: 0, nonce: randomUUID().slice(0, 8), usage: { promptTokens: meta.usage?.promptTokens ?? 0, outputTokens: meta.usage?.outputTokens ?? 0, cacheReadTokens: meta.usage?.cacheReadTokens ?? 0, cacheWriteTokens: meta.usage?.cacheWriteTokens ?? 0 }, queue: [], steering: [], replacing: false, repeatCount: 0, leadMessages: [], activatedTools: activatedTools ?? restoredActivatedTools(messages) };
     this.sessions.set(meta.sessionId, live);
     return live;
   }
 
-  async resumeSession(options: { sessionId: string; workspaceRoot: string; permissionWorkspaceRoot?: string; approvalMode?: string; historyLimit?: number }) {
+  async resumeSession(options: { sessionId: string; workspaceRoot: string; permissionWorkspaceRoot?: string; approvalMode?: string; historyLimit?: number; nativeManaged?: boolean }) {
     if (this.stopping) throw new Error("Harness is stopping.");
     if (this.deleting.has(options.sessionId)) throw new Error("This thread is being deleted.");
     if (this.closing.has(options.sessionId)) throw new Error("This thread is closing. Try again when it has closed.");
@@ -1053,6 +1051,10 @@ export class HarnessHost {
     if (open) {
       if (open.meta.workspaceRoot !== options.workspaceRoot) throw new Error("That thread belongs to another workspace.");
       open.permissionWorkspaceRoot = options.permissionWorkspaceRoot ?? open.meta.workspaceRoot;
+      if (options.nativeManaged && !open.meta.nativeManaged) {
+        open.meta.nativeManaged = true;
+        this.contained(open, "the thread's native binding", this.store.update(options.sessionId, { nativeManaged: true }));
+      }
       // An explicit history limit is a reconnecting renderer asking to rebuild
       // its transcript; re-emitting is idempotent (items merge by id).
       const history = options.historyLimit === undefined
@@ -1073,6 +1075,10 @@ export class HarnessHost {
       const current = await this.store.meta(options.sessionId);
       if (!current) throw new Error("This thread's history is no longer on this device.");
       if (current.workspaceRoot !== options.workspaceRoot) throw new Error("That thread belongs to another workspace.");
+      if (options.nativeManaged && !current.nativeManaged) {
+        current.nativeManaged = true;
+        await this.store.update(options.sessionId, { nativeManaged: true });
+      }
       return await this.restoreSession(options, current);
     } catch (error) {
       this.sessions.delete(options.sessionId);
@@ -1189,7 +1195,11 @@ export class HarnessHost {
 
   private async replayHistoryPage(sessionId: string, limit: number) {
     const page = await this.store.historyPage(sessionId, { limit });
-    for (const item of page.items) this.emit("item", { sessionId, item });
+    // A long active turn can push its first checklist update outside the
+    // newest page. Keep its live card available until that page loads.
+    const checklist = this.sessions.get(sessionId)?.checklist;
+    if (checklist && !page.items.some((item) => item.itemId === checklist.itemId)) this.emit("item", { sessionId, item: checklist });
+    for (const item of page.items) this.emit("item", { sessionId, item: item.itemId === checklist?.itemId ? checklist : item });
     return { cursor: page.items.length && !page.exhausted ? String(page.items[0].itemId) : null, exhausted: page.exhausted };
   }
 
@@ -1249,8 +1259,13 @@ export class HarnessHost {
   /** Permanent deletion is scoped to the native-authorized workspace. */
   async deleteSession(options: { sessionId: string; workspaceRoot: string }) {
     if (this.stopping) throw new Error("Harness is stopping.");
+    const prior = await this.store.deletionReceipt(options.sessionId);
     const meta = await this.store.meta(options.sessionId);
-    if (!meta) return { deleted: true };
+    if (!meta) {
+      if (prior && !prior.workspaceRoots.includes(options.workspaceRoot)) throw new Error("That thread belongs to another workspace.");
+      if (prior?.state === "pending") return this.finishPendingDeletion(prior);
+      return { deleted: true, receipt: prior?.state === "complete" ? prior : null };
+    }
     if (meta.workspaceRoot !== options.workspaceRoot || meta.delegation) throw new Error("That thread does not belong to this workspace.");
     if (this.deleting.has(options.sessionId)) throw new Error("This thread is being deleted.");
     if (this.opening.has(options.sessionId) || this.closing.has(options.sessionId)) throw new Error("This thread is opening or closing. Try again.");
@@ -1266,6 +1281,7 @@ export class HarnessHost {
       // enqueue a late transcript write after the logs have been removed.
       const rows = await this.store.list();
       const ids = new Set([options.sessionId]);
+      if (prior) for (const id of prior.sessionIds) ids.add(id);
       for (let changed = true; changed;) {
         changed = false;
         for (const row of rows) if (row.delegation && ids.has(row.delegation.parentSessionId) && !ids.has(row.sessionId)) {
@@ -1282,12 +1298,20 @@ export class HarnessHost {
         owned.add(sessionId);
         this.deleting.add(sessionId);
       }
+      const roots = [...new Set([...owned].map((id) => rows.find((row) => row.sessionId === id)?.workspaceRoot).filter((root): root is string => Boolean(root)))];
+      if (prior) for (const root of prior.workspaceRoots) roots.push(root);
+      // Older desktop threads predate the nativeManaged marker. A receipt is
+      // conservative: native cleanup checks every deletion and ignores roots
+      // with no snapshots or app-created worktree.
+      const receipt = await this.store.beginDeletion([...ids], roots, true);
       for (const sessionId of [...ids].reverse()) {
         await this.closeLive(sessionId);
         await this.store.settled();
         await this.store.remove(sessionId);
       }
-      return { deleted: true };
+      const complete = await this.store.completeDeletion(receipt.receiptId);
+      await this.emitThreadDeleted(complete);
+      return { deleted: true, receipt: complete };
     } finally {
       try {
         for (const sessionId of owned) if (acquired.includes(sessionId) || !this.sessions.has(sessionId)) await this.store.release(sessionId);
@@ -1296,6 +1320,67 @@ export class HarnessHost {
         this.deleting.delete(options.sessionId);
       }
     }
+  }
+
+  private async emitThreadDeleted(receipt: DeletionReceipt) {
+    let remainingWorkspaceRoots: string[];
+    try { remainingWorkspaceRoots = [...new Set((await this.store.list()).map((meta) => meta.workspaceRoot))]; }
+    catch { return; } // The next host start replays the receipt with a fresh listing.
+    this.emit("threadDeleted", { receipt, remainingWorkspaceRoots });
+  }
+
+  /** Finish a receipt left pending by a crash after some logs were removed. */
+  private async finishPendingDeletion(receipt: DeletionReceipt) {
+    const acquired: string[] = [];
+    const owned = new Set(receipt.sessionIds);
+    try {
+      for (const sessionId of owned) {
+        if (this.opening.has(sessionId) || this.closing.has(sessionId)) throw new Error("A deleted thread is opening or closing. Try again.");
+        if (await this.store.acquire(sessionId)) acquired.push(sessionId);
+        this.deleting.add(sessionId);
+      }
+      for (const sessionId of [...owned].reverse()) {
+        await this.closeLive(sessionId);
+        await this.store.settled();
+        await this.store.remove(sessionId);
+      }
+      const complete = await this.store.completeDeletion(receipt.receiptId);
+      await this.emitThreadDeleted(complete);
+      return { deleted: true, receipt: complete };
+    } finally {
+      try {
+        for (const sessionId of owned) if (acquired.includes(sessionId) || !this.sessions.has(sessionId)) await this.store.release(sessionId);
+      } finally {
+        for (const sessionId of owned) this.deleting.delete(sessionId);
+      }
+    }
+  }
+
+  /** Update the shared, non-conversation fields of one thread. */
+  async setSessionMetadata(options: { sessionId: string; workspaceRoot: string; title?: string; customTitle?: boolean; pinned?: boolean; archived?: boolean; order?: number; onlyIfAbsent?: boolean }) {
+    const meta = await this.store.meta(options.sessionId);
+    if (!meta) throw new Error("This thread's history is no longer on this device.");
+    if (meta.workspaceRoot !== options.workspaceRoot) throw new Error("That thread belongs to another workspace.");
+    const patch: Partial<SessionMeta> = {};
+    if (options.title !== undefined && (!options.onlyIfAbsent || meta.customTitle !== true)) {
+      const title = options.title.replace(/\s+/g, " ").trim();
+      if (!title || title.length > 200 || /[\u0000-\u001f\u007f-\u009f]/.test(title)) throw new Error("A thread title must be 1–200 characters with no control characters.");
+      patch.title = title;
+      patch.customTitle = options.customTitle ?? true;
+    } else if (options.title === undefined && options.customTitle !== undefined && (!options.onlyIfAbsent || meta.customTitle === undefined)) {
+      patch.customTitle = options.customTitle;
+    }
+    if (options.pinned !== undefined && (!options.onlyIfAbsent || meta.pinned === undefined)) patch.pinned = options.pinned;
+    if (options.archived !== undefined && (!options.onlyIfAbsent || meta.archived === undefined)) patch.archived = options.archived;
+    if (options.order !== undefined && (!options.onlyIfAbsent || meta.order === undefined)) {
+      if (!Number.isSafeInteger(options.order)) throw new Error("A thread order must be a safe integer.");
+      patch.order = options.order;
+    }
+    if (!Object.keys(patch).length) return { sessionId: options.sessionId, metadata: {} };
+    await this.store.update(options.sessionId, patch);
+    const live = this.sessions.get(options.sessionId);
+    if (live) live.meta = { ...live.meta, ...patch };
+    return { sessionId: options.sessionId, metadata: patch };
   }
 
   /**
@@ -1334,6 +1419,7 @@ export class HarnessHost {
       sessionId: `h-${randomUUID()}`,
       workspaceRoot: meta.workspaceRoot,
       title: sideChat ? `Side chat · ${meta.title ?? "Untitled thread"}`.slice(0, 200) : meta.title ? `${meta.title} (fork)` : null,
+      ...(meta.customTitle ? { customTitle: true } : {}),
       createdAt: now,
       updatedAt: now,
       ...(meta.modelId ? { modelId: meta.modelId } : {}),
@@ -1405,12 +1491,18 @@ export class HarnessHost {
    * so a direct bridge client cannot widen a turn beyond what Settings offers.
    */
   setLimits(limits: Partial<HostLimits>) {
-    const bounds = { maxSteps: [1, 400], maxSubagentSteps: [1, 100], maxParallelChildren: [1, 8], approvalTtlMs: [30_000, 3_600_000], retryElapsedMs: [0, 600_000] } as const;
+    const bounds = {
+      maxSteps: HARNESS_LIMITS_BOUNDS.maxSteps,
+      maxSubagentSteps: HARNESS_LIMITS_BOUNDS.maxSubagentSteps,
+      maxParallelChildren: { min: 1, max: 8 },
+      approvalTtlMs: HARNESS_LIMITS_BOUNDS.approvalTtlMs,
+      retryElapsedMs: HARNESS_LIMITS_BOUNDS.retryElapsedMs,
+    } as const;
     const next = { ...this.limits };
     for (const key of Object.keys(bounds) as Array<keyof typeof bounds>) {
       const value = limits[key];
       if (typeof value !== "number" || !Number.isFinite(value)) continue;
-      const [min, max] = bounds[key];
+      const { min, max } = bounds[key];
       next[key] = Math.min(max, Math.max(min, Math.floor(value)));
     }
     this.limits = next;
@@ -1427,10 +1519,10 @@ export class HarnessHost {
   setHooks(hooks: readonly UserHook[]) {
     const cleaned: UserHook[] = [];
     for (const hook of (Array.isArray(hooks) ? hooks : []).slice(0, 100)) {
-      if (cleaned.length >= MAX_USER_HOOKS) break;
+      if (cleaned.length >= HARNESS_HOOK_LIMIT) break;
       const tool = typeof hook?.tool === "string" ? hook.tool.trim() : "";
       const command = typeof hook?.command === "string" ? hook.command.trim() : "";
-      if (!tool || !command || tool.length > HOOK_TOOL_LIMIT || command.length > HOOK_COMMAND_LIMIT) continue;
+      if (!tool || !command || tool.length > HARNESS_HOOK_TOOL_LENGTH || command.length > HARNESS_HOOK_COMMAND_LENGTH) continue;
       cleaned.push({ tool, command });
     }
     this.userHooks = cleaned;
@@ -1445,14 +1537,14 @@ export class HarnessHost {
     }
     const rules: DiagnosticRule[] = [];
     for (const rule of (Array.isArray(settings.rules) ? settings.rules : []).slice(0, 100)) {
-      if (rules.length >= MAX_DIAGNOSTIC_RULES) break;
+      if (rules.length >= HARNESS_DIAGNOSTIC_RULES_LIMIT) break;
       const command = typeof rule?.command === "string" ? rule.command.trim() : "";
       const extensions = (Array.isArray(rule?.extensions) ? rule.extensions : [])
         .filter((extension): extension is string => typeof extension === "string")
         .map((extension) => extension.trim().toLowerCase())
-        .filter((extension) => extension.startsWith(".") && extension.length <= DIAGNOSTIC_EXTENSION_LENGTH)
-        .slice(0, DIAGNOSTIC_EXTENSIONS_MAX);
-      if (!command || command.length > DIAGNOSTIC_COMMAND_LIMIT || !extensions.length) continue;
+        .filter((extension) => extension.startsWith(".") && extension.length <= HARNESS_DIAGNOSTIC_EXTENSION_LENGTH)
+        .slice(0, HARNESS_DIAGNOSTIC_EXTENSIONS_LIMIT);
+      if (!command || command.length > HARNESS_DIAGNOSTIC_COMMAND_LENGTH || !extensions.length) continue;
       rules.push({ extensions, command });
     }
     this.diagnostics = { enabled: true, rules };
@@ -1872,6 +1964,11 @@ export class HarnessHost {
     return current;
   }
 
+  visibleSessionId(sessionId: string): string {
+    const live = this.sessions.get(sessionId);
+    return live ? this.surface(live).meta.sessionId : sessionId;
+  }
+
   private scopedRules(live: Live): CompiledRules {
     const owner = this.surface(live);
     return this.workspaceRules.get(owner.permissionWorkspaceRoot ?? owner.meta.workspaceRoot) ?? this.emptyRules;
@@ -2012,7 +2109,7 @@ export class HarnessHost {
   }
 
   private mcpAuthorization(live: Live) {
-    const authorization = this.authorization(live.meta.sessionId);
+    const authorization = this.authorization(live.meta.sessionId, live.meta.workspaceRoot);
     if (authorization) live.mcpAuthorization = authorization;
     return live.mcpAuthorization;
   }
@@ -2643,9 +2740,9 @@ export class HarnessHost {
     // Durable before the card is shown, so a crash while it is open is not mistaken for a call that never asked.
     await this.store.append(live.meta.sessionId, [{ type: "checkpoint", checkpoint: { kind: "approval", turnId: live.turnId, callId: call.id, state: "pending" } }]);
     const approvalId = randomUUID();
-    // Thread-scoped grants belong to the child, not the visible thread. Offer
-    // only a single-call decision so the card never promises a wider grant.
-    const scopes = live === owner ? verdict.scopes : [];
+    // The browser uses the visible thread's page and grants. Other delegated
+    // tools use the child's authority and offer only a single-call decision.
+    const scopes = live === owner || kind === "browser" ? verdict.scopes : [];
     const choices = [
       { choiceId: "allow-once", label: "Allow once", decision: "approved", scope: "once" },
       ...scopes.map((scope) => ({ choiceId: scope.choiceId, label: scope.label, scopeLabel: scope.scopeLabel, decision: "approved", scope: "session" })),
@@ -2974,6 +3071,7 @@ export class HarnessHost {
       this.flushUsage(live);
       const terminal = (outcome as { kind?: string; params?: { terminal?: string } }).params?.terminal;
       const turnState = terminal === "cancelled" ? "cancelled" : (outcome as { kind?: string }).kind === "failed" ? "failed" : "completed";
+      this.finishChecklist(live, turnId, turnState);
       // A checkpoint that cannot be written leaves the log saying the turn is still open, which resume reconciles; the app must still hear the turn ended.
       await this.store.append(sessionId, [{ type: "checkpoint", checkpoint: { kind: "turn", turnId, state: turnState } }]).catch((error: unknown) => this.saveFailed(live, "the end of this turn", error));
       if (!live.muted) this.emit("agentNotice", { sessionId, message: null });
@@ -3967,12 +4065,19 @@ export class HarnessHost {
     live.work = work.catch((error: unknown) => this.abandonTurn(live, turnId, error));
   }
 
+  private finishChecklist(live: Live, turnId: string, status: string) {
+    if (live.checklist?.turnId !== turnId) return;
+    this.emitItem(live, { ...live.checklist, status }, true);
+    live.checklist = undefined;
+  }
+
   /** End a turn that could not start or finish, so the thread is never left busy and the app is told. */
   private abandonTurn(live: Live, turnId: string, error: unknown): void {
     const message = error instanceof Error ? error.message : String(error);
     live.prompting = false;
     live.controller = null;
     live.activeModelId = undefined;
+    this.finishChecklist(live, turnId, "failed");
     if (!live.muted && live.settledTurnId !== turnId) {
       live.settledTurnId = turnId;
       this.emit("agentNotice", { sessionId: live.meta.sessionId, level: "warning", message: `This turn ended unexpectedly: ${message}` });
@@ -4454,9 +4559,10 @@ export class HarnessHost {
     if (kind !== "plan" && kind !== "delegate") this.emitItem(live, { ...base, status: "inProgress" });
     let subject: Subject | undefined;
     try { subject = definition.subject?.(live.meta.workspaceRoot, frozen) ?? { kind: "none" }; } catch { /* refused below */ }
+    const grantOwner = kind === "browser" ? this.surface(live) : live;
     // Guards first, in every mode: the policy below never sees a call they refused.
     const refusal = subject ? runGuards([...turn.guards, this.scopedRules(live).guard], { toolName: call.name, kind, subject }) : "A permission check failed, so this call was refused.";
-    const verdict: Verdict = refusal || !subject ? { kind: "deny", reason: refusal ?? "" } : decide({ kind, toolName: call.name, subject, mode: live.approvalMode, planMode: live.meta.mode === "plan", grants: [...live.grants, ...this.rules.grants, ...this.scopedRules(live).grants], protectedPath: this.protected.matches });
+    const verdict: Verdict = refusal || !subject ? { kind: "deny", reason: refusal ?? "" } : decide({ kind, toolName: call.name, subject, mode: live.approvalMode, planMode: live.meta.mode === "plan", grants: [...grantOwner.grants, ...this.rules.grants, ...this.scopedRules(live).grants], protectedPath: this.protected.matches });
     if (verdict.kind === "deny") {
       const output = noted(verdict.reason);
       this.emitItem(live, { ...base, status: "failed", failureReason: output, visibleOutput: output }, true);
@@ -4483,7 +4589,7 @@ export class HarnessHost {
         return { id: call.id, name: call.name, output, isError: true };
       }
       if (latest.kind === "browser" && (latest.origin !== subject.origin || latest.control !== subject.control)) {
-        const refreshed = decide({ kind, subject: latest, mode: live.approvalMode, planMode: live.meta.mode === "plan", grants: [...live.grants, ...approvedGrants, ...this.rules.grants, ...this.scopedRules(live).grants], protectedPath: this.protected.matches });
+        const refreshed = decide({ kind, subject: latest, mode: live.approvalMode, planMode: live.meta.mode === "plan", grants: [...grantOwner.grants, ...approvedGrants, ...this.rules.grants, ...this.scopedRules(live).grants], protectedPath: this.protected.matches });
         if (refreshed.kind === "deny") {
           const output = noted(refreshed.reason);
           this.emitItem(live, { ...base, status: "failed", failureReason: output, visibleOutput: output }, true);
@@ -4524,7 +4630,7 @@ export class HarnessHost {
       this.emitItem(live, { ...base, status: "failed", failureReason: output, visibleOutput: output }, true);
       return { id: call.id, name: call.name, output, isError: true };
     }
-    live.grants.push(...approvedGrants);
+    grantOwner.grants.push(...approvedGrants);
     // Frozen before observers see it: a hook cannot rewrite what the model or the card receives.
     // Background shells belong to the visible thread, so a delegated task's dev server outlives the task but not the thread.
     const result = Object.freeze(await executeTool(definition, live.meta.workspaceRoot, frozen, signal, { canRead: live.meta.mode !== "plan" && live.meta.delegation?.profile !== DELEGATE_READONLY_PROFILE, sessionId: this.surface(live).meta.sessionId, shellState: this.shellState(live), protectedPaths: this.protected.patterns, readDenied: (path) => this.rules.readDenied(path) || this.scopedRules(live).readDenied(path), ...(live.approvalMode === "allowAll" ? { fullAccess: true } : {}) }));
@@ -4544,7 +4650,9 @@ export class HarnessHost {
     const visible = noted(result.display ?? result.output);
     if (result.question) return { id: call.id, name: call.name, output: "", question: result.question, item: base };
     if (result.plan) {
-      if (!live.muted) this.emit("sessionFacts", { sessionId: live.meta.sessionId, plan: result.plan.map((todo, index) => ({ id: `plan-${index}`, text: todo.content, status: todo.status === "in_progress" ? "inProgress" : todo.status })) });
+      live.checklist = checklistItem(live.turnId, result.plan);
+      this.emitItem(live, live.checklist, true);
+      if (!live.muted) this.emit("sessionFacts", { sessionId: live.meta.sessionId, turnId: live.turnId, plan: live.checklist.plan });
       return { id: call.id, name: call.name, output: modelOutput };
     }
     const presentation = this.itemPresentation(result.presentation);

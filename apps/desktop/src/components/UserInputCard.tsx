@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import { MessageSquare } from "lucide-react";
 import { useAppStore } from "../lib/store";
 import type { UserInputAnswer, UserInputRequest, UserInputResponse } from "../lib/types";
 
@@ -77,31 +78,49 @@ export function UserInputCard({ request, disabled, closing = false, agentName = 
   };
   return <section ref={card} className={`approval user-input${closing ? " closing" : ""}`} role="alertdialog" aria-labelledby={titleId} tabIndex={-1}
     onKeyDown={keepFieldEscape}>
-    <h3 id={titleId}>{agentName} needs your input</h3>
+    <header className="approval-head">
+      <span className="approval-icon"><MessageSquare size={14} aria-hidden="true" /></span>
+      <div className="approval-head-copy">
+        <h3 id={titleId}>{agentName} needs your input</h3>
+        <p className="muted">Answer to continue the run, or explain another direction.</p>
+      </div>
+    </header>
     <fieldset disabled={disabled || closing} className="settings-fields">
       {clarifying ? <label className="field">Explain what {agentName} should consider instead
-        <textarea rows={3} maxLength={500} value={clarification} onChange={(event) => setClarification(event.target.value)} />
+        <textarea rows={3} maxLength={500} value={clarification} onChange={(event) => setClarification(event.target.value)} onKeyDown={(event) => {
+          if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && clarification.trim()) {
+            event.preventDefault();
+            send({ action: "clarify", text: clarification.trim() });
+          }
+        }} />
       </label> : request.questions.map((question) => {
         const draft = drafts[question.id] ?? {};
         const freeText = draft.freeText || !question.options.length;
         const multiple = question.selection.mode === "multiple";
         return <fieldset className="question" key={question.id}>
           <legend>{question.header ? `${question.header}: ` : ""}{question.question}</legend>
-          {!freeText && question.options.map((option) => <label className="question-option" key={option.label}>
+          {!freeText && <div className="question-options">{question.options.map((option) => <label className="question-option" key={option.label}>
             <input type={multiple ? "checkbox" : "radio"} name={`${request.userInputId}:${question.id}`}
               checked={draft.labels?.includes(option.label) ?? false}
               onChange={(event) => edit(question.id, { labels: multiple ? event.target.checked ? [...(draft.labels ?? []), option.label] : (draft.labels ?? []).filter((label) => label !== option.label) : [option.label] })} />
-            <span>{option.label}{option.description && <small>{option.description}</small>}{option.preview && <pre>{option.preview.content}</pre>}</span>
-          </label>)}
+            <span className="question-option-copy">
+              <strong>{option.label}</strong>
+              {option.description && <small>{option.description}</small>}
+              {option.preview && <pre>{option.preview.content}</pre>}
+            </span>
+          </label>)}</div>}
           {freeText && <textarea aria-label={`Answer: ${question.question}`} rows={3} maxLength={500} value={draft.text ?? ""} onChange={(event) => edit(question.id, { text: event.target.value })} />}
-          {question.options.length > 0 && <button type="button" className="text-btn" onClick={() => edit(question.id, { freeText: !freeText })}>{freeText ? "Choose from options" : "Write another answer"}</button>}
+          {question.options.length > 0 && <button type="button" className="text-btn question-toggle" onClick={() => edit(question.id, { freeText: !freeText })}>{freeText ? "Choose from options" : "Write another answer"}</button>}
         </fieldset>;
       })}
-      {error && <p role="alert">{error}</p>}
-      <div className="choices">
-        <button type="button" className="primary" disabled={clarifying && !clarification.trim()} onClick={() => clarifying ? send({ action: "clarify", text: clarification.trim() }) : submit()}>{clarifying ? "Send explanation" : "Send answers"}</button>
-        <button type="button" className="chip" onClick={() => { setClarifying(!clarifying); setError(""); }}>{clarifying ? "Back to questions" : "Let me explain"}</button>
+      {error && <p className="question-error" role="alert">{error}</p>}
+      <div className="choices approval-footer">
         <button type="button" className="text-btn" onClick={() => send({ action: "cancel" })}>Decline to answer</button>
+        <span className="grow" />
+        <div className="approval-allow">
+          <button type="button" className="secondary" onClick={() => { setClarifying(!clarifying); setError(""); }}>{clarifying ? "Back to questions" : "Let me explain"}</button>
+          <button type="button" className="primary" disabled={clarifying && !clarification.trim()} onClick={() => clarifying ? send({ action: "clarify", text: clarification.trim() }) : submit()}>{clarifying ? "Send explanation" : "Send answers"}</button>
+        </div>
       </div>
     </fieldset>
   </section>;

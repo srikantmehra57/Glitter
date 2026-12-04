@@ -1,7 +1,7 @@
 import { isValidElement, memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { Check, Copy } from "lucide-react";
+import { Check, Copy, WrapText } from "lucide-react";
 import { openUrl } from "../lib/bridge";
 import { relativeToWorkspace } from "../lib/agent";
 import { indexedPath } from "../lib/fileTree";
@@ -20,14 +20,17 @@ function textOf(node: ReactNode): string {
 
 function CodeBlock({ children }: { children?: ReactNode }) {
   const [copied, setCopied] = useState(false);
+  const [wrapped, setWrapped] = useState(false);
   const timer = useRef<number | null>(null);
   useEffect(() => () => { if (timer.current != null) window.clearTimeout(timer.current); }, []);
   const code = isValidElement<{ className?: string; children?: ReactNode }>(children) ? children.props : null;
   if (!code) return <pre>{children}</pre>;
   const lang = /language-(\S+)/.exec(code.className ?? "")?.[1];
   const text = textOf(code.children);
+  const clean = text.replace(/\n$/, "");
+  const lines = clean ? clean.split("\n").length : 0;
   const copy = () => {
-    void copyText(text.replace(/\n$/, "")).then((ok) => {
+    void copyText(clean).then((ok) => {
       if (!ok) return;
       setCopied(true);
       if (timer.current != null) window.clearTimeout(timer.current);
@@ -35,13 +38,31 @@ function CodeBlock({ children }: { children?: ReactNode }) {
     });
   };
   return (
-    <div className="codeblock">
+    <div className={`codeblock${wrapped ? " wrapped" : ""}`}>
       <div className="codeblock-head">
         <span className="codeblock-lang">{lang ?? "code"}</span>
-        <button type="button" className="codeblock-copy" aria-label={copied ? "Copied to clipboard" : "Copy code"} onClick={copy}>
-          {copied ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
-          {copied ? "Copied" : "Copy"}
-        </button>
+        {lines >= 4 ? <span className="codeblock-lines">{lines} lines</span> : null}
+        <div className="codeblock-actions">
+          <button
+            type="button"
+            className="codeblock-btn"
+            aria-label={wrapped ? "Disable word wrap" : "Wrap lines"}
+            aria-pressed={wrapped}
+            title={wrapped ? "Disable word wrap" : "Wrap lines"}
+            onClick={() => setWrapped((state) => !state)}
+          >
+            <WrapText size={12} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className={`codeblock-copy${copied ? " copied" : ""}`}
+            aria-label={copied ? "Copied to clipboard" : "Copy code"}
+            onClick={copy}
+          >
+            {copied ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
+            {copied ? "Copied" : "Copy"}
+          </button>
+        </div>
       </div>
       <pre><code className={code.className}><SyntaxCode text={text} language={lang} /></code></pre>
     </div>

@@ -1,0 +1,273 @@
+/**
+ * The one normalization contract for the app's saved Harness settings. The
+ * desktop persistence path and the terminal CLI both read through these
+ * functions, so a fixture that is safe in Settings is safe in `glitter` too.
+ * Invalid and duplicate entries are dropped, never widened into a grant; the
+ * caller is told what was skipped so a reload can report revoked values.
+ */
+
+export type UserHook = { tool: string; command: string };
+export type DiagnosticRule = { extensions: string[]; command: string };
+export type DiagnosticsSettings = { enabled: boolean; rules: DiagnosticRule[] };
+
+export type HarnessLimits = {
+  maxSteps: number;
+  maxSubagentSteps: number;
+  approvalTtlMs: number;
+  retryElapsedMs: number;
+};
+
+export const DEFAULT_HARNESS_LIMITS: HarnessLimits = {
+  maxSteps: 80,
+  maxSubagentSteps: 24,
+  approvalTtlMs: 600_000,
+  retryElapsedMs: 120_000,
+};
+
+export const HARNESS_LIMITS_BOUNDS: Record<keyof HarnessLimits, { min: number; max: number }> = {
+  maxSteps: { min: 1, max: 400 },
+  maxSubagentSteps: { min: 1, max: 100 },
+  approvalTtlMs: { min: 30_000, max: 3_600_000 },
+  retryElapsedMs: { min: 0, max: 600_000 },
+};
+
+/** Mirrors `RULES_LIMIT` and `RULE_LIMIT` in the native DTO. */
+export const HARNESS_RULE_LIMIT = 200;
+export const HARNESS_RULE_LENGTH = 300;
+const RULE_EFFECTS = ["allow", "deny"] as const;
+
+/** Why the native side would refuse this rule text. Syntax is the harness's answer, not this one's. */
+export function harnessRuleProblem(rule: string): string | null {
+  const text = rule.trim();
+  if (!text) return "Write a rule, such as Bash(npm test).";
+  if (new TextEncoder().encode(text).length > HARNESS_RULE_LENGTH) return `A rule is at most ${HARNESS_RULE_LENGTH} bytes.`;
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(text)) return "A rule cannot contain control characters.";
+  return null;
+}
+
+export type SettingsPermissionRule = { effect: "allow" | "deny"; rule: string };
+
+/** Read saved rules. Order is kept, duplicates collapse, and invalid entries are dropped. */
+export function normalizeHarnessRules(value: unknown): SettingsPermissionRule[] {
+  if (!Array.isArray(value)) return [];
+  const out: SettingsPermissionRule[] = [];
+  for (const entry of value) {
+    const effect = RULE_EFFECTS.find((candidate) => candidate === entry?.effect);
+    const rule = typeof entry?.rule === "string" ? entry.rule.trim() : "";
+    if (!effect || harnessRuleProblem(rule)) continue;
+    if (out.some((kept) => kept.effect === effect && kept.rule === rule)) continue;
+    out.push({ effect, rule });
+    if (out.length >= HARNESS_RULE_LIMIT) break;
+  }
+  return out;
+}
+
+/** Canonical-root rule lists; a relative or control-character path is never a scope. */
+export function normalizeWorkspaceHarnessRules(value: unknown): Record<string, SettingsPermissionRule[]> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  return Object.fromEntries(Object.entries(value).flatMap(([path, entries]) => {
+    if (!path.startsWith("/") || /[\u0000-\u001f\u007f-\u009f]/.test(path)) return [];
+    const rules = normalizeHarnessRules(entries);
+    return rules.length ? [[path, rules]] : [];
+  }));
+}
+
+/** Mirrors `PROTECTED_PATH_LIMIT` and `PROTECTED_PATH_LENGTH` in the native DTO. */
+export const PROTECTED_PATH_LIMIT = 100;
+export const PROTECTED_PATH_LENGTH = 200;
+
+export const DEFAULT_PROTECTED_PATHS: readonly string[] = [
+  "AGENTS.md", "CLAUDE.md", ".glitter/**", ".agents/**",
+  ".env", ".env.*", ".envrc",
+  "*.pem", "*.key", "*.p12", "*.pfx", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519",
+];
+
+/** Why a protected-path pattern would be refused, or null. */
+export function protectedPathProblem(pattern: string): string | null {
+  const text = pattern.trim();
+  if (!text) return "Write a path or pattern, such as .env or secrets/**.";
+  if (new TextEncoder().encode(text).length > PROTECTED_PATH_LENGTH) return `A pattern is at most ${PROTECTED_PATH_LENGTH} bytes.`;
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(text)) return "A pattern cannot contain control characters.";
+  if (text.startsWith("/") || text.startsWith("~")) return "A pattern names a path inside the workspace.";
+  if (text.split("/").some((part) => part === ".." || part === "." || part === "")) return "A pattern cannot contain empty, . or .. parts.";
+  if (/[[\]{}\\"]/.test(text)) return "A pattern may use * and ? only.";
+  if (text === "**" || text === "*") return "That would protect every file; use a narrower pattern.";
+  return null;
+}
+
+/** Saved patterns, valid and unique, in order; undefined (the defaults) when nothing was saved. */
+export function normalizeProtectedPaths(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const out: string[] = [];
+  for (const entry of value) {
+    if (typeof entry !== "string") continue;
+    const text = entry.trim();
+    if (protectedPathProblem(text) || out.includes(text)) continue;
+    out.push(text);
+    if (out.length >= PROTECTED_PATH_LIMIT) break;
+  }
+  return out;
+}
+
+/** The list in effect: what the user saved, or the defaults. */
+export function effectiveProtectedPaths(value: unknown): string[] {
+  return normalizeProtectedPaths(value) ?? [...DEFAULT_PROTECTED_PATHS];
+}
+
+const clamp = (value: unknown, key: keyof HarnessLimits): number => {
+  const { min, max } = HARNESS_LIMITS_BOUNDS[key];
+  if (typeof value !== "number" || !Number.isFinite(value)) return DEFAULT_HARNESS_LIMITS[key];
+  return Math.min(max, Math.max(min, Math.floor(value)));
+};
+
+/** Clamp a persisted or typed run-limits document to the desktop DTO's bounds. */
+export function normalizeHarnessLimits(value: unknown): HarnessLimits {
+  const source = value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+  return {
+    maxSteps: clamp(source.maxSteps, "maxSteps"),
+    maxSubagentSteps: clamp(source.maxSubagentSteps, "maxSubagentSteps"),
+    approvalTtlMs: clamp(source.approvalTtlMs, "approvalTtlMs"),
+    retryElapsedMs: clamp(source.retryElapsedMs, "retryElapsedMs"),
+  };
+}
+
+/** Mirrors `HOOKS_LIMIT`, `HOOK_TOOL_LIMIT` and `HOOK_COMMAND_LIMIT` in the native DTO. */
+export const HARNESS_HOOK_LIMIT = 20;
+export const HARNESS_HOOK_TOOL_LENGTH = 120;
+export const HARNESS_HOOK_COMMAND_LENGTH = 4096;
+
+/** Why the native side would refuse this hook, or null. Newlines and tabs are allowed in a command. */
+export function harnessHookProblem(hook: { tool?: unknown; command?: unknown }): string | null {
+  const tool = typeof hook?.tool === "string" ? hook.tool.trim() : "";
+  const command = typeof hook?.command === "string" ? hook.command.trim() : "";
+  if (!tool) return "Name the tool to run after, or * for every tool.";
+  if (new TextEncoder().encode(tool).length > HARNESS_HOOK_TOOL_LENGTH) return `A tool name is at most ${HARNESS_HOOK_TOOL_LENGTH} bytes.`;
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(tool)) return "A tool name cannot contain control characters.";
+  if (!command) return "Write the command to run, such as npm run format.";
+  if (new TextEncoder().encode(command).length > HARNESS_HOOK_COMMAND_LENGTH) return `A command is at most ${HARNESS_HOOK_COMMAND_LENGTH} bytes.`;
+  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/.test(command)) return "A command cannot contain control characters.";
+  return null;
+}
+
+export function normalizeHarnessHooks(value: unknown): UserHook[] {
+  if (!Array.isArray(value)) return [];
+  const out: UserHook[] = [];
+  for (const entry of value) {
+    const tool = typeof entry?.tool === "string" ? entry.tool.trim() : "";
+    const command = typeof entry?.command === "string" ? entry.command.trim() : "";
+    if (harnessHookProblem({ tool, command })) continue;
+    if (out.some((kept) => kept.tool === tool && kept.command === command)) continue;
+    out.push({ tool, command });
+    if (out.length >= HARNESS_HOOK_LIMIT) break;
+  }
+  return out;
+}
+
+/** Mirrors the host's bounds and the native DTO's diagnostic field limits. */
+export const HARNESS_DIAGNOSTIC_RULES_LIMIT = 12;
+export const HARNESS_DIAGNOSTIC_EXTENSIONS_LIMIT = 10;
+export const HARNESS_DIAGNOSTIC_EXTENSION_LENGTH = 16;
+export const HARNESS_DIAGNOSTIC_COMMAND_LENGTH = 4096;
+export const HARNESS_DIAGNOSTIC_EXTENSIONS_FIELD_LENGTH = HARNESS_DIAGNOSTIC_EXTENSIONS_LIMIT * (HARNESS_DIAGNOSTIC_EXTENSION_LENGTH + 1);
+
+export function harnessDiagnosticProblem(rule: { extensions?: unknown; command?: unknown }): string | null {
+  const extensions = (Array.isArray(rule?.extensions) ? rule.extensions : [])
+    .filter((extension): extension is string => typeof extension === "string")
+    .map((extension) => extension.trim().toLowerCase());
+  if (!extensions.length) return "Name at least one file extension, such as .ts.";
+  if (extensions.length > HARNESS_DIAGNOSTIC_EXTENSIONS_LIMIT) return `At most ${HARNESS_DIAGNOSTIC_EXTENSIONS_LIMIT} extensions per rule.`;
+  for (const extension of extensions) {
+    if (!extension.startsWith(".") || extension.length < 2) return "An extension starts with a dot, such as .ts.";
+    if (new TextEncoder().encode(extension).length > HARNESS_DIAGNOSTIC_EXTENSION_LENGTH) return `An extension is at most ${HARNESS_DIAGNOSTIC_EXTENSION_LENGTH} bytes.`;
+    if (/[\u0000-\u001f\u007f-\u009f]/.test(extension)) return "An extension cannot contain control characters.";
+  }
+  const command = typeof rule?.command === "string" ? rule.command.trim() : "";
+  if (!command) return "Write the command to run, such as npm run typecheck.";
+  if (new TextEncoder().encode(command).length > HARNESS_DIAGNOSTIC_COMMAND_LENGTH) return `A command is at most ${HARNESS_DIAGNOSTIC_COMMAND_LENGTH} bytes.`;
+  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/.test(command)) return "A command cannot contain control characters.";
+  return null;
+}
+
+export function normalizeHarnessDiagnostics(value: unknown): DiagnosticsSettings {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return { enabled: false, rules: [] };
+  const source = value as Record<string, unknown>;
+  if (typeof source.enabled !== "boolean") return { enabled: false, rules: [] };
+  const rules: DiagnosticRule[] = [];
+  for (const entry of (Array.isArray(source.rules) ? source.rules : []) as Array<Record<string, unknown>>) {
+    const extensions = (Array.isArray(entry?.extensions) ? entry.extensions : [])
+      .filter((extension): extension is string => typeof extension === "string")
+      .map((extension) => extension.trim().toLowerCase());
+    const command = typeof entry?.command === "string" ? entry.command.trim() : "";
+    if (harnessDiagnosticProblem({ extensions, command })) continue;
+    if (rules.some((kept) => kept.command === command && kept.extensions.join(",") === extensions.join(","))) continue;
+    rules.push({ extensions, command });
+    if (rules.length >= HARNESS_DIAGNOSTIC_RULES_LIMIT) break;
+  }
+  return { enabled: source.enabled, rules };
+}
+
+/** Mirrors `FALLBACKS_LIMIT` and `FALLBACK_MODEL_LIMIT` in the native DTO. */
+export const MAX_FALLBACK_MODELS = 5;
+export const FALLBACK_MODEL_LIMIT = 200;
+
+export function normalizeHarnessFallbacks(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  const models: string[] = [];
+  for (const entry of value) {
+    if (typeof entry !== "string") continue;
+    const id = entry.trim();
+    if (!id || id.length > FALLBACK_MODEL_LIMIT || seen.has(id)) continue;
+    seen.add(id);
+    models.push(id);
+    if (models.length >= MAX_FALLBACK_MODELS) break;
+  }
+  return models;
+}
+
+export type SettingsPolicy = {
+  rules: SettingsPermissionRule[];
+  workspaceRules: Record<string, SettingsPermissionRule[]>;
+  protectedPaths: string[];
+  limits: HarnessLimits;
+  hooks: UserHook[];
+  diagnostics: DiagnosticsSettings;
+  fallbacks: string[];
+  /** Human-readable reasons an entry was dropped, for a reload notice. */
+  skipped: string[];
+};
+
+function skipped(raw: unknown, kept: number, label: string): string | null {
+  return Array.isArray(raw) && raw.length > kept ? `${raw.length - kept} ${label} skipped` : null;
+}
+
+/** Normalize the Harness fields of one settings document into an applicable policy. */
+export function normalizeSettingsPolicy(raw: unknown): SettingsPolicy {
+  const source = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
+  const rules = normalizeHarnessRules(source.harnessRules);
+  const workspaceRules = normalizeWorkspaceHarnessRules(source.workspaceHarnessRules);
+  const savedProtectedPaths = normalizeProtectedPaths(source.protectedPaths);
+  const protectedPaths = savedProtectedPaths ?? [...DEFAULT_PROTECTED_PATHS];
+  const limits = normalizeHarnessLimits(source.harnessLimits);
+  const hooks = normalizeHarnessHooks(source.harnessHooks);
+  const diagnostics = normalizeHarnessDiagnostics(source.harnessDiagnostics);
+  const fallbacks = normalizeHarnessFallbacks(source.harnessFallbacks);
+  const savedScopes = source.workspaceHarnessRules && typeof source.workspaceHarnessRules === "object" && !Array.isArray(source.workspaceHarnessRules) ? Object.keys(source.workspaceHarnessRules).length : 0;
+  return {
+    rules,
+    workspaceRules,
+    protectedPaths,
+    limits,
+    hooks,
+    diagnostics,
+    fallbacks,
+    skipped: [
+      skipped(source.harnessRules, rules.length, "rule"),
+      savedScopes > Object.keys(workspaceRules).length ? `${savedScopes - Object.keys(workspaceRules).length} workspace rule scope(s) skipped` : null,
+      skipped(source.protectedPaths, savedProtectedPaths?.length ?? 0, "protected path"),
+      skipped(source.harnessHooks, hooks.length, "hook"),
+      skipped(source.harnessDiagnostics && (source.harnessDiagnostics as Record<string, unknown>).enabled === true ? (source.harnessDiagnostics as Record<string, unknown>).rules : undefined, diagnostics.rules.length, "diagnostics rule"),
+      skipped(source.harnessFallbacks, fallbacks.length, "fallback id"),
+    ].filter((reason): reason is string => reason !== null),
+  };
+}

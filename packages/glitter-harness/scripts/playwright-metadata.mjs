@@ -9,6 +9,7 @@ const [packageJson, browsersJson] = await Promise.all([
   readFile(packagePath, "utf8").then(JSON.parse),
   readFile(join(packageRoot, "browsers.json"), "utf8").then(JSON.parse),
 ]);
+export const chromiumRevision = String(browsersJson.browsers.find(({ name }) => name === "chromium").revision);
 
 /** ESM compatibility plus a module directory for Playwright's bundled code. */
 export const STANDALONE_BANNER = `import { createRequire as __glitterCreateRequire } from "node:module";

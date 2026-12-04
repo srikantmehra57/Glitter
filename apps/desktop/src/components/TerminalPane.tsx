@@ -68,7 +68,7 @@ export function TerminalPane() {
         if (disposed) return;
         term = new Terminal({
           cursorBlink: !motionReduced(),
-          fontFamily: css("--font-mono") || "ui-monospace, Menlo, monospace",
+          fontFamily: css("--font-code") || "ui-monospace, Menlo, monospace",
           fontSize: 12,
           scrollback: 5000,
           // xterm renders to canvas; this keeps a text mirror in the live region

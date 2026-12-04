@@ -2,7 +2,7 @@ import { realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { createInterface, type Interface } from "node:readline";
-import { AcpServer } from "./acp/server.js";
+import { AcpServer, type AcpHost } from "./acp/server.js";
 import { HarnessHost, type HarnessModel } from "./harness/host.js";
 import { mcpConfigFingerprints } from "./harness/mcp-config.js";
 import type { McpAuthorization } from "./harness/mcp.js";
@@ -13,6 +13,8 @@ import { diagnostics } from "./redaction.js";
 import type { UserInputRequest, UserInputResponse } from "./protocol.js";
 import { HELP, PERMISSIONS, UsageError, parseArgs, type CliArgs, type PermissionName } from "./cli/args.js";
 import { appDefaults, harnessDataDir, keychainMcpOAuthTokens, loadCredentials } from "./cli/config.js";
+import { writeExportFile } from "./cli/export-file.js";
+import { CliRootPolicy } from "./cli/policy.js";
 import { Renderer, paint, safeText } from "./cli/render.js";
 
 declare const __GLITTER_VERSION__: string;
@@ -21,6 +23,7 @@ const VERSION = typeof __GLITTER_VERSION__ === "string" ? __GLITTER_VERSION__ : 
 type Json = Record<string, unknown>;
 type TurnEnd = { turnId: string; outcome: Json; text: string; questions: UserInputRequest[] };
 type ApprovalEvent = { approvalId: string; sessionId: string; toolName: string; rawArgs?: string; subject?: { kind?: string; path?: string; risk?: string }; availableChoices?: Array<{ choiceId: string; label: string; scopeLabel?: string; decision?: string }> };
+const CLI_HISTORY_PAGE_SIZE = 20;
 
 const PERMISSION_OF: Record<string, PermissionName> = Object.fromEntries(Object.entries(PERMISSIONS).map(([name, mode]) => [mode, name as PermissionName]));
 
@@ -47,13 +50,14 @@ async function main(argv: string[]): Promise<number> {
   const credentials = loadCredentials({ keychain: args.keychain });
   const defaults = appDefaults(undefined, workspaceRoot);
   const dataDir = harnessDataDir();
-  // A terminal has no trust prompt, so the folder is untrusted until a flag says
-  // otherwise: its AGENTS.md, CLAUDE.md and skills stay out of the prompt, as in the app.
-  // --trust alone leaves workspace MCP servers off, because no configuration digest is approved.
-  let authorization: McpAuthorization = { workspaceTrusted: args.trust || args.mcp };
-  if (args.mcp) {
-    const fingerprints = await mcpConfigFingerprints(workspaceRoot, homedir());
-    authorization = { workspaceTrusted: true, ...fingerprints };
+  // A terminal has no trust prompt, so the folder named by -C (or the process
+  // folder) is untrusted until a flag says otherwise. The approval belongs to
+  // that folder only: a thread resumed from another root, or opened by an
+  // editor over ACP, resolves its own root and gets no trust or MCP digest.
+  // --trust alone leaves workspace MCP servers off, with no digest to approve.
+  let targetAuthorization: McpAuthorization | undefined;
+  if (args.trust || args.mcp) {
+    targetAuthorization = { workspaceTrusted: true, ...(args.mcp ? await mcpConfigFingerprints(workspaceRoot, homedir()) : {}) };
   }
 
   // ACP owns stdout as a JSON-RPC stream: no renderer text may reach it, and
@@ -65,38 +69,71 @@ async function main(argv: string[]): Promise<number> {
     : !args.print
       ? new Renderer(process.stdout, process.stdout, { verbose: args.verbose })
       : args.outputFormat === "text" ? new Renderer(process.stdout, process.stderr, { verbose: args.verbose }) : new Renderer(null, null, { verbose: false });
-  const session = new Session(renderer, args);
-  const host = new HarnessHost((event, payload) => {
+  // The policy installs per-root rules into the host; the host asks the policy
+  // for trust. Declare both first so the callbacks can refer to each other.
+  let host: HarnessHost;
+  let session: Session;
+  let policy: CliRootPolicy | undefined;
+  host = new HarnessHost((event, payload) => {
     if (isAcp) acpServer?.onHostEvent(event, payload as Json);
     else session.event(event, payload as Json);
-  }, new SessionStore(dataDir), fetch, {}, () => authorization);
+  }, new SessionStore(dataDir), fetch, {}, (sessionId, root) => policy?.authorization(sessionId, root));
+  const reportProblems = (problems: string[]) => {
+    if (problems.length && !args.print) renderer.notice(`Some saved permission rules were skipped: ${problems.join(" ")}`);
+  };
+  const livePolicy = new CliRootPolicy({
+    targetRoot: workspaceRoot,
+    authorization: targetAuthorization,
+    applySettings: (next) => {
+      reportProblems(host.setPermissionRules(next.rules, next.protectedPaths).problems);
+      host.setLimits(next.limits);
+      host.setHooks(next.hooks);
+      host.setDiagnostics(next.diagnostics);
+      host.setFallbacks(next.fallbacks);
+    },
+    applyWorkspaceRules: (root, rules) => reportProblems(host.setPermissionRules(rules, undefined, root).problems),
+    notice: (message) => renderer.notice(message),
+  });
+  policy = livePolicy;
+  session = new Session(renderer, args, livePolicy);
   session.host = host;
   host.setCredentials(credentials);
   host.setMcpOAuthTokens(keychainMcpOAuthTokens({ keychain: args.keychain }));
-  const ruleProblems = host.setPermissionRules(defaults.rules, defaults.protectedPaths).problems;
-  if (ruleProblems.length && !args.print) renderer.notice(`Some saved permission rules were skipped: ${ruleProblems.join(" ")}`);
-  if (defaults.limits) host.setLimits(defaults.limits);
-  if (defaults.hooks) host.setHooks(defaults.hooks);
-  if (defaults.diagnostics) host.setDiagnostics(defaults.diagnostics);
-  if (defaults.fallbacks) host.setFallbacks(defaults.fallbacks);
 
   try {
     // Reads the model library the app keeps beside the threads.
     if (defaults.modelLibraryMigration) await host.modelLibraryList({ migration: modelLibraryExclusions(defaults.modelLibraryMigration) });
     await host.start();
+    // Threads are read from disk, so listing, forking and exporting need no provider.
+    if (args.command === "sessions") return await listSessions(host, workspaceRoot);
+    if (args.command === "fork") return await forkThread(host, workspaceRoot, args);
+    if (args.command === "export") return await exportThread(host, workspaceRoot, args);
+    if (args.command === "delete") return await deleteThread(host, workspaceRoot, args);
+    if (args.command === "rename") return await renameThread(host, workspaceRoot, args);
+    if (args.command === "pin") return await pinThread(host, workspaceRoot, args);
+    if (args.command === "archive") return await archiveThread(host, workspaceRoot, args);
     if (!configuredProviders(credentials).length) {
       process.stderr.write("glitter: no model provider is set up. Add an API key in Glitter → Settings → Models & providers, or set one such as ANTHROPIC_API_KEY.\n");
       return 1;
     }
     if (args.command === "models") return await listModels(host);
-    if (args.command === "sessions") return await listSessions(host, workspaceRoot);
     if (isAcp) {
+      // The editor can leave a session open for hours: reload before each
+      // operation that reaches policy, including the final approval guard.
+      const acpHost: AcpHost = {
+        startSession: async (options) => { await livePolicy.reloadIfChanged(); return host.startSession(options); },
+        sendTurn: async (options) => { await livePolicy.reloadIfChanged(); return host.sendTurn(options); },
+        cancelTurn: (options) => host.cancelTurn(options),
+        decideApproval: (options) => livePolicy.reloadIfChanged().then(() => host.decideApproval(options)),
+        closeSession: (options) => host.closeSession(options),
+      };
       acpServer = new AcpServer({
-        host,
+        host: acpHost,
         approvalMode: args.permission ? PERMISSIONS[args.permission] : defaults.approvalMode ?? "onRequest",
         modelId: args.model ?? defaults.modelId,
         effort: args.effort ?? defaults.effort,
         validateWorkspace: (cwd) => workspaceProblem(cwd),
+        permissionRootFor: (cwd) => policy.canonicalRoot(cwd),
       });
       // Resolves when the editor closes stdin; the finally below then stops the host.
       await acpServer.run();
@@ -146,7 +183,88 @@ async function listModels(host: HarnessHost): Promise<number> {
 async function listSessions(host: HarnessHost, workspaceRoot: string): Promise<number> {
   const { sessions } = await host.listSessions(workspaceRoot);
   if (!sessions.length) { process.stdout.write("No threads in this folder yet.\n"); return 0; }
-  for (const row of sessions) process.stdout.write(`${row.sessionId}  ${paint.dim(row.updatedAt.slice(0, 16).replace("T", " "))}  ${safeText(row.name ?? "Untitled")}\n`);
+  for (const row of sessions) {
+    const flags = [row.pinned ? "pinned" : "", row.archived ? "archived" : ""].filter(Boolean).join(" ");
+    process.stdout.write(`${row.sessionId}  ${paint.dim(row.updatedAt.slice(0, 16).replace("T", " "))}  ${flags ? `${flags}  ` : ""}${safeText(row.name ?? "Untitled")}\n`);
+  }
+  return 0;
+}
+
+function requireTarget(args: CliArgs): string {
+  if (!args.target) throw new UsageError(`${args.command} needs a thread id.`);
+  return args.target;
+}
+
+/** `glitter fork <id>`: clone a thread of this folder. The source log is never written. */
+async function forkThread(host: HarnessHost, workspaceRoot: string, args: CliArgs): Promise<number> {
+  const { sessionId } = await host.forkSession({ sessionId: requireTarget(args), workspaceRoot });
+  process.stdout.write(args.json ? `${JSON.stringify({ sessionId })}\n` : `${sessionId}\n`);
+  return 0;
+}
+
+/** `glitter export <id>`: the bounded, redacted projection of a saved thread. */
+async function exportThread(host: HarnessHost, workspaceRoot: string, args: CliArgs): Promise<number> {
+  const format = args.format ?? "markdown";
+  const exported: { json: string } | { markdown: string } = await host.exportSession({ sessionId: requireTarget(args), workspaceRoot, format });
+  const body = "json" in exported ? exported.json : exported.markdown;
+  if (args.output) {
+    await writeExportFile(args.output, body, args.force);
+    process.stdout.write(`Wrote ${args.output}\n`);
+    return 0;
+  }
+  if (process.stdout.isTTY) {
+    process.stderr.write("glitter: refusing to print an export to a terminal. Pass --output <path>, or pipe it.\n");
+    return 1;
+  }
+  process.stdout.write(body.endsWith("\n") ? body : `${body}\n`);
+  return 0;
+}
+
+async function confirmDeletion(sessionId: string): Promise<boolean> {
+  const query = `Type DELETE to permanently delete ${sessionId} and its delegated conversations: `;
+  if (!process.stdin.isTTY) return (await readStdin()).trim() === "DELETE";
+  const rl = createInterface({ input: process.stdin, output: process.stdout, terminal: true });
+  try {
+    return await new Promise<boolean>((resolve) => rl.question(query, (answer) => resolve(answer.trim() === "DELETE")));
+  } finally { rl.close(); }
+}
+
+/** `glitter delete <id>`: canonical conversation deletion plus a native cleanup receipt. */
+async function deleteThread(host: HarnessHost, workspaceRoot: string, args: CliArgs): Promise<number> {
+  const sessionId = requireTarget(args);
+  const meta = await findThread(host, sessionId);
+  if (!args.yes && !(await confirmDeletion(sessionId))) {
+    process.stderr.write("glitter: deletion cancelled; nothing was removed.\n");
+    return 1;
+  }
+  const result = await host.deleteSession({ sessionId, workspaceRoot }) as { receipt?: { sessionIds: string[]; nativeManaged: boolean } | null };
+  const count = result.receipt?.sessionIds.length ?? 1;
+  process.stdout.write(`Deleted ${sessionId}${count > 1 ? ` and ${count - 1} delegated conversation${count === 2 ? "" : "s"}` : ""}.\n`);
+  if (meta?.nativeManaged) process.stdout.write("Glitter will finish removing this thread's saved file states and worktree when it next runs.\n");
+  return 0;
+}
+
+async function renameThread(host: HarnessHost, workspaceRoot: string, args: CliArgs): Promise<number> {
+  const sessionId = requireTarget(args);
+  if (!args.title) throw new UsageError("rename needs a title after the thread id.");
+  await host.setSessionMetadata({ sessionId, workspaceRoot, title: args.title, customTitle: true });
+  process.stdout.write(`Renamed ${sessionId} to ${args.title}\n`);
+  return 0;
+}
+
+async function pinThread(host: HarnessHost, workspaceRoot: string, args: CliArgs): Promise<number> {
+  const sessionId = requireTarget(args);
+  const pinned = !args.off;
+  await host.setSessionMetadata({ sessionId, workspaceRoot, pinned });
+  process.stdout.write(`${pinned ? "Pinned" : "Unpinned"} ${sessionId}.\n`);
+  return 0;
+}
+
+async function archiveThread(host: HarnessHost, workspaceRoot: string, args: CliArgs): Promise<number> {
+  const sessionId = requireTarget(args);
+  const archived = !args.off;
+  await host.setSessionMetadata({ sessionId, workspaceRoot, archived });
+  process.stdout.write(`${archived ? "Archived" : "Restored"} ${sessionId}.\n`);
   return 0;
 }
 
@@ -154,16 +272,21 @@ async function listSessions(host: HarnessHost, workspaceRoot: string): Promise<n
 class Session {
   host!: HarnessHost;
   sessionId = "";
+  workspaceRoot = "";
   modelId = "";
   mode = "build";
   approvalMode = "onRequest";
+  /** A message restored by /rewind, sent when the user submits an empty prompt. */
+  draft: string | null = null;
+  /** The backward cursor for /history older. */
+  history: { sessionId: string; before?: string; exhausted: boolean } | null = null;
   private waiting: { turnId: string | null; resolve: (end: TurnEnd) => void } | null = null;
   private questions: UserInputRequest[] = [];
   private turnText = "";
   /** Answers approvals in a chat; headless runs deny them. */
   approve: (approval: ApprovalEvent) => Promise<string> = async () => "deny";
 
-  constructor(private readonly renderer: Renderer, private readonly args: CliArgs) {}
+  constructor(private readonly renderer: Renderer, private readonly args: CliArgs, readonly policy: CliRootPolicy) {}
 
   /** A question the thread was already waiting on when it was resumed. */
   pending: UserInputRequest[] = [];
@@ -171,7 +294,9 @@ class Session {
   private muted = false;
 
   async open(options: { workspaceRoot: string; approvalMode: string; modelId?: string; effort?: string }): Promise<boolean> {
+    await this.policy.reloadIfChanged();
     this.approvalMode = options.approvalMode;
+    this.workspaceRoot = options.workspaceRoot;
     let sessionId = this.args.resume;
     if (this.args.continueLast) {
       sessionId = (await this.host.listSessions(options.workspaceRoot)).sessions[0]?.sessionId;
@@ -180,13 +305,14 @@ class Session {
     if (sessionId) {
       const meta = (await this.host.listSessions()).sessions.find((row) => row.sessionId === sessionId);
       if (!meta) { process.stderr.write(`glitter: no thread ${sessionId}. Run glitter sessions to list them.\n`); return false; }
+      this.workspaceRoot = meta.workspaceRoot;
       // Set first: the thread's history replays as item events while it opens.
       this.sessionId = sessionId;
       this.muted = this.args.print;
       this.renderer.replaying = true;
       let resumed: Json;
       try {
-        resumed = await this.host.resumeSession({ sessionId, workspaceRoot: meta.workspaceRoot, approvalMode: options.approvalMode }) as Json;
+        resumed = await this.host.resumeSession({ sessionId, workspaceRoot: meta.workspaceRoot, permissionWorkspaceRoot: this.policy.canonicalRoot(meta.workspaceRoot), approvalMode: options.approvalMode, ...(this.args.print ? {} : { historyLimit: CLI_HISTORY_PAGE_SIZE }) }) as Json;
       } finally {
         this.muted = false;
         this.renderer.replaying = false;
@@ -201,6 +327,7 @@ class Session {
     }
     const started = await this.host.startSession({
       workspaceRoot: options.workspaceRoot,
+      permissionWorkspaceRoot: this.policy.canonicalRoot(options.workspaceRoot),
       modelId: options.modelId,
       effort: options.effort,
       mode: this.args.mode,
@@ -209,6 +336,35 @@ class Session {
     this.sessionId = String(started.sessionId);
     this.adopt(started);
     return true;
+  }
+
+  /** Attach to a saved thread without replaying it into the terminal. */
+  async switchTo(sessionId: string, workspaceRoot: string): Promise<void> {
+    if (sessionId === this.sessionId && workspaceRoot === this.workspaceRoot) return;
+    await this.policy.reloadIfChanged();
+    const previous = this.sessionId;
+    const previousRoot = this.workspaceRoot;
+    this.sessionId = sessionId;
+    this.muted = true;
+    this.renderer.replaying = false;
+    let resumed: Json;
+    try {
+      resumed = await this.host.resumeSession({ sessionId, workspaceRoot, permissionWorkspaceRoot: this.policy.canonicalRoot(workspaceRoot), approvalMode: this.approvalMode, historyLimit: CLI_HISTORY_PAGE_SIZE }) as Json;
+    } catch (error) {
+      this.sessionId = previous;
+      this.workspaceRoot = previousRoot;
+      throw error;
+    } finally {
+      this.muted = false;
+      this.renderer.replaying = false;
+    }
+    this.workspaceRoot = workspaceRoot;
+    this.adopt(resumed);
+    this.pending = Array.isArray(resumed.userInputs) ? resumed.userInputs as UserInputRequest[] : [];
+    this.questions = [];
+    this.history = null;
+    this.draft = null;
+    if (previous && previous !== sessionId) await this.host.closeSession({ sessionId: previous });
   }
 
   private adopt(result: Json) {
@@ -221,6 +377,7 @@ class Session {
 
   /** Send a prompt and wait for its turn, and any turn its answers start, to end. */
   async run(text: string): Promise<TurnEnd> {
+    await this.policy.reloadIfChanged();
     this.questions = [];
     this.turnText = "";
     const ended = this.nextEnd(null);
@@ -236,6 +393,7 @@ class Session {
 
   /** Continue after the user answered the question a turn ended with. */
   async answer(request: UserInputRequest, response: UserInputResponse): Promise<TurnEnd | null> {
+    await this.policy.reloadIfChanged();
     this.questions = [];
     this.turnText = "";
     const ended = this.nextEnd(null);
@@ -305,6 +463,8 @@ class Session {
     try {
       choiceId = await this.approve(approval);
     } finally {
+      // A deny added while the card was visible must reach the final guard.
+      await this.policy.reloadIfChanged();
       try { this.host.decideApproval({ approvalId: approval.approvalId, choiceId }); } catch { /* expired or already settled */ }
     }
   }
@@ -376,7 +536,15 @@ const CHAT_HELP = `Commands
   /permissions [mode]  Show or set: read-only, ask, auto, full-access
   /compact             Summarize the history to free context
   /sessions            List this folder's threads
+  /history [id]        Show one saved page; /history older goes back
   /resume <id>         Switch to another thread
+  /fork [id]           Fork a thread and switch to the copy
+  /export <id> [opts]  Export saved messages (--format, --output, --force)
+  /rewind <id>          Fork before a turn/message and restore it to the prompt
+  /rename <id> <title>  Set a thread's shared title
+  /pin [id] [on|off]    Pin or unpin a thread
+  /archive [id] [on|off] Archive or restore a thread
+  /delete [id]         Permanently delete a thread and its delegated children
   /status              Show the thread, model and folder
   /exit                Quit`;
 
@@ -394,17 +562,18 @@ async function interactive(session: Session, args: CliArgs, workspaceRoot: strin
     closed = true;
     if (pipedWaiter) { const resolveAnswer = pipedWaiter; pipedWaiter = null; resolveAnswer(null); }
   });
-  const ask = (query: string) => new Promise<string | null>((resolveAnswer) => {
+  const ask = (query: string, fallback?: string) => new Promise<string | null>((resolveAnswer) => {
+    const answered = (answer: string) => answer.trim() ? answer : fallback ?? answer;
     if (!process.stdin.isTTY) {
-      if (pipedLines.length) { out.write(query); resolveAnswer(pipedLines.shift()!); }
+      if (pipedLines.length) { out.write(query); resolveAnswer(answered(pipedLines.shift()!)); }
       else if (closed) resolveAnswer(null);
-      else { out.write(query); pipedWaiter = resolveAnswer; }
+      else { out.write(query); pipedWaiter = (answer) => resolveAnswer(answer === null ? null : answered(answer)); }
       return;
     }
     if (closed) return resolveAnswer(null);
     const onClose = () => resolveAnswer(null);
     rl.once("close", onClose);
-    rl.question(query, (answer) => { rl.off("close", onClose); resolveAnswer(answer); });
+    rl.question(query, (answer) => { rl.off("close", onClose); resolveAnswer(answered(answer)); });
   });
 
   session.approve = async (approval) => approvalPrompt(approval, ask);
@@ -432,17 +601,22 @@ async function interactive(session: Session, args: CliArgs, workspaceRoot: strin
   }
   let next: string | null = args.prompt || null;
   while (true) {
-    const line = next ?? await ask(paint.accent("› "));
+    if (session.draft) {
+      const draft = safeText(session.draft).replace(/\s+/g, " ").trim();
+      process.stdout.write(`${paint.dim("Draft:")} ${draft.slice(0, 500)}${draft.length > 500 ? "…" : ""}\n`);
+    }
+    const line = next ?? await ask(paint.accent("› "), session.draft ?? undefined);
     next = null;
     if (line === null) break;
     interrupts = 0;
     const text = line.trim();
     if (!text) continue;
     if (text.startsWith("/")) {
-      const keepGoing = await command(text, session, workspaceRoot);
+      const keepGoing = await command(text, session, ask);
       if (!keepGoing) break;
       continue;
     }
+    session.draft = null;
     try {
       let end: TurnEnd | null = await session.run(text);
       while (end) {
@@ -468,8 +642,76 @@ function banner(session: Session, workspaceRoot: string) {
   process.stdout.write(`${paint.dim(`${session.modelId || "default model"} · ${session.mode} · ${session.permission} · /help for commands`)}\n\n`);
 }
 
+type ThreadRow = Awaited<ReturnType<HarnessHost["listSessions"]>>["sessions"][number];
+
+async function findThread(host: HarnessHost, sessionId: string): Promise<ThreadRow | undefined> {
+  return (await host.listSessions()).sessions.find((row) => row.sessionId === sessionId);
+}
+
+function historyEntry(item: Json): string {
+  const kind = typeof item.kind === "string" ? item.kind : "entry";
+  const itemId = typeof item.itemId === "string" ? item.itemId : "";
+  const turnId = typeof item.turnId === "string" ? item.turnId : "";
+  const label = kind === "userMessage" ? "You" : kind === "agentMessage" ? "Assistant" : kind === "taskChecklist" ? "Plan" : kind === "toolCall" ? "Tool" : kind;
+  let text = typeof item.text === "string" ? item.text : "";
+  if (kind === "toolCall" && typeof item.tool === "string") text = item.tool;
+  if (kind === "taskChecklist" && Array.isArray(item.plan)) text = `${item.plan.filter((row) => row && typeof row === "object" && (row as Json).status === "completed").length}/${item.plan.length} complete`;
+  const shown = safeText(text).replace(/\s+/g, " ").trim().slice(0, 500);
+  return `  ${paint.dim(`[${safeText(turnId || "—")}]`)} ${safeText(label)} ${paint.dim(safeText(itemId))}${shown ? `: ${shown}` : ""}`;
+}
+
+/** Print one bounded, oldest-first page and keep its exclusive backward cursor. */
+async function showHistory(session: Session, value: string): Promise<void> {
+  const parts = value.split(/\s+/).filter(Boolean);
+  const older = parts.length === 1 && parts[0] === "older";
+  if (parts.length > 1 || (older && !session.history)) {
+    process.stdout.write("Usage: /history [id]  |  /history older\n");
+    return;
+  }
+  let sessionId = session.sessionId;
+  let before: string | undefined;
+  if (older) {
+    if (session.history!.exhausted || !session.history!.before) {
+      process.stdout.write("Beginning of thread.\n");
+      return;
+    }
+    sessionId = session.history!.sessionId;
+    before = session.history!.before;
+  } else if (parts[0]) {
+    sessionId = parts[0];
+    const meta = await findThread(session.host, sessionId);
+    if (!meta) throw new Error(`No thread ${sessionId}. Run /sessions to list them.`);
+    if (meta.workspaceRoot !== session.workspaceRoot) throw new Error("That thread belongs to another workspace.");
+  }
+  const page = await session.host.sessionHistory({ sessionId, before, limit: CLI_HISTORY_PAGE_SIZE });
+  process.stdout.write(`${paint.bold(`Thread ${safeText(sessionId)}`)} — ${page.items.length} saved ${page.items.length === 1 ? "entry" : "entries"}, oldest first\n`);
+  for (const item of page.items) process.stdout.write(`${historyEntry(item)}\n`);
+  const exhausted = page.exhausted || !page.items.length;
+  const first = page.items[0]?.itemId;
+  session.history = { sessionId, before: typeof first === "string" ? first : undefined, exhausted };
+  process.stdout.write(exhausted ? "Beginning of thread.\n" : "Older entries: /history older\n");
+}
+
+/** Find a user message by item id or turn id, walking bounded pages backward. */
+async function findRewindMessage(host: HarnessHost, sessionId: string, selector: string): Promise<Json | undefined> {
+  let before: string | undefined;
+  let byTurn: Json | undefined;
+  for (;;) {
+    const page = await host.sessionHistory({ sessionId, before, limit: CLI_HISTORY_PAGE_SIZE });
+    for (const item of page.items) {
+      if (item.kind !== "userMessage") continue;
+      if (item.itemId === selector) return item;
+      if (item.turnId === selector) byTurn = item;
+    }
+    if (page.exhausted || !page.items.length) return byTurn;
+    const first = page.items[0]?.itemId;
+    before = typeof first === "string" ? first : undefined;
+    if (!before) return byTurn;
+  }
+}
+
 /** Run one slash command. Returns false to quit. */
-async function command(text: string, session: Session, workspaceRoot: string): Promise<boolean> {
+async function command(text: string, session: Session, ask: (query: string) => Promise<string | null>): Promise<boolean> {
   const [name, ...rest] = text.slice(1).split(/\s+/);
   const value = rest.join(" ").trim();
   const out = process.stdout;
@@ -482,9 +724,12 @@ async function command(text: string, session: Session, workspaceRoot: string): P
         out.write(`${CHAT_HELP}\n`);
         return true;
       case "new": {
-        const started = await host.startSession({ workspaceRoot, modelId: session.modelId || undefined, mode: session.mode, approvalMode: session.approvalMode }) as Json;
+        await session.policy.reloadIfChanged();
+        const started = await host.startSession({ workspaceRoot: session.workspaceRoot, permissionWorkspaceRoot: session.policy.canonicalRoot(session.workspaceRoot), modelId: session.modelId || undefined, mode: session.mode, approvalMode: session.approvalMode }) as Json;
         const previous = session.sessionId;
         session.sessionId = String(started.sessionId);
+        session.history = null;
+        session.draft = null;
         if (previous) await host.closeSession({ sessionId: previous });
         out.write(`${paint.dim(`New thread ${session.sessionId}`)}\n`);
         return true;
@@ -525,21 +770,98 @@ async function command(text: string, session: Session, workspaceRoot: string): P
         out.write(`${paint.dim("Compacting…")}\n`);
         return true;
       case "sessions":
-        await listSessions(host, workspaceRoot);
+        await listSessions(host, session.workspaceRoot);
+        return true;
+      case "history":
+        await showHistory(session, value);
         return true;
       case "resume": {
         if (!value) { out.write("Usage: /resume <id>\n"); return true; }
-        const meta = (await host.listSessions()).sessions.find((row) => row.sessionId === value);
-        if (!meta) { out.write(`No thread ${value}.\n`); return true; }
-        await host.resumeSession({ sessionId: value, workspaceRoot: meta.workspaceRoot, approvalMode: session.approvalMode });
-        const previous = session.sessionId;
-        session.sessionId = value;
-        if (previous && previous !== value) await host.closeSession({ sessionId: previous });
+        const meta = await findThread(host, value);
+        if (!meta) { out.write(`No thread ${safeText(value)}.\n`); return true; }
+        if (meta.sessionId === session.sessionId) { out.write(`${paint.dim(`Already in ${value}`)}\n`); return true; }
+        await session.switchTo(value, meta.workspaceRoot);
         out.write(`${paint.dim(`Resumed ${safeText(meta.name ?? value)}`)}\n`);
         return true;
       }
+      case "fork": {
+        const sourceId = value || session.sessionId;
+        if (/\s/.test(sourceId)) { out.write("Usage: /fork [id]\n"); return true; }
+        const meta = await findThread(host, sourceId);
+        if (!meta) throw new Error(`No thread ${sourceId}. Run /sessions to list them.`);
+        if (meta.workspaceRoot !== session.workspaceRoot) throw new Error("That thread belongs to another workspace.");
+        const forked = await host.forkSession({ sessionId: sourceId, workspaceRoot: session.workspaceRoot }) as Json;
+        const forkedId = String(forked.sessionId);
+        out.write(`${paint.dim(`Forked ${sourceId} as ${forkedId}. Conversation only; files unchanged.`)}\n`);
+        await session.switchTo(forkedId, meta.workspaceRoot);
+        return true;
+      }
+      case "export": {
+        if (!value) { out.write("Usage: /export <id> [--format markdown|json] [--output <path>] [--force]\n"); return true; }
+        const exported = parseArgs(["export", ...rest]);
+        const meta = await findThread(host, exported.target ?? "");
+        if (!meta) throw new Error(`No thread ${exported.target}. Run /sessions to list them.`);
+        if (meta.workspaceRoot !== session.workspaceRoot) throw new Error("That thread belongs to another workspace.");
+        await exportThread(host, session.workspaceRoot, exported);
+        return true;
+      }
+      case "rewind": {
+        if (!value || /\s/.test(value)) { out.write("Usage: /rewind <turn-id-or-message-id>\n"); return true; }
+        const sourceId = session.sessionId;
+        const meta = await findThread(host, sourceId);
+        if (!meta) throw new Error("This thread is no longer available.");
+        const message = await findRewindMessage(host, sourceId, value);
+        if (!message || typeof message.text !== "string" || !message.text) throw new Error(`No user message matches ${safeText(value)}. Use /history to find a turn or message id.`);
+        const turnId = typeof message.turnId === "string" ? message.turnId : undefined;
+        if (!turnId) throw new Error("That message has no saved turn boundary.");
+        const forked = await host.forkSession({ sessionId: sourceId, workspaceRoot: meta.workspaceRoot, cutTurnId: turnId }) as Json;
+        const forkedId = String(forked.sessionId);
+        out.write(`${paint.dim(`Rewound ${sourceId} as ${forkedId} before ${safeText(turnId)}. Files unchanged.`)}\n`);
+        await session.switchTo(forkedId, meta.workspaceRoot);
+        session.draft = message.text;
+        out.write(`${paint.dim("The message is back in the prompt; submit an empty line to send it.")}\n`);
+        return true;
+      }
+      case "rename": {
+        const sessionId = rest[0];
+        const title = rest.slice(1).join(" ").trim();
+        if (!sessionId || !title) { out.write("Usage: /rename <id> <title>\n"); return true; }
+        await host.setSessionMetadata({ sessionId, workspaceRoot: session.workspaceRoot, title, customTitle: true });
+        out.write(`${paint.dim(`Renamed ${sessionId} to ${title}`)}\n`);
+        return true;
+      }
+      case "pin": case "archive": {
+        const sessionId = rest[0] || session.sessionId;
+        const mode = rest[1];
+        if (rest.length > 2 || (mode !== undefined && mode !== "on" && mode !== "off")) { out.write(`Usage: /${name} [id] [on|off]\n`); return true; }
+        const enabled = mode !== "off";
+        await host.setSessionMetadata({ sessionId, workspaceRoot: session.workspaceRoot, [name === "pin" ? "pinned" : "archived"]: enabled });
+        out.write(`${paint.dim(`${name === "pin" ? enabled ? "Pinned" : "Unpinned" : enabled ? "Archived" : "Restored"} ${sessionId}`)}\n`);
+        return true;
+      }
+      case "delete": {
+        const sessionId = value || session.sessionId;
+        if (/\s/.test(sessionId)) { out.write("Usage: /delete [id]\n"); return true; }
+        const meta = await findThread(host, sessionId);
+        out.write(`${paint.yellow("Permanently delete")} ${sessionId} and its delegated conversations? Type DELETE to confirm.\n`);
+        const answer = await ask(paint.accent("Confirm › "));
+        if (answer === null || answer.trim() !== "DELETE") { out.write("Deletion cancelled; nothing was removed.\n"); return true; }
+        const result = await host.deleteSession({ sessionId, workspaceRoot: session.workspaceRoot }) as { receipt?: { sessionIds: string[]; nativeManaged: boolean } | null };
+        const count = result.receipt?.sessionIds.length ?? 1;
+        out.write(`${paint.dim(`Deleted ${sessionId}${count > 1 ? ` and ${count - 1} delegated conversation${count === 2 ? "" : "s"}` : ""}.`)}\n`);
+        if (meta?.nativeManaged) out.write("Glitter will finish removing this thread's saved file states and worktree when it next runs.\n");
+        if (sessionId === session.sessionId) {
+          const started = await host.startSession({ workspaceRoot: session.workspaceRoot, permissionWorkspaceRoot: session.policy.canonicalRoot(session.workspaceRoot), modelId: session.modelId || undefined, mode: session.mode, approvalMode: session.approvalMode }) as Json;
+          session.sessionId = String(started.sessionId);
+          session.history = null;
+          session.draft = null;
+          session.pending = [];
+          out.write(`${paint.dim(`New thread ${session.sessionId}`)}\n`);
+        }
+        return true;
+      }
       case "status":
-        out.write(`Thread       ${session.sessionId}\nModel        ${session.modelId || "default"}\nMode         ${session.mode}\nPermissions  ${session.permission}\nFolder       ${workspaceRoot}\n`);
+        out.write(`Thread       ${session.sessionId}\nModel        ${session.modelId || "default"}\nMode         ${session.mode}\nPermissions  ${session.permission}\nFolder       ${session.workspaceRoot}\n`);
         return true;
       default:
         out.write(`Unknown command /${name}. Type /help.\n`);

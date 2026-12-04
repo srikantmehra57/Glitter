@@ -14,25 +14,16 @@ async function bundle(entry) {
   return import(pathToFileURL(outfile).href);
 }
 
-const { planAnchorFor, showTerminalReceipt, groupAgentRuns, hasVisibleReply, estimateTurnTokens, trailingWork, describeLive, stepFromItem: toStep, agentCounts, backgroundAgents, describeAgents, computeVirtualWindow, estimateRunHeight, stabilizeRuns, editedPaths, activitySummary, activityTitle } = await bundle('apps/desktop/src/lib/agent.ts');
+const { dockedChecklist, showTerminalReceipt, groupAgentRuns, hasVisibleReply, estimateTurnTokens, trailingWork, describeLive, stepFromItem: toStep, agentCounts, backgroundAgents, describeAgents, computeVirtualWindow, estimateRunHeight, stabilizeRuns, editedPaths, activitySummary, activityTitle } = await bundle('apps/desktop/src/lib/agent.ts');
 const { formatTokens, formatDuration, formatBytes } = await bundle('apps/desktop/src/lib/format.ts');
 
-const items = (...ids) => ids.map((itemId) => ({ itemId, kind: 'toolCall', status: 'completed' }));
-const plan = (...texts) => texts.map((text, index) => ({ id: String(index), text, status: 'pending' }));
-
-test('a new plan anchors at the latest transcript item', () => {
-  assert.equal(planAnchorFor({ items: items('a', 'b') }, plan('one', 'two')), 'b');
-});
-
-test('status-only plan updates keep the original anchor', () => {
-  const thread = { items: items('a', 'b', 'c', 'd'), plan: plan('one', 'two'), planAnchor: 'b' };
-  const next = plan('one', 'two').map((item, index) => ({ ...item, status: index ? 'inProgress' : 'completed' }));
-  assert.equal(planAnchorFor(thread, next), 'b');
-});
-
-test('a rewritten plan moves to where it was rewritten', () => {
-  const thread = { items: items('a', 'b', 'c'), plan: plan('one', 'two'), planAnchor: 'a' };
-  assert.equal(planAnchorFor(thread, plan('one', 'three')), 'c');
+test('only an unfinished checklist belonging to the active turn docks', () => {
+  const checklist = { itemId: 't1:checklist', kind: 'taskChecklist', turnId: 't1', status: 'inProgress', plan: [{ id: 'p', text: 'Inspect', status: 'pending' }] };
+  const thread = { status: 'running', activeTurnId: 't1', items: [checklist] };
+  assert.equal(dockedChecklist(thread), checklist);
+  assert.equal(dockedChecklist({ ...thread, activeTurnId: 't2' }), undefined);
+  assert.equal(dockedChecklist({ ...thread, status: 'idle' }), undefined);
+  assert.equal(dockedChecklist({ ...thread, items: [{ ...checklist, plan: [] }] }), undefined);
 });
 
 test('terminal receipts show only for the latest idle run', () => {
@@ -189,7 +180,7 @@ test('workflow agents count from the host vocabulary, and a finished workflow ha
   assert.equal(agentCounts(failed).cancelled, 1);
   assert.deepEqual(backgroundAgents([running, failed]).map((item) => item.status), ['inProgress']);
   assert.equal(describeAgents([running]), 'Waiting on 3 agents · 2 done');
-  assert.equal(describeAgents([{ itemId: 's', kind: 'subagent', status: 'inProgress', objective: 'Audit security' }]), 'Waiting on agent: Audit security');
+  assert.equal(describeAgents([{ itemId: 's', kind: 'subagent', status: 'inProgress', objective: 'Audit security' }]), 'Waiting on Guard: Audit security');
 });
 
 test('stored output bytes format compactly', () => {
@@ -206,6 +197,16 @@ test('older history prepends with held items winning', async () => {
     mergeHistoryItems([held], [{ itemId: 'a', kind: 'userMessage', status: 'completed' }, { itemId: 'b', kind: 'toolCall', status: 'completed', text: 'stale' }]),
     [{ itemId: 'a', kind: 'userMessage', status: 'completed' }, held],
   );
+});
+
+test('loading the original page reanchors a live checklist and keeps its latest rows', async () => {
+  const { mergeHistoryItems } = await bundle('apps/desktop/src/lib/agent.ts');
+  const live = { itemId: 'plan', kind: 'taskChecklist', plan: [{ text: 'Revised', status: 'completed' }] };
+  const old = { ...live, plan: [{ text: 'Original', status: 'pending' }] };
+  const before = { itemId: 'before' };
+  const after = { itemId: 'after' };
+  const newest = { itemId: 'newest' };
+  assert.deepEqual(mergeHistoryItems([newest, live], [before, old, after]), [before, live, after, newest]);
 });
 
 test('session-list time filters cut off at day, week, and month', async () => {

@@ -411,12 +411,12 @@ test('edit-and-resend forks before the edited turn then sends the revision in th
       { itemId: 'u2', kind: 'userMessage', status: 'completed', turnId: 't2', text: 'second' },
     ] }],
     forkThread: async (sessionId, options) => { calls.push({ fork: sessionId, options }); return 'h-fork'; },
-    sendPrompt: async (options) => { calls.push({ send: options, composer: store.getState().composer }); return true; },
+    sendPrompt: async (options) => { calls.push({ send: options, draft: store.getState().drafts['thread:h-fork'] }); return true; },
   });
   await store.getState().editAndResend('s1', 't2', 'revised', [], []);
   assert.deepEqual(calls[0], { fork: 's1', options: { cutTurnId: 't2', firstMessage: false } });
-  assert.equal(calls[1].composer, 'revised', 'the revision is placed in the composer before sending');
-  assert.deepEqual(calls[1].send, { resetTaskState: true });
+  assert.equal(calls[1].draft.text, 'revised');
+  assert.deepEqual(calls[1].send, { sessionId: 'h-fork', resetTaskState: true });
   calls.length = 0;
   await store.getState().editAndResend('s1', 't1', 'revised first', [], []);
   assert.deepEqual(calls[0].options, { cutTurnId: 't1', firstMessage: true }, 'editing the first message is labelled separately');
@@ -424,6 +424,49 @@ test('edit-and-resend forks before the edited turn then sends the revision in th
   store.setState({ threads: store.getState().threads.map((item) => ({ ...item, historyExhausted: false })) });
   await store.getState().editAndResend('s1', 't1', 'revised in a window', [], []);
   assert.equal(calls[0].options.firstMessage, false, 'a partial window cannot prove the edited message is the first');
+});
+
+test('edit-and-resend targets the fork when selection changes during resume', async () => {
+  const { store, calls, images, refs } = await rewindStore();
+  const opening = deferred();
+  const resume = deferred();
+  const bridge = globalThis.storeBridge;
+  globalThis.storeBridge = async (method, params) => {
+    if (method === 'resumeSession' && params.sessionId === 'fork-1') {
+      opening.resolve();
+      await resume.promise;
+    }
+    return bridge(method, params);
+  };
+  const send = store.getState().editAndResend('s1', 't2', 'Edited text', images, refs);
+  await opening.promise;
+  await store.getState().selectThread('s1');
+  resume.resolve();
+  await send;
+  const request = calls.find((call) => call.method === 'sendTurn');
+  assert.equal(request.params.sessionId, 'fork-1');
+  assert.match(request.params.text, /Edited text/);
+  assert.match(request.params.text, /src\/a\.ts/);
+  assert.equal(request.params.images[0].base64Data, images[0].base64Data);
+  assert.equal(store.getState().composer, 'Keep my draft');
+});
+
+test('automation changes reach the current agent and are replayed after reconnect', async () => {
+  const store = await frontendStore();
+  workspace(store);
+  const calls = [];
+  globalThis.storeBridge = async (method, params) => { calls.push([method, params]); return {}; };
+  const hooks = [{ tool: 'read_file', command: 'echo read' }];
+  const diagnostics = { enabled: true, rules: [{ extensions: ['.ts'], command: 'npm run typecheck' }] };
+  await store.getState().commitSettings({ harnessHooks: hooks, harnessDiagnostics: diagnostics, harnessFallbacks: ['provider/backup'] });
+  assert.deepEqual(calls.find(([method]) => method === 'harnessHooks')[1].hooks, hooks);
+  assert.deepEqual(calls.find(([method]) => method === 'harnessDiagnostics')[1].rules, diagnostics.rules);
+  calls.length = 0;
+  globalThis.storeEvent('bridgeExit', {});
+  await store.getState().applyHarnessHooks();
+  await store.getState().applyHarnessDiagnostics();
+  await store.getState().applyHarnessFallbacks();
+  assert.deepEqual(calls.map(([method]) => method), ['harnessHooks', 'harnessDiagnostics', 'harnessFallbacks']);
 });
 
 test('rewind forks before a message and hands its text back to the composer', async () => {
@@ -1194,6 +1237,55 @@ test('failed deletion keeps the thread and draft available for retry', async () 
   assert.equal(store.getState().threads.length, 0);
 });
 
+test('a threadDeleted receipt clears desktop-local state and keeps a tombstone', async () => {
+  const store = await frontendStore();
+  workspace(store);
+  globalThis.storeBridge = async () => ({});
+  store.setState({
+    threads: [
+      { sessionId: 's1', workspacePath: '/repo', title: 'Gone', status: 'idle', opened: true, items: [] },
+      { sessionId: 's2', workspacePath: '/repo', title: 'Kept', status: 'idle', opened: true, items: [] },
+    ],
+    selectedSessionId: 's1',
+    composer: 'deleted draft',
+    drafts: { 'thread:s1': { text: 'old', images: [] }, 'thread:s2': { text: 'keep', images: [] } },
+    lineComments: { 'thread:s1': [{ path: 'a.ts', line: 1, text: 'gone' }], 'thread:s2': [] },
+    threadMeta: { s1: { title: 'Gone' }, s2: { title: 'Kept' } },
+  });
+  globalThis.storeEvent('threadDeleted', {
+    receipt: { receiptId: 'del-1', sessionIds: ['s1'], workspaceRoots: ['/repo'], nativeManaged: true, state: 'complete', createdAt: new Date().toISOString() },
+    remainingWorkspaceRoots: ['/repo'],
+  });
+  assert.deepEqual(store.getState().threads.map((thread) => thread.sessionId), ['s2']);
+  assert.equal(store.getState().selectedSessionId, null);
+  assert.equal(store.getState().drafts['thread:s1'], undefined);
+  assert.equal(store.getState().drafts['thread:s2'].text, 'keep');
+  assert.equal(store.getState().lineComments['thread:s1'], undefined);
+  assert.equal(store.getState().threadMeta.s1.deleted, true);
+  assert.equal(store.getState().threadMeta.s1.archived, true);
+});
+
+test('rename, pin and archive persist the shared thread metadata', async () => {
+  const store = await frontendStore();
+  workspace(store);
+  const calls = [];
+  globalThis.storeBridge = async (method, params) => { calls.push([method, params]); return {}; };
+  store.setState({ threads: [{ sessionId: 's1', workspacePath: '/repo', title: 'Old', status: 'idle', opened: true, items: [] }] });
+  store.getState().renameThread('s1', 'Shared title');
+  store.getState().pinThread('s1');
+  store.getState().archiveThread('s1');
+  await sleep(0);
+  assert.equal(store.getState().threads[0].title, 'Shared title');
+  assert.equal(store.getState().threads[0].customTitle, true);
+  assert.equal(store.getState().threads[0].pinned, true);
+  assert.equal(store.getState().threads[0].archived, true);
+  assert.deepEqual(calls, [
+    ['setSessionMetadata', { sessionId: 's1', title: 'Shared title', customTitle: true }],
+    ['setSessionMetadata', { sessionId: 's1', pinned: true }],
+    ['setSessionMetadata', { sessionId: 's1', archived: true }],
+  ]);
+});
+
 test('removing a workspace releases every session it owned', async () => {
   const store = await frontendStore();
   workspace(store);
@@ -1708,20 +1800,25 @@ test('a session that fails to start takes its new worktree with it', async () =>
   globalThis.removeWorktree = undefined;
 });
 
-test('a worktree is removed with its last thread, not while another thread still uses it', async () => {
+test('worktree removal belongs to the native deletion receipt, not the renderer', async () => {
   const store = await frontendStore(); workspace(store);
   const removed = [];
+  const deleted = [];
   globalThis.removeWorktree = async (grant) => { removed.push(grant); return { branch: 'muse/one', branchKept: true }; };
+  globalThis.storeBridge = async (method, params) => {
+    if (method === 'deleteSession') deleted.push(params.sessionId);
+    return { deleted: true, receipt: { receiptId: `del-${params.sessionId}`, sessionIds: [params.sessionId], workspaceRoots: ['/repo'], nativeManaged: true, state: 'complete', createdAt: new Date().toISOString() } };
+  };
   globalThis.readGit = () => git([]);
   const worktree = { grantId: 'wt1', path: '/worktrees/one', branch: 'muse/one', base: 'main', workspaceId: 'w' };
   const row = (sessionId, extra = {}) => ({ sessionId, workspacePath: '/repo', title: sessionId, status: 'idle', opened: true, items: [], ...extra });
   store.setState({ selectedSessionId: 'a', threads: [row('a', { worktree }), row('b', { worktree }), row('local')] });
   store.getState().deleteThread('a'); await sleep(5);
-  assert.deepEqual(removed, []);
   store.getState().deleteThread('local'); await sleep(5);
-  assert.deepEqual(removed, [], 'a Local thread never removes anything');
   store.getState().deleteThread('b'); await sleep(5);
-  assert.deepEqual(removed, ['wt1']);
+  assert.deepEqual(deleted, ['a', 'local', 'b']);
+  assert.deepEqual(removed, [], 'the renderer never deletes native worktree files');
+  globalThis.storeEvent('threadCleanup', { receiptId: 'del-b', level: 'info', message: 'Worktree removed. Branch muse/one was kept because it has commits that are not on another branch.' });
   assert.match(store.getState().error, /Branch muse\/one was kept/);
   globalThis.removeWorktree = undefined;
 });
@@ -1761,6 +1858,31 @@ test('worktree threads are listed again through their own grant after a relaunch
   const restored = threads.find((item) => item.sessionId === 's-wt');
   assert.deepEqual(restored.worktree, worktree); assert.equal(restored.workspacePath, '/repo'); assert.equal(restored.title, 'Parallel fix');
   assert.equal(threads.find((item) => item.sessionId === 's-local').worktree, undefined);
+});
+
+test('desktop thread metadata migrates only absent shared fields and then yields to them', async () => {
+  const store = await frontendStore(); workspace(store); musePresent(store);
+  store.setState({ threadMeta: {
+    's-migrate': { title: 'Local title', customTitle: true, pinned: true, archived: true, order: 9 },
+    's-shared': { title: 'Stale local', customTitle: true, pinned: true, archived: false, order: 1 },
+  } });
+  const migrated = [];
+  globalThis.readGit = () => git([]);
+  globalThis.storeBridge = async (method, params) => {
+    if (method === 'setSessionMetadata') { migrated.push(params); return {}; }
+    if (method !== 'listSessions') return {};
+    return { sessions: [
+      { sessionId: 's-migrate', workspaceRoot: '/repo', title: 'Host title', updatedAt: '2026-12-01T00:00:00Z' },
+      { sessionId: 's-shared', workspaceRoot: '/repo', title: 'Shared title', customTitle: true, pinned: false, archived: true, order: 5, updatedAt: '2026-12-01T00:00:00Z' },
+    ] };
+  };
+  await store.getState().loadWorkspaceThreads('w');
+  assert.deepEqual(migrated, [{ sessionId: 's-migrate', title: 'Local title', customTitle: true, pinned: true, archived: true, order: 9, onlyIfAbsent: true }]);
+  const shared = store.getState().threads.find((thread) => thread.sessionId === 's-shared');
+  assert.equal(shared.title, 'Shared title');
+  assert.equal(shared.pinned, false);
+  assert.equal(shared.archived, true);
+  assert.equal(shared.order, 5);
 });
 
 test('thread shortcuts follow sidebar order within the selected workspace', async () => {
@@ -1881,6 +2003,7 @@ test('archiving the selected thread preserves its draft and the workspace draft'
     drafts: { 'thread:s1': { text: 'older thread draft' }, 'project:w': { text: 'workspace draft' } },
   });
   store.getState().archiveThread('s1');
+  await sleep(0);
   assert.equal(store.getState().selectedSessionId, null);
   assert.equal(store.getState().composer, 'workspace draft');
   assert.equal(store.getState().drafts['thread:s1'].text, 'live thread draft');

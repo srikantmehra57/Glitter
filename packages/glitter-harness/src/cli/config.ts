@@ -5,8 +5,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { PROVIDERS, nativeProviderCredentials, type ProviderCredentials } from "../harness/providers.js";
 import { nativeMcpOAuthCredentials, type McpOAuthCredentials } from "../harness/mcp-oauth.js";
-import type { PermissionRule } from "../harness/permission/rules.js";
-import { normalizeProtectedPaths } from "../harness/permission/protected.js";
+import { normalizeHarnessLimits, normalizeProtectedPaths, normalizeSettingsPolicy, type DiagnosticsSettings, type HarnessLimits, type SettingsPermissionRule, type SettingsPolicy, type UserHook } from "../settings-policy.js";
 import { modelLibraryMigrationFromSettings, type ModelLibraryMigration } from "../model-library-migration.js";
 
 /**
@@ -25,6 +24,8 @@ export function appDataDir(home = homedir(), platform = process.platform): strin
   if (platform === "darwin") return join(home, "Library", "Application Support", APP_IDENTIFIER);
   return join(process.env.XDG_DATA_HOME || join(home, ".local", "share"), APP_IDENTIFIER);
 }
+
+export const settingsFilePath = () => join(appDataDir(), "glitter.json");
 
 /** The Harness session folder. `GLITTER_HARNESS_DIR` wins, as it does for the app's agent process. */
 export function harnessDataDir(env: NodeJS.ProcessEnv = process.env): string {
@@ -145,91 +146,80 @@ export type AppDefaults = {
   modelId?: string;
   effort?: string;
   approvalMode?: string;
-  rules: PermissionRule[];
+  /** Settings → Permissions' global rules. Workspace rules are installed separately, by canonical root. */
+  rules: SettingsPermissionRule[];
+  /** The canonical-root rules for the workspace passed to `appDefaults`; absent when no root was given. */
+  workspaceRules?: SettingsPermissionRule[];
   /** Settings → Permissions' protected paths; absent means the defaults. */
   protectedPaths?: string[];
-  /** Settings → Permissions' run limits; absent means the built-in defaults. The host clamps each value. */
-  limits?: { maxSteps?: number; maxSubagentSteps?: number; approvalTtlMs?: number; retryElapsedMs?: number };
-  /** Settings → Permissions' post-tool hooks; absent means none. The host bounds the set. */
-  hooks?: { tool: string; command: string }[];
-  /** Settings → Permissions' post-edit diagnostics; absent means disabled. The host bounds the set. */
-  diagnostics?: { enabled: boolean; rules: { extensions: string[]; command: string }[] };
-  /** Settings → Models & providers' fallback chain; absent means none. The host bounds it. */
+  /** Settings → Permissions' run limits, normalized to the shared bounds. */
+  limits?: HarnessLimits;
+  /** Settings → Permissions' post-tool hooks; absent means none. */
+  hooks?: UserHook[];
+  /** Settings → Permissions' post-edit diagnostics; absent means disabled. */
+  diagnostics?: DiagnosticsSettings;
+  /** Settings → Models & providers' fallback chain; absent means none. */
   fallbacks?: string[];
 };
 
-/** The app's saved defaults and permission rules from its settings file. */
-export function appDefaults(file = join(appDataDir(), "glitter.json"), workspaceRoot?: string): AppDefaults {
-  let settings: Record<string, unknown> = {};
+/**
+ * The settings root that owns a workspace's rules and trust. An app-managed
+ * worktree inherits its source workspace through the native hashed-root layout;
+ * no worktree's `.git` file is read to make that decision.
+ */
+export function canonicalWorkspaceRoot(workspaceRoot: string, file = settingsFilePath()): string {
   try {
-    const parsed = JSON.parse(readFileSync(file, "utf8")) as { settings?: unknown };
-    if (parsed.settings && typeof parsed.settings === "object" && !Array.isArray(parsed.settings)) settings = parsed.settings as Record<string, unknown>;
-  } catch {
-    return { rules: [] };
-  }
-  const text = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : undefined);
-  const scopes = settings.workspaceHarnessRules;
-  let scoped: unknown;
-  if (workspaceRoot && scopes && typeof scopes === "object" && !Array.isArray(scopes)) {
-    const records = scopes as Record<string, unknown>;
+    const parsed = JSON.parse(readFileSync(file, "utf8")) as { settings?: { workspaceHarnessRules?: unknown } };
+    const records = parsed.settings?.workspaceHarnessRules;
+    if (!records || typeof records !== "object" || Array.isArray(records)) return workspaceRoot;
     const stores = [join(dirname(file), "worktrees"), join(dirname(dirname(file)), "com.musecode.desktop", "worktrees")].flatMap((store) => {
       try { return [realpathSync(store)]; } catch { return []; }
     });
     // Match the native repo_key layout without trusting a worktree's .git file.
-    const origin = Object.keys(records).find((root) => stores.some((store) => dirname(workspaceRoot) === join(store, createHash("sha256").update(root).digest("hex").slice(0, 16))));
-    scoped = records[origin ?? workspaceRoot];
+    return Object.keys(records).find((root) => stores.some((store) => dirname(workspaceRoot) === join(store, createHash("sha256").update(root).digest("hex").slice(0, 16)))) ?? workspaceRoot;
+  } catch {
+    return workspaceRoot;
   }
-  const rules = [settings.harnessRules, scoped].flatMap((entries) => Array.isArray(entries)
-    ? (entries as Array<{ effect?: unknown; rule?: unknown }>)
-      .filter((entry) => entry && (entry.effect === "allow" || entry.effect === "deny") && typeof entry.rule === "string")
-      .map((entry) => ({ effect: entry.effect as "allow" | "deny", rule: entry.rule as string }))
-    : []);
+}
+
+/** The app's saved defaults from its settings file, normalized exactly like Settings. */
+export function appDefaults(file = settingsFilePath(), workspaceRoot?: string): AppDefaults {
+  let settings: Record<string, unknown>;
+  try {
+    const parsed = JSON.parse(readFileSync(file, "utf8")) as { settings?: unknown };
+    settings = parsed.settings && typeof parsed.settings === "object" && !Array.isArray(parsed.settings) ? parsed.settings as Record<string, unknown> : {};
+  } catch {
+    return { rules: [] };
+  }
+  const policy = normalizeSettingsPolicy(settings);
+  const text = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : undefined);
+  const canonical = workspaceRoot ? canonicalWorkspaceRoot(workspaceRoot, file) : undefined;
   const modelId = text(settings.defaultModel);
   const modelLibraryMigration = "modelLibraryMigration" in settings || "hiddenModels" in settings || "hiddenProviders" in settings ? modelLibraryMigrationFromSettings(settings) : undefined;
-  const limits = (() => {
-    if (!settings.harnessLimits || typeof settings.harnessLimits !== "object" || Array.isArray(settings.harnessLimits)) return undefined;
-    const source = settings.harnessLimits as Record<string, unknown>;
-    const picked: AppDefaults["limits"] = {};
-    for (const key of ["maxSteps", "maxSubagentSteps", "approvalTtlMs", "retryElapsedMs"] as const) {
-      const value = source[key];
-      if (typeof value === "number" && Number.isFinite(value)) picked[key] = value;
-    }
-    return Object.keys(picked).length ? picked : undefined;
-  })();
-  const hooks = Array.isArray(settings.harnessHooks)
-    ? (settings.harnessHooks as Array<{ tool?: unknown; command?: unknown }>)
-      .filter((entry) => entry && typeof entry.tool === "string" && typeof entry.command === "string" && entry.tool.trim() && entry.command.trim())
-      .map((entry) => ({ tool: (entry.tool as string).trim(), command: (entry.command as string).trim() }))
-    : [];
-  const fallbacks = Array.isArray(settings.harnessFallbacks)
-    ? [...new Set((settings.harnessFallbacks as unknown[])
-      .filter((id): id is string => typeof id === "string")
-      .map((id) => id.trim())
-      .filter((id) => id && id.length <= 200))].slice(0, 5)
-    : [];
-  const savedDiagnostics = settings.harnessDiagnostics;
-  const diagnostics = savedDiagnostics && typeof savedDiagnostics === "object" && !Array.isArray(savedDiagnostics) && (savedDiagnostics as Record<string, unknown>).enabled === true
-    ? {
-      enabled: true,
-      rules: (Array.isArray((savedDiagnostics as Record<string, unknown>).rules) ? (savedDiagnostics as Record<string, unknown>).rules as Array<Record<string, unknown>> : [])
-        .filter((rule) => typeof rule?.command === "string" && Array.isArray(rule.extensions))
-        .map((rule) => ({
-          extensions: (rule.extensions as unknown[]).filter((extension): extension is string => typeof extension === "string").map((extension) => extension.trim().toLowerCase()),
-          command: (rule.command as string).trim(),
-        })),
-    }
-    : undefined;
   return {
     ...(modelLibraryMigration ? { modelLibraryMigration } : {}),
     ...(Array.isArray(settings.protectedPaths) ? { protectedPaths: normalizeProtectedPaths(settings.protectedPaths) } : {}),
-    ...(limits ? { limits } : {}),
-    ...(hooks.length ? { hooks } : {}),
-    ...(diagnostics ? { diagnostics } : {}),
-    ...(fallbacks.length ? { fallbacks } : {}),
+    ...(settings.harnessLimits && typeof settings.harnessLimits === "object" ? { limits: normalizeHarnessLimits(settings.harnessLimits) } : {}),
+    ...(policy.hooks.length ? { hooks: policy.hooks } : {}),
+    ...(policy.diagnostics.enabled ? { diagnostics: policy.diagnostics } : {}),
+    ...(policy.fallbacks.length ? { fallbacks: policy.fallbacks } : {}),
     // Harness models are `provider/model`. An id saved for an earlier agent has no provider and is ignored.
     ...(modelId?.includes("/") ? { modelId } : {}),
     ...(text(settings.defaultEffort) ? { effort: text(settings.defaultEffort) } : {}),
     ...(text(settings.defaultApprovalMode) ? { approvalMode: text(settings.defaultApprovalMode) } : {}),
-    rules,
+    rules: policy.rules,
+    ...(canonical ? { workspaceRules: policy.workspaceRules[canonical] ?? [] } : {}),
   };
+}
+
+/** Read one settings document into an effective policy; malformed input throws so the last narrow policy stays. */
+export function readSettingsPolicy(file = settingsFilePath()): SettingsPolicy {
+  let raw: string;
+  try {
+    raw = readFileSync(file, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return normalizeSettingsPolicy({});
+    throw error;
+  }
+  return normalizeSettingsPolicy((JSON.parse(raw) as { settings?: unknown }).settings);
 }

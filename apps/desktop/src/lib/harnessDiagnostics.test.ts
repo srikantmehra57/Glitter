@@ -10,7 +10,8 @@ describe("normalizeHarnessDiagnostics", () => {
     expect(normalizeHarnessDiagnostics(undefined)).toEqual({ enabled: false, rules: [] });
     expect(normalizeHarnessDiagnostics("x")).toEqual({ enabled: false, rules: [] });
     expect(normalizeHarnessDiagnostics({ rules: [{ extensions: [".ts"], command: "tsc" }] })).toEqual({ enabled: false, rules: [] });
-    expect(normalizeHarnessDiagnostics({ enabled: false, rules: [{ extensions: [".ts"], command: "tsc" }] })).toEqual({ enabled: false, rules: [] });
+    const rules = [{ extensions: [".ts"], command: "tsc" }];
+    expect(normalizeHarnessDiagnostics({ enabled: false, rules })).toEqual({ enabled: false, rules });
   });
 
   it("keeps valid rules in order, lowercases extensions, drops invalid and duplicates, and caps the count", () => {

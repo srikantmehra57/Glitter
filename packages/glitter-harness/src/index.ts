@@ -89,7 +89,7 @@ async function ensureBrowser(): Promise<BrowserManager> {
   if (!browserLoading) browserLoading = (async () => {
     const { BrowserManager, browserExtension } = await import("./browser.js");
     const manager = new BrowserManager((event, payload) => emit(event, payload));
-    harness.registry.register(browserExtension(manager));
+    harness.registry.register(browserExtension(manager, (sessionId) => harness.visibleSessionId(sessionId)));
     browser = manager;
     return manager;
   })();
@@ -241,7 +241,7 @@ const LIFECYCLE = new Set(["ping", "detect", "startHost", "stopHost"]);
 
 function queueKey(method: string, params: Record<string, unknown>) {
   if (method.startsWith("chatGpt")) return "chatgpt";
-  if (["browserOpen", "browserControl", "browserClose"].includes(method)) return `browser:${String(params.workspaceRoot ?? "")}`;
+  if (["browserOpen", "browserControl", "browserClose", "browserCloseWorkspace"].includes(method)) return `browser:${String(params.workspaceRoot ?? "")}`;
   // Suggestions never hold a session queue: a suggestion may run while a turn does.
   if (method === "suggest") return `suggest:${typeof params.workspaceRoot === "string" ? params.workspaceRoot : ""}`;
   if (LIFECYCLE.has(method)) return "lifecycle";
@@ -356,6 +356,14 @@ async function dispatchBrowser(method: string, params: Record<string, unknown>) 
   const { parseBrowserControl } = await import("./browser.js");
   const workspaceRoot = typeof params.workspaceRoot === "string" ? params.workspaceRoot : "";
   if (!workspaceRoot.trim()) throw new Error("A workspace root is required for browser control.");
+  // Native-only verb. Settle the revoked sessions so queued turns cannot reopen their pages.
+  if (method === "browserCloseWorkspace") {
+    const sessions = Array.isArray(params.sessionIds) ? params.sessionIds.filter((id): id is string => typeof id === "string") : [];
+    const closed = await Promise.allSettled([manager.closeWorkspace(workspaceRoot), ...sessions.map((id) => harness.closeSession({ sessionId: id }))]);
+    for (const id of sessions) harnessAuthorizations.delete(id);
+    if (closed[0].status === "rejected") throw closed[0].reason;
+    return { closed: true };
+  }
   const sessionId = typeof params.sessionId === "string" && params.sessionId ? params.sessionId : undefined;
   if (method === "browserClose") return manager.control(workspaceRoot, { action: "close" }, { sessionId });
   if (method === "browserOpen") {
@@ -376,7 +384,7 @@ async function dispatchBrowser(method: string, params: Record<string, unknown>) 
 }
 
 async function dispatch(method: string, params: Record<string, unknown>) {
-  if (["browserOpen", "browserControl", "browserClose"].includes(method)) return dispatchBrowser(method, params);
+  if (["browserOpen", "browserControl", "browserClose", "browserCloseWorkspace"].includes(method)) return dispatchBrowser(method, params);
   if (method === "ping") return { pong: true };
   if (method === "detect") {
     // The agent ships with the app; it is ready once a provider is configured.
@@ -568,9 +576,21 @@ async function dispatchHarness(method: string, params: Record<string, unknown>) 
     }
     case "deleteSession": {
       const deleted = await harness.deleteSession({ sessionId, workspaceRoot });
+      await browser?.control(workspaceRoot, { action: "close" }, { sessionId });
       harnessAuthorizations.delete(sessionId);
       return deleted;
     }
+    case "setSessionMetadata":
+      return harness.setSessionMetadata({
+        sessionId,
+        workspaceRoot,
+        title: typeof params.title === "string" ? params.title : undefined,
+        customTitle: typeof params.customTitle === "boolean" ? params.customTitle : undefined,
+        pinned: typeof params.pinned === "boolean" ? params.pinned : undefined,
+        archived: typeof params.archived === "boolean" ? params.archived : undefined,
+        order: typeof params.order === "number" && Number.isFinite(params.order) ? params.order : undefined,
+        onlyIfAbsent: params.onlyIfAbsent === true,
+      });
     case "exportSession":
       return harness.exportSession({ sessionId, workspaceRoot, format: typeof params.format === "string" ? params.format : undefined });
     case "sessionHistory":

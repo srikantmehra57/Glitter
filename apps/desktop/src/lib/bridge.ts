@@ -9,7 +9,7 @@ import { MOCK_FILES, MOCK_GIT, MOCK_GIT_GRAPH, MOCK_MODELS, MOCK_THREADS, mockAd
 import type { ProviderStatus } from "./providers";
 export type { ProviderStatus } from "./providers";
 import type { DiagnosticsSnapshot, EditorChoice, SupportPaths, ThemeMode, BrowserControlResult, BrowserFrame, BrowserStateEvent, Model, UserModelEntry } from "./types";
-import type { AgentId, AgentSessionConfig, ApprovalRequest, CatalogEntry, CatalogInstallResult, CatalogList, CatalogRemoveResult, GithubPreview, MarketplaceSource, PluginInstallOutcome, PluginLibrary, PluginUpdate, ContextUsage, Detection, DroppedFile, GitBranch, GitGraph, GoalState, HarnessMcpConfig, HarnessMcpConfigServer, HarnessMcpOAuthStatus, HarnessMcpReview, HarnessMcpScope, HarnessMcpServerInput, ModelCall, PlanItem, PullRequest, GitReview, GitReviewRequest, GitSnapshot, SessionConfig, SessionMetadata, SnapshotRestore, ThreadWorktree, TokenUsage, TranscriptItem, TurnSnapshot, UserInputRequest, WorkspaceFile, WorktreeRemoval, OrchestratorProbeResult, OrchestratorRole, OrchestratorRoute } from "./types";
+import type { AgentId, AgentSessionConfig, ApprovalRequest, CatalogEntry, CatalogInstallResult, CatalogList, CatalogRemoveResult, DeletionReceipt, GithubPreview, MarketplaceSource, PluginInstallOutcome, PluginLibrary, PluginUpdate, ContextUsage, Detection, DroppedFile, GitBranch, GitGraph, GoalState, HarnessMcpConfig, HarnessMcpConfigServer, HarnessMcpOAuthStatus, HarnessMcpReview, HarnessMcpScope, HarnessMcpServerInput, ModelCall, PlanItem, PullRequest, GitReview, GitReviewRequest, GitSnapshot, SessionConfig, SessionMetadata, SnapshotRestore, ThreadWorktree, TokenUsage, TranscriptItem, TurnSnapshot, UserInputRequest, WorkspaceFile, WorktreeRemoval, OrchestratorProbeResult, OrchestratorRole, OrchestratorRoute } from "./types";
 
 /**
  * The payload each bridge event carries, declared once here instead of being
@@ -29,6 +29,8 @@ export interface BridgeEventPayloads {
   sessionTitle: { sessionId: string; title: string };
   sessionName: { sessionId: string; name: string };
   sessionRow: { session: SessionMetadata };
+  threadDeleted: { receipt: DeletionReceipt; remainingWorkspaceRoots?: string[] };
+  threadCleanup: { receiptId: string; level: "info" | "warning"; message: string };
   sessionStatus: { sessionId: string; status: string };
   sessionModel: { sessionId: string; modelId: string; providerId?: string };
   sessionApprovalMode: { sessionId: string; mode: SessionConfig["approvalMode"] };
@@ -36,7 +38,7 @@ export interface BridgeEventPayloads {
   approvalUpdated: { sessionId?: string; approvalId: string; availableChoices: ApprovalRequest["availableChoices"] };
   approvalResolved: { sessionId?: string; approvalId: string };
   agentConfig: { sessionId: string; config: AgentSessionConfig };
-  sessionFacts: { sessionId: string; plan?: PlanItem[]; goal?: GoalState | null; context?: ContextUsage | null; usage?: TokenUsage | null; branch?: string | null };
+  sessionFacts: { sessionId: string; turnId?: string; plan?: PlanItem[]; goal?: GoalState | null; context?: ContextUsage | null; usage?: TokenUsage | null; branch?: string | null };
   /** One model call the Harness made in the running turn. The app keeps them as that turn's trajectory. */
   modelCall: { sessionId: string; turnId: string; call: ModelCall };
   /** A routed turn's decision, emitted before its first stage starts. */
@@ -248,6 +250,11 @@ function mockBridge(method: string, params: Record<string, unknown>): unknown {
           updatedAt: thread.updatedAt,
           status: thread.status === "running" ? "running" : "idle",
           turnCount: thread.items.length,
+          title: thread.title,
+          customTitle: thread.customTitle,
+          pinned: thread.pinned,
+          archived: thread.archived,
+          order: thread.order,
           modelId: "anthropic/claude-sonnet-5",
           activeTurnId: thread.activeTurnId ?? null,
         })),
@@ -342,6 +349,8 @@ function mockBridge(method: string, params: Record<string, unknown>): unknown {
       return { fallbacks: Array.isArray(params.models) ? params.models : [] };
     case "deleteSession":
       return { deleted: true };
+    case "setSessionMetadata":
+      return { sessionId: params.sessionId, metadata: Object.fromEntries(["title", "customTitle", "pinned", "archived", "order"].filter((key) => key in params).map((key) => [key, params[key]])) };
     case "forkSession":
       return { sessionId: `preview-${Date.now()}` };
     case "exportSession": {

@@ -1,8 +1,8 @@
-import { chmodSync, readFileSync } from "node:fs";
+import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
-import { metadataPlugin, STANDALONE_BANNER } from "./playwright-metadata.mjs";
+import { chromiumRevision, metadataPlugin, STANDALONE_BANNER } from "./playwright-metadata.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -17,6 +17,7 @@ await build({
   banner: { js: `#!/usr/bin/env node\n${STANDALONE_BANNER}` },
   logLevel: "info",
 });
+writeFileSync(join(here, "..", "dist", "chromium-revision"), chromiumRevision);
 
 // The `glitter` command: the same Harness engine, driven from a terminal.
 const { version } = JSON.parse(readFileSync(join(here, "..", "package.json"), "utf8"));

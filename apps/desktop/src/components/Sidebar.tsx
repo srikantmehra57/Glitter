@@ -1,7 +1,7 @@
 import { memo, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { Archive, Bug, ChartColumn, ChevronRight, ChevronsUpDown, Copy, Download, ExternalLink, FileText, Folder, FolderOpen, GitBranch, GitFork, Keyboard, LoaderCircle, LogOut, Mail, MailOpen, MessagesSquare, MoreHorizontal, Palette, Pencil, Pin, PinOff, RotateCcw, Settings, ShieldCheck, Trash2, X } from "lucide-react";
-import { ComposeGlyph, MeasureGlyph, PlusGlyph, SearchGlyph, SidebarGlyph, TuneGlyph } from "./Glyph";
+import { Archive, Bug, Ellipsis, ChartColumn, ChevronRight, ChevronsUpDown, Copy, Download, ExternalLink, FileText, Folder, FolderOpen, GitBranch, GitFork, Keyboard, LoaderCircle, LogOut, Mail, MailOpen, MessagesSquare, Palette, Pencil, Pin, PinOff, RotateCcw, Settings, ShieldCheck, Trash2, X } from "lucide-react";
+import { ComposeGlyph, MeasureGlyph, PlusGlyph, SearchGlyph, SidebarGlyph, SettingsGlyph } from "./Glyph";
 import { formatTokens, isMacPlatform, needsAttention, relativeTime, threadMatches, worktreeRemovalNote } from "../lib/format";
 import { openPath } from "../lib/bridge";
 import { describeError } from "../lib/errors";
@@ -317,7 +317,7 @@ function ThreadItemView({ row, active, menuOpen, renaming, dragging, dropTarget,
               if (event.key === "ArrowDown" && !menuOpen) { event.preventDefault(); actions.showMenu(row.sessionId); }
             }}
           >
-            <MoreHorizontal size={14} />
+            <Ellipsis size={14} />
           </button>
         </>
       )}
@@ -803,7 +803,7 @@ export function Sidebar({ onOpenThreads }: { onOpenThreads?: () => void } = {}) 
           <div className={`sidebar-rail-more${railPop.closing ? " closing" : ""}`} aria-hidden={railPop.closing || undefined} inert={railPop.closing}>
             <button className="icon-btn" aria-label="New thread" data-tooltip={`New thread  ${shortcutText("new-thread")}`} disabled={s.starting || !workspace} onClick={newThread}><ComposeGlyph size={16} /></button>
             <button className="icon-btn" aria-label="Open workspace" data-tooltip={`Open workspace  ${shortcutText("open-workspace")}`} onClick={() => void s.chooseProject()}><PlusGlyph size={16} /></button>
-            <button className="icon-btn" aria-label="Settings" data-tooltip={`Settings  ${shortcutText("settings")}`} onClick={() => openSettings()}><TuneGlyph size={16} /></button>
+            <button className="icon-btn" aria-label="Settings" data-tooltip={`Settings  ${shortcutText("settings")}`} onClick={() => openSettings()}><SettingsGlyph size={16} /></button>
             <SidebarUsage />
           </div>
         ) : null}
@@ -932,7 +932,7 @@ export function Sidebar({ onOpenThreads }: { onOpenThreads?: () => void } = {}) 
                       if (event.key === "ArrowDown" && wsMenu !== item.id) { event.preventDefault(); setMenu(null); setWsMenu(item.id); }
                       if (event.key === "Escape" && wsMenu === item.id) { event.preventDefault(); setWsMenu(null); }
                     }}
-                  ><MoreHorizontal size={14} /></button>
+                  ><Ellipsis size={14} /></button>
                 </div>
                 {menuShown ? <WorkspaceMenu workspace={item} editor={s.editor ?? "default"} closing={wsMenuPop.closing} onClose={() => closeWorkspaceMenu(item.id)} onPick={(action) => workspaceAction(item, action)} /> : null}
               </div>
@@ -1029,11 +1029,11 @@ export function Sidebar({ onOpenThreads }: { onOpenThreads?: () => void } = {}) 
                 <button type="button" role="menuitem" onClick={() => openSettings("Theme")}><Palette size={13} aria-hidden="true" />App theme</button>
                 <button type="button" role="menuitem" onClick={() => openSettings("Usage")}><ChartColumn size={13} aria-hidden="true" />Usage stats</button>
                 <button type="button" role="menuitem" onClick={() => openSettings("Shortcuts")}><Keyboard size={13} aria-hidden="true" />Commands &amp; shortcuts</button>
-                <button type="button" role="menuitem" onClick={() => openSettings()}><Settings size={13} aria-hidden="true" />Settings<span className="menu-hint">{shortcutText("settings")}</span></button>
+                <button type="button" role="menuitem" onClick={() => openSettings()}><SettingsGlyph size={13} />Settings<span className="menu-hint">{shortcutText("settings")}</span></button>
               </div>
             ) : null}
             <SidebarUsage showToday />
-            <button type="button" className="icon-btn" aria-label="Settings" data-tooltip={`Settings  ${shortcutText("settings")}`} data-tooltip-side="top" data-tooltip-align="end" onClick={() => openSettings()}><TuneGlyph size={16} /></button>
+            <button type="button" className="icon-btn" aria-label="Settings" data-tooltip={`Settings  ${shortcutText("settings")}`} data-tooltip-side="top" data-tooltip-align="end" onClick={() => openSettings()}><SettingsGlyph size={16} /></button>
           </div>
         </div>
       </div>

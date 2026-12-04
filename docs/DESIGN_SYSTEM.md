@@ -21,21 +21,24 @@ document should be corrected.
    molten light, *the seam*, is the only signal: it marks what is chosen,
    focused or live (the open thread, the chosen row, the focused composer, the
    running turn). Nothing else glows; there are no gradient fills, no sparkle
-   marks, no decorative blobs. The sidebar sits on the shell, which can show
+   marks, no decorative blobs. The one ambient exception is the opt-in sidebar
+   wash ("Tint the sidebar"). The sidebar sits on the shell, which can show
    the window's own material. Live agent state uses `thinking-orbs`
    (`components/Orb.tsx`) on the live line and the seam travelling along the
    composer's top edge.
 3. **Desktop, not web.** Overlay titlebar, dense lists, real menus and palettes. The default type is the system face; Appearance → Font can switch the interface to the bundled Inter face or another face already installed on the Mac. Fonts never load from a remote service.
-4. **Density with hierarchy.** Developer sessions are long. Prefer 13px body, tight rows, collapsed tools. Hierarchy from contrast and spacing, not cards.
+4. **Density with hierarchy.** Developer sessions are long. Prefer 13px body,
+   tight rows and collapsed tools. Reserve slabs for prompts, decisions and recovery.
 5. **One vocabulary.** Workspace, Thread, Agent, Provider, Model, Run, Plan, Changes, Terminal.
 6. **Every control is real.** Hidden > disabled > fake.
 7. **Providers first.** Glitter's built-in agent uses the model providers the
    user connects. External agent CLIs are not presented as providers.
-8. **Two voices of type, no serif.** Words — what *you* write, what the agent
-   *answers*, every title — are the system sans; the *work* the agent does —
-   steps, paths, numbers, facts — is mono. Weight and size carry hierarchy, not
-   a third face. Section names and indices are
-   engraved: small mono capitals.
+8. **One face, no serif, no mono in the interface.** Everything the interface
+   sets — what *you* write, what the agent *answers*, titles, steps, paths,
+   numbers, facts, labels — is the interface sans. Weight, size, colour and
+   tabular figures carry hierarchy, never a second face. Section names are
+   engraved: small sans capitals. Monospace exists only inside content that
+   needs a character grid (code blocks, diffs, the terminal).
 
 ---
 
@@ -96,6 +99,9 @@ the interface resolves to dark, including the dark half of `system`.
 |---|---|
 | `--bg` | Window under-layer |
 | `--shell`, `--shell-opacity` | The surface behind the sidebar: `--bg`, or `--bg` tinted with the accent. `lib/theme.ts` sets the opacity (0–1) of the layer that paints it; below 1 the window's material shows through |
+| `--wash-light`, `--wash-key`, `--wash-foot`, `--wash-grain` | The tint's light: its hue (`--glow-b` mixed 60% with the accent), the key light's peak alpha (26% dark, 20% light), the foot light's (10% / 7%) and the 3% grain that dithers it |
+| `--sidebar-wash` | "Tint the sidebar": grain over a key light from above and a pool at the foot, laid over the shell under the sidebar's rows and Settings' rail. Alpha only, so translucency still shows through. The key light is sized in pixels so it is spent above the Workspaces label at any window height |
+| `--wash-meta` | Tertiary lifted 60% toward secondary. The tinted sidebar and Settings rail take it as their `--tertiary`, so labels and timestamps keep AA over the wash |
 | `--surface`, `--surface-2`, `--surface-3` | Solid panels, raised rows, wells, from lowest to highest — where transcript, code and diff content lives |
 | `--ink` | Primary text |
 | `--secondary` | Secondary text |
@@ -124,7 +130,12 @@ the interface resolves to dark, including the dark half of `system`.
 
 **Accents.** `ember` (Ember) is the default: molten gold, the colour of the seam
 in the mark. The accent is the seam, the check on a chosen row, focus, links and
-live state — **never a button fill**. Primary buttons and Send are ink slabs
+live state — **never a button fill**. The accent reaches every surface through
+the seam, never through fills: the open thread and the open Settings page (a
+vertical seam mark and the icon in `--accent-text`), the chosen tab of every
+tab strip (a short seam under the tile), each dialog's top edge, the home's
+title rule, markdown list markers (`--accent-text`) and a scrollbar thumb under
+the pointer. Primary buttons and Send are ink slabs
 (`--ink` with `--on-ink`) in every accent; `--accent-fill` is flat and kept for
 checkboxes and switch tracks. `mono` (Monochrome) makes the seam paper-white,
 and seven optional palettes (`blue`, `violet`,
@@ -144,23 +155,29 @@ WCAG AA (4.5:1). It must not carry a second hardcoded color palette.
 
 ```
 --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", system-ui, sans-serif;
---font-mono: "SF Mono", "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
+--font-code: "SF Mono", "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
 ```
 
-**Two voices.** Seam sets words in the sans and work in mono. There is no
-serif anywhere in the interface; titles and your messages stand out by size
-and weight, never by a different face.
+**One interface face.** Everything the interface sets is `--font-sans`: your
+messages, titles, reply prose, rows, controls, menus, and the agent's work too —
+step targets, paths, commands, branch names, prices, durations, token counts,
+timestamps, shortcuts and receipt facts. Numbers use
+`font-variant-numeric: tabular-nums` so counts and times still line up. There
+is no serif and no mono voice; size, weight and colour carry hierarchy.
 
 | Voice | Face | Where |
 |---|---|---|
-| Words | `--font-sans` | Your messages (weight 500), titles, reply prose, rows, controls, menus — everything that is not work |
-| The agent's work | `--font-mono` | Step targets, paths, commands, branch names, prices, durations, token counts, receipt facts |
-| Engraved | `--font-mono`, `--text-2xs`, weight 500, `--label-tracking` (0.08em), uppercase, `--tertiary` | Section labels (Workspaces, a menu's heading, Changes, Terminal), table headers, the changed-files card head. The `.engraved` utility class carries it. The home (a new thread) carries no mono at all |
+| Interface | `--font-sans` | Everything: words, the agent's work, facts, chips, inline code, kbd hints |
+| Engraved | `--font-sans`, `--text-2xs`, weight 500, `--label-tracking` (0.08em), uppercase, `--tertiary` | Section labels (Workspaces, a menu's heading, Changes, Terminal), table headers, the changed-files card head. The `.engraved` utility class carries it |
+| Code grid | `--font-code` | Only text that must hold a character grid: fenced code blocks and their line numbers, diffs, the file viewer, the git graph, tool output wells, the approval's and question's preformatted blocks, a child's result text, and the terminal emulator |
 
-Appearance → Font changes `--font-sans`, and with it every title and your
-messages; the mono voice stays.
+`--font-code` is not a voice: never use it for a label, count, path, chip or
+heading. The browser's own monospace for `code`, `kbd`, `samp` and `pre` is
+reset to the interface face (`:where(code, kbd, samp, pre, tt)`), so a bare
+element never brings mono back. Appearance → Font changes `--font-sans`, and
+with it the whole interface.
 
-`--font-sans` is the interface face. It starts as the system stack above. Appearance → Font (`uiFont`, stacks in `lib/fonts.ts`, applied by `resolveTheme` as the `--font-sans` property) can replace it. The declaration in `styles.css` stays the System stack, so the first paint matches the default. Code, diffs, the terminal and every other `--font-mono` surface keep that face.
+`--font-sans` is the interface face. It starts as the system stack above. Appearance → Font (`uiFont`, stacks in `lib/fonts.ts`, applied by `resolveTheme` as the `--font-sans` property) can replace it. The declaration in `styles.css` stays the System stack, so the first paint matches the default. Code blocks, diffs and the terminal keep `--font-code`.
 
 | Choice | Face |
 |---|---|
@@ -186,8 +203,8 @@ reading prose in replies (`.prose`, 14px body with its own heading steps).
 
 | Token | Size | Use |
 |---|---|---|
-| `--text-2xs` | 10.5px | Engraved labels, tags, counts, kbd hints, mono facts in meta lines |
-| `--text-xs` | 11px | Captions, timestamps, mono facts (receipts, durations) |
+| `--text-2xs` | 10.5px | Engraved labels, tags, counts, kbd hints, facts in meta lines |
+| `--text-xs` | 11px | Captions, timestamps, facts (receipts, durations) |
 | `--text-sm` | 12px | Help text, meta lines, small buttons, notes, step rows |
 | `--text-md` | 13px | Body, row labels, controls, nav rows — the default |
 | `--text-lg` | 15px | Panel titles, the model picker's provider name, the browser's empty-state title |
@@ -207,8 +224,8 @@ reading prose in replies (`.prose`, 14px body with its own heading steps).
 | Section heading in a page | sans | `--text-md` | 600 | -0.01em |
 | Body | sans | `--text-md` | 400 | -0.01em |
 | Compact | sans | `--text-sm` | 400 | 0 |
-| Engraved label | mono | `--text-2xs` | 500 | 0.08em, uppercase |
-| Facts | mono | `--text-xs` | 400 | 0 |
+| Engraved label | sans | `--text-2xs` | 500 | 0.08em, uppercase |
+| Facts | sans, tabular figures | `--text-xs` | 400 | 0 |
 
 ---
 
@@ -264,8 +281,8 @@ round knobs.
 ## Borders and elevation
 
 Hierarchy comes from the stone ladder, a 1px border and deep, soft shadows. A
-raised slab — the composer, a suggestion card, the changed-files card, an
-Overview card, a popover — carries **the bevel**: one warm highlight along its
+raised slab — the composer, a suggestion card, the changed-files card, a
+popover — carries **the bevel**: one warm highlight along its
 top edge (`inset 0 1px 0 var(--glass-edge)`). Use `--shadow-sm` for hairline
 lift, `--shadow` for slabs on the page, and `--shadow-pop` for popovers, the
 palette and dialogs. Each theme defines its own values.
@@ -287,16 +304,72 @@ Banners are slabs with a 2px status seam down their leading edge, never washes.
 ## Iconography
 
 Two sets, one weight. **Seam glyphs** (`components/Glyph.tsx`) are the app's
-own marks for its chrome — the title bar's panel controls (Browser, Terminal,
-Files, Monitor, Changes), the sidebar's toggle, Search, New thread, Open
-workspace, Usage and Settings (two tuning sliders, not a gear), the project
-selector's folder, the branch, and the composer's Attach (a plain plus),
-Mention, Send and Stop. They are drawn on one 16-unit grid with a 1.35
-hairline, round ends and open counters; Stop is the one solid. Every other
-icon — step kinds, file types, menu items — is `lucide-react`, which the
-stylesheet draws at the same 1.6px hairline (`svg.lucide`), 13–16px,
-monochrome `currentColor`. A new chrome control takes a glyph; add one to
-`Glyph.tsx` rather than mixing a lucide mark into the chrome.
+own marks for its chrome — the title bar's panel controls (Browser, Terminal
+and the side panel), the sidebar's toggle, Search, New thread, Open
+workspace, Usage and Settings (a gear — the mark everyone reads as settings),
+the project selector's folder, the branch, and the composer's Attach (a plain
+plus), Mention, Send and Stop. They are drawn on one 16-unit grid with a 1.35
+hairline, round ends and open counters; Stop is the one solid, and the sidebar
+and side-panel slabs fill their leaf at 16% instead of marking it with dots.
+The browser pane and the command palette use the same glyphs as the title bar
+for the same actions (Browser, Terminal, side panel, sidebar, Search, New
+thread, Settings), so an action keeps one face wherever it appears. Every other
+icon — step kinds, file types, menu items — is `lucide-react`, monochrome
+`currentColor`.
+
+**One stroke, every size.** Lines are drawn in screen pixels
+(`vector-effect: non-scaling-stroke`) for both sets, so a 12px menu icon and a
+22px empty-state icon carry the same hairline: `--icon-stroke` (1.35px) at
+13–18px, 1.2px at 10–12px so small counters stay open, 1.5px at 20px and up.
+Only lucide's default weight is normalised; an icon given its own `strokeWidth`
+on purpose (a bold check mark) keeps it. A new chrome control takes a glyph;
+add one to `Glyph.tsx` rather than mixing a lucide mark into the chrome.
+
+**Step icons say what happened.** Reading is an eye, reasoning a lightbulb,
+compaction a fold, a tool group the activity pulse; a delegated agent's step
+shows its role icon (below). Never use a robot or a brain for the agent's own
+work.
+
+**File-type icons.** Wherever a file is listed (the Files tree, Overview's
+thread files) it shows its kind (`lib/fileKind.ts`, drawn by `FileIcon`): code,
+markup, style, data, config, docs, plain text, image, video, audio, archive,
+shell, lock, key, sheet or test. Each kind takes a quiet tint from the shared
+identity tones (`--tone-*`), mixed 72% toward `--tertiary` so a long list never
+turns into confetti; plain text and folders stay neutral, and a folder opens
+while its contents show.
+
+**Agent faces.** A delegated agent is named and drawn for its work, never
+"Agent" under a robot. `lib/agentIdentity.ts` reads its task (and any role the
+host named, such as "auditor"; the generic "delegate" marker is ignored) into
+one of fourteen roles, each with a name, a lucide icon and a tone:
+
+| Role | Icon | Tone | Role | Icon | Tone |
+| --- | --- | --- | --- | --- | --- |
+| Scout (find, trace) | Compass | teal | Writer | PenLine | ember |
+| Reviewer (review, audit) | ScanEye | blue | Researcher | BookOpen | violet |
+| Tester | FlaskConical | green | Planner | Map | ember |
+| Debugger (fix, crash) | Bug | pink | Guard (security) | ShieldCheck | slate |
+| Builder (implement, add) | Hammer | blue | Tuner (performance) | Gauge | yellow |
+| Refactorer | WandSparkles | teal | Shipper (release) | Rocket | green |
+| Designer | Palette | violet | Helper (nothing fits) | Sparkles | slate |
+
+Security and testing topics win first; then the task's leading verb ("Plan the
+migration" is a Planner); then the first topic that appears. Two agents of one
+role in a group are numbered in launch order ("Scout 1", "Scout 2"). The task
+reads as a short label with its leading verb and article dropped ("Audit the
+composer for focus traps" → "Composer for focus traps"), kept whole when one
+word would remain ("Run tests"), and cut at a word with an ellipsis past 48
+characters.
+
+A queued agent reads **Waiting** everywhere, never Running. The face (`AgentAvatar`) is a circle — 22px in thread cards, 20px in Overview
+and stacks, 32px in the transcript dialog — filled with its tone at 22% over
+`--chat-fill-strong` (18% over white in Light), the icon at 55% of the disc in
+the tone mixed toward `--ink`. It is a fill, never an outline. Working, a short
+arc of its tone turns around it; failed, a 7px danger point sits on its
+shoulder cut out with a `--chat-fill` ring; waiting or stopped, it dims to 50%
+and desaturates. A card head with several agents shows up to four overlapping
+faces (`AgentStack`, −6px overlap, each ringed in the card's fill) and `+N`.
+Status is always also said in words, so the face is `aria-hidden`.
 
 Status uses a 6px dot: muted idle, accent unread, success running, danger error.
 
@@ -347,6 +420,15 @@ not literal milliseconds:
 | `--ease-glide` | long settle | The launch, the cards, the seam's travel |
 | `--ease-spring` | slight overshoot | Switch knobs, radio dots and check marks only |
 
+- **Tab strips.** `.segmented`, the Usage periods, the Plugins tabs and the
+  provider gallery tabs mark the chosen tab like the pressed pane key: a 14px
+  seam 2px above the tile's foot, drawn out from its centre over `--dur-2`.
+- **Dialogs.** A `dialog.modal` wears the seam along its top edge, inset 24px,
+  as a question card does. A warning keeps its own tone in the body; the seam
+  stays the accent.
+- **Light theme marks.** A seam's core is mixed toward white and vanishes on
+  Travertine, so in the light theme the tab seams, the dialog edge and the
+  home's title rule draw in `--accent-text` instead.
 - **The seam.** A seam draws out from its centre when what it marks becomes
   chosen or focused (`scaleX`/`scaleY` from about 0.2 over `--dur-3`–`--dur-4`)
   and fades when it is released. While a turn runs, a brighter bead travels the
@@ -405,116 +487,141 @@ Do not animate decorative blobs.
 
 ### Thread row
 
-One line, 28px tall, on the sidebar grid (below): a **pip** fills the icon
-column under the workspace's folder — a 5px hollow ring, filled for unread —
-so the column is never empty and every title starts on the same line as the
-workspace names. The open thread's pip becomes **the seam**: a 2×14px vertical
-hairline of the accent on a raised tile, the one lit mark in the list. Then the title, rolling to its tail on
-hover when clipped, and at its end the pin, the worktree branch chip, the
+One line, 30px tall at standard density (`26px` compact, `34px` comfortable), on
+the sidebar grid (below), using borderless translucent tonal fills (`--nav-fill`,
+`--nav-fill-strong`, `--nav-hover`, `--nav-active`) so the sidebar tint and
+macOS translucency remain unobstructed. A quiet solid **point** fills the icon
+column under the workspace's folder — a 4px muted dot at rest, 5px for unread,
+5px in `--accent-text` for the open thread — so the column is never empty and
+every title starts on the same line as the workspace names without hollow rings
+or vertical edge stripes. The open thread sits in a flat `--nav-active` pill
+with medium weight on the title. Then the title, rolling to its tail on hover
+when clipped, and at its end the pin, the worktree branch chip, the
 change-count pill, the thread's state and the relative time. The state is one
 of attention, then a running spinner (disabled if reduced motion), failed,
 unread; it rides beside the time, and a running thread has no time, so its
 spinner is the row's last mark. Unread is ink weight 500 on the title, never
-the same as running. Hover swaps the time for the ⋯ menu: Rename, Pin, Archive,
-Mark as unread/read and Delete stay first-class thread actions. Open in Finder
-and Copy path follow the thread's worktree when it has one. Copy task path is
-Harness-only because only Harness has a canonical per-session JSONL log; Copy
-log path is the app log, Copy session ID is exact, and Go to config opens
-Glitter's own settings document, never a renderer-supplied path. **Export
-Markdown** saves the thread's recorded messages through the native save dialog;
-the file identifies its omissions and asks for review before sharing. It is
-hidden in preview, which has no saved thread. Fork is not yet available for
-Harness threads. View model trajectory opens Usage filtered to that thread;
-Report issue opens a pre-filled GitHub draft but never submits it. The long menu
-scrolls inside short windows.
+the same as running. Hover reserves room for and swaps the time for the ⋯ menu:
+Rename, Pin, Archive, Mark as unread/read and Delete stay first-class thread
+actions. Open in Finder and Copy path follow the thread's worktree when it has
+one. Copy task path is Harness-only because only Harness has a canonical
+per-session JSONL log; Copy log path is the app log, Copy session ID is exact,
+and Go to config opens Glitter's own settings document, never a
+renderer-supplied path. **Export Markdown** saves the thread's recorded
+messages through the native save dialog; the file identifies its omissions and
+asks for review before sharing. It is hidden in preview, which has no saved
+thread. Fork is not yet available for Harness threads. View model trajectory
+opens Usage filtered to that thread; Report issue opens a pre-filled GitHub
+draft but never submits it. The long menu scrolls inside short windows.
 
-Uncommitted change counts render as one small mono pill on `--fog` — `+N` in
-the diff-add colour, `−N` in diff-del — that gives up its width before the row
-can clip (and hides entirely in a very narrow sidebar). A derived title drops
-attachment markers (`[Image #1]`, `[Screenshot]`) so it starts at real words;
-a message that was only attachments is untitled.
+Uncommitted change counts render as one small borderless pill on
+`--nav-fill` — `+N` in the diff-add colour, `−N` in diff-del — that gives up its
+width before the row can clip (and hides entirely in a very narrow sidebar). The
+sidebar's primary **New thread** button, expandable **Search threads** field,
+**Attention** row, empty-workspace button, and footer utilities all use the same
+borderless `--nav-*` fills with no outer outlines or footer divider lines. A
+derived title drops attachment markers (`[Image #1]`, `[Screenshot]`) so it
+starts at real words; a message that was only attachments is untitled.
 
 ### Your message and the turn
 
-A thread reads like a document. Each turn after the first opens a section: a
-hairline across the column and 30px of air, then **your message**, set on the
-column's left edge in the sans at `--text-prompt`, weight 500 — no bubble, no
-label, no avatar. It is the heading of its turn and the human voice of the
-thread. Code and file references inside it keep the mono face. Its time and its
-hover actions (Copy, Edit, Retry) sit under it on the same edge, with tooltips
-opening inward from the start.
+Chat sections separate through quiet tonal fills (`--chat-fill`,
+`--chat-fill-strong`, `--chat-fill-recessed`) derived from the active theme’s
+surface ladder rather than outlined wireframe boxes. A prompt sits on the
+trailing edge in a borderless `--chat-fill-strong` block with `--r-lg` corners,
+hugging its content up to 640px (expanding up to 680px while editing). Its head
+names **You** and the recorded 24-hour time separated by a middle dot, with
+Copy and Edit in `--tertiary` (lifting on hover/focus and turning `--success`
+briefly when copied). The **More message actions** menu holds Resend and the
+available rewind actions. Attached file chips and image thumbnails sit cleanly
+above the body. The message uses the sans at `--text-prompt`, weight 500; inline code
+and file references stay in the sans on a quiet chip, and only a fenced
+code block uses `--font-code`. Subsequent turns separate through open
+whitespace rather than horizontal divider rules; threads spanning multiple
+calendar days insert quiet borderless date pills (**Today**, **Yesterday**, or
+date) between day boundaries. Inline editing uses an auto-growing recessed
+textarea inside the prompt, keeps attachments in view, names the branch
+provenance when resending forks a thread, shows the `⌘↵` / `Esc` shortcut hint,
+and returns focus to Edit on Cancel or Escape. Copy announces its result via a
+status region and briefly confirms with a green check and updated tooltip.
 
 ### Agent turn
 
 The agent's side of a turn reads top to bottom as **what it did → what it
-says**. A turn does
-not wear a provider mark or an agent mark. Who is running is the composer’s
-model control. The thinking orb belongs to the live status line, so a settled
-turn never wears a paused one.
+says**. A turn does not wear a provider mark or an agent mark. Who is running is
+the composer’s model control. The thinking orb belongs to the live status line,
+so a settled turn never wears a paused one.
 
 1. **Work.** Everything the agent did before its answer: activity groups,
    step rows, and the *notes* it writes between steps. Top-level work and the
    answer share the conversation edge; only expanded children indent, by the
-   16px mark column and its 8px gap. There is no timeline rail. A note is
-   narration, not the answer: a bare caret and its first sentence in
-   `--text-sm` `--secondary`, truncated to one line. It stays folded until
-   the reader opens it, including the newest note of a live turn. Opened, the
-   prose indents by one mark column and stays `--text-sm` `--secondary`, with
-   headings at that size. A note the reader opened stays open. Subagents,
-   workflows, errors and an inline plan are transparent sections on the same
-   edge and never fold away. A context compaction is a seam, not a step:
-   **Context compacted** in quiet text between two hairlines, with danger text
-   when it failed.
-2. **Answer.** The message the turn settles on — its last, with no work after
-   it — in 14px `--ink` prose, with space above the work and Copy and Retry
-   once the turn ends. It is the strongest text in the timeline and the only
-   full prose. While a turn runs, its trailing message is shown as the answer;
-   if the agent then calls a tool, that message becomes a note.
+   16px mark column and its 8px gap. A note is narration: a text icon, its first
+   sentence in `--text-sm` `--secondary` truncated to one line, and a disclosure
+   caret. It stays folded until the reader opens it, including the newest note
+   of a live turn; opened, its body sits in a borderless `--chat-fill` block.
+   Subagents, workflows, goals, inline plans and errors are calm, borderless
+   tonal sections (`--chat-fill`, `--r-lg`, bare 14px icons) that stay visible
+   when routine activity folds away. Errors use a soft danger-tinted fill, an
+   engraved **Error** header, and an inline Copy control. A context compaction
+   is a quiet borderless **Context compacted** pill between subtle hairlines.
+2. **Answer.** The message the turn settles on in 14px `--ink` prose under a
+   clean **Agent** header — speaker, recorded time, an optional borderless
+   status tint (**Responding** with a breathing seam dot while live; **Partial
+   reply** in warning tint on stopped/failed/interrupted runs), and Copy plus
+   the available Retry on the trailing edge, with no horizontal rule cutting
+   across the column. If the agent calls a tool afterward, that message becomes
+   a note. Inline code and fenced code blocks use borderless `--chat-fill`
+   surfaces; fenced blocks carry a softly shaded header band with the language,
+   line count when four or more lines, a word-wrap toggle, and Copy.
 
-A user message or settled answer with a real `recordedAt` shows its local 24-hour
-**HH:mm** beside the action row. The timestamp stays visible while Copy, Edit
-and Retry remain hover-only; missing or invalid timestamps are omitted rather
-than replaced with the reload time. Message-action tooltips open above the
-controls and align inward from the nearest content edge, with the hovered footer
-raised above adjacent transcript content so the label is not clipped.
+A user message or settled answer with a real `recordedAt` shows its local
+24-hour **HH:mm** in the sans with the full date and time on hover. Missing or
+invalid timestamps are omitted. Action tooltips open above the controls
+and align inward from the trailing edge.
 
-While the turn runs, each note and each group stays one line. When the turn
-settles on an answer, the work folds (animated, in view only) to one bare-caret
-row above the answer — **Worked for 3m 21s** (the turn's time, or the summed
-step time marked `~`), then only the step count in `--text-sm` `--tertiary`
-and the failure count in danger when a step failed. A turn with a single line
-of work, or with no answer (failed, stopped), stays open. Find in thread opens
-a fold, and a folded note, that holds the match. The Done line and changed
-files stay on that same conversation edge.
+While the turn runs, each note and each group stays one line until opened.
+Settled work with multiple activity rows gets one borderless **Activity** row
+directly on the canvas (taking `--hover` only on hover or when open, with bare
+monochrome icons and danger text only on the failure count). It shows **Worked
+for 3m 21s** when timing is available (summed step time is marked `~`), step and
+update counts, and any failure count. It starts folded on completed, stopped and
+interrupted turns and open on failed turns; when opened, a soft left guide rail
+connects the expanded rows to the header. A single row reads on its own. Find in
+thread opens the activity and note that hold the match; the floating Find bar
+and centered **Jump to latest** pill use soft borderless fills with elevation.
 
 ### Agent step / tool row
 
 One 28px line by default and deliberately quiet: one monochrome mark in a 16px
 column, then the verb in `--text-sm` `--tertiary` and the path or command in
-mono `--text-sm` `--secondary`. Opened steps hang off **the spine**: a 1px
-`--border-heavy` hairline stitched from each step's mark to the next, running
-through an opened step's output well, so a group reads as one sequence. The
-stretch of spine leading into the step that is running is lit by the seam.
-Durations and exit codes at the row's end are mono `--text-2xs`. The mark shows the kind of work at rest; a
-spinner, alert, or cancelled mark replaces it only when that state matters.
-There is no second kind tile, routine success check, tinted icon background,
-or repeated per-step duration. Background state and a nonzero exit code stay
-at the row's end. Aggregate durations still come from the steps. Expand for
-output or error in a bounded well; the group itself does not become another
-scroller. Routine completed reads/searches start collapsed. A failed step
-stays one line, with a danger mark, until the reader opens it; a failure that
-happens while the row is on screen opens then. A thought is one line — the
-verb, then the first sentence in `--text-sm` `--tertiary` — until opened. The
-opened thought is `--text-sm` `--tertiary` prose, below the answer's 14px
-`--ink`.
+`--text-sm` `--secondary`. Opened steps hang off **the spine**: a soft 1px
+`--border` hairline stitched from each step's mark to the next, running through
+an opened step's output well, so a group reads as one sequence. The stretch of
+spine leading into the step that is running is lit by the seam. Durations and
+exit codes at the row's end are `--text-2xs`. The mark shows the kind of
+work at rest; a spinner, alert, or cancelled mark replaces it only when that
+state matters. Background state and a nonzero exit code stay at the row's end.
+Aggregate durations still come from the steps. Expand for output or error in a
+bounded, borderless `--chat-fill` well with an inline **Copy** chip (commands
+frame `$ command` with Copy, output, and an exit/duration/Copy-output footer in
+a tonal band; generic tools frame an **Output** / **Error output** band with
+duration and Copy; edits pair the diff preview with borderless fill chips for
+Open in Changes, Open file, and Rewind files to here); the group itself does not
+become another scroller. Routine completed reads/searches start collapsed. A
+failed step stays one line, with a danger mark, until the reader opens it; a
+failure that happens while the row is on screen opens then. A thought is one
+line — the verb, then the first sentence in `--text-sm` `--tertiary` — until
+opened. The opened thought sits in a calm, borderless `--chat-fill` panel with a
+**Reasoning** header, duration, Copy, and readable `--text-sm` `--secondary`
+prose below the answer's 14px `--ink`.
 
 ### Activity summary
 
-A run's collapsed activity row is one quiet line: a bare caret, then what ran
+A run's collapsed tool group is one quiet line: a tool icon, then what ran
 — **Ran 4 tools** when the group did any tool work, thoughts included in that
 count rather than renamed into steps, **2 thoughts** when it was only
 reasoning, **3 steps** for anything else — a danger failure count, and the
-total duration. The title does not take accent color and there is no live dot.
+total duration and a trailing disclosure caret. The title stays neutral.
 The row starts closed, including while the turn is running and when a step
 failed. Opening it indents the steps by one mark column, with no rail or nested
 scrolling pane. The failed step appears as its own line; its error opens from
@@ -523,15 +630,31 @@ the row's tooltip, and the steps themselves are the detail. The title comes
 from `activityTitle` and the counts from `activitySummary` in `lib/agent.ts`,
 never from guesswork.
 
+### Delegated agents
+
+Each turn shows its delegated runs in one borderless tonal section at the
+first delegation. The header leads with the agents' stacked faces, then a
+single agent's role name or the group count, along with counts by status.
+The list starts open and the header folds it to one line. Rows follow launch
+order on a 40px rhythm: the agent's face, its role name (numbered when two
+share a role) then its short task label in `--secondary`, which wraps beneath
+the name in a narrow thread, a plain-language status, elapsed time
+when reported, and a quiet **Transcript** button when a child transcript is
+available. A workflow card's rows take the same face from each agent's label.
+The transcript dialog's header shows the same face at 32px with
+"Role · task", and the child's own messages are labelled with its role name.
+The section stays visible when routine activity folds away.
+
 ### Live status line
 
-The working row has one 20px live Orb, then the current action in `--text-md`
-`--secondary`, elapsed and token facts in `--text-sm` `--tertiary`, and a bare
-caret when details are available. It has no second action icon, accent tile,
-or shimmering label. Its dropdown lists the same step rows, indented by one
-mark column, then the streamed thought under a quiet "Thinking" header in the
-same `--text-sm` `--tertiary` voice as an opened thought. A compaction is
-omitted there: that seam is already marked in the trace above.
+The working block sits on a borderless `--chat-fill` surface with `--r-lg`
+corners (warming gently in `--warning` tint when paused for approval or input).
+Its head holds one 20px live Orb, the current action in `--text-md` `--ink`,
+elapsed and token facts in `--text-xs` `--tertiary`, and a trailing caret
+when details are available. Only action changes are announced. Expanding it
+reveals the live step rows and the streamed thought in a borderless recessed
+panel with a **Thinking** header and Copy chip. A compaction is omitted there:
+that seam is already marked in the trace above.
 
 While reply or reasoning text is streaming, the working facts may add `~N tok/s`
 after the token count. Once the answer is visible, the rate moves beneath that
@@ -543,23 +666,42 @@ rather than presenting a stale rate.
 
 ### Plan
 
-A checklist of the task's steps. Each row is a 16px mark and the step's text:
-`completed` a hairline circle with a check, its text stepped back to
-`--tertiary` (no strike — the check carries the state); `inProgress` four
+A checklist of the task's steps inside a borderless `--chat-fill` section with
+`--r-lg` corners and bare icons. Each row is a 16px mark and the step's text:
+`completed` a soft `--success`-tinted circle with a check, its text stepped back
+to `--tertiary` (no strike — the check carries the state); `inProgress` four
 accent points that take turns (still under reduced motion), its text `--ink`
-weight 500 on a `--hover` row, using the step's `activeForm` when it has one;
-`pending` an empty hairline circle in `--ink`; `cancelled` muted with a strike.
+weight 500 on a `--chat-fill-strong` row, using the step's `activeForm` when it
+has one; `pending` an empty hairline circle; `cancelled` and `skipped` muted
+with a strike. In-progress, failed, stopped and skipped steps carry their state
+in text. Each mark has a text equivalent for assistive technology. The inline
+and docked plan use the same rows and progress count.
 
 While a turn has pending or active plan steps, the checklist is **docked above
-the composer** (`PlanMenu`, `.plan-dock`): an in-flow card the composer's width,
-16px above it, so the transcript gives way instead of being covered. It is a
-`--surface-2` slab with `--r-lg` corners and a 40px head — the list icon,
-**Plan**, `N of M` and a 48px progress hairline in `--success`, then a caret.
-It opens by default; the head folds it to that one line, which then names the
-current step. The list shows about six rows and scrolls itself to keep the
-current step in view. Escape and outside clicks leave it alone (Escape still
-stops the turn). Finishing or stopping the turn restores the checklist to its
-place in the transcript.
+the composer** (`PlanMenu`, `.plan-dock`): an in-flow borderless `--chat-fill`
+section the composer's width, 16px above it, so the transcript gives way instead
+of being covered. Its 40px head holds the list glyph, **Plan**, `N of M` and a
+56px progress track in `--success`, then a caret. It opens by default; the head
+folds it to that one line, which then names the current step. The list shows
+about six rows and scrolls itself to keep the current step in view. Escape and
+outside clicks leave it alone (Escape still stops the turn). Each turn owns its
+checklist. Finishing or stopping restores the card to the position of its first
+update in that turn. Revising or reordering steps keeps it there. Reopening a
+thread restores those cards, and a history fork keeps them up to its cut. A
+follow-up docks a checklist only after it writes its own.
+
+### Waiting decision cards (Approvals, Questions, Plan review)
+
+When a turn pauses for permission, clarification, or plan sign-off, a single
+`role="alertdialog"` borderless tonal section floats inline above the composer —
+softly warning-tinted for tool approvals or `--chat-fill` for user input and
+plan review. Each card shares one anatomy: a soft 24px circular icon, title and
+context, borderless header pills (queue count, expiry countdown, or a **Copy**
+plan chip), a recessed `--chat-fill-recessed` body (command with inline Copy and
+custom-caret `Full arguments`, borderless option cards for questions, or
+scrollable Markdown for a proposed plan), optional feedback textarea with `⌘↵`
+submission, and a clean footer keeping decline/deny actions on the left and
+allow/approve actions grouped on the right.
 
 ### Composer
 
@@ -617,34 +759,42 @@ space, never in the thread column. Terminal, Browser and Changes share that
 space: opening one closes the others. While a setting is applied the controls are locked but keep their
 look (`.settling`), so the toolbar does not blink.
 
-The thread column is one width: transcript content and the composer share
-`--composer-inset` and an 860px `--content-max` on `.thread-main`, so every edge
-lines up at any width. Edge chrome follows the
+The transcript and the composer share `--composer-inset` and an 860px
+`--content-max` on `.thread-main`. The composer shows the Enter shortcut when
+a draft can send and the toolbar has room. Edge chrome follows the
 column — the prompt rail hugs the panel's left edge, vertically centred, and
 the find bar sits just inside its right edge.
 
-The model picker opens above the composer and stays within the window. It has
-exactly two levels: **providers**, then **models**. The rail is a 56px column of
-provider icons on a recessed well — no names; a label floats beside the
-hovered or focused icon, and the list's header names the open provider in the
-sans (`--text-lg`, weight 600) over an engraved mono count. The open provider
-carries the seam on the rail's edge, and the chosen model row carries it at its
-leading edge; lab headings inside the list are engraved. Prices are mono. It lists connected providers in
-a fixed order, with no Agents section. A dot marks the provider the thread's
-model comes from. The list shows that provider's models; catalogs that mix labs
-group them under lab headings inside the list, never as a third level. Search
-spans every provider, with provider headings. The library in Settings → Models &
-providers decides which models are offered; the old hide switches are retired.
-Removing a library entry leaves existing threads unchanged. The foot links to
-managing the library. One click on a row picks it
-and closes. A built-in agent thread gets one **Orchestrator** switch row above
-the list: off, it describes routing across the role models in Settings, or says
-a Lead and Builder are needed first and leads to Settings; on, it names the
-goal. It is hidden while a search is active, and a
-switch closes the picker. Turning it on or off reaches the live session at once,
-and turning it off restores the manual model and effort from before. Picking a
-model row, including the selected one, leaves Orchestrator for that thread or
-draft without changing the new-thread default in Settings.
+The model picker opens above the composer and stays within the window. Like the
+rest of the composer popovers, it sits on an opaque, borderless tonal ladder
+(`--pop-bg`, `--pop-rail`, `--pop-selected`, `--pop-subtle`, `--pop-band`) with
+elevation shadow rather than wireframe borders, divider lines or translucent
+glass bleed. It has exactly two levels: **providers**, then **models**. The rail
+is a 54px column of provider icons on `--pop-rail` — no names; a label floats
+beside the hovered or focused icon, and the list's header names the open
+provider in the sans (`--text-lg`, weight 600) over an engraved count. The
+open provider and the chosen model row take `--pop-selected` without vertical
+edge stripes or nested icon boxes; lab headings inside the list are engraved.
+Prices use tabular figures. The picker sizes its height to the tallest provider so short
+libraries stay compact with no empty void while switching providers never jumps.
+It lists connected providers in a fixed order, with no Agents section. A dot
+marks the provider the thread's model comes from. The list shows that provider's
+models; catalogs that mix labs group them under lab headings inside the list,
+never as a third level. Search spans every provider, with provider headings. The
+library in Settings → Models & providers decides which models are offered; the
+old hide switches are retired. Removing a library entry leaves existing threads
+unchanged. The foot sits on a quiet `--pop-band` strip and links to managing the
+library. One click on a row picks it and closes. A built-in agent thread gets
+one self-contained **Orchestrator** switch card pinned below the provider's
+model list (tinted `--pop-subtle`, shifting to `--accent-soft` when active) so
+thread-level routing reads distinctly from the open provider's models: off, it
+describes routing across the role models in Settings, or says a Lead and Builder
+are needed first and leads to Settings; on, it names the goal. It is hidden
+while a search is active, and a switch closes the picker. Turning it on or off
+reaches the live session at once, and turning it off restores the manual model
+and effort from before. Picking a model row, including the selected one, leaves
+Orchestrator for that thread or draft without changing the new-thread default in
+Settings.
 
 Model prices show the known input and output rates per million tokens. When a
 catalog supplies only one rate, the other is shown as `—`; an unknown rate is
@@ -652,30 +802,30 @@ never called free. The model library uses the same convention. A cost estimate
 that excludes unpriced tokens is visibly labelled partial.
 
 **Select menus** (`SelectMenu`: permissions, mode, effort, every select in
-Settings) share one anatomy. The popover has a 6px inset. A row is a grid: a
-20px icon column when the row has an icon, the label (`--text-md`, weight 500,
-20px line), and a 16px check column kept on every row — so both edges line up
-whichever row is chosen. The heading is engraved (mono capitals) and shares the
-label's left edge. When rows
-have icons it clears the icon column and the 10px gap; when they don't, it
-shares the row's 10px gutter. A row with a description is "rich": 8px vertical
-padding, the icon and the check locked to the label's line, the description
-(`--text-sm`, `--tertiary`) wrapping under the label in full — never cut off
-or clamped — and 4px between those rows. Hover takes `--hover`. The chosen row
-carries the seam at its leading edge and is the same raised tile as a model row (`--raised`, `--shadow-sm`,
-`--raised-edge`) with an `--accent-text` check. A danger row uses `--warning`
-on its icon and label at the same weight as the others, so it stays in the
-column; it does not take a warning wash. The menu measures its height,
-including its border, at its final width and sizes to its content up to
+Settings) share one anatomy. The popover uses the opaque borderless `--pop-bg`
+surface with a 6px inset and elevation shadow. A row is a grid: a 20px icon
+column when the row has an icon, the label (`--text-md`, weight 500, 20px line),
+and a 16px check column kept on every row — so both edges line up whichever row
+is chosen. The heading is engraved (sans capitals) and sits flush with the row's
+10px gutter; grouped headings separate with vertical spacing rather than
+horizontal rules. A row with a description is "rich": 8px vertical padding, the
+icon and the check locked to the label's line, the description (`--text-sm`,
+`--tertiary`) wrapping under the label in full — never cut off or clamped — and
+2px between those rows. Hover takes `--pop-hover`. The chosen row takes a flat
+`--pop-selected` fill with an `--accent-text` check and no vertical edge stripe.
+A danger row uses `--warning` on its icon and label at the same weight as the
+others, so it stays in the column; it does not take a warning wash. The menu
+measures its height at its final width and sizes to its content up to
 `--select-max-height`, so a short menu never scrolls or clips its last row.
 
 Reasoning effort (`EffortPicker`) is the shared select menu: the chip names
 the level beside its **notches**, and the menu lists the model's levels from
 least to most, each with its notches and the model's own default tagged
-Default. The notches are six rising hairlines measuring the full scale from
-None to Max, so a level reads the same on every model: lit up to the level in
-`--secondary`, the last lit one in the seam (`--accent-text`), unlit in
-`--border-heavy`; Max lets that head glow faintly. The effort picker is
+Default. The notches are six rising rounded bars measuring the full scale from
+None to Max, so a level reads the same on every model: filled up to the level
+as a progressive meter (muted ink body, `--accent-text` tip on unselected rows;
+all lit bars unified in `--accent-text` on the selected row; faint recessed
+unlit bars). The effort picker is
 visible always across providers; when a provider or model reports effort
 levels, those levels are used, and when there is no data from the provider or
 model, it falls back to the default effort vocabulary and default level.
@@ -705,14 +855,14 @@ so rows compare at a glance.
 
 ### Completion
 
-A completed turn closes with one quiet line under the reply, with no rule or
-box, starting on the content column: a small success check leading **Done**,
-then the turn's facts in `--text-sm` `--tertiary`, dot-separated — duration,
-estimated token speed, tokens, estimated cost, and the model last with a 12px mark — and Undo
-and Review as quiet buttons at the end. A routed turn replaces the
-cost estimate with its route: the decided shape, a `floor` mark when a floor
-raised the per-message choice and a `fallback` mark when routing itself fell
-back (the reason on hover), the calls and models it used, and the
+A completed turn closes with one quiet borderless line under the reply, starting
+on the content column: an 18px `--success`-tinted check badge leading **Done**,
+then the turn's facts in `--text-xs` `--tertiary`, dot-separated —
+duration, estimated token speed, tokens, estimated cost, and the model last with
+a 12px mark — and Undo and Review as quiet buttons at the end. A routed turn
+replaces the cost estimate with its route: the decided shape, a `floor` mark
+when a floor raised the per-message choice and a `fallback` mark when routing
+itself fell back (the reason on hover), the calls and models it used, and the
 model that executed it as the last fact. A staged Orchestrator turn adds one
 quiet route-facts line under the head: `--text-xs` `--tertiary`, dot-separated,
 with a Scout when one ran, the Lead plan and Builder, consults spent, any
@@ -720,23 +870,27 @@ takeover and the reviewer. Single-role routes add no line. The plan, context
 pack, build report, review notes and automatic guidance appear as ordinary
 collapsed trajectory steps titled **Lead plan**, **Context pack**, **Build
 report**, **Lead review** and **Lead guidance**. A completed answer keeps this
-line even when
-the host supplies no usage or edit summary, so Review always opens the Changes pane. Undo appears
-only when a saved file state lets it run; the strip never explains why it is absent. Only an Undo or Reapply that failed adds a line. An
-undone turn reads **Undone** in place of Done, and its button offers Reapply.
-Usage stays attached to the matching latest turn. Reported usage reads as
-input and output (`12K in · 3.1K out`); a reply-only estimate keeps its `~`
-and says tokens. The final token speed uses the live local estimate, with its
-explanation on hover. Cost estimates keep `≈`. A host that reports no per-turn usage still reported its step
-times: the summed time, marked `~`, fills the metrics row rather than leaving
-it empty. Failed, stopped and interrupted turns use the same unboxed receipt
-line, with status color on the small mark and their recovery controls intact.
+line even when the host supplies no usage or edit summary, so Review always
+opens the Changes pane. Undo appears only when a saved file state lets it run;
+the strip never explains why it is absent. Only an Undo or Reapply that failed
+adds a line. An undone turn reads **Undone** in place of Done, and its button
+offers Reapply. Usage stays attached to the matching latest turn. Reported usage
+reads as input and output (`12K in · 3.1K out`); a reply-only estimate keeps its
+`~` and says tokens. The final token speed uses the live local estimate, with
+its explanation on hover. Cost estimates keep `≈`. A host that reports no per-turn
+usage still reported its step times: the summed time, marked `~`, fills the
+metrics row rather than leaving it empty. Failed, stopped and interrupted turns
+use a borderless, softly status-tinted recovery block (`--danger` tint on
+failure, `--warning` tint on stopped or interrupted): icon badge, title, turn
+metrics and explanation above a subtly shaded action band keeping **Leave
+stopped** and Undo on the left and **Retry** / **Continue** on the right.
 
-Changed files sit on the content column as one review card: **Changed 3
-files**, then up to three file rows — basename in mono `--ink`, directory in `--text-xs` `--tertiary`,
-an arrow at the end — each opening its diff. **Show 2 more files** reveals the
-rest; **Show fewer files** folds them back. The card reports paths and a
-count, never invented line statistics.
+Changed files sit on the content column as one borderless `--chat-fill` review
+block: **Changed 3 files**, then up to three file rows — basename in the sans
+`--ink`, directory in `--text-xs` `--tertiary`, an arrow that nudges right on
+hover — each opening its diff. **Show 2 more files** reveals the rest; **Show
+fewer files** folds them back. The card reports paths and a count, never
+invented line statistics.
 
 ### Settings
 
@@ -746,8 +900,11 @@ user-resizable width, with 12px gutters. Opening focuses the page itself, so no
 control greets it with a focus ring. Settings takes the place of the app view:
 the app steps back (fades and hides) while it is open and fades back as it
 closes. The rail is opaque `--bg` and the page is opaque `--surface`, split by
-one hairline; neither inherits the chat shell's tint, translucency, glass or
-glow. The title-bar strip of the categories holds **Back** after the window
+one hairline; neither inherits the chat shell's translucency, glass or glow.
+With "Tint the sidebar" on, the rail takes the same `--sidebar-wash` and
+`--wash-meta` as the chat sidebar; the page never does. The open category is
+`--active` with a vertical seam at its leading edge (growing in from
+`scaleY(0.3)`) and its icon in `--accent-text`. The title-bar strip of the categories holds **Back** after the window
 controls; the page's own strip holds the save hint and Close (Esc). Both strips
 drag the window.
 
@@ -975,7 +1132,7 @@ under its card ("How to write a rule", Orchestrator's **Advanced**).
 - Navigation search and category rows are 32px high. Group labels are uppercase
   `--text-2xs`; the selected category uses a neutral `--active` fill and `--ink`
   text rather than an accent well or decorative shadow.
-- Short repeated values (protected paths, allow and deny rules) are mono
+- Short repeated values (protected paths, allow and deny rules) are
   chips with a remove cross (`.chip-list`, `.path-chip`) above the add field,
   not one 48px row each. Allow and deny lists share one **Tool rules** card
   with the scope picker, each marked by an 8px success or danger dot.
@@ -1032,7 +1189,7 @@ permissions and grants. If it starts via `npx`, it also says a runtime and
 network download may be needed at startup.
 
 **Add from GitHub** is a 640px dialog with a fixed header, a scrolling body and
-a fixed footer. Without a request it opens on a mono repository field with
+a fixed footer. Without a request it opens on a repository field with
 **Fetch** and a **Try one** list of featured repositories; a link that is not
 on github.com is explained under the field before anything is fetched. While
 fetching, a skeleton of the preview sweeps and a status line names the
@@ -1040,7 +1197,7 @@ repository. A plugin preview leads with a 56px thumbnail, the name, version and
 Installed tags, the author, the `owner/repo` link and the short commit, the
 description and format tags; then one line counting what it holds and a group
 each for **Skills**, **Commands** (installed as skills called with `/name`) and
-**MCP servers** (each command line in mono, and the variables it expects in
+**MCP servers** (each command line in the sans, and the variables it expects in
 `--warning`), every row a checkbox, with Select all/none past one row. What the
 built-in agent will not run (agents, hooks, language servers), name clashes and
 other notes sit in one `--fog` note list. The footer says where files go, then
@@ -1053,7 +1210,7 @@ a success mark and **Done**.
 **Update** and **Off** tags, the description (two lines), and a facts line
 (`owner/repo` · what is installed · Updated …), with **Update** and the switch
 at the right; turning a plugin off dims the row. The row opens to its long
-description, its skills and commands as mono chips (not-installed ones dimmed),
+description, its skills and commands as chips (not-installed ones dimmed),
 its servers, notes, an Author/Source/Commit/License/Folder list, and **View on
 GitHub**, **Fetch latest** and **Remove** (`danger-text`). **Sources** rows use
 the same facts line (plugins · Refreshed …) with Browse and refresh and remove
@@ -1063,7 +1220,7 @@ icon buttons.
 
 A ruler at the left edge of the transcript: one short tick per message you
 sent, the current one longer and lit by the seam. Hover or keyboard focus opens
-it into a numbered index (`01`, `02`… in mono) of each message's first line in
+it into a numbered index (`01`, `02`… in the sans) of each message's first line in
 the sans, on a popover slab; the current entry keeps its seam.
 Choosing one scrolls to that message. It appears once a thread has two prompts.
 
@@ -1081,23 +1238,32 @@ It reads left to right: **the project selector**, a light slash, the thread's
 title (`--text-md`, weight 600; Rename appears on hover),
 then status — a running thread shows an engraved **Running** beside a live
 point of the seam, never a filled badge — then the work location, the branch
-in mono, and the pane cluster.
+in the sans, Find in thread and the pane cluster. In compact windows the workspace
+and branch controls show their glyphs to give the thread title room.
 
 **Project selector.** The workspace name is a real control: a quiet trigger
 with the folder glyph that opens the shared select menu downward, headed
-Workspaces, listing every open workspace with its path in mono, then **Open
+Workspaces, listing every open workspace with its path in the sans, then **Open
 workspace…** under an Elsewhere heading. Choosing a workspace opens it the way
 the sidebar's workspace row does.
 
-**Pane controls.** Browser, Terminal, Files, Monitor and Changes are one
-**instrument cluster**: a hairlined well holding icon-only Seam glyph buttons,
-in that order. The pressed key is raised and carries a short seam under its
-glyph, with their names in hover and keyboard-focus tooltips;
-Terminal and Changes also include their shortcuts. Files and Monitor open their
-inspector views directly instead of duplicating them in a menu. A direct view
-button switches away from another view on the first click and closes only its
-own active view on the next. Its pressed state follows that view, with Changes
-including Diff; it does not merely follow whether the inspector is open.
+**Pane controls.** Three panes share the space beside the thread, so the title
+bar has three icon-only Seam glyph buttons in one borderless tonal well:
+**Browser**, **Terminal** and the **side panel** (the panel glyph, labelled
+Changes). The open pane's button is a flat, brighter tile (`--ink` at 10%) with
+no raised bevel or seam. Names are in hover and keyboard-focus tooltips;
+Terminal and the side panel include their shortcuts. The side-panel button
+opens on Changes and closes the panel from any of its tabs; it stays pressed
+while any tab is open. Files and Overview have no title-bar buttons of their
+own: they are tabs inside the panel.
+
+**Branch chip.** The branch in the sans on a quiet tonal fill (`--ink` at 4%, no
+border), with a warning dot when the tree is dirty. It opens the **Branches**
+popover: one recessed **Find or create a branch** field (focus lifts its fill,
+never a ring), then the list. Typing filters the list; a name that matches no
+branch offers **Create _name_** as the first row with ↵. Enter switches to an
+exact match and otherwise creates the branch. The current branch is the
+selected row with an accent check. Escape closes and returns focus to the chip.
 
 **The sidebar group.** Show/Hide sidebar and Search are one group of 28px icon
 buttons, in that order, with tooltips and no labels. With the sidebar open the
@@ -1125,30 +1291,44 @@ changes the saved layout.
 
 Appears when the user opens Changes or when the workspace is dirty *and* they have not dismissed it. Not a permanent third column on clean trees after first dismiss.
 
-It is a real pane beside the transcript, not an overlay: a left-edge separator resizes it with pointer or arrow keys (24px, Shift 96px, Home/End to the bounds), and the saved width persists across launches without following window resizes. An expand action swaps the transcript for the pane — the composer stays visible — and at ≤1000px the same focused layout applies with an explicit Thread / Changes toggle instead of a floating panel. The header folds its counts and stats first so it fits at 300px (dock container query, no overflow).
+It is a real pane beside the transcript, not an overlay: a left-edge separator resizes it with pointer or arrow keys (24px, Shift 96px, Home/End to the bounds), and the saved width persists across launches without following window resizes. An expand action swaps the transcript for the pane — the composer stays visible — and at ≤1000px the same focused layout applies with an explicit Thread / Changes toggle instead of a floating panel. The header keeps its three tabs at 300px; the Changes count folds first (dock container query, no overflow).
 
-**One review surface.** Changes is the only primary destination; there is no
-four-tab strip. The 44px header names the current view as an engraved label —
-the shared side-panel header that Terminal and Browser use too — with a plain
-mono file count and compact diff totals rather than a count pill. Group labels
-in the list (This thread, Other uncommitted changes) are engraved. Diff is a detail state with **Back to changes**, not a peer destination.
-Files and Monitor have direct icon-only title-bar buttons; Environment and Git
-Graph live in the icon-only **More views** menu. Every non-Changes view also
-offers Back to changes. Each view names its region. Refresh belongs to Changes,
-Diff and Git Graph; Expand and Close remain available everywhere.
+**One side panel, three tabs.** The panel is one pane whose 44px header is its
+tab strip — **Changes**, **Files** and **Overview** (a `tablist`; arrow keys,
+Home and End move and choose) — with Expand and Close at its end. Tabs are
+quiet text; the chosen tab is a flat `--chat-fill-strong` tile in `--ink`.
+Changes carries its file count in the sans, which folds first below 320px. The
+header has no rule under it; a 40px toolbar row follows on the same surface.
+Diff and **History** (the Git graph) are detail states of Changes, never tabs:
+the Changes tab stays chosen, their toolbar starts with **Back to changes**, and
+choosing the Changes tab also returns to the list. The panel content is a
+`tabpanel` named for the current view. There is no More views menu, Monitor or
+Environment view: what they repeated (branch, change counts, task status) lives
+once, in Changes and the title bar.
 
-**Environment** (the Overview). A compact stack of bevelled stone cards with engraved heads, bordered and collapsible,
-opens with Environmental Information: the active branch, Changes and its
-aggregate +/- totals, Commit or push, Git Graph, the local computer and
-workspace. Context, Connectors, Outputs and Servers follow. Context uses the
-agent's reported used/window tokens and a small accent meter, with exact totals
-in its disclosure. Connectors lists the current agent's real MCP configuration
-and opens Settings → Extensions for management. Outputs deduplicates saved tool
-artifacts and opens them in Files. Servers lists only the shared Browser's
-current loopback URL and opens that page in Browser; a remote web page is not a
-local server. Empty states name the source that will populate them. Remote
-Control is a **Local only** status, never a switch, until the app has a real
-remote-control capability.
+**Changes toolbar.** The scope selector (All changes), then Stage all, Refresh
+and the icon-only **Git actions** menu: Commit and push, Pull, Push, Create pull
+request and History.
+
+**Commit bar.** While there are changes, the foot of Changes is a quiet
+`--chat-fill-band` strip: the file count and +/- totals in the sans on the left, and
+the one emphasized **Commit or push** button on the right. It stays in reach
+however long the list is.
+
+**Overview.** One scroll of flat sections with engraved headings and an
+optional count or text action at their end — no cards, disclosures,
+dividers or icon boxes: **Workspace** (folder and path, opening Files; branch
+with +/- totals, opening Changes), **Context** (a 4px meter in `--accent-text`
+with used / window and tokens left), **Subagents**, **Thread files** (attached
+files and saved tool outputs merged and deduplicated, each tagged Attached or
+Output; workspace files open in Files), **Connectors** (the agent's real MCP
+configuration; Manage opens Settings → Extensions) and **Servers** (only the
+Browser's current loopback URL). Every empty state is one quiet line naming
+what will fill it.
+
+**Files.** A recessed search well with a search glyph and a clear button
+(Escape clears), and a **Changed only** filter chip carrying the changed count;
+the chip is chosen with `--chat-fill-strong`. The tree follows.
 
 **Scope and diff.** The scope selector sits on Changes and Diff. Choosing Last
 turn, Staged, Unstaged, or Branch opens that scoped diff directly; a changed
@@ -1157,15 +1337,18 @@ without resetting the stored review scope. One file does not add a redundant
 file selector. Scope/base behavior, open-file tracking, line comments, and
 scoped read-only rules do not change.
 
-**Changes list and actions.** One emphasized Commit or push action opens the
-shared commit dialog; Stage all stays visible. Commit and push and Push in the
+**Changes list and actions.** The commit bar's Commit or push opens the
+shared commit dialog; Stage all stays visible in the toolbar. Group labels
+(This thread, Other changes) are engraved. Commit and push and Push in the
 icon-only **Git actions** menu open that same dialog, while Pull and Create pull
 request keep their existing behavior. File rows are 32px and one line:
 basename, a truncating directory, per-file +/- counts, stage checkbox, and
 hover/focus discard. The repetitive Modified label moves into the tooltip;
-added, deleted, untracked, and other meaningful states remain visible. Files,
-Environment and Monitor use the same quiet hierarchy: small section headings,
-28–32px rows, no count pills, status glow, or unnecessary container fill.
+added, deleted, untracked, and other meaningful states remain visible. Files and
+Overview use the same quiet hierarchy: small section headings, 28–32px rows, no
+count pills, status glow, or unnecessary container fill. Inside the panel,
+separation is by tone (`--chat-fill*`, which `.dock` shares with the thread
+column), never by inner hairlines.
 
 **Commit or push dialog.** A native dialog shows the branch and diff totals, a
 multiline message field, Include unstaged changes (on by default), and Commit /
@@ -1177,7 +1360,7 @@ continuation. A push failure after a successful commit switches to Push-only
 retry. Close and Escape discard an uncommitted draft, but cannot pretend to
 cancel a native mutation already in flight.
 
-**Git Graph.** A read-only Inspector view renders Git's own branch topology,
+**History.** A read-only detail of Changes (Git actions → History) renders Git's own branch topology,
 short hashes, decorations and subjects for the active workspace or worktree.
 It is capped at 200 commits, names truncation, loads on entry and offers
 explicit Refresh and error Retry. No revision, remote or refspec comes from the
@@ -1190,7 +1373,7 @@ The Diff detail renders structured rows — an old/new line-number gutter (full 
 ### Terminal
 
 A side pane beside the transcript on `--console`, under the shared 44px
-side-panel header: an engraved **Terminal**, the working folder in mono, then
+side-panel header: an engraved **Terminal**, the working folder in the sans, then
 Restart (after an exit) and Close. xterm reads `--console` for its background
 and `--accent-text` for its cursor, so the cursor is the seam.
 
@@ -1206,16 +1389,19 @@ is hidden while Browser is open so it cannot offer a dead Thread action.
 The 44px header is the shared side-panel header: the globe, an engraved
 **Browser**, the current page title, an optional working
 spinner and Close. A second quiet navigation row has Back, Forward, Reload, a
-rounded mono address field and Go. The page itself is a JPEG viewport inset by
+rounded address field and Go. The page itself is a JPEG viewport inset by
 8px on `--console` with a hairline and `--r-lg` corners, like a sheet laid in a
 tray, fitted with `object-fit: contain`, at 5 fps only while visible. No
 remote HTML, DOM or script enters the app renderer. Pointer coordinates account
 for letterboxing; a click focuses an invisible, labelled keyboard capture for
 text and special keys. Tab remains in Glitter rather than trapping keyboard
-users in the remote page. Resize updates the actual browser viewport.
+users in the remote page. Resize updates the actual browser viewport. A size
+chosen by the agent stays fixed until the page closes. The pane fits the frame
+while the agent tests at that size.
 
-Empty and failure states name what happened and offer the next action. A short
-footnote says that agent inspection shares page content and screenshots with
+Empty and failure states name what happened and offer the next action. The
+empty pane shows setup instructions when no Chromium executable is available.
+A short footnote says that agent inspection shares page content and screenshots with
 the selected model provider. Frames are transient store state, never settings,
 thread history or session memory. Closing the header closes this thread's browser;
 hiding the panel stops only its stream and leaves agent work able to continue.
@@ -1296,10 +1482,21 @@ Footer/About: **Not affiliated with Meta.** No Meta wordmark.
 
 Shared radii use `--r-sm` through `--r-xl` (6/8/12/16px). The main pane is
 flush with the window, title bar included, on `--surface`; one `--border`
-hairline separates it from the sidebar. With "Tint the sidebar" on, the shell
-takes a trace of the accent and one vertical seam runs down the sidebar's edge,
-brightest near the top and fading out; with it off the sidebar carries no
-accent colour.
+hairline separates it from the sidebar. "Tint the sidebar" is **light, not
+paint**: the stone stays stone. The shell warms by only a trace of the accent
+(2.5% dark, 1.5% light), and `--sidebar-wash` fades in over it under the rows: a
+wide key light of `--wash-light` falling from above the window controls, a
+fainter pool at the foot behind the account row, and a fine grain (`--wash-grain`,
+3% alpha) that dithers the gradient's 8-bit steps so it never bands. Each light
+is one hue at falling alpha along an eased curve, so neither has a visible rim,
+and the key light has spent itself above the Workspaces label at any window
+height. Travertine takes a gentler key and foot. The hairline between sidebar
+and panel catches the key light — lit at the top and fading into `--border` by
+mid-height, with no glow (the seam stays reserved for what is chosen). Meta text
+there takes `--wash-meta` so it keeps AA over the wash. Never fill the column
+with a flat accent colour, never anchor a saturated blob in a corner and never
+band the wash into stripes. With it off the sidebar carries no accent colour
+beyond the open thread's seam.
 
 The sidebar has no fill, blur or edge of its own: it sits on the shell, so the
 accent tint and the window's translucency reach it. The main pane is opaque and
@@ -1313,7 +1510,7 @@ New thread, headings and empty rows add 2px; hover actions remain centered. Do
 not change the icon grid, type scale or sidebar width with density.
 
 From the top: **New thread** — the sidebar's one slab, a raised, hairlined
-button with its shortcut in mono — the search field behind the
+button with its shortcut in the sans — the search field behind the
 title-bar icon, and — only while an approval or a question waits in any
 workspace — one warm **N threads need you** row that opens each waiting thread
 in turn, as the attention shortcut does. Then an engraved **Workspaces** label carrying
@@ -1373,6 +1570,10 @@ column:
 4. The composer. Its status strip (for example **Using ChatGPT plan · Manage
    usage**) starts on the textarea's text edge (18px in), at least 40px tall,
    with its words and link on one centre line.
+
+A 72px **title rule** sits 16px under the facts line: a seam brightest at its
+left end and fading right, drawn out from the left (`seam-draw`, `--dur-4`)
+as the page settles. It is left out while a thread opens or restores.
 
 The title page settles onto the cards (`justify-content: flex-end`), leaving
 the space above it empty: negative space is the design, not a gap to fill.

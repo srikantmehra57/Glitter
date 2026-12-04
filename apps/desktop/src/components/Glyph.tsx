@@ -34,11 +34,11 @@ function glyph(name: string, body: ReactNode, strokeWidth = 1.35) {
   return Glyph;
 }
 
-/** Show or hide the sidebar: a slab with its narrow leaf. */
+/** Show or hide the sidebar: a slab with its narrow leaf, the leaf softly filled. */
 export const SidebarGlyph = glyph("sidebar", <>
   <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2.5" />
-  <path d="M6 2.75v10.5" />
-  <path d="M3.6 5.4h0.9M3.6 7.4h0.9" />
+  <path d="M6.25 2.75v10.5" />
+  <path d="M4.25 2.75a2.5 2.5 0 0 0-2.5 2.5v5.5a2.5 2.5 0 0 0 2.5 2.5h2V2.75z" fill="currentColor" fillOpacity="0.16" stroke="none" />
 </>);
 
 /** Search: a lens whose handle is the seam's angle. */
@@ -56,40 +56,36 @@ export const ComposeGlyph = glyph("compose", <>
 /** Open a workspace. */
 export const PlusGlyph = glyph("plus", <path d="M8 3v10M3 8h10" />, 1.45);
 
-/** Settings: two tuning sliders rather than a gear. */
-export const TuneGlyph = glyph("tune", <>
-  <path d="M2.5 5h5.6M12.1 5h1.4M2.5 11h1.4M7.9 11h5.6" />
-  <circle cx="10.1" cy="5" r="1.75" />
-  <circle cx="5.9" cy="11" r="1.75" />
+/** Settings: a gear, the mark everyone already reads as settings. */
+export const SettingsGlyph = glyph("settings", <>
+  <path d="M7.02 3.25L7.25 1.69A6.35 6.35 0 0 1 8.75 1.69L8.98 3.25A4.85 4.85 0 0 1 10.66 3.95L11.93 3.01A6.35 6.35 0 0 1 12.99 4.07L12.05 5.34A4.85 4.85 0 0 1 12.75 7.02L14.31 7.25A6.35 6.35 0 0 1 14.31 8.75L12.75 8.98A4.85 4.85 0 0 1 12.05 10.66L12.99 11.93A6.35 6.35 0 0 1 11.93 12.99L10.66 12.05A4.85 4.85 0 0 1 8.98 12.75L8.75 14.31A6.35 6.35 0 0 1 7.25 14.31L7.02 12.75A4.85 4.85 0 0 1 5.34 12.05L4.07 12.99A6.35 6.35 0 0 1 3.01 11.93L3.95 10.66A4.85 4.85 0 0 1 3.25 8.98L1.69 8.75A6.35 6.35 0 0 1 1.69 7.25L3.25 7.02A4.85 4.85 0 0 1 3.95 5.34L3.01 4.07A6.35 6.35 0 0 1 4.07 3.01L5.34 3.95A4.85 4.85 0 0 1 7.02 3.25Z" />
+  <circle cx="8" cy="8" r="1.9" />
 </>);
 
-/** Usage: three measures of different heights. */
-export const MeasureGlyph = glyph("measure", <path d="M3.5 13V9.5M8 13V3.5M12.5 13V7" />, 1.5);
+/** Usage: three measures of different heights, on a shared baseline. */
+export const MeasureGlyph = glyph("measure", <path d="M3.75 12.5V9.25M8 12.5V3.5M12.25 12.5V6.75" />, 1.6);
 
-/** Browser: a globe with one meridian. */
+/** Browser: a globe — one meridian and the equator, nothing more. */
 export const BrowserGlyph = glyph("browser", <>
-  <circle cx="8" cy="8" r="5.9" />
-  <ellipse cx="8" cy="8" rx="2.5" ry="5.9" />
-  <path d="M2.3 6.4h11.4M2.3 9.6h11.4" />
+  <circle cx="8" cy="8" r="6" />
+  <path d="M8 2c-1.7 1.6-2.55 3.6-2.55 6S6.3 12.4 8 14c1.7-1.6 2.55-3.6 2.55-6S9.7 3.6 8 2z" />
+  <path d="M2 8h12" />
 </>);
 
-/** Terminal: a slab with a prompt. */
+/** Terminal: a slab with a prompt and its cursor. */
 export const TerminalGlyph = glyph("terminal", <>
   <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2.5" />
-  <path d="m4.75 6.25 1.9 1.75-1.9 1.75M8.6 10h2.6" />
+  <path d="m4.75 6.1 2 1.9-2 1.9M8.75 9.9h2.5" />
 </>);
 
 /** Files: a folder with its tab. */
 export const FolderGlyph = glyph("folder", <path d="M1.75 5.25v-.5a2 2 0 0 1 2-2h2.1a1.5 1.5 0 0 1 1.2.6l.75 1h4.45a2 2 0 0 1 2 2v4.9a2 2 0 0 1-2 2h-8.5a2 2 0 0 1-2-2z M1.75 6.6h12.5" />);
 
-/** Monitor: the trace of a pulse. */
-export const PulseGlyph = glyph("pulse", <path d="M1.75 8.4h2.6l1.4-3.9 2.9 7.4 1.6-4.6.9 1.1h3.1" />);
-
-/** Changes: the slab with its right-hand leaf, where the changes open. */
+/** The side panel: the slab with its right-hand leaf, where Changes, Files and Overview open. */
 export const PanelGlyph = glyph("panel", <>
   <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2.5" />
-  <path d="M10 2.75v10.5" />
-  <path d="M11.6 5.4h0.9M11.6 7.4h0.9" />
+  <path d="M9.75 2.75v10.5" />
+  <path d="M11.75 2.75a2.5 2.5 0 0 1 2.5 2.5v5.5a2.5 2.5 0 0 1-2.5 2.5h-2V2.75z" fill="currentColor" fillOpacity="0.16" stroke="none" />
 </>);
 
 /** Attach: a plain plus, for files and images. */

@@ -32,6 +32,19 @@ describe("Markdown code blocks", () => {
     await waitFor(() => expect(writeText).toHaveBeenCalledWith("const n = 1;"));
   });
 
+  it("toggles word wrap and shows a line count for blocks of four or more lines", () => {
+    const { container, rerender } = render(<Markdown>{"```ts\nconst a = 1;\nconst b = 2;\n```"}</Markdown>);
+    expect(container.querySelector(".codeblock-lines")).toBeNull();
+    const wrap = screen.getByRole("button", { name: "Wrap lines" });
+    expect(wrap).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(wrap);
+    expect(container.querySelector(".codeblock")?.classList.contains("wrapped")).toBe(true);
+    expect(screen.getByRole("button", { name: "Disable word wrap" })).toHaveAttribute("aria-pressed", "true");
+
+    rerender(<Markdown>{"```ts\nline1\nline2\nline3\nline4\n```"}</Markdown>);
+    expect(container.querySelector(".codeblock-lines")?.textContent).toBe("4 lines");
+  });
+
   it("leaves unknown fences and inline code plain", async () => {
     const { container } = render(<Markdown>{"```wolfram\nx := y\n```\n\n`inline code`"}</Markdown>);
     await new Promise((resolve) => setTimeout(resolve, 200));

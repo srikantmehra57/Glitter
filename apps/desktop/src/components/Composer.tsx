@@ -865,6 +865,7 @@ function ComposerView({ above }: { above?: ReactNode }) {
             </div>
             <div className="composer-actions">
             {showGhost ? <span className="ghost-hint" aria-hidden="true"><kbd>Tab</kbd> to complete</span> : null}
+            {!showGhost && !running && !empty && !locked && !s.offline ? <span className="composer-send-hint" aria-hidden="true"><kbd>Enter</kbd> to send</span> : null}
             {busySend && !empty ? <SelectMenu
               id="busy-disposition"
               icon={<Play size={13} aria-hidden="true" />}

@@ -417,7 +417,8 @@ export type UserModelEntry = {
   source: "user" | "migrated";
   addedAt: string;
 };
-export type SessionMetadata = { sessionId: string; name?: string | null; title?: string | null; workspaceRoot?: string | null; updatedAt?: string; status?: string; activeTurnId?: string | null; modelId?: string | null; providerId?: string | null; approvalMode?: { mode: ApprovalMode } };
+export type SessionMetadata = { sessionId: string; name?: string | null; title?: string | null; customTitle?: boolean; pinned?: boolean; archived?: boolean; order?: number; nativeManaged?: boolean; workspaceRoot?: string | null; updatedAt?: string; status?: string; activeTurnId?: string | null; modelId?: string | null; providerId?: string | null; approvalMode?: { mode: ApprovalMode } };
+export type DeletionReceipt = { receiptId: string; sessionIds: string[]; workspaceRoots: string[]; nativeManaged: boolean; state: "pending" | "complete"; createdAt: string };
 export type SessionOpening = { sessionId: string; alreadyOpen?: boolean; userInputs?: UserInputRequest[]; opening?: { result: { session: SessionMetadata } } };
 
 export type WorkflowChild = {
@@ -443,6 +444,8 @@ export type SubagentResult = {
 };
 
 export type TranscriptItem = {
+  /** taskChecklist: the latest whole list for its turn. */
+  plan?: PlanItem[];
   images?: ComposerImage[];
   refs?: ContextRef[];
   optimistic?: boolean;
@@ -595,7 +598,8 @@ export type WorktreeRemoval = { branch?: string | null; branchKept: boolean };
 export type GitBranch = { name: string; current: boolean; upstream?: string };
 /** The current branch's pull request as `gh` reports it. `unavailable` says why there can be none here. */
 export type PullRequest = { unavailable?: string; url?: string; number?: number; state?: string; checks?: "passing" | "failing" | "pending" | "none" };
-export type DockTab = "changes" | "diff" | "files" | "activity" | "environment" | "graph";
+/** The side panel's views. Changes owns two detail states, `diff` and `graph` (History); `activity` is Overview. */
+export type DockTab = "changes" | "diff" | "files" | "activity" | "graph";
 /** One file as the read-only viewer shows it. `content` is absent when `skipped` says why. */
 export type WorkspaceFile = { path: string; content?: string; size: number; truncated: boolean; skipped?: string };
 export type SnapshotRestore = { snapshot: TurnSnapshot; conflicts: string[] };
@@ -676,9 +680,6 @@ export type Thread = {
   /** Sidebar position key, fixed at creation so activity doesn't reorder threads. Higher sorts first. */
   order?: number;
   archived?: boolean;
-  plan?: PlanItem[];
-  /** Transcript item the plan first appeared after, so the timeline shows it where it was made. */
-  planAnchor?: string;
   /** When the current turn was sent, and the host's token counts at that moment. */
   turnStartedAt?: number;
   /** Ephemeral renderer-side stream measurement; never supplied by a provider or CLI. */
@@ -806,32 +807,11 @@ export type Settings = {
 /**
  * Settings → Permissions' run limits for the built-in agent. The built-in
  * defaults are the historical hard caps; the bounds are enforced by the
- * desktop DTO, the bridge and the renderer alike.
+ * desktop DTO, the bridge and the renderer alike. They are shared with the CLI
+ * through `packages/glitter-harness/src/settings-policy.ts`.
  */
-export type HarnessLimits = {
-  /** Steps (model round-trips) one turn may take. */
-  maxSteps: number;
-  /** Steps a delegated child may take. */
-  maxSubagentSteps: number;
-  /** How long an approval card waits for an answer; afterwards the call is refused. */
-  approvalTtlMs: number;
-  /** Budget for transient provider retries. Zero disables transient retries. */
-  retryElapsedMs: number;
-};
-
-export const DEFAULT_HARNESS_LIMITS: HarnessLimits = {
-  maxSteps: 80,
-  maxSubagentSteps: 24,
-  approvalTtlMs: 600_000,
-  retryElapsedMs: 120_000,
-};
-
-export const HARNESS_LIMITS_BOUNDS: Record<keyof HarnessLimits, { min: number; max: number }> = {
-  maxSteps: { min: 1, max: 400 },
-  maxSubagentSteps: { min: 1, max: 100 },
-  approvalTtlMs: { min: 30_000, max: 3_600_000 },
-  retryElapsedMs: { min: 0, max: 600_000 },
-};
+import { DEFAULT_HARNESS_LIMITS, HARNESS_LIMITS_BOUNDS, type HarnessLimits } from "../../../../packages/glitter-harness/src/settings-policy";
+export { DEFAULT_HARNESS_LIMITS, HARNESS_LIMITS_BOUNDS, type HarnessLimits };
 
 export const DEFAULT_SETTINGS: Settings = {
   theme: "system",

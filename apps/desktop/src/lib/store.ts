@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { providerKeySet } from "./bridge";
-import { estimateTurnTokens, messageRewindBoundary, planAnchorFor, relativeToWorkspace, stepFromItem } from "./agent";
+import { estimateTurnTokens, mergeHistoryItems, messageRewindBoundary, relativeToWorkspace, stepFromItem } from "./agent";
 import { readTokenSpeed, recordTokenSpeed } from "./tokenSpeed";
 import { LazyStore } from "@tauri-apps/plugin-store";
 import { SettingsPersistence, settingsFields } from "./settingsPersistence";
@@ -20,7 +20,7 @@ import { stepZoom } from "./zoom";
 import { asLedger, compact, EMPTY_LEDGER, recordTurn, turnEntry, type UsageLedger } from "./usageLedger";
 import { formatCost, usageSpendUsd } from "./cost";
 import { persistableDrafts, rememberPrompt, NewerSessionMemoryError, SessionMemoryPersistence, SESSION_MEMORY_VERSION, type Draft, type SessionMemory, type ThreadMeta } from "./sessionMemory";
-import { bridge, catalogInstall, catalogList, catalogRemove, githubInstall, libraryCheckUpdates, libraryList, libraryRemove, librarySetEnabled, marketplaceAdd, marketplaceAvatars, marketplaceRefresh, marketplaceRemove, gitCommit, gitDiscardAll, gitDiscardFiles, gitDiscardHunk, gitGraph as readGitGraph, gitInit, gitReview, gitBranches, gitPull, gitPullRequest, gitPush, gitSnapshot, gitStage, gitSwitch, gitWorktreeCreate, gitWorktreeHandoff, gitWorktreeRemove, turnSnapshots, restoreTurnSnapshot, rewindSnapshotStep, forgetTurnSnapshots, listWorkspaceFiles, listProviderModels, mcpOAuthDisconnect, mcpOAuthStatus as readMcpOAuthStatus, modelLibraryList, modelLibraryPut, modelLibraryRemove, MOCK_FILES, mockThreads, mockWorkspaceFile, mockWorktree, openUrl, providerKeysGet, readWorkspaceFile, onBridgeEvent, onWindowCloseRequested, persistStoreDocument, preserveLegacyMuseKey, pickFolder, readDroppedPaths, removeGrant, repairStoreDocument, setInterfaceZoom, setWindowAppearance, setMenuShortcuts, setWorkspaceTrust, trustPreview, verifyGrants, type BridgeEventPayloads } from "./bridge";
+import { bridge, catalogInstall, catalogList, catalogRemove, githubInstall, libraryCheckUpdates, libraryList, libraryRemove, librarySetEnabled, marketplaceAdd, marketplaceAvatars, marketplaceRefresh, marketplaceRemove, gitCommit, gitDiscardAll, gitDiscardFiles, gitDiscardHunk, gitGraph as readGitGraph, gitInit, gitReview, gitBranches, gitPull, gitPullRequest, gitPush, gitSnapshot, gitStage, gitSwitch, gitWorktreeCreate, gitWorktreeHandoff, gitWorktreeRemove, turnSnapshots, restoreTurnSnapshot, rewindSnapshotStep, listWorkspaceFiles, listProviderModels, mcpOAuthDisconnect, mcpOAuthStatus as readMcpOAuthStatus, modelLibraryList, modelLibraryPut, modelLibraryRemove, MOCK_FILES, mockThreads, mockWorkspaceFile, mockWorktree, openUrl, providerKeysGet, readWorkspaceFile, onBridgeEvent, onWindowCloseRequested, persistStoreDocument, preserveLegacyMuseKey, pickFolder, readDroppedPaths, removeGrant, repairStoreDocument, setInterfaceZoom, setWindowAppearance, setMenuShortcuts, setWorkspaceTrust, trustPreview, verifyGrants, type BridgeEventPayloads } from "./bridge";
 import { MOCK_AGENTS, MOCK_GIT, MOCK_GIT_GRAPH, mockGitReview } from "./mock";
 import { isCustomProviderId, KEYED_PROVIDER_IDS, withChatGptProvider, type ProviderStatus } from "./providers";
 import { clampTier, modelFor, tiersFor } from "./effort";
@@ -47,7 +47,6 @@ import {
   type GitGraph,
   type GitReview,
   type ReviewScope,
-  type PlanItem,
   type Settings,
   type Thread,
   type TranscriptItem,
@@ -638,7 +637,7 @@ type AppStore = Settings & {
   selectNextAttentionThread: () => Promise<void>;
   refreshTurnSnapshots: (sessionId: string) => Promise<void>;
   restoreSnapshot: (sessionId: string, turnId: string, options?: { confirmed?: boolean }) => Promise<boolean>;
-  sendPrompt: (options?: { resetTaskState?: boolean; disposition?: "queue" | "steer" | "replace"; shape?: OrchestratorShape }) => Promise<boolean>;
+  sendPrompt: (options?: { sessionId?: string; resetTaskState?: boolean; disposition?: "queue" | "steer" | "replace"; shape?: OrchestratorShape }) => Promise<boolean>;
   stopTurn: () => Promise<void>;
   unqueueTurn: (turnId: string) => Promise<void>;
   decide: (approvalId: string, choiceId: string, feedback?: string) => Promise<void>;
@@ -991,6 +990,31 @@ function listedTitle(session: SessionMetadata, meta?: ThreadMeta): string {
   return meta?.title?.trim() || untitledThreadTitle(session.updatedAt);
 }
 
+function sharedThreadMeta(session: SessionMetadata, local?: ThreadMeta): ThreadMeta | undefined {
+  if (!local && session.customTitle === undefined && session.pinned === undefined && session.archived === undefined && session.order === undefined) return local;
+  return {
+    ...local,
+    ...(session.customTitle && session.title ? { title: session.title, customTitle: true } : {}),
+    pinned: session.pinned ?? local?.pinned,
+    archived: session.archived ?? local?.archived,
+    order: session.order ?? local?.order,
+  };
+}
+
+/** Fill shared fields from an older desktop-only document, without replacing newer values. */
+function migrateSharedThreadMeta(session: SessionMetadata, local?: ThreadMeta) {
+  if (!local || useAppStore.getState().preview) return;
+  const patch: Record<string, unknown> = {};
+  if (local.customTitle && local.title && session.customTitle !== true) {
+    patch.title = local.title;
+    patch.customTitle = true;
+  }
+  if (local.pinned !== undefined && session.pinned === undefined) patch.pinned = local.pinned;
+  if (local.archived !== undefined && session.archived === undefined) patch.archived = local.archived;
+  if (local.order !== undefined && session.order === undefined) patch.order = local.order;
+  if (Object.keys(patch).length) void bridge("setSessionMetadata", { sessionId: session.sessionId, ...patch, onlyIfAbsent: true }).catch((error) => log.warn("thread_metadata.migration_failed", { sessionId: session.sessionId, error: message(error) }));
+}
+
 function applyMeta(thread: Thread, meta?: ThreadMeta, sessionStatus?: string): Thread {
   if (!meta) return thread;
   const interrupted = meta.lastStatus === "running" && sessionStatus !== "running";
@@ -1168,7 +1192,8 @@ async function listWorkspaceThreads(
       const meta = get().threadMeta[session.sessionId];
       if (meta?.deleted || listed.has(session.sessionId)) continue;
       listed.add(session.sessionId);
-      threads.push(applyMeta({ sessionId: session.sessionId, agentId, workspacePath: session.workspaceRoot ?? workspace.path, title: listedTitle(session, meta), order: Date.parse(session.updatedAt ?? "") || Date.now(), updatedAt: session.updatedAt ?? new Date().toISOString(), status: session.status === "running" ? "running" : "idle", unread: false, items: [], activeTurnId: session.activeTurnId, config: { ...metadataConfig(session, undefined), agentId } }, meta, session.status));
+      migrateSharedThreadMeta(session, meta);
+      threads.push(applyMeta({ sessionId: session.sessionId, agentId, workspacePath: session.workspaceRoot ?? workspace.path, title: listedTitle(session, meta), order: Date.parse(session.updatedAt ?? "") || Date.now(), updatedAt: session.updatedAt ?? new Date().toISOString(), status: session.status === "running" ? "running" : "idle", unread: false, items: [], activeTurnId: session.activeTurnId, config: { ...metadataConfig(session, undefined), agentId } }, sharedThreadMeta(session, meta), session.status));
     }
   }
   for (const { worktree, agentId, sessions } of worktreeSessions) {
@@ -1178,7 +1203,8 @@ async function listWorkspaceThreads(
       // session to this workspace.
       if (!meta?.worktree || meta.deleted || listed.has(session.sessionId)) continue;
       listed.add(session.sessionId);
-      threads.push(applyMeta({ sessionId: session.sessionId, agentId, workspacePath: workspace.path, worktree, title: listedTitle(session, meta), order: Date.parse(session.updatedAt ?? "") || Date.now(), updatedAt: session.updatedAt ?? new Date().toISOString(), status: session.status === "running" ? "running" : "idle", unread: false, items: [], activeTurnId: session.activeTurnId, config: { ...metadataConfig(session, undefined), agentId } }, meta, session.status));
+      migrateSharedThreadMeta(session, meta);
+      threads.push(applyMeta({ sessionId: session.sessionId, agentId, workspacePath: workspace.path, worktree, title: listedTitle(session, meta), order: Date.parse(session.updatedAt ?? "") || Date.now(), updatedAt: session.updatedAt ?? new Date().toISOString(), status: session.status === "running" ? "running" : "idle", unread: false, items: [], activeTurnId: session.activeTurnId, config: { ...metadataConfig(session, undefined), agentId } }, sharedThreadMeta(session, meta), session.status));
     }
   }
   set({ threads });
@@ -1222,11 +1248,6 @@ function finishTurn(thread: Thread, turnId?: string): Partial<Thread> {
     turnStartedAt: undefined,
     tokenSpeed: undefined,
   };
-}
-
-function settlePlan(plan: PlanItem[] | undefined, outcome: "cancelled" | "failed" | "interrupted") {
-  if (!plan) return plan;
-  return plan.map((item) => item.status !== "inProgress" ? item : { ...item, status: outcome === "failed" ? "failed" as const : "cancelled" as const });
 }
 
 function settleItems(items: TranscriptItem[], outcome: "cancelled" | "failed" | "interrupted", includeAgents = false) {
@@ -1538,6 +1559,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
       ? get().applyHarnessRules(true).catch((error) => { set({ error: describeError("Could not apply the permission rules", error) }); })
       : null;
     const limitsUpdate = "harnessLimits" in patch ? get().applyHarnessLimits(true) : null;
+    const hooksUpdate = "harnessHooks" in patch ? get().applyHarnessHooks(true) : null;
+    const diagnosticsUpdate = "harnessDiagnostics" in patch ? get().applyHarnessDiagnostics(true) : null;
     const fallbacksUpdate = "harnessFallbacks" in patch ? get().applyHarnessFallbacks(true) : null;
     const settings = settingsFields(get());
     applyTheme(settings);
@@ -1552,7 +1575,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     if ("shortcutOverrides" in patch) void setMenuShortcuts(menuAccelerators(settings.shortcutOverrides ?? {})).catch((error) => log.warn("shortcuts.menu_failed", { error: message(error) }));
     if (rulesUpdate) await rulesUpdate;
     if (limitsUpdate) await limitsUpdate;
-    if (fallbacksUpdate) await fallbacksUpdate;
+    await Promise.all([hooksUpdate, diagnosticsUpdate, fallbacksUpdate]);
     // Only the workspace draft shows the chips. A toggle from an open thread
     // must not start a suggestion turn in the background.
     if (patch.suggestionsEnabled === true && get().selectedSessionId == null && !get().restoringSession) void get().refreshSuggestions(true);
@@ -1987,14 +2010,26 @@ export const useAppStore = create<AppStore>((set, get) => ({
   renameThread: (sessionId, title) => {
     const next = title.replace(/\s+/g, " ").trim();
     if (!next) return;
-    // The agent keeps no name of its own: the local title is the truth.
+    const previous = get().threads.find((item) => item.sessionId === sessionId);
+    if (!previous || (previous.title === next && previous.customTitle)) return;
     set({ threads: get().threads.map((item) => item.sessionId === sessionId ? { ...item, title: next, customTitle: true } : item) });
     scheduleMemory(get);
+    void bridge("setSessionMetadata", { sessionId, title: next, customTitle: true }).catch((error) => {
+      set({ threads: get().threads.map((item) => item.sessionId === sessionId && item.title === next && item.customTitle ? { ...item, title: previous.title, customTitle: previous.customTitle } : item), error: describeError("Could not rename the thread", error) });
+      scheduleMemory(get);
+    });
   },
 
   pinThread: (sessionId) => {
-    set({ threads: get().threads.map((thread) => thread.sessionId === sessionId ? { ...thread, pinned: !thread.pinned } : thread) });
+    const previous = get().threads.find((thread) => thread.sessionId === sessionId);
+    if (!previous) return;
+    const pinned = !previous.pinned;
+    set({ threads: get().threads.map((thread) => thread.sessionId === sessionId ? { ...thread, pinned } : thread) });
     scheduleMemory(get);
+    void bridge("setSessionMetadata", { sessionId, pinned }).catch((error) => {
+      set({ threads: get().threads.map((thread) => thread.sessionId === sessionId && thread.pinned === pinned ? { ...thread, pinned: previous.pinned } : thread), error: describeError("Could not update the thread pin", error) });
+      scheduleMemory(get);
+    });
   },
 
   setThreadUnread: (sessionId, unread) => {
@@ -2014,6 +2049,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const nextB = aOrder === bOrder ? bOrder : aOrder;
     set({ threads: threads.map((thread) => thread.sessionId === sessionId ? { ...thread, order: nextA } : thread.sessionId === otherId ? { ...thread, order: nextB } : thread) });
     scheduleMemory(get);
+    for (const [id, order] of [[sessionId, nextA], [otherId, nextB]] as const) void bridge("setSessionMetadata", { sessionId: id, order }).catch((error) => set({ error: describeError("Could not save the thread order", error) }));
   },
 
   reorderThreads: (sessionIds) => {
@@ -2023,20 +2059,25 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const orders = new Map(sessionIds.map((sessionId, index) => [sessionId, base - index]));
     set({ threads: get().threads.map((thread) => orders.has(thread.sessionId) ? { ...thread, order: orders.get(thread.sessionId) } : thread) });
     scheduleMemory(get);
+    for (const [sessionId, order] of orders) void bridge("setSessionMetadata", { sessionId, order }).catch((error) => set({ error: describeError("Could not save the thread order", error) }));
   },
 
   archiveThread: (sessionId, archived = true) => {
-    const selected = get().selectedSessionId === sessionId;
-    const scope = activeWorkspace(get())?.grantId;
-    // Archiving hides a thread from the sidebar but keeps it, so a live turn is
-    // deliberately left running: it still streams into the transcript and its
-    // approval cards stay answerable while the thread is restored.
-    set({
-      threads: get().threads.map((thread) => thread.sessionId === sessionId ? { ...thread, archived } : thread),
-      ...(selected && archived ? switchDraft(get(), get().selectedWorkspaceId, null) : {}),
-    });
-    scheduleMemory(get);
-    rescope(get, set, scope);
+    const apply = () => {
+      const current = get();
+      const selected = current.selectedSessionId === sessionId;
+      const scope = activeWorkspace(current)?.grantId;
+      // Archiving hides a thread from the sidebar but keeps it, so a live turn is
+      // deliberately left running: it still streams into the transcript and its
+      // approval cards stay answerable while the thread is restored.
+      set({
+        threads: get().threads.map((thread) => thread.sessionId === sessionId ? { ...thread, archived } : thread),
+        ...(selected && archived ? switchDraft(get(), get().selectedWorkspaceId, null) : {}),
+      });
+      scheduleMemory(get);
+      rescope(get, set, scope);
+    };
+    void bridge("setSessionMetadata", { sessionId, archived }).then(apply).catch((error) => set({ error: describeError("Could not update the thread archive", error) }));
   },
 
   deleteThread: async (sessionId) => {
@@ -2057,17 +2098,6 @@ export const useAppStore = create<AppStore>((set, get) => ({
     deletingThreads.delete(sessionId);
     const selected = get().selectedSessionId === sessionId;
     const scope = activeWorkspace(get())?.grantId;
-    const owner = threadScope(get(), removed);
-    const forgotten = owner?.grantId && !get().preview ? forgetTurnSnapshots(owner.grantId, sessionId).catch(() => {}) : Promise.resolve();
-    // A worktree goes with its last thread. Forks share their source's worktree,
-    // so it stays while any other thread still lives there. Removal waits for
-    // the stop and the snapshot cleanup, which both still need the grant.
-    const worktree = removed?.worktree;
-    if (worktree && !get().preview && !get().threads.some((thread) => thread.sessionId !== sessionId && thread.worktree?.grantId === worktree.grantId)) {
-      void forgotten.then(() => gitWorktreeRemove(worktree.grantId)).then((result) => {
-        if (result.branchKept && result.branch) set({ error: `Worktree removed. Branch ${result.branch} was kept because it has commits that are not on another branch.` });
-      }, (error) => set({ error: describeError("The thread was deleted, but its worktree could not be removed", error) }));
-    }
     const drafts = { ...get().drafts };
     delete drafts[`thread:${sessionId}`];
     const lineComments = { ...get().lineComments };
@@ -2189,8 +2219,14 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const firstMessage = source.historyExhausted !== false && source.items.find((item) => item.kind === "userMessage")?.turnId === turnId;
     const forkedId = await get().forkThread(sessionId, { cutTurnId: turnId, firstMessage });
     if (!forkedId) return;
-    set({ composer: value, images: images ?? [], contextRefs: refs ?? [] });
-    await get().sendPrompt({ resetTaskState: true });
+    const revision = { text: value, images: images ?? [], refs: refs ?? [] };
+    const key = `thread:${forkedId}`;
+    set((state) => ({
+      drafts: { ...state.drafts, [key]: { ...state.drafts[key], ...revision } },
+      ...(state.selectedSessionId === forkedId ? { composer: value, images: revision.images, contextRefs: revision.refs } : {}),
+    }));
+    scheduleMemory(get);
+    await get().sendPrompt({ sessionId: forkedId, resetTaskState: true });
   },
 
   rewindToMessage: async (sessionId, itemId, options) => {
@@ -2272,14 +2308,14 @@ export const useAppStore = create<AppStore>((set, get) => ({
       const page = await bridge<{ items: TranscriptItem[]; exhausted: boolean }>("sessionHistory", { agentId: "harness", sessionId, before, limit: TRANSCRIPT_PAGE_SIZE });
       const live = get().threads.find((item) => item.sessionId === sessionId);
       if (!live) return;
-      const known = new Set(live.items.map((item) => item.itemId));
-      const older = page.items.filter((item) => !known.has(item.itemId));
+      // A live checklist may already be here. Its saved page supplies its
+      // position while the fresher copy supplies its contents.
       update({
-        items: older.length ? [...older, ...live.items] : live.items,
+        items: mergeHistoryItems(live.items, page.items),
         historyLoading: false,
         historyFailed: false,
         historyExhausted: page.exhausted,
-        historyCursor: page.exhausted ? null : older[0]?.itemId ?? live.historyCursor,
+        historyCursor: page.exhausted ? null : page.items[0]?.itemId ?? live.historyCursor,
         ...(live.notice?.key === "history" ? { notice: null } : {}),
       });
     } catch (error) {
@@ -2863,7 +2899,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       const result = await bridge<BrowserControlResult>("browserControl", { ...input, grantId: scope.grantId, ...(sessionId ? { sessionId } : {}) });
       if (current()) set({
         browserState: result.state,
-        browserError: null,
+        browserError: result.state.error ?? null,
         ...(result.image ? { browserFrame: { workspaceRoot: root, ...(sessionId ? { sessionId } : {}), mediaType: result.image.mediaType, data: result.image.data, url: result.state.url, sequence: (get().browserFrame?.sequence ?? 0) + 1 } } : {}),
       });
       return result;
@@ -3175,15 +3211,23 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
   sendPrompt: async (options) => {
     const initial = get();
-    const active = currentThread(initial);
+    let sessionId = options?.sessionId ?? initial.selectedSessionId;
+    const active = initial.threads.find((thread) => thread.sessionId === sessionId);
+    if (options?.sessionId && (!active || active.status === "running")) return false;
+    const background = sessionId !== initial.selectedSessionId;
+    const sourceKey = sessionId ? `thread:${sessionId}` : draftKey(initial);
+    const draft = background ? initial.drafts[sourceKey] : undefined;
+    const workspace = background ? threadScope(initial, active) : currentWorkspace(initial);
     if (initial.starting || initial.submitting || active?.opening || active?.configPending || active?.snapshotPending || active?.rewindPending) return false;
     // Harness accepts busy sends; preview keeps the Stop-to-send lock.
     const busySend = active?.status === "running" && !initial.preview;
     if (active?.status === "running" && !busySend) return false;
-    if (!currentWorkspace(initial)) { set({ error: "Open a workspace before sending." }); return false; }
-    const text = initial.composer.trim();
-    const images = initial.images;
-    const refs = initial.contextRefs;
+    if (!workspace) { set({ error: "Open a workspace before sending." }); return false; }
+    if (background && !draft) return false;
+    const rawText = draft?.text ?? initial.composer;
+    const text = rawText.trim();
+    const images = draft?.images ?? initial.images;
+    const refs = draft ? draft.refs ?? [] : initial.contextRefs;
     if (!text && !images.length && !refs.length) return false;
     if (active && initial.spendCapUsd) {
       const spend = threadSpendUsd(initial, active);
@@ -3198,17 +3242,15 @@ export const useAppStore = create<AppStore>((set, get) => ({
     // composer is cleared on success.
     flushDraft(get);
     set({ submitting: true, error: null });
-    let sessionId = initial.selectedSessionId;
     // The composer empties the moment the message is sent, not when the agent
     // acknowledges it: starting a session or a turn can take seconds, and text
     // left sitting there reads as a send that did not happen. The message is
     // held here and put back if it turns out it never went. Busy sends and the
     // shell escape keep their own text-matched retry handling.
-    const sourceKey = draftKey(initial);
-    const held = !busySend ? { text: initial.composer, images, refs } : null;
+    const held = !busySend ? { text: rawText, images, refs } : null;
     let delivered = false;
     if (held) {
-      set({ composer: "", images: [], contextRefs: [], drafts: { ...initial.drafts, [sourceKey]: { ...initial.drafts[sourceKey], text: "", images: [], refs: [] } }, ...(!sessionId && initial.selectedWorkspaceId ? { pendingSend: { workspaceId: initial.selectedWorkspaceId, text: text || payload, images } } : {}) });
+      set({ ...(!background ? { composer: "", images: [], contextRefs: [] } : {}), drafts: { ...initial.drafts, [sourceKey]: { ...initial.drafts[sourceKey], text: "", images: [], refs: [] } }, ...(!sessionId && initial.selectedWorkspaceId ? { pendingSend: { workspaceId: initial.selectedWorkspaceId, text: text || payload, images } } : {}) });
     }
     const putBack = () => {
       if (!held || delivered) return;
@@ -3250,7 +3292,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       }
       const previousOutcome = thread?.lastOutcome;
       const userItem: TranscriptItem = { itemId: uid(), kind: "userMessage", status: "completed", text: text || payload, images, refs, recordedAt: new Date().toISOString(), optimistic: !get().preview, ...(get().preview ? { turnId: `preview-turn-${uid()}` } : {}) };
-      set({ threads: get().threads.map((item) => item.sessionId === sessionId ? { ...applyItem(item, userItem), status: "running", error: null, activeTurnId: get().preview ? userItem.turnId : null, cancelRequested: false, activity: "working", lastOutcome: undefined, recoveryDismissed: false, turnStartedAt: Date.now(), turnStartOutput: item.usage?.outputTokens ?? 0, turnStartPrompt: item.usage?.promptTokens ?? 0, turnStartCache: cacheTokens(item.usage), turnStats: undefined, tokenSpeed: undefined, turnCalls: [], ...(options?.resetTaskState ? { plan: undefined, planAnchor: undefined, goal: null } : {}) } : item) });
+      set({ threads: get().threads.map((item) => item.sessionId === sessionId ? { ...applyItem(item, userItem), status: "running", error: null, activeTurnId: get().preview ? userItem.turnId : null, cancelRequested: false, activity: "working", lastOutcome: undefined, recoveryDismissed: false, turnStartedAt: Date.now(), turnStartOutput: item.usage?.outputTokens ?? 0, turnStartPrompt: item.usage?.promptTokens ?? 0, turnStartCache: cacheTokens(item.usage), turnStats: undefined, tokenSpeed: undefined, turnCalls: [], ...(options?.resetTaskState ? { goal: null } : {}) } : item) });
       try {
         if (get().preview) {
           const id = sessionId;
@@ -3268,7 +3310,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
             set({ threads: get().threads.map((item) => item.sessionId === sessionId ? { ...item, pendingTurnKey: null } : item) });
           }
         }
-        recordPrompt(initial.selectedWorkspaceId, text);
+        recordPrompt(workspace.id, text);
         delivered = true;
       } catch (error) {
         // The classified reason (host detail + recovery) belongs on screen —
@@ -3302,7 +3344,6 @@ export const useAppStore = create<AppStore>((set, get) => ({
         queuedApprovals: [],
         cancelRequested: false,
         activity: undefined,
-        plan: settlePlan(item.plan, "cancelled"),
         items: settleItems(item.items, "cancelled", true),
       } : item) });
     } else {
@@ -3993,7 +4034,6 @@ function abandonThread(thread: Thread, extra: Partial<Thread> = {}): Thread {
     status: "error",
     lastOutcome: "interrupted" as const,
     lastTurnId: thread.activeTurnId ?? thread.lastTurnId,
-    plan: settlePlan(thread.plan, "interrupted"),
     items: settleItems(thread.items, "interrupted", true),
     ...extra,
   };
@@ -4013,7 +4053,6 @@ function settleEndedTurn(sessionId: string, turnId?: string | null) {
     queuedApprovals: [],
     userInputs: [],
     error: null,
-    plan: thread.cancelRequested ? settlePlan(thread.plan, "cancelled") : thread.plan,
     items: thread.cancelRequested ? settleItems(thread.items, "cancelled") : settleItems(thread.items, "interrupted"),
   }) }));
   scheduleMemory(useAppStore.getState);
@@ -4318,6 +4357,9 @@ export function bindBridgeEvents() {
       harnessRulesApplied = null;
       harnessRulesGeneration += 1;
       harnessLimitsApplied = null;
+      harnessHooksApplied = null;
+      harnessDiagnosticsApplied = null;
+      harnessFallbacksApplied = null;
       // The Harness runs inside the agent process, so its exit ends every
       // session; a stopping notice comes before the exit itself.
       const exited = event === "hostExit" || event === "bridgeExit";
@@ -4333,6 +4375,32 @@ export function bindBridgeEvents() {
         const current = useAppStore.getState().persistNotice;
         if (!current?.includes(data.message)) useAppStore.setState({ persistNotice: current ? `${current} ${data.message}` : data.message });
       }
+    }
+    if (event === "threadDeleted") {
+      const data = payload as BridgeEventPayloads["threadDeleted"];
+      const ids = new Set(data.receipt.sessionIds);
+      const scope = activeWorkspace(useAppStore.getState())?.grantId;
+      useAppStore.setState((state) => {
+        const selected = state.selectedSessionId !== null && ids.has(state.selectedSessionId);
+        const switched: Partial<AppStore> = selected ? switchDraft(state, state.selectedWorkspaceId, null) : {};
+        const drafts = { ...(switched.drafts ?? state.drafts) };
+        const lineComments = { ...state.lineComments };
+        const threadMeta = { ...state.threadMeta };
+        for (const sessionId of ids) {
+          delete drafts[`thread:${sessionId}`];
+          delete lineComments[`thread:${sessionId}`];
+          threadMeta[sessionId] = { ...threadMeta[sessionId], deleted: true, archived: true };
+        }
+        return { ...switched, drafts, lineComments, threadMeta, threads: state.threads.filter((thread) => !ids.has(thread.sessionId)) };
+      });
+      scheduleMemory(useAppStore.getState);
+      rescope(useAppStore.getState, useAppStore.setState, scope);
+      return;
+    }
+    if (event === "threadCleanup") {
+      const data = payload as BridgeEventPayloads["threadCleanup"];
+      useAppStore.setState({ error: data.message });
+      return;
     }
     if (event === "sessionTitle") {
       const data = payload as BridgeEventPayloads["sessionTitle"];
@@ -4434,7 +4502,7 @@ export function bindBridgeEvents() {
     }
     if (event === "sessionFacts" || event === "usage") {
       const data = payload as BridgeEventPayloads["sessionFacts"];
-      update(data.sessionId, (thread) => withLateUsage({ ...thread, plan: data.plan ?? thread.plan, planAnchor: data.plan ? planAnchorFor(thread, data.plan) : thread.planAnchor, goal: data.goal ?? thread.goal, context: data.context !== undefined ? data.context : thread.context, usage: data.usage ?? thread.usage, hostBranch: data.branch ?? thread.hostBranch }));
+      update(data.sessionId, (thread) => withLateUsage({ ...thread, goal: data.goal ?? thread.goal, context: data.context !== undefined ? data.context : thread.context, usage: data.usage ?? thread.usage, hostBranch: data.branch ?? thread.hostBranch }));
       // Usage reported after the turn ended replaces that turn's estimate in the ledger.
       if (data.usage) recordUsage(useAppStore.getState, useAppStore.setState, data.sessionId);
       if (data.usage) stopForSpendCap(data.sessionId);
@@ -4567,7 +4635,7 @@ export function bindBridgeEvents() {
       const data = payload as BridgeEventPayloads["turnError"];
       const stopped = data.code === "interrupted" || data.code === "cancelled";
       if (!stopped) maybeNotify(data.sessionId, "Turn failed");
-      update(data.sessionId, (thread) => ({ ...thread, ...finishTurn(thread, data.turnId), status: stopped ? "idle" : "error", error: stopped ? null : data.error ?? "Turn stream failed", retry: null, activeTurnId: null, pendingTurnKey: null, plan: stopped ? settlePlan(thread.plan, "cancelled") : settlePlan(thread.plan, "failed"), items: stopped ? settleItems(thread.items, "cancelled", true) : settleItems(thread.items, "failed"), pendingApproval: null, queuedApprovals: [], userInputs: [], userInputPending: undefined, cancelRequested: false, activity: undefined, lastTurnId: data.turnId, ...(stopped ? { lastOutcome: "cancelled" as const } : {}) }));
+      update(data.sessionId, (thread) => ({ ...thread, ...finishTurn(thread, data.turnId), status: stopped ? "idle" : "error", error: stopped ? null : data.error ?? "Turn stream failed", retry: null, activeTurnId: null, pendingTurnKey: null, items: stopped ? settleItems(thread.items, "cancelled", true) : settleItems(thread.items, "failed"), pendingApproval: null, queuedApprovals: [], userInputs: [], userInputPending: undefined, cancelRequested: false, activity: undefined, lastTurnId: data.turnId, ...(stopped ? { lastOutcome: "cancelled" as const } : {}) }));
       if (store.commitDrafting === data.sessionId) useAppStore.setState({ commitDrafting: null });
     }
     if (event === "gapError") {
@@ -4586,7 +4654,6 @@ export function bindBridgeEvents() {
         viewGap: data.after && data.next ? { after: data.after, next: data.next, state: "failed" as const, ...(data.reason ? { reason: data.reason } : {}) } : thread.viewGap && { ...thread.viewGap, state: "failed" as const, ...(data.reason ? { reason: data.reason } : {}) },
         activeTurnId: null,
         pendingTurnKey: null,
-        plan: settlePlan(thread.plan, "failed"),
         items: settleItems(thread.items, "failed"),
         pendingApproval: null,
         queuedApprovals: [],
@@ -4641,7 +4708,6 @@ export function bindBridgeEvents() {
           ? { notice: { level: "warning" as const, message: "ChatGPT plan usage limit reached", key: "chatgpt-plan-limit" } }
           : thread.notice?.key === "chatgpt-plan-limit" ? { notice: null } : {}),
         lastOutcome: cancelled ? "cancelled" : failed ? "failed" : "completed",
-        plan: cancelled ? settlePlan(thread.plan, "cancelled") : failed ? settlePlan(thread.plan, "failed") : thread.plan,
         items: cancelled ? settleItems(thread.items, "cancelled", true) : failed ? settleItems(thread.items, "failed") : thread.items,
         activeTurnId: null,
         pendingTurnKey: null,

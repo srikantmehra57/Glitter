@@ -141,14 +141,20 @@ test('the title bar is the top of the main pane', async () => {
   assert.equal(conf.app.windows[0].trafficLightPosition.y - 2, height / 2);
 });
 
-test('the accent lights a seam down the sidebar\'s edge, not a glow', async () => {
+test('the sidebar tint is light, not paint, and its edge catches it without a glow', async () => {
   const css = await readFile(resolve('apps/desktop/src/styles.css'), 'utf8');
-  // Seam: the tint shows as one vertical hairline of the accent at the
-  // sidebar's edge. No ambient glow layer survives on the shell.
-  const seam = rules(css, '.app::after');
-  assert.match(seam, /width:\s*1px;/);
-  assert.match(seam, /var\(--seam\)/);
-  assert.match(rules(css, 'html[data-sidebar-accent="true"] .app::after'), /opacity:\s*0\.8;/);
+  // The hairline between sidebar and panel catches the wash's key light: one
+  // pixel, no glow, and never the seam, which stays reserved for what is chosen.
+  const edge = rules(css, '.app::after');
+  assert.match(edge, /width:\s*1px;/);
+  assert.match(edge, /var\(--wash-light\)/);
+  assert.doesNotMatch(edge, /box-shadow|var\(--seam/);
+  assert.match(rules(css, 'html[data-sidebar-accent="true"] .app::after'), /opacity:\s*1;/);
+  // The shell only warms by a trace; the column is never filled with the accent.
+  const shell = rules(css, 'html[data-sidebar-accent="true"]').match(/--shell:\s*color-mix\(in oklab, var\(--accent\) ([\d.]+)%/);
+  assert.ok(shell && Number(shell[1]) <= 3, 'the tinted shell keeps at most a 3% trace of the accent');
+  // The wash is grain over eased lights, so it never bands or shows a rim.
+  assert.match(css, /--sidebar-wash:\s*var\(--wash-grain\),/);
   assert.doesNotMatch(css, /--shell-glow/);
 });
 

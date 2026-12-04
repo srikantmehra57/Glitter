@@ -50,7 +50,9 @@
       "icons/icon.png"
     ],
     "macOS": {
-      "minimumSystemVersion": "13.0"
+      "minimumSystemVersion": "13.0",
+      "signingIdentity": "-",
+      "entitlements": "Entitlements.plist"
     },
     "externalBin": ["binaries/glitter-node"],
     "resources": {

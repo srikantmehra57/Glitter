@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type * as React from "react";
 import { describeError } from "../lib/errors";
-import { Check, ChevronLeft, Copy, Download, Ellipsis, ExternalLink, GitPullRequest, Maximize2, Upload, Minimize2, RefreshCw, Undo2, X } from "lucide-react";
+import { Check, ChevronLeft, Copy, Download, Ellipsis, ExternalLink, GitGraph, GitPullRequest, Maximize2, Upload, Minimize2, RefreshCw, Undo2, X } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { parseUnifiedDiff, reviewTarget, type DiffLine, type FileDiff } from "../lib/diff";
 import { DiffLines } from "./DiffLines";
@@ -15,18 +15,20 @@ import { shortcutText } from "../lib/commands";
 import { usePresence } from "../lib/presence";
 import { activeWorkspace, currentThread, currentWorkspace, inWorktree, useAppStore } from "../lib/store";
 import { REVIEW_SCOPES, type GitFile, type ReviewScope } from "../lib/types";
-import { TaskMonitor } from "./TaskMonitor";
-import { EnvironmentPanel } from "./EnvironmentPanel";
+import { OverviewPanel } from "./OverviewPanel";
 import { CommitDialog, type CommitOperation, type CommitDialogRequest } from "./CommitDialog";
 import { GitGraphPanel } from "./GitGraphPanel";
 import { SelectMenu, type SelectMenuOption } from "./SelectMenu";
 
 const NO_PATHS: string[] = [];
 const NO_COMMENTS: LineComment[] = [];
-const MORE_VIEW_OPTIONS: SelectMenuOption[] = [
-  { value: "environment", label: "Environment", description: "Workspace, Git, context, outputs and servers" },
-  { value: "graph", label: "Git Graph", description: "Branch topology and commit history" },
-];
+/** The side panel's three views. Diff and History are detail states of Changes. */
+const PANEL_TABS = [
+  { value: "changes", label: "Changes" },
+  { value: "files", label: "Files" },
+  { value: "activity", label: "Overview" },
+] as const;
+type PanelTab = (typeof PANEL_TABS)[number]["value"];
 const SCOPE_LABELS: Record<ReviewScope, string> = { all: "All changes", lastTurn: "Last turn", staged: "Staged", unstaged: "Unstaged", branch: "Branch" };
 const SCOPE_OPTIONS = REVIEW_SCOPES.map((scope) => ({ value: scope, label: SCOPE_LABELS[scope] }));
 /** Honest one-line explanations for a `previewSkipped` marker on a new file. */
@@ -393,7 +395,18 @@ export function ReviewDock() {
     );
   };
   const unstagedPaths = (s.git?.files ?? []).filter((file) => file.status === "??" || (file.status[1] ?? " ") !== " ").map((file) => file.path);
-  const viewTitle = s.inspectorTab === "activity" ? "Monitor" : s.inspectorTab === "environment" ? "Environment" : s.inspectorTab === "files" ? "Files" : s.inspectorTab === "graph" ? "Git Graph" : "Changes";
+  const viewTitle = s.inspectorTab === "activity" ? "Overview" : s.inspectorTab === "files" ? "Files" : s.inspectorTab === "graph" ? "History" : "Changes";
+  const panelTab: PanelTab = s.inspectorTab === "activity" || s.inspectorTab === "files" ? s.inspectorTab : "changes";
+  // Arrow keys move between tabs and choose them, as a tab strip does.
+  const tabKey = (event: React.KeyboardEvent<HTMLButtonElement>) => {
+    const at = PANEL_TABS.findIndex((tab) => tab.value === panelTab);
+    const next = event.key === "ArrowRight" ? at + 1 : event.key === "ArrowLeft" ? at - 1 : event.key === "Home" ? 0 : event.key === "End" ? PANEL_TABS.length - 1 : null;
+    if (next == null) return;
+    event.preventDefault();
+    const tab = PANEL_TABS[(next + PANEL_TABS.length) % PANEL_TABS.length];
+    s.setInspectorTab(tab.value);
+    document.getElementById(`dock-tab-${tab.value}`)?.focus();
+  };
   const remoteOptions: SelectMenuOption[] = [];
   if (fileCount && s.git?.branch) remoteOptions.push({ value: "commit-push", label: "Commit and push", description: "Choose changes and a message, then push this branch", disabled: Boolean(busy), icon: <Check size={12} /> });
   if (s.git?.branch) {
@@ -401,12 +414,17 @@ export function ReviewDock() {
     remoteOptions.push({ value: "push", label: "Push", description: `Push ${s.git.branch} with your git credentials`, disabled: Boolean(busy), icon: <Upload size={12} /> });
     if (!s.pullRequest?.url && !s.pullRequest?.unavailable) remoteOptions.push({ value: "pr", label: busy === "pr" ? "Creating…" : "Create pull request", description: "Push this branch and open a pull request", disabled: Boolean(busy) || s.pullRequestLoading, icon: <GitPullRequest size={12} /> });
   }
+  if (s.git?.repository) remoteOptions.push({ value: "history", label: "History", description: "Branch topology and recent commits", icon: <GitGraph size={12} /> });
   const remoteAction = (value: string) => {
     if (value === "commit-push") openCommit("commit-push");
     else if (value === "pull") void run("pull", "Could not pull", async () => { await s.pullBranch(); setNotice(`Pulled ${s.git?.branch}.`); });
     else if (value === "push") openCommit("push");
     else if (value === "pr") void createPullRequest();
+    else if (value === "history") s.setInspectorTab("graph");
   };
+  const refreshing = s.gitLoading || reviewLoading || Boolean(s.gitGraphLoading);
+  const refreshButton = <button className="icon-btn small" aria-label={graphView ? "Refresh history" : "Refresh changes"} data-tooltip-align="end" data-tooltip="Refresh" disabled={!workspace || refreshing} onClick={() => { if (graphView) void s.refreshGitGraph(); else if (scoped) void s.refreshReview(); else void s.refreshGit(); }}><RefreshCw size={13} className={refreshing ? "spin" : ""} /></button>;
+  const backButton = <button type="button" className="icon-btn small dock-back" aria-label="Back to changes" data-tooltip="Back to changes" onClick={() => s.setInspectorTab("changes")}><ChevronLeft size={14} /></button>;
   // Session files always show (new files the agent created included); unrelated
   // untracked files hide behind a toggle so the list stays scannable.
   const hiddenUntracked = otherFiles.filter((file) => file.status === "??");
@@ -430,26 +448,37 @@ export function ReviewDock() {
       onKeyDown={resizeKey}
     />
     <div className="dock-head">
-      <div className="dock-view">
-        {s.inspectorTab !== "changes" ? <button type="button" className="icon-btn small dock-back" aria-label="Back to changes" data-tooltip="Back to changes" onClick={() => s.setInspectorTab("changes")}><ChevronLeft size={14} /></button> : null}
-        <span className="dock-title">{viewTitle}</span>
-        {s.inspectorTab === "changes" && fileCount ? <span className="dock-count">{fileCount}</span> : null}
+      <div className="dock-tabs" role="tablist" aria-label="Side panel views">
+        {PANEL_TABS.map((tab) => {
+          const selected = tab.value === panelTab;
+          return <button key={tab.value} type="button" role="tab" id={`dock-tab-${tab.value}`} aria-selected={selected} aria-controls="dock-panel" tabIndex={selected ? 0 : -1} onKeyDown={tabKey} onClick={() => { if (tab.value !== s.inspectorTab) s.setInspectorTab(tab.value); }}>
+            {tab.label}{tab.value === "changes" && fileCount ? <span className="dock-tab-count">{fileCount}</span> : null}
+          </button>;
+        })}
       </div>
-      {reviewView && statFiles.length ? <span className="dock-stat"><span className={`add${added ? "" : " zero"}`}>+{added}</span><span className={`del${removed ? "" : " zero"}`}>−{removed}</span></span> : <span className="grow" />}
-      <SelectMenu id="dock-more" className="action-menu dock-more" ariaLabel="More views" value="" placeholder="" options={MORE_VIEW_OPTIONS} onChange={(value) => { if (value === "environment" || value === "graph") s.setInspectorTab(value); }} icon={<Ellipsis size={15} />} />
-      <button className="icon-btn small" aria-label={s.dockExpanded ? "Restore split view" : `Expand ${viewTitle.toLowerCase()}`} aria-pressed={s.dockExpanded} data-tooltip-align="end" data-tooltip={s.dockExpanded ? "Restore split view" : `Expand ${viewTitle.toLowerCase()}`} onClick={() => s.setDockExpanded(!s.dockExpanded)}>{s.dockExpanded ? <Minimize2 size={13} /> : <Maximize2 size={13} />}</button>
-      {reviewView || graphView ? <button className="icon-btn small" aria-label={graphView ? "Refresh Git graph" : "Refresh changes"} data-tooltip-align="end" data-tooltip="Refresh" disabled={!workspace || s.gitLoading || reviewLoading || Boolean(s.gitGraphLoading)} onClick={() => { if (graphView) void s.refreshGitGraph(); else if (scoped) void s.refreshReview(); else void s.refreshGit(); }}><RefreshCw size={13} className={s.gitLoading || reviewLoading || Boolean(s.gitGraphLoading) ? "spin" : ""} /></button> : null}
-      <button className="icon-btn small" aria-label={`Close ${viewTitle.toLowerCase()}`} data-tooltip-align="end" data-tooltip={`Close  ${shortcutText("toggle-changes")}`} onClick={() => s.setDockOpen(false)}><X size={14} /></button>
+      <span className="grow" />
+      <button className="icon-btn small" aria-label={s.dockExpanded ? "Restore split view" : `Expand ${viewTitle.toLowerCase()}`} aria-pressed={s.dockExpanded} data-tooltip-align="end" data-tooltip={s.dockExpanded ? "Restore split view" : "Expand"} onClick={() => s.setDockExpanded(!s.dockExpanded)}>{s.dockExpanded ? <Minimize2 size={13} /> : <Maximize2 size={13} />}</button>
+      <button className="icon-btn small" aria-label="Close side panel" data-tooltip-align="end" data-tooltip={`Close  ${shortcutText("toggle-changes")}`} onClick={() => s.setDockOpen(false)}><X size={14} /></button>
     </div>
     {reviewView && s.gitLoading ? <p className="review-note">Refreshing changes…</p> : null}
     {visibleError && <div className="banner" role="alert"><span>{visibleError}</span><button className="ghost-btn small" onClick={() => { setError(null); if (scoped) void s.refreshReview(); else void s.refreshGit(); }}>Retry</button></div>}
     {notice ? <p className="review-note dock-notice" role="status">{notice}</p> : null}
     {reviewView && (!workspace ? <p className="review-note">Open a workspace to review changes.</p> : !scoped && !s.git && !s.gitLoading && !s.gitError ? <p className="review-note">Loading changes…</p> : null)}
-    <div id="dock-panel" role="region" aria-label={viewTitle}>
+    <div id="dock-panel" role="tabpanel" aria-label={viewTitle}>
+    {graphView ? <div className="review-controls">
+      {backButton}
+      <span className="review-controls-title">History</span>
+      <span className="grow" />
+      {refreshButton}
+    </div> : null}
     {reviewView ? <>
       <div className="review-controls">
+        {s.inspectorTab === "diff" ? backButton : null}
         <SelectMenu id="review-scope" ariaLabel="Review scope" value={s.inspectorTab === "changes" ? "all" : s.reviewScope} placeholder="All changes" options={SCOPE_OPTIONS} onChange={(value) => { const scope = REVIEW_SCOPES.find((scope) => scope === value); if (scope) { s.setReviewScope(scope); s.setInspectorTab("diff"); } }} />
-        {s.inspectorTab === "diff" && diffData && diffData.files.length > 1 ? <SelectMenu id="review-file" className="review-file" ariaLabel="Review file" value={activeTab?.path} placeholder="Choose file" options={diffData.files.map((file) => ({ value: file.path, label: file.path }))} onChange={(path) => s.openFileDiff(path, true)} /> : null}
+        {s.inspectorTab === "diff" && diffData && diffData.files.length > 1 ? <SelectMenu id="review-file" className="review-file" ariaLabel="Review file" value={activeTab?.path} placeholder="Choose file" options={diffData.files.map((file) => ({ value: file.path, label: file.path }))} onChange={(path) => s.openFileDiff(path, true)} /> : <span className="grow" />}
+        {s.inspectorTab === "changes" && fileCount && unstagedPaths.length ? <button type="button" className="ghost-btn small" disabled={Boolean(busy)} onClick={() => void run("stage", "Could not stage the files", () => s.stageGitFiles(unstagedPaths, true))}>Stage all</button> : null}
+        {refreshButton}
+        {s.inspectorTab === "changes" && remoteOptions.length ? <SelectMenu id="git-actions" className="action-menu git-more" ariaLabel="Git actions" value="" placeholder="" options={remoteOptions} onChange={remoteAction} icon={<Ellipsis size={15} />} /> : null}
       </div>
       {s.inspectorTab === "diff" && s.reviewScope === "branch" ? <form className="review-base" onSubmit={(event) => { event.preventDefault(); if (baseDraft.trim() === s.reviewBase) void s.refreshReview(); else s.setReviewBase(baseDraft); }}>
         <input aria-label="Base branch or commit" placeholder="Base branch or commit" value={baseDraft} maxLength={256} onChange={(event) => setBaseDraft(event.target.value)} />
@@ -457,18 +486,12 @@ export function ReviewDock() {
       </form> : null}
       {s.inspectorTab === "diff" && scoped ? <p className="review-note review-scope-note">{s.reviewNotice ?? (s.reviewScope === "lastTurn" ? "Saved changes during the last finished run, including shell or other app edits made during that run." : s.reviewScope === "branch" ? `Committed changes since the common ancestor with ${s.reviewBase}.` : s.reviewScope === "staged" ? "Changes staged for the next commit." : "Edits not yet staged, including new files.")}</p> : null}
     </> : null}
-    {s.inspectorTab === "files" ? <FilesPanel workspace={workspace} /> : s.inspectorTab === "activity" ? <TaskMonitor /> : s.inspectorTab === "environment" ? <EnvironmentPanel onCommitOrPush={() => openCommit()} /> : s.inspectorTab === "graph" ? <GitGraphPanel /> : s.git?.repository === false && !scoped ? <div className="nonrepo">
+    {s.inspectorTab === "files" ? <FilesPanel workspace={workspace} /> : s.inspectorTab === "activity" ? <OverviewPanel /> : s.inspectorTab === "graph" ? <GitGraphPanel /> : s.git?.repository === false && !scoped ? <div className="nonrepo">
       <p className="review-note">Changes needs git to review edits in {workspace?.name ?? "this workspace"}.</p>
       <button className="primary nonrepo-init" disabled={busy === "init" || s.gitLoading} onClick={() => void initRepo()}>
         {busy === "init" || s.gitLoading ? "Initializing…" : "Initialize repository"}
       </button>
-    </div> : s.git && s.inspectorTab === "changes" ? <div className="scroll">      {fileCount ? <div className="commit-box commit-launch">
-        <button type="button" className="primary commit-submit" disabled={Boolean(busy)} onClick={() => openCommit("commit")}><Check size={12} />Commit or push</button>
-      </div> : null}
-      <div className="git-actions">
-        {fileCount && unstagedPaths.length ? <button type="button" className="ghost-btn small" disabled={Boolean(busy)} onClick={() => void run("stage", "Could not stage the files", () => s.stageGitFiles(unstagedPaths, true))}>Stage all</button> : null}
-        {remoteOptions.length ? <><span className="grow" /><SelectMenu id="git-actions" className="action-menu git-more" ariaLabel="Git actions" value="" placeholder="" options={remoteOptions} onChange={remoteAction} icon={<Ellipsis size={15} />} /></> : null}
-      </div>
+    </div> : s.git && s.inspectorTab === "changes" ? <><div className="scroll">
       {s.pullRequest?.unavailable ? <p className="review-note">{s.pullRequest.unavailable}</p> : null}
       {s.pullRequest?.url ? <p className="review-note pr-line">
         <GitPullRequest size={12} aria-hidden="true" />
@@ -479,7 +502,7 @@ export function ReviewDock() {
       {sessionFiles.length ? <>
         <h3 className="dock-group">This thread</h3>
         {sessionFiles.map(renderRow)}
-        {visibleOther.length || untrackedToggle ? <h3 className="dock-group">Other uncommitted changes</h3> : null}
+        {visibleOther.length || untrackedToggle ? <h3 className="dock-group">Other changes</h3> : null}
         {visibleOther.map(renderRow)}
         {untrackedToggle}
       </> : <>
@@ -488,7 +511,13 @@ export function ReviewDock() {
         {!s.git.files.length && <p className="review-note">Working tree is clean.</p>}
       </>}
       {fileCount > 1 ? <button type="button" className="text-btn dock-toggle dock-danger" disabled={busy === "all"} onClick={() => void discardAll()}>Discard all {fileCount} changes</button> : null}
-    </div> : s.inspectorTab === "diff" ? <div className="diff-pane">
+    </div>
+    {/* The one commit action stays in reach at the foot, with what it would commit. */}
+    {fileCount ? <div className="dock-foot">
+      <span className="dock-foot-summary"><span className="dock-foot-files">{fileCount} {fileCount === 1 ? "file" : "files"}</span><span className={`add${added ? "" : " zero"}`}>+{added}</span><span className={`del${removed ? "" : " zero"}`}>−{removed}</span></span>
+      <button type="button" className="primary commit-submit" disabled={Boolean(busy)} onClick={() => openCommit("commit")}><Check size={12} />Commit or push</button>
+    </div> : null}
+    </> : s.inspectorTab === "diff" ? <div className="diff-pane">
       {diffData?.truncated || parsed.truncated ? <p className="review-note">Diff truncated for performance.</p> : null}
       {/* One open file is already named by the file picker and the toolbar; tabs earn their row from two. */}
       {openFileTabs.length > 1 ? <div className="file-tabs" role="tablist" aria-label="Open files">{openFileTabs.map((tab) => <div key={tab.path} className={`file-tab ${tab.path === activeTab?.path ? "active" : ""}`}>

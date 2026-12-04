@@ -39,6 +39,7 @@ export class HarnessHost {
     return { closed: true };
   }
   async deleteSession(options) { this.sessions.delete(options.sessionId); return { deleted: true, workspaceRoot: options.workspaceRoot }; }
+  async setSessionMetadata(options) { return { sessionId: options.sessionId, metadata: options }; }
   async exportSession(options) { return { markdown: 'preview', options }; }
   async sessionHistory(options) { return { items: [{ itemId: 'i-1' }], exhausted: false, options }; }
   async forkSession(options) { return { sessionId: 'h-fork', options }; }
@@ -75,7 +76,7 @@ export class HarnessHost {
 }`;
 
 const browserStub = `
-export class BrowserManager { async closeAll() {} }
+export class BrowserManager { async closeAll() {} async control() {} }
 export function browserExtension() { return { id: 'browser', tools: [] }; }
 `;
 const replacements = { './harness/host.js': harnessStub, './browser.js': browserStub };
@@ -399,6 +400,17 @@ test('deletion forwards the authorized workspace to the Harness', async () => {
   await withBridge(async (bridge) => {
     const result = await bridge.request('deleteSession', { sessionId: 'h-owned', workspaceRoot: '/repo' });
     assert.deepEqual(result.result, { deleted: true, workspaceRoot: '/repo' });
+  });
+});
+
+test('metadata updates forward the authorized workspace and shared fields', async () => {
+  await withBridge(async (bridge) => {
+    const result = await bridge.request('setSessionMetadata', { sessionId: 'h-owned', workspaceRoot: '/repo', title: 'Shared', customTitle: true, pinned: true, archived: false, order: 7, onlyIfAbsent: true });
+    assert.equal(result.result.sessionId, 'h-owned');
+    assert.equal(result.result.metadata.workspaceRoot, '/repo');
+    assert.equal(result.result.metadata.title, 'Shared');
+    assert.equal(result.result.metadata.pinned, true);
+    assert.equal(result.result.metadata.onlyIfAbsent, true);
   });
 });
 

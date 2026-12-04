@@ -11,6 +11,13 @@ fn main() {
     let script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../../packages/glitter-harness/dist/index.js");
     println!("cargo:rerun-if-changed={}", script.display());
+    let chromium_revision = script.with_file_name("chromium-revision");
+    println!("cargo:rerun-if-changed={}", chromium_revision.display());
+    if let Ok(revision) = std::fs::read_to_string(&chromium_revision) {
+        if let Ok(revision) = revision.trim().parse::<u32>() {
+            println!("cargo:rustc-env=GLITTER_CHROMIUM_REVISION={revision}");
+        }
+    }
     match std::fs::File::open(&script) {
         Ok(file) => {
             let mut reader = std::io::BufReader::new(file);

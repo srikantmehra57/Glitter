@@ -16,6 +16,14 @@ const inspectItems: TranscriptItem[] = [
     recordedAt: now,
   },
   {
+    itemId: "turn-1:checklist", kind: "taskChecklist", turnId: "turn-1", status: "completed",
+    plan: [
+      { id: "p1", text: "Inspect the shell", status: "completed" },
+      { id: "p2", text: "Introduce the sidebar and review inspector", status: "completed" },
+      { id: "p3", text: "Wire agent sessions", status: "completed" },
+    ],
+  },
+  {
     itemId: "r1",
     kind: "reasoning",
     status: "completed",
@@ -90,6 +98,7 @@ const inspectItems: TranscriptItem[] = [
     kind: "agentMessage",
     status: "completed",
     turnId: "turn-1",
+    recordedAt: now,
     text: "Implemented the command-center shell: sidebar threads, an agent timeline, and a per-file review dock.\n\n## What changed\n\nThe layout now follows a **workspace → thread → run** model. `App.tsx` only composes the shell; state lives in `lib/store.ts` and streams from the bridge over NDJSON.\n\n### Layers\n\n- **UI** (`apps/desktop/src/components/`) — `Sidebar.tsx`, `ThreadView.tsx`, `AgentTimeline.tsx`, `Composer.tsx`, and `ReviewDock.tsx`. Each renders store state; none talk to the bridge directly.\n- **State** (`lib/store.ts`) — a zustand store holding workspaces, threads, the composer draft, and git status. Selectors like `currentThread` keep renders scoped.\n- **Bridge** (`packages/glitter-harness/`) — runs the built-in Harness and forwards session events as NDJSON lines.\n\n### Data flow\n\n1. The composer calls `sendPrompt`, which writes a `userMessage` item and opens a turn.\n2. Bridge events fold into `thread.items` — tool calls, reasoning, and agent messages stream in order.\n3. `AgentTimeline` groups items into runs and renders steps, plans, and the final reply.\n\n```ts\nconst thread = useAppStore(currentThread);\nconst send = useAppStore((s) => s.sendPrompt);\nawait send({ resetTaskState: true });\n```\n\n| Surface | File | Renders |\n|---|---|---|\n| Timeline | `AgentTimeline.tsx` | Steps, plans, receipts |\n| Composer | `Composer.tsx` | Draft, attachments, effort |\n| Review | `ReviewDock.tsx` | Changed files, diffs |\n\n> Threads persist across launches, and an interrupted run is labeled rather than silently dropped.\n\nNext up:\n\n- [ ] Streaming diffs in the review dock\n- [ ] Plan pinning during long runs",
   },
 ];
@@ -112,11 +121,6 @@ export const MOCK_THREADS: Thread[] = [
       { selector: "plan", displayName: "Plan", description: "Plan before coding", source: "user" },
       // A skill that ships its own logo (`agents/openai.yaml` → `icon_large`).
       { selector: "ship-check", description: "Check a deploy before it goes out", source: "user", icon: `data:image/svg+xml;base64,${btoa('<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96"><rect width="96" height="96" rx="22" fill="#3B2F8F"/><path d="M48 20 74 70H22z" fill="none" stroke="#fff" stroke-width="7" stroke-linejoin="round"/></svg>')}` },
-    ],
-    plan: [
-      { id: "p1", text: "Inspect the shell", status: "completed" },
-      { id: "p2", text: "Introduce the sidebar and review inspector", status: "completed" },
-      { id: "p3", text: "Wire agent sessions", status: "completed" },
     ],
     goal: { objective: "Ship a desktop command center", currentWork: "Reviewing the inspector", nextWork: "Persist threads" },
     context: { usedTokens: 18400, windowTokens: 128000, pressure: "ok" },
@@ -147,11 +151,6 @@ export const MOCK_THREADS: Thread[] = [
         { choiceId: "deny", label: "Deny", decision: "denied", scope: "once" },
       ],
     },
-    plan: [
-      { id: "s1", text: "Open the agent session", status: "completed" },
-      { id: "s2", text: "Fold live item events", status: "inProgress", activeForm: "Folding live item events" },
-      { id: "s3", text: "Restore session facts", status: "pending" },
-    ],
     goal: { objective: "Stream agent turns into the thread", currentWork: "Opening the workspace session", nextWork: "Subscribe to item events" },
     items: [
       {
@@ -160,6 +159,15 @@ export const MOCK_THREADS: Thread[] = [
         status: "completed",
         turnId: "turn-live",
         text: "Stream agent turn items into the thread.",
+        recordedAt: new Date(Date.now() - 3600_000).toISOString(),
+      },
+      {
+        itemId: "turn-live:checklist", kind: "taskChecklist", turnId: "turn-live", status: "inProgress",
+        plan: [
+          { id: "s1", text: "Open the agent session", status: "completed" },
+          { id: "s2", text: "Fold live item events", status: "inProgress", activeForm: "Folding live item events" },
+          { id: "s3", text: "Restore session facts", status: "pending" },
+        ],
       },
       {
         itemId: "r2",
@@ -251,6 +259,7 @@ export const MOCK_THREADS: Thread[] = [
         status: "completed",
         turnId: "turn-3",
         text: "Find where sessions are persisted and fix silent token refresh failures.",
+        recordedAt: new Date(Date.now() - 7200_000).toISOString(),
       },
       {
         itemId: "t3",
@@ -322,6 +331,7 @@ export const MOCK_THREADS: Thread[] = [
         kind: "userMessage",
         status: "completed",
         turnId: "turn-orch",
+        recordedAt: new Date(Date.now() - 940_000).toISOString(),
         text: "Make the Settings dialog responsive down to 300px without moving the composer.",
       },
       {
@@ -381,6 +391,7 @@ export const MOCK_THREADS: Thread[] = [
         kind: "agentMessage",
         status: "completed",
         turnId: "turn-orch",
+        recordedAt: new Date(Date.now() - 900_000).toISOString(),
         text: "Settings now stack the nav above the pane below 480px; the 16px composer buffer is untouched and the SettingsModal tests pass.",
       },
     ],
@@ -400,6 +411,7 @@ export const MOCK_THREADS: Thread[] = [
         kind: "userMessage",
         status: "completed",
         turnId: "turn-reducer",
+        recordedAt: new Date(Date.now() - 5460_000).toISOString(),
         text: "Tighten the reducer without changing behaviour.",
       },
       {
@@ -407,6 +419,7 @@ export const MOCK_THREADS: Thread[] = [
         kind: "agentMessage",
         status: "completed",
         turnId: "turn-reducer",
+        recordedAt: new Date(Date.now() - 5400_000).toISOString(),
         text: "The reducer now derives the next state in one pass and keeps every branch identical.",
       },
     ],

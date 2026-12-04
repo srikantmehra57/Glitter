@@ -76,8 +76,8 @@ type Props = {
   onManageOrchestrator?: () => void;
 };
 
-const SIZE = { width: 540, height: 480, short: 380 };
-const PLAIN_SIZE = { width: 420, height: 460 };
+const SIZE = { width: 472, height: 468 };
+const PLAIN_SIZE = { width: 396, height: 448 };
 
 /**
  * The model chip in the composer. One click opens it; one click on a row picks
@@ -122,7 +122,9 @@ export function ModelPicker({ models, customProviders: customs = [], value, load
 
   const railed = sources.length > 1 || Boolean(onRescan);
   const searchable = sources.reduce((total, item) => total + item.models.length, 0) > 6;
-  const tall = (source?.models.length ?? 0) > 4 || sources.length > 6;
+  const maxSourceModels = Math.max(1, ...sources.map((item) => item.models.length));
+  const hasOrchestrator = Boolean(onOrchestratorChange);
+  const hasManage = Boolean(onManageModels);
 
   // A search looks through every provider, not only the open one.
   const rows = useMemo(() => {
@@ -166,8 +168,13 @@ export function ModelPicker({ models, customProviders: customs = [], value, load
     const popover = panel.current;
     const update = () => {
       const bounds = root.current?.closest("dialog")?.getBoundingClientRect() ?? { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
-      // With a rail the panel keeps one height, so switching providers does not make it jump.
-      const height = railed ? (tall ? SIZE.height : SIZE.short) : Math.min(PLAIN_SIZE.height, popover.scrollHeight + popover.offsetHeight - popover.clientHeight);
+      // Size to the tallest provider so short libraries stay compact while switching providers never jumps.
+      const anyPriced = sources.some((item) => item.models.some((model) => modelPriceParts(model.cost)));
+      const railHeight = sources.length * 42 + (onRescan ? 44 : 12) + 20;
+      const listHeight = 48 + (searchable ? 40 : 0) + (hasOrchestrator ? 70 : 0) + maxSourceModels * 52 + (anyPriced ? 24 : 0) + (hasManage ? 40 : 10) + 12;
+      const height = railed
+        ? Math.min(SIZE.height, Math.max(196, railHeight, listHeight))
+        : Math.min(PLAIN_SIZE.height, popover.scrollHeight + popover.offsetHeight - popover.clientHeight);
       setPosition(menuPosition(anchor.getBoundingClientRect(), { width: railed ? SIZE.width : PLAIN_SIZE.width, height }, bounds, false));
     };
     const dismissOnScroll = (event: Event) => { if (!contains(event.target as Node)) setOpen(false); };
@@ -178,7 +185,7 @@ export function ModelPicker({ models, customProviders: customs = [], value, load
       window.removeEventListener("resize", update);
       document.removeEventListener("scroll", dismissOnScroll, true);
     };
-  }, [open, models, value, query, railed, tall]);
+  }, [open, models, value, query, railed, sources.length, maxSourceModels, searchable, hasOrchestrator, hasManage, onRescan]);
 
   // Once positioned, focus lands in the list: the search field, or the selected row.
   useEffect(() => {
@@ -315,37 +322,6 @@ export function ModelPicker({ models, customProviders: customs = [], value, load
               />
               {query ? <button type="button" className="icon-btn" aria-label="Clear model search" onClick={() => { setQuery(""); setActive(0); search.current?.focus(); }}><X size={12} aria-hidden="true" /></button> : null}
             </label> : null}
-            {onOrchestratorChange && !needle ? (
-              <div className="model-orchestrator">
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={orchestratorOn}
-                  className="model-option model-orchestrator-row"
-                  disabled={Boolean(disabled || applying)}
-                  onClick={() => {
-                    // Incomplete roles cannot route a turn: the row leads to Settings instead of switching.
-                    if (!orchestratorOn && !orchestratorReady) { close(); onManageOrchestrator?.(); return; }
-                    onOrchestratorChange(!orchestratorOn);
-                    close();
-                  }}
-                >
-                  <span className="model-icon"><span className="model-orchestrator-mark"><Activity size={20} aria-hidden="true" /></span></span>
-                  <span className="model-copy">
-                    <span className="model-name">
-                      <span className="model-label">Orchestrator</span>
-                      {!orchestratorOn && !orchestratorReady ? <span className="picker-tag">Set up</span> : null}
-                    </span>
-                    <span className="model-meta">
-                      {orchestrator ? `${ORCHESTRATOR_GOAL_COPY[orchestrator.goal].label} · Lead, Builder and Small-task come from Settings`
-                        : orchestratorReady ? "Route each message across the role models in Settings"
-                        : "Choose a Lead and a Builder in Settings first"}
-                    </span>
-                  </span>
-                  <span className={`orchestrator-switch${orchestratorOn ? " on" : ""}`} aria-hidden="true"><i /></span>
-                </button>
-              </div>
-            ) : null}
             <div className="model-catalog">
               <div key={needle ? "search" : sourceId ?? ""} id={listId} role="listbox" aria-label="Model" aria-busy={Boolean(sourceLoading || applying)}>
                 {sourceLoading && !needle ? <p className="picker-empty" role="status">Loading {source?.name ?? "models"}…</p> : !rows.length ? <p className="picker-empty">{emptyText}</p> : null}
@@ -406,6 +382,37 @@ export function ModelPicker({ models, customProviders: customs = [], value, load
               {unlisted.length ? <p className="picker-note"><Info size={11} aria-hidden="true" />{unlistedNote(unlisted.map((model) => modelName(model)))}</p> : null}
               {listModels.some((model) => CONTRIBUTOR.test(model.modelId)) ? <p className="picker-note"><Info size={11} aria-hidden="true" />Contributor models are discounted because your content, including inter-session messages, may be used for product improvement.</p> : null}
             </div>
+            {onOrchestratorChange && !needle ? (
+              <div className={`model-orchestrator${orchestratorOn ? " on" : ""}`}>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={orchestratorOn}
+                  className="model-option model-orchestrator-row"
+                  disabled={Boolean(disabled || applying)}
+                  onClick={() => {
+                    // Incomplete roles cannot route a turn: the row leads to Settings instead of switching.
+                    if (!orchestratorOn && !orchestratorReady) { close(); onManageOrchestrator?.(); return; }
+                    onOrchestratorChange(!orchestratorOn);
+                    close();
+                  }}
+                >
+                  <span className="model-icon orchestrator-icon"><span className="model-orchestrator-mark"><Activity size={16} aria-hidden="true" /></span></span>
+                  <span className="model-copy">
+                    <span className="model-name">
+                      <span className="model-label">Orchestrator</span>
+                      {!orchestratorOn && !orchestratorReady ? <span className="picker-tag">Set up</span> : null}
+                    </span>
+                    <span className="model-meta">
+                      {orchestrator ? `${ORCHESTRATOR_GOAL_COPY[orchestrator.goal].label} · Lead, Builder and Small-task come from Settings`
+                        : orchestratorReady ? "Route each message across the role models in Settings"
+                        : "Choose a Lead and a Builder in Settings first"}
+                    </span>
+                  </span>
+                  <span className={`orchestrator-switch${orchestratorOn ? " on" : ""}`} aria-hidden="true"><i /></span>
+                </button>
+              </div>
+            ) : null}
             {onManageModels ? (
               <div className="model-picker-foot">
                 <span />

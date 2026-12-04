@@ -116,6 +116,7 @@ None are required. Optional ones:
 | `GLITTER_WORK_CEILING_MS` | bridge | Test seam for the per-verb queue ceiling. May only shorten it, never lengthen it, so it cannot weaken the guard in a real session. |
 | Provider API keys such as `ANTHROPIC_API_KEY` | source-build CLI and live evaluator | Optional local credential overrides. The desktop app keeps its provider keys in the keychain. |
 | `GLITTER_BROWSER_LIVE_TEST` | `tests/browser.test.mjs` | Set to `1` to run the real Chromium test; otherwise it is skipped. |
+| `GLITTER_BROWSER_TEST_BIN` | `tests/browser.test.mjs` | Optional Chromium executable for the direct live test. |
 | `GLITTER_BROWSER_ALLOW_UNSANDBOXED` | direct browser tests only | Set to `1` only when the development sandbox blocks Chromium's own sandbox. The native app ignores this escape hatch and always requires the sandbox. |
 | `BASE`, `CHROMIUM_PATH`, `GPU_ARGS` | `apps/website/scripts/verify-site.mjs` | Target URL and browser for the site check |
 | `APPLE_*` | `tauri build` | Signing and notarization, see [RELEASING.md](RELEASING.md). CI secrets only, never committed. |

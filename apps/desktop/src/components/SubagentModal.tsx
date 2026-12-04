@@ -1,9 +1,11 @@
 import { useRef, useState } from "react";
-import { useModalDialog } from "../lib/dialogFocus";
-import { useRetained } from "../lib/presence";
+import { closeDialog, useModalDialog } from "../lib/dialogFocus";
+import { motionReduced, useRetained } from "../lib/presence";
 import { LoaderCircle, ScanSearch, X } from "lucide-react";
 import { useAppStore } from "../lib/store";
+import { agentIdentity, itemIdentity, type AgentIdentity } from "../lib/agentIdentity";
 import type { TranscriptItem } from "../lib/types";
+import { AgentAvatar } from "./AgentAvatar";
 
 const CHILD_ITEMS = 40;
 const SNIPPET = 280;
@@ -13,9 +15,9 @@ function snippet(item: TranscriptItem): string {
   return text.length > SNIPPET ? `${text.slice(0, SNIPPET)}…` : text;
 }
 
-function role(item: TranscriptItem): string {
-  if (item.kind === "userMessage") return "You";
-  if (item.kind === "agentMessage") return "Agent";
+function role(item: TranscriptItem, agent: string): string {
+  if (item.kind === "userMessage") return "Brief";
+  if (item.kind === "agentMessage") return agent;
   if (item.kind === "toolCall") return item.tool ? `Tool · ${item.tool}` : "Tool";
   if (item.kind === "compaction") return "Compaction";
   return item.kind;
@@ -33,8 +35,16 @@ export function SubagentModal() {
   const forkChildThread = useAppStore((s) => s.forkChildThread);
   const [forking, setForking] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
+  // The child wears the same face and name it has in the thread's agents card.
+  const source = useAppStore((s) => viewing ? s.threads.find((thread) => thread.sessionId === viewing.sessionId)?.items.find((item) => item.itemId === viewing.itemId) : undefined);
+  const identity: AgentIdentity = source ? itemIdentity(source) : agentIdentity(viewing?.title ?? "");
 
   useModalDialog(Boolean(open), dialog);
+  const dismiss = () => {
+    // Reduced motion unmounts the dialog immediately. Close it while its opener can still regain focus.
+    if (dialog.current && motionReduced()) closeDialog(dialog.current);
+    close();
+  };
 
   const items = viewing?.items ?? [];
   const shown = items.slice(-CHILD_ITEMS);
@@ -46,13 +56,16 @@ export function SubagentModal() {
 
   if (!viewing) return null;
 
-  return <dialog ref={dialog} className="modal preview-dialog" aria-labelledby="child-title" aria-hidden={!open} onCancel={(event) => { event.preventDefault(); close(); }} onClose={close} onClick={(event) => { if (event.target === event.currentTarget) close(); }}>
+  return <dialog ref={dialog} className="modal preview-dialog" aria-labelledby="child-title" aria-hidden={!open} onCancel={(event) => { event.preventDefault(); dismiss(); }} onClose={close} onClick={(event) => { if (event.target === event.currentTarget) dismiss(); }}>
     <header className="settings-header">
-      <div>
-        <h2 id="child-title">{viewing?.title ?? "Subagent"}</h2>
-        <p>Read-only child thread — nothing here attaches it.</p>
+      <div className="child-identity">
+        <AgentAvatar identity={identity} size={32} />
+        <div>
+          <h2 id="child-title">{identity.name}<span className="child-task"> · {identity.task || viewing.title}</span></h2>
+          <p>Read-only child thread — nothing here attaches it.</p>
+        </div>
       </div>
-      <button type="button" className="icon-btn settings-close" aria-label="Close child view" onClick={close}><X size={16} /></button>
+      <button type="button" className="icon-btn settings-close" aria-label="Close child view" onClick={dismiss}><X size={16} /></button>
     </header>
     {!viewing ? null : viewing.loading ? (
       <p className="review-note"><LoaderCircle size={13} className="spin" aria-hidden="true" /> Reading child transcript…</p>
@@ -79,7 +92,7 @@ export function SubagentModal() {
               {items.length > shown.length ? <li className="preview-gap" aria-hidden="true">⋯ {items.length - shown.length} earlier items</li> : null}
               {shown.map((item) => (
                 <li key={item.itemId} className={`preview-item kind-${item.kind}`}>
-                  <span className="preview-role">{role(item)}</span>
+                  <span className="preview-role">{role(item, identity.name)}</span>
                   <span className="preview-text">{snippet(item) || "—"}</span>
                 </li>
               ))}

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, ChevronUp, X } from "lucide-react";
+import { ChevronDown, ChevronUp, Search, X } from "lucide-react";
 import { groupAgentRuns } from "../lib/agent";
 import { findMatches, textRanges } from "../lib/find";
 import { useAppStore } from "../lib/store";
@@ -152,6 +152,7 @@ export function FindBar({ thread, scroller, closing = false }: { thread: Thread;
   }, [at, current?.itemId, current?.runId, matches, query, scroller]);
 
   return <div ref={bar} className={`find-bar${closing ? " closing" : ""}`} role="search">
+    <Search size={13} className="find-icon" aria-hidden="true" />
     <input
       ref={input}
       aria-label="Find in thread"
@@ -165,6 +166,7 @@ export function FindBar({ thread, scroller, closing = false }: { thread: Thread;
       }}
     />
     <span className="find-count" role="status" aria-live="polite" title={offscreen ? "Off-screen matches highlight as you scroll or step to them" : undefined}>{query.trim() ? matches.length ? `${at + 1} of ${matches.length}${offscreen ? ` · ${offscreen} off-screen` : ""}` : "No matches" : ""}</span>
+    <span className="find-sep" aria-hidden="true" />
     <button type="button" className="icon-btn small" aria-label="Previous match" data-tooltip="Previous match  ⇧Enter" disabled={!matches.length} onClick={() => step(-1)}><ChevronUp size={14} /></button>
     <button type="button" className="icon-btn small" aria-label="Next match" data-tooltip="Next match  Enter" disabled={!matches.length} onClick={() => step(1)}><ChevronDown size={14} /></button>
     <button type="button" className="icon-btn small" aria-label="Close find" data-tooltip-align="end" data-tooltip="Close  Esc" onClick={() => setFindOpen(false)}><X size={14} /></button>

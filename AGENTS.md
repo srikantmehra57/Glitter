@@ -11,6 +11,10 @@ information architecture. Follow it for any UI change, and when a change alters
 a design decision, update that document in the same commit. Do not invent a new
 pattern, size or colour outside it.
 
+When redesigning any UI surface, also read [DESIGN.md](DESIGN.md) for the
+quiet tonal elevation playbook, token ladders (`--chat-fill*`, `--pop-*`),
+anti-patterns, remaining surface roadmap, and pinned CSS/contrast invariants.
+
 To verify a change, run `npm run verify`. It runs every gate in order. Never run
 `node --test` and `cargo test` at the same time.
 

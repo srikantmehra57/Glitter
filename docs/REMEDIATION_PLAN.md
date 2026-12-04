@@ -42,7 +42,15 @@ release line, with review triggers in DECISIONS.md. D4.10's desktop workspace
 permission rules are implemented: additive global and workspace lists,
 grant-bound synchronization and worktree/delegation inheritance. A 2026-11-24
 CLI audit found that cross-root resume/ACP sessions can inherit the initial
-root's rules and trust; that residual reopens CLI parity under D3.7.1.
+root's rules and trust; D3.7.1 closed that residual and D3.7.2 made the CLI's
+settings policy live and shared with Settings on 2026-11-25. D3.7.3's standalone
+fork/export and D3.7.4's interactive history, lifecycle commands and rewind
+landed 2026-12-03; D3.7.5's durable deletion receipts and shared thread metadata
+landed the same day. The rest of CLI parity remains open under D3.7.
+Per-turn task checklists landed 2026-12-03: each turn owns its Plan card, kept
+through revisions, a reopen and a history fork (see DESIGN_SYSTEM.md). The
+bundle also gained ad-hoc signing with a JIT entitlement, a partial step toward
+D3.1 that leaves its Developer ID and notarization gate unmet.
 D4.1's initial read-only parallel exploration landed the same day with bounded,
 cancellable children; concurrent writers stay deferred pending D1 evidence and
 D6.5's merge strategy. Completed items are marked below, and partial work and accepted residuals are
@@ -1157,7 +1165,7 @@ showing a measured improvement over the D1 baseline.
 
 ## Phase D3 — Basic parity (incomplete without these)
 
-**Status:** in progress (Markdown and full-fidelity JSON export, whole-thread, Orchestrator and delegated-child forks, canonical edit-and-resend, transcript pagination, turn and per-tool file rewind, persistent shell state and the macOS-only platform decision implemented; CLI parity and root-safe CLI policy planned under D3.7) · **Depends on:** F0–F2; D1 for any quality claim ·
+**Status:** in progress (Markdown and full-fidelity JSON export, whole-thread, Orchestrator and delegated-child forks, canonical edit-and-resend, transcript pagination, turn and per-tool file rewind, persistent shell state and the macOS-only platform decision implemented; D3.7.1 root-safe CLI policy through D3.7.5 deletion/shared metadata done, remaining CLI parity planned under D3.7) · **Depends on:** F0–F2; D1 for any quality claim ·
 **Gate for:** any "top-3" claim.
 
 - [ ] **D3.1 Signed, notarized releases + auto-updater.** Gatekeeper blocks every
@@ -1169,6 +1177,12 @@ showing a measured improvement over the D1 baseline.
       `tauri-plugin-updater` with `stable`/`beta`
       feeds, offline updater key + backup, previous artifact kept for rollback;
       release artifacts + checksums on GitHub Releases. Governed by RELEASING.md.
+      **Partial step 2026-12-03, not a substitute.** `bundle.macOS` now signs
+      ad-hoc with a hardened runtime and an `allow-jit` entitlement
+      (`Entitlements.plist`); the installed app and its `glitter-node` sidecar
+      both carry it. That is still not a Developer ID signature: Gatekeeper blocks
+      first launch on another Mac, nothing is notarized, and a public build must
+      sign with the Developer ID identity rather than the committed ad-hoc one.
 - [x] **D3.2 User-configurable hooks.** Pre/post tool-use hooks (formatter/test
       after edits). The internal registry already has hooks; expose a safe, scoped
       user surface. Consider reading Claude Code-style hooks for ecosystem
@@ -1475,11 +1489,11 @@ showing a measured improvement over the D1 baseline.
       |---|---|---|
       | 1 | Initial-workspace rules and `--trust`/MCP authorization are flattened process-wide, then reused by cross-root resume, `/resume` and ACP `session/new` | `cli.ts:46-57,69-72,173-211,532-537`; `cli/config.ts:171-186`; `acp/server.ts:237-247`; `host.ts:1849-1852,4432-4433` |
       | 2 | A running CLI keeps startup settings; a deny/protected-path revocation made while it runs does not reach the host before the next guard | `cli.ts:48,76-81`; desktop reapplies at `store.ts:2901-2906,3170-3174` |
-      | 3 | No CLI fork, export, delete, bounded history, conversation rewind, rename/pin/archive or side-chat controls, although host primitives exist for most of them | `cli.ts:370-381`; `host.ts:955-975,1171-1175,1224-1320` |
+      | 3 | No CLI side-chat controls, although the host primitive exists; delete, bounded history, conversation rewind, rename, pin and archive landed in D3.7.4–D3.7.5 | `cli.ts`; `host.ts` |
       | 4 | Headless questions are reported but cannot be answered; attachments, structured skill invocation and queue/steer/replace are absent | `cli.ts:223-234,325-358,433-455`; `host.ts:2065-2119` |
       | 5 | MCP management, memory management, Orchestrator creation/control and OAuth token write-back are absent; legacy custom-endpoint migration and settings normalization differ | `host.ts:1557-1580,1967-2063`; `mcp.ts:863-875`; `cli/config.ts:99-103,182-220` |
       | 6 | ACP cannot load/list saved sessions, expose per-session config or accept images | `acp/server.ts:233-250` |
-      | 7 | Whole-process CLI tests cover listing/resume/headless/basic chat, but not lifecycle commands, trust/MCP authorization or startup setter wiring | `tests/cli.test.mjs:42-154,158-419` |
+      | 7 | Whole-process CLI tests now cover listing/resume/headless/basic chat, fork/export/history/rewind, deletion, shared metadata, cross-root trust and live settings; MCP management, headless answers and ACP saved sessions remain uncovered until their slices land | `tests/cli.test.mjs` |
 
       **Parity contract.** Reuse the existing host and store; preserve PID-bound
       writer leases and settled-source checks; bind rules, trust and MCP digests
@@ -1488,7 +1502,7 @@ showing a measured improvement over the D1 baseline.
       keep exports bounded and redacted; make destructive operations explicit;
       and record accepted native-only differences instead of implying parity.
 
-   - [ ] **D3.7.1 Root-bind CLI rules, trust and MCP consent (first slice).**
+   - [x] **D3.7.1 Root-bind CLI rules, trust and MCP consent (first slice).**
          Start with failing regressions that open workspace A, then resume or ACP-open
          workspace B and prove B inherits neither A's allow rules nor A's trust,
          `AGENTS.md`/skills or MCP fingerprints. Split global and workspace rules in
@@ -1504,7 +1518,17 @@ showing a measured improvement over the D1 baseline.
          is needed. Acceptance: initial-worktree inheritance still works, a resumed
          workspace B is isolated, ACP roots are isolated, and no stale digest can
          authorize a changed configuration.
-   - [ ] **D3.7.2 Keep live CLI policy current and normalize it once.** Reapply
+         **Done 2026-11-25** (decision: "The CLI binds trust and rules to the
+         session's canonical root" in DECISIONS.md). `appDefaults` separates global
+         from canonical-root rules; `CliRootPolicy` installs only the open session's
+         root rules and answers the host's trust lookup from that root. The host's
+         authorization callback receives the stored workspace root, and the CLI/ACP
+         pass the canonical `permissionWorkspaceRoot` on start/resume. Trust is a
+         pure function of the root, so there is no session binding to clear on close;
+         the MCP manager still rejects a changed digest. Evidence: `tests/cli.test.mjs`
+         (cross-root resume, worktree inheritance, same-root `--trust`) and
+         `tests/acp.test.mjs` (`session/new` root resolution).
+   - [x] **D3.7.2 Keep live CLI policy current and normalize it once.** Reapply
          rules, protected paths, limits, hooks, diagnostics and fallbacks before
          resume, send and approval, and react to settings changes while a CLI is
          running. Serialize reloads, report skipped/revoked values, and never let a
@@ -1514,7 +1538,23 @@ showing a measured improvement over the D1 baseline.
          or protected-path change made while an approval waits is visible to the
          final guard, and the same settings fixture normalizes identically in the
          desktop persistence path and CLI.
-   - [ ] **D3.7.3 Add provider-independent fork and export commands.** Implement
+         **Done 2026-11-25** (decision: "Settings policy is normalized once for
+         the app and the CLI" in DECISIONS.md). `settings-policy.ts` is now the
+         single normalizer for rules, protected paths, limits, hooks, diagnostics
+         and fallbacks; the desktop `lib/` modules and the host's bounds re-export
+         or import it. `CliRootPolicy` re-applies a changed settings document
+         before resume, send and approval on a serialized chain, reports skipped
+         entries, and keeps the previous policy when a file is malformed.
+         Evidence: `tests/cli.test.mjs` (fixture parity across both paths, deny
+         added while an approval waits, malformed update keeps the narrow policy).
+         **Hardened 2026-12-03.** A document that cannot be read or parsed at
+         startup no longer stops `glitter` or `glitter acp`: the command starts on
+         the default policy, says so, and reads a repaired file at the next
+         checkpoint. A reload never rejects, so a failed apply keeps the previous
+         policy instead of leaving an approval undecided until it expires.
+         Evidence: `tests/cli.test.mjs` (startup fallback, failed apply, throwing
+         notifier).
+   - [x] **D3.7.3 Add provider-independent fork and export commands.** Implement
          `glitter fork <id> [--json]` and
          `glitter export <id> [--format markdown|json] [--output <path>] [--force]`
          on top of `forkSession`/`exportSession`. Resolve ids within the current
@@ -1527,7 +1567,21 @@ showing a measured improvement over the D1 baseline.
          permits raw stdout only when it is not a TTY. Acceptance: parser errors use
          exit 2, runtime/busy/mismatch failures use exit 1, no provider call occurs,
          and source logs/workspace files stay unchanged.
-   - [ ] **D3.7.4 Interactive history and conversation rewind.** Add `/history`,
+         **Done 2026-12-03.** Both commands run before the provider check, so
+         listing, forking and exporting work with no key configured; `--` still
+         makes the same words a prompt. `writeExportFile`
+         (`packages/glitter-harness/src/cli/export-file.ts`) writes a 0600
+         temporary file in the target's folder and renames it, refuses an
+         existing file without `--force`, and refuses a symlink or a folder
+         instead of writing through it. Export prints only to a pipe; a terminal
+         is told to pass `--output`. Ids resolve through `forkSession`/
+         `exportSession`, so another workspace's thread fails with exit 1.
+         Evidence: `tests/cli.test.mjs` (parser flags and refusals, the file
+         writer's mode/overwrite/symlink cases, and a whole run that forks,
+         lists, exports to a file and to a pipe, and fails on a cross-workspace
+         id with no provider call). The terminal refusal is implemented but not
+         exercised: no test spawns a TTY.
+   - [x] **D3.7.4 Interactive history and conversation rewind.** Add `/history`,
          an id-selectable `/resume`, `/fork` and `/export`, using `sessionHistory`,
          `historyLimit` and `forkSession(cutTurnId)`. Render untrusted transcript
          text through `safeText`, cap each page and preserve older-page cursors.
@@ -1535,7 +1589,29 @@ showing a measured improvement over the D1 baseline.
          text to the prompt; file restoration stays native-only. Acceptance: scripted
          stdin covers page boundaries, fork provenance, source preservation, failed
          resume and no duplicate turns.
-   - [ ] **D3.7.5 Deletion and shared thread metadata.** Do not expose CLI delete
+         **Done 2026-12-03.** `/history [id]` prints 20 saved entries oldest-first
+         through `safeText`, with each text field capped at 500 characters;
+         `/history older` keeps the exclusive `before` cursor for the thread last
+         viewed. `/resume`, `/fork` and `/export` take an explicit id; a failed
+         resume leaves the current thread attached, and switching attaches with a
+         bounded `historyLimit` while replay is muted so old turns are not printed
+         or sent again. `/fork` prints the source and new ids and switches to the
+         copy. `/rewind <turn-id-or-message-id>` walks bounded history pages,
+         forks with `cutTurnId`, switches to the copy and keeps the selected
+         message as a draft; submitting an empty prompt sends it once. No file
+         restoration is exposed or performed.
+         Evidence: `tests/cli.test.mjs` (three history pages across the 20-entry
+         boundary with cursor preservation and escape stripping; id-selected
+         export to stdout and a 0600 file; failed/same-id resume with one provider
+         call and one new user item; fork provenance with a byte-identical source
+         log and unchanged workspace file; rewind before turn 2 with the selected
+         turn absent from the fork, one resent message and the workspace file
+         untouched; and an interactive cross-root resume whose later `/status`
+         and `/fork` use the thread's folder rather than `-C`). The focused CLI
+         suite passes 36 tests. Interactive TTY behavior and packaged desktop
+         checks were not run. The independent reviewer agent was unavailable;
+         the change was reviewed directly.
+   - [x] **D3.7.5 Deletion and shared thread metadata.** Do not expose CLI delete
          until one cleanup contract covers canonical logs/index, native snapshots,
          worktrees and desktop-local state; `HarnessHost.deleteSession` alone removes
          only the conversation and descendants. Then add `/delete` and
@@ -1545,6 +1621,38 @@ showing a measured improvement over the D1 baseline.
          decision in DECISIONS.md before implementation. Acceptance: deleting from
          either surface leaves no resurrection, orphaned worktree/snapshot or
          cross-process writer, and never changes workspace files.
+         **Done 2026-12-03.** The contract was recorded first as "Thread deletion
+         is a durable Harness contract with native asset cleanup" in DECISIONS.md.
+         `SessionStore.deletions.json` writes a pending receipt before removing
+         any log and a complete receipt after the index backup is scrubbed;
+         complete receipts are tombstones for list/meta/read/create, retries finish
+         pending receipts and repeated deletion returns the same receipt. The host
+         leases the parent and every descendant, settles live work, removes leaves
+         first and emits `threadDeleted` with the roots still in use; host start
+         replays complete receipts. Native `deletions.rs` alone forgets snapshots
+         and removes an app-created worktree only when no remaining session uses
+         its root, while the desktop event drops the row, draft and comments and
+         keeps a deleted tombstone. The renderer no longer performs fire-and-forget
+         snapshot/worktree deletion.
+         `SessionMeta` now owns `customTitle`, `pinned`, `archived` and `order`.
+         Grant-bound `setSessionMetadata` is shared by desktop actions, CLI
+         `rename`/`pin`/`archive` and interactive `/rename`/`/pin`/`/archive`;
+         `listSessions` returns those fields, and desktop migration fills only
+         absent values from the old `threadMeta`. `glitter delete <id> --yes`
+         and `/delete` require typed confirmation, delete descendants, make no
+         provider call and replace a deleted current CLI thread with a new one.
+         Evidence: `tests/cli.test.mjs` (confirmation refusal, descendant receipt,
+         idempotency, no-provider deletion, shared rename/pin/archive and
+         interactive current-thread replacement), `tests/harness.test.mjs`
+         (tombstones, backup recovery, receipt replay and metadata migration),
+         `tests/state-hardening.test.mjs` (desktop-local cleanup, shared actions,
+         migration precedence and native-owned worktree removal),
+         `tests/bridge-dispatch.test.mjs`, and native DTO/deletion tests.
+         Packaged desktop interactions and a real CLI/native cleanup round-trip
+         were not run. Validation passed: typecheck, 1133 Node tests (1132 passed,
+         one real-browser skip), 570 UI tests, 242 native tests, UI/bridge builds,
+         the chunk check and `git diff --check`. The full `npm run verify` was not
+         run.
    - [ ] **D3.7.6 Headless answers and composer inputs.** Define a validated
          `--answers-file` contract for pending `ask_user`/plan-review questions,
          keyed by session and question id. It must not implicitly approve tools;
@@ -1908,7 +2016,7 @@ parity with the leaders.
       ripgrep-backed, `.gitignore`-aware search as the floor (builds on F1.3).
 - [ ] **D4.9 CI integration + automated PR review.** GitHub Actions/GitLab agent
       runs and PR review (Codex review, Bugbot are default expectations).
-- [ ] **D4.10 Per-project permission rules.**
+- [x] **D4.10 Per-project permission rules.**
       **Desktop implementation done 2026-11-16** (decision: "Workspace permission
       rules add to global rules" in DECISIONS.md). Settings → Permissions → Rules
       for edits global lists or a workspace's additional lists, saved in app
@@ -1920,12 +2028,12 @@ parity with the leaders.
       layout for its initial root. Repository files cannot grant permissions.
       Moving a folder or opening an arbitrary subfolder/external worktree does
       not inherit the old folder's rules.
-      **CLI residual found 2026-11-24.** The CLI flattens the initial root's
-      scoped rules into global rules and reuses one trust/MCP authorization for
-      cross-root resume, `/resume` and ACP `session/new`. Workspace A's allow or
-      `--trust` can therefore govern workspace B. This reopens CLI parity until
-      D3.7.1 proves canonical-root isolation; the desktop implementation and its
-      grant-bound evidence below remain valid.
+      **CLI residual found 2026-11-24, closed 2026-11-25.** The CLI flattened the
+      initial root's scoped rules into global rules and reused one trust/MCP
+      authorization for cross-root resume, `/resume` and ACP `session/new`, so
+      workspace A's allow or `--trust` could govern workspace B. D3.7.1 now binds
+      rules and trust to each session's canonical root; the desktop implementation
+      and its grant-bound evidence below remain valid.
       Evidence: harness tests for isolated open threads, scoped allows, deny
       precedence, resumed worktrees, delegated reads, search filtering and a
       deny added during approval; CLI and bridge-dispatch tests; settings and

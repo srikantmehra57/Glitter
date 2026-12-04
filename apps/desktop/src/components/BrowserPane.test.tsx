@@ -53,6 +53,30 @@ describe("BrowserPane", () => {
     await waitFor(() => expect(mockedBridge).toHaveBeenCalledWith("browserOpen", expect.objectContaining({ url: "http://localhost:4321/", grantId: "g" })));
   });
 
+  it("starts streaming when the first page opens in an already visible pane", async () => {
+    seedStore({ browserState: null, browserFrame: null });
+    mockedBridge.mockImplementation(async (method, params = {}) => (
+      method === "browserControl" && params.action === "state" ? closed : ready(url)
+    ));
+    render(<BrowserPane />);
+    await screen.findByText("Browser is closed");
+    const start = { action: "setStreaming", stream: true, grantId: "g" };
+    expect(mockedBridge).not.toHaveBeenCalledWith("browserControl", start);
+    const input = screen.getByRole("textbox", { name: "Browser address" });
+    fireEvent.change(input, { target: { value: "localhost:3000" } });
+    fireEvent.click(screen.getByRole("button", { name: "Go" }));
+    await waitFor(() => expect(mockedBridge).toHaveBeenCalledWith("browserControl", start));
+  });
+
+  it("shows Chromium setup instructions when the availability check fails", async () => {
+    seedStore({ browserState: null, browserFrame: null });
+    const error = "Chromium is unavailable. Install Google Chrome, then restart Glitter.";
+    mockedBridge.mockResolvedValue({ state: { ...closed.state, status: "error", error }, text: error });
+    render(<BrowserPane />);
+    expect(await screen.findByRole("status")).toHaveTextContent(error);
+    expect(mockedBridge.mock.calls.some(([, params]) => params?.action === "setStreaming")).toBe(false);
+  });
+
   it("maps pointer input through the rendered frame and forwards keyboard input", async () => {
     const { container } = render(<BrowserPane />);
     const viewport = container.querySelector(".browser-viewport")!;

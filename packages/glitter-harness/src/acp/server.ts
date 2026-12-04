@@ -8,7 +8,7 @@ import { encodeFrame, LineFrames } from "../framing.js";
  * runs the same HarnessHost and never touches the desktop bridge.
  */
 export type AcpHost = {
-  startSession(options: { workspaceRoot: string; approvalMode?: string; modelId?: string; effort?: string }): Promise<{ sessionId: string }>;
+  startSession(options: { workspaceRoot: string; permissionWorkspaceRoot?: string; approvalMode?: string; modelId?: string; effort?: string }): Promise<{ sessionId: string }>;
   sendTurn(options: { sessionId: string; text: string }): Promise<unknown>;
   cancelTurn(options: { sessionId: string }): Promise<unknown>;
   decideApproval(options: { approvalId: string; choiceId: string }): unknown;
@@ -98,6 +98,8 @@ export class AcpServer {
     effort?: string;
     /** Reuse the CLI's workspace guard: return a reason to refuse, or null. */
     validateWorkspace?: (cwd: string) => string | null;
+    /** The canonical root that owns an editor folder's saved rules, when it is an app-managed worktree. */
+    permissionRootFor?: (cwd: string) => string | undefined;
   }) {}
 
   /** Resolves when the editor closes the stream. The caller owns the host's lifetime. */
@@ -241,6 +243,7 @@ export class AcpServer {
         if (problem) throw new Error(problem);
         const opened = await this.options.host.startSession({
           workspaceRoot,
+          permissionWorkspaceRoot: this.options.permissionRootFor?.(workspaceRoot),
           ...(this.options.approvalMode ? { approvalMode: this.options.approvalMode } : {}),
           ...(this.options.modelId ? { modelId: this.options.modelId } : {}),
           ...(this.options.effort ? { effort: this.options.effort } : {}),

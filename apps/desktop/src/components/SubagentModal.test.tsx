@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { Presence } from "./Presence";
 import { SubagentModal } from "./SubagentModal";
 import { useAppStore } from "../lib/store";
 import { resetStore, seedStore } from "../test/store";
@@ -30,7 +31,7 @@ describe("SubagentModal", () => {
     const forkChildThread = vi.fn(() => new Promise<string | null>((resolve) => { finish = resolve; }));
     seedStore({ childSession: child(), forkChildThread });
     render(<SubagentModal />);
-    expect(screen.getByRole("dialog", { name: "Investigate" })).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: /Investigate$/ })).toBeInTheDocument();
     await userEvent.setup().click(screen.getByRole("button", { name: "Fork to a new thread" }));
     expect(forkChildThread).toHaveBeenCalledTimes(1);
     expect(screen.getByRole("button", { name: "Forking…" })).toBeDisabled();
@@ -42,5 +43,28 @@ describe("SubagentModal", () => {
     seedStore({ childSession: child({ loading: true }), forkChildThread: vi.fn() });
     render(<SubagentModal />);
     expect(screen.queryByRole("button", { name: /Fork/ })).toBeNull();
+  });
+
+  it("returns focus to the transcript button when dismissed with reduced motion", async () => {
+    function Transcript() {
+      const open = useAppStore((store) => Boolean(store.childSession));
+      return <>
+        <button type="button" onClick={() => seedStore({ childSession: child() })}>Transcript</button>
+        <Presence open={open}><SubagentModal /></Presence>
+      </>;
+    }
+    vi.stubGlobal("matchMedia", () => ({ matches: true }));
+    try {
+      render(<Transcript />);
+      const trigger = screen.getByRole("button", { name: "Transcript" });
+      await userEvent.setup().click(trigger);
+      const dialog = screen.getByRole("dialog", { name: /Investigate$/ });
+      screen.getByRole("button", { name: "Close child view" }).focus();
+      fireEvent(dialog, new Event("cancel", { cancelable: true }));
+      expect(dialog).not.toBeInTheDocument();
+      await waitFor(() => expect(trigger).toHaveFocus());
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

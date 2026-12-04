@@ -6,7 +6,7 @@ export type OutputFormat = "text" | "json" | "stream-json";
 export type PermissionName = "read-only" | "ask" | "auto" | "full-access";
 
 export type CliArgs = {
-  command: "chat" | "models" | "sessions" | "acp" | "help" | "version";
+  command: "chat" | "models" | "sessions" | "fork" | "export" | "delete" | "rename" | "pin" | "archive" | "acp" | "help" | "version";
   /** Headless: run one prompt and exit. */
   print: boolean;
   prompt: string;
@@ -24,6 +24,22 @@ export type CliArgs = {
   trust: boolean;
   keychain: boolean;
   verbose: boolean;
+  /** The thread a `fork` or `export` command names. */
+  target?: string;
+  /** The replacement title for `glitter rename`. */
+  title?: string;
+  /** `glitter fork --json`: print the new thread id as JSON. */
+  json: boolean;
+  /** `glitter export --format`; Markdown when unset. */
+  format?: "markdown" | "json";
+  /** `glitter export --output`: a file to write instead of stdout. */
+  output?: string;
+  /** `glitter export --force`: replace an existing output file. */
+  force: boolean;
+  /** `glitter delete --yes`: skip the typed confirmation. */
+  yes: boolean;
+  /** `glitter pin` / `glitter archive --off`: clear the shared flag. */
+  off: boolean;
 };
 
 /** CLI permission names and the Harness approval modes they select (the app's labels, kebab-cased). */
@@ -46,14 +62,17 @@ const VALUE_FLAGS: Record<string, keyof CliArgs> = {
   "-C": "cwd", "--cwd": "cwd",
   "-r": "resume", "--resume": "resume",
   "--output-format": "outputFormat",
+  "--format": "format",
+  "--output": "output",
 };
 
 export function parseArgs(argv: readonly string[]): CliArgs {
-  const args: CliArgs = { command: "chat", print: false, prompt: "", outputFormat: "text", continueLast: false, mcp: false, trust: false, keychain: true, verbose: false };
+  const args: CliArgs = { command: "chat", print: false, prompt: "", outputFormat: "text", continueLast: false, mcp: false, trust: false, keychain: true, verbose: false, json: false, force: false, yes: false, off: false };
   const words: string[] = [];
+  let literal = false;
   for (let at = 0; at < argv.length; at += 1) {
     const raw = argv[at];
-    if (raw === "--") { words.push(...argv.slice(at + 1)); break; }
+    if (raw === "--") { words.push(...argv.slice(at + 1)); literal = true; break; }
     const [flag, inline] = raw.startsWith("--") && raw.includes("=") ? [raw.slice(0, raw.indexOf("=")), raw.slice(raw.indexOf("=") + 1)] : [raw, undefined];
     if (flag === "-h" || flag === "--help") { args.command = "help"; continue; }
     if (flag === "-v" || flag === "--version") { args.command = "version"; continue; }
@@ -63,6 +82,10 @@ export function parseArgs(argv: readonly string[]): CliArgs {
     if (flag === "--trust") { args.trust = true; continue; }
     if (flag === "--no-keychain") { args.keychain = false; continue; }
     if (flag === "--verbose") { args.verbose = true; continue; }
+    if (flag === "--json") { args.json = true; continue; }
+    if (flag === "--force") { args.force = true; continue; }
+    if (flag === "--yes") { args.yes = true; continue; }
+    if (flag === "--off") { args.off = true; continue; }
     const key = VALUE_FLAGS[flag];
     if (key) {
       const value = inline ?? argv[at + 1];
@@ -75,13 +98,33 @@ export function parseArgs(argv: readonly string[]): CliArgs {
     words.push(raw);
   }
   // A leading subcommand word, only when nothing else would make it a prompt.
-  if (args.command === "chat" && !args.print && words.length === 1 && (words[0] === "models" || words[0] === "sessions" || words[0] === "acp")) {
-    args.command = words[0];
-    words.length = 0;
+  // Words after `--` are the user's own text, so they never name a command.
+  if (args.command === "chat" && !args.print && !literal && words.length) {
+    const [first, second, ...rest] = words;
+    if (words.length === 1 && (first === "models" || first === "sessions" || first === "acp")) {
+      args.command = first;
+      words.length = 0;
+    } else if (["fork", "export", "delete", "rename", "pin", "archive"].includes(first)) {
+      if (!second) throw new UsageError(`${first} needs a thread id. Run glitter sessions to list this folder's threads.`);
+      args.command = first as CliArgs["command"];
+      args.target = second;
+      if (first === "rename") {
+        const title = rest.join(" ").trim();
+        if (!title) throw new UsageError("rename needs a title after the thread id.");
+        args.title = title;
+      } else if (rest.length) {
+        throw new UsageError(`Unexpected argument: ${rest[0]}`);
+      }
+      words.length = 0;
+    }
   }
   args.prompt = words.join(" ").trim();
   if (args.resume && args.continueLast) throw new UsageError("Use --resume or --continue, not both.");
   if (args.outputFormat !== "text" && !args.print) throw new UsageError("--output-format applies only with -p.");
+  if (args.json && args.command !== "fork") throw new UsageError("--json applies only to glitter fork.");
+  if ((args.format || args.output || args.force) && args.command !== "export") throw new UsageError("--format, --output and --force apply only to glitter export.");
+  if (args.yes && args.command !== "delete") throw new UsageError("--yes applies only to glitter delete.");
+  if (args.off && args.command !== "pin" && args.command !== "archive") throw new UsageError("--off applies only to glitter pin or glitter archive.");
   return args;
 }
 
@@ -97,6 +140,9 @@ function setValue(args: CliArgs, key: keyof CliArgs, flag: string, value: string
   } else if (key === "outputFormat") {
     if (!(OUTPUT_FORMATS as readonly string[]).includes(trimmed)) throw new UsageError(`--output-format must be one of ${OUTPUT_FORMATS.join(", ")}.`);
     args.outputFormat = trimmed as OutputFormat;
+  } else if (key === "format") {
+    if (trimmed !== "markdown" && trimmed !== "json") throw new UsageError("--format must be markdown or json.");
+    args.format = trimmed;
   } else {
     (args as Record<string, unknown>)[key] = trimmed;
   }
@@ -109,6 +155,12 @@ Usage
   glitter -p "prompt" [options]     Run one prompt, print the reply and exit.
   glitter models                    List the models your providers offer.
   glitter sessions                  List this folder's threads.
+  glitter fork <id> [--json]        Fork a thread in this folder and print the new id.
+  glitter export <id> [options]     Export a thread's saved messages.
+  glitter delete <id> [--yes]       Permanently delete a thread and its delegated children.
+  glitter rename <id> <title>       Set a thread's shared title.
+  glitter pin <id> [--off]          Pin or unpin a thread.
+  glitter archive <id> [--off]      Archive or restore a thread.
   glitter acp                       Serve the Agent Client Protocol over stdio.
 
 Options
@@ -125,6 +177,12 @@ Options
       --mcp                   Start the MCP servers configured for this folder and your home folder. Implies --trust.
       --no-keychain           Use only provider keys from environment variables.
       --verbose               Show reasoning and full tool output.
+      --json                  glitter fork: print the new thread id as JSON.
+      --format <fmt>          glitter export: markdown (default) or json.
+      --output <path>         glitter export: write a private file instead of printing.
+      --force                 glitter export: replace an existing output file.
+      --yes                   glitter delete: skip the typed confirmation.
+      --off                   glitter pin/archive: clear the shared flag.
   -h, --help                  Show this help.
   -v, --version               Show the version.
 

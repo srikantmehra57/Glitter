@@ -63,6 +63,23 @@ test('browser views are keyed per thread, and each turn gets its own tool defini
   assert.deepEqual(manager.subject('/repo', { action: 'snapshot' }, 'h-1'), { kind: 'browser', control: false, origin: '' });
 });
 
+test('delegated Build tool targets its visible thread and expires on workspace revocation', async () => {
+  const manager = new BrowserManager(() => {});
+  const registry = new ExtensionRegistry();
+  registry.register(browserExtension(manager, () => 'h-parent'));
+  const context = { sessionId: 'h-child', turnId: 't', workspaceRoot: '/repo', mode: 'build', delegationDepth: 1 };
+  const browser = registry.snapshot(context).tools.get('browser');
+  const original = manager.control.bind(manager);
+  manager.control = (root, input, options) => {
+    assert.equal(options.sessionId, 'h-parent');
+    return original(root, input, options);
+  };
+  assert.match((await browser.run('/repo', { action: 'close' })).value.text, /Browser closed/);
+  assert.equal(registry.snapshot({ ...context, mode: 'plan' }).tools.has('browser'), false);
+  await manager.closeWorkspace('/repo');
+  await assert.rejects(browser.run('/repo', { action: 'close' }), /access changed/);
+});
+
 test('browser control asks per origin in Ask and Auto, with read-only and full-access paths', () => {
   const subject = { kind: 'browser', control: true, origin: 'http://localhost:3000' };
   for (const mode of ['onRequest', 'promptUnmatched', 'guarded']) {
@@ -130,7 +147,7 @@ test('standalone bundled bridge navigates, interacts, captures and closes a real
   const isolated = join(temporary, 'standalone');
   await mkdir(isolated, { recursive: true });
   await copyFile(resolve('packages/glitter-harness/dist/index.js'), join(isolated, 'index.js'));
-  const child = spawn(process.execPath, [join(isolated, 'index.js')], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, GLITTER_NATIVE_BROWSER_CHECK: '', GLITTER_BROWSER_BIN: '', GLITTER_BROWSER_SHA256: '' } });
+  const child = spawn(process.execPath, [join(isolated, 'index.js')], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, GLITTER_NATIVE_BROWSER_CHECK: '', GLITTER_BROWSER_BIN: process.env.GLITTER_BROWSER_TEST_BIN ?? '', GLITTER_BROWSER_SHA256: '' } });
   child.stderr.on('data', () => {});
   const pending = new Map();
   const events = [];
@@ -164,30 +181,45 @@ test('standalone bundled bridge navigates, interacts, captures and closes a real
     return result;
   }
   const root = '/tmp/glitter-browser-live';
+  const sessionId = 'h-browser-first';
   try {
     const address = server.address();
-    const opened = await request('browserOpen', { workspaceRoot: root, url: `http://127.0.0.1:${address.port}/`, width: 900, height: 700 });
+    const url = `http://127.0.0.1:${address.port}/`;
+    const scope = { workspaceRoot: root, sessionId };
+    const opened = await request('browserOpen', { ...scope, url, width: 900, height: 700 });
     assert.equal(opened.state.status, 'ready');
-    const snapshot = await request('browserControl', { workspaceRoot: root, action: 'snapshot' });
+    assert.match(opened.text, /HTTP 200/);
+    const snapshot = await request('browserControl', { ...scope, action: 'snapshot' });
     const inputRef = snapshot.text.split('\n').find((line) => line.includes('textbox') && line.includes('Name'))?.match(/\[ref=([^\]]+)\]/)?.[1];
     const buttonRef = snapshot.text.split('\n').find((line) => line.includes('button') && line.includes('Go'))?.match(/\[ref=([^\]]+)\]/)?.[1];
     assert.ok(inputRef && buttonRef, snapshot.text);
-    await request('browserControl', { workspaceRoot: root, action: 'type', ref: inputRef, text: 'Glitter' });
-    await request('browserControl', { workspaceRoot: root, action: 'click', ref: buttonRef });
-    const after = await request('browserControl', { workspaceRoot: root, action: 'snapshot' });
+    await request('browserControl', { ...scope, action: 'type', ref: inputRef, text: 'Glitter' });
+    await request('browserControl', { ...scope, action: 'click', ref: buttonRef });
+    const after = await request('browserControl', { ...scope, action: 'snapshot' });
     assert.match(after.text, /Hello Glitter/);
-    const screenshot = await request('browserControl', { workspaceRoot: root, action: 'screenshot' });
+    const screenshot = await request('browserControl', { ...scope, action: 'screenshot' });
     assert.ok(screenshot.image?.data.length > 1_000);
     assert.ok(!screenshot.text.includes(screenshot.image.data), 'base64 never enters text output');
-    const logs = await request('browserControl', { workspaceRoot: root, action: 'console' });
+    const logs = await request('browserControl', { ...scope, action: 'console' });
     assert.match(logs.text, /smoke-console/);
     const before = events.filter((event) => event.event === 'browserFrame').length;
-    await request('browserControl', { workspaceRoot: root, action: 'setStreaming', stream: true });
+    await request('browserControl', { ...scope, action: 'setStreaming', stream: true });
     await new Promise((resolve) => setTimeout(resolve, 700));
     assert.ok(events.filter((event) => event.event === 'browserFrame').length > before, 'live panel receives frames');
-    await request('browserControl', { workspaceRoot: root, action: 'setStreaming', stream: false });
-    const closed = await request('browserClose', { workspaceRoot: root });
-    assert.equal(closed.state.status, 'closed');
+    await request('browserControl', { ...scope, action: 'setStreaming', stream: false });
+    const second = { workspaceRoot: root, sessionId: 'h-browser-second' };
+    const other = { workspaceRoot: `${root}-other`, sessionId };
+    await request('browserOpen', { ...second, url });
+    const untouched = await request('browserControl', { ...second, action: 'snapshot' });
+    assert.doesNotMatch(untouched.text, /Hello Glitter/);
+    await request('browserOpen', { ...other, url });
+    await request('browserCloseWorkspace', { workspaceRoot: root });
+    for (const page of [scope, second]) {
+      const closed = await request('browserControl', { ...page, action: 'state' });
+      assert.equal(closed.state.status, 'closed');
+    }
+    const stillOpen = await request('browserControl', { ...other, action: 'state' });
+    assert.equal(stillOpen.state.status, 'ready');
     child.stdin.end();
     await Promise.race([once(child, 'exit'), new Promise((_, reject) => setTimeout(() => reject(new Error('Bridge did not shut down')), 5_000))]);
   } finally {

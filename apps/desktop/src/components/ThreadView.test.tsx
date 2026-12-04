@@ -12,8 +12,8 @@ describe("thread layout", () => {
     resetStore();
     seedStore({ workspaces: [{ id: "w", path: "/repo", name: "repo", grantId: "g" }], selectedWorkspaceId: "w", selectedSessionId: "s1", threads: [{
       sessionId: "s1", workspacePath: "/repo", title: "Work", updatedAt: new Date().toISOString(), status: "running", unread: false, opened: true,
-      activeTurnId: "t", items: [{ itemId: "u", kind: "userMessage", status: "completed", text: "Do the work", turnId: "t" }],
-      plan: [{ id: "p", text: "Inspect the code", status: "inProgress" }],
+      activeTurnId: "t", items: [{ itemId: "u", kind: "userMessage", status: "completed", text: "Do the work", turnId: "t" },
+        { itemId: "t:checklist", turnId: "t", kind: "taskChecklist", status: "inProgress", plan: [{ id: "p", text: "Inspect the code", status: "inProgress" }] }],
     }] });
   });
   it("docks the ongoing task's checklist above the composer and restores it inline when complete", async () => {
@@ -33,10 +33,35 @@ describe("thread layout", () => {
     fireEvent.click(trigger);
     expect(trigger).toHaveAttribute("aria-expanded", "true");
 
-    act(() => useAppStore.setState((s) => ({ threads: s.threads.map((t) => ({ ...t, status: "idle", plan: [{ id: "p", text: "Inspect the code", status: "completed" }] })) })));
+    act(() => useAppStore.setState((s) => ({ threads: s.threads.map((t) => ({ ...t, status: "idle", items: t.items.map((item) => item.plan ? { ...item, status: "completed", plan: [{ id: "p", text: "Inspect the code", status: "completed" }] } : item) })) })));
     expect(screen.queryByRole("button", { name: /^Plan:/ })).toBeNull();
     expect(screen.queryByRole("region", { name: "Task checklist" })).toBeNull();
     expect(screen.getByRole("region", { name: "Plan" }).closest(".conversation")).not.toBeNull();
+  });
+
+  it("keeps a stopped checklist in its run through a quick follow-up and a second planned task", () => {
+    const first = useAppStore.getState().threads[0];
+    const history = first.items.map((item) => item.plan ? { ...item, status: "cancelled", plan: [
+      { id: "a", text: "Inspect", status: "completed" as const },
+      { id: "b", text: "Change", status: "inProgress" as const },
+      { id: "c", text: "Verify", status: "pending" as const },
+    ] } : item);
+    const quick = { itemId: "quick-user", turnId: "quick", kind: "userMessage", status: "completed", text: "Quick question" };
+    seedStore({ threads: [{ ...first, activeTurnId: "quick", items: [...history, quick] }] });
+    render(<ThreadView />);
+    expect(screen.queryByRole("region", { name: "Task checklist" })).toBeNull();
+    const original = screen.getByRole("region", { name: "Plan" });
+    expect(original.closest("[data-run]")).toHaveAttribute("data-run", "t");
+    expect(within(original).getByText("1 of 3")).toBeInTheDocument();
+    expect(within(original).getByText("Change").closest("li")).toHaveClass("cancelled");
+
+    act(() => useAppStore.setState({ threads: [{ ...first, activeTurnId: "second", items: [...history, quick,
+      { ...quick, itemId: "second-user", turnId: "second", text: "Next task" },
+      { itemId: "second:checklist", turnId: "second", kind: "taskChecklist", status: "inProgress", plan: [{ id: "x", text: "Document", status: "inProgress" }] },
+    ] }] }));
+    expect(screen.getAllByRole("region", { name: "Plan" })).toHaveLength(1);
+    expect(within(screen.getByRole("region", { name: "Task checklist" })).getByText("Document")).toBeInTheDocument();
+    expect(within(original).getByText("1 of 3")).toBeInTheDocument();
   });
 
   it("shows a read-only side chat banner with a close action", () => {
@@ -65,14 +90,29 @@ describe("thread layout", () => {
   });
   it("places Jump to latest above the composer and jumps to the end", () => {
     render(<ThreadView />);
-    const scroller = screen.getByLabelText("Agent");
+    const scroller = screen.getByRole("region", { name: "Thread messages" });
     Object.defineProperties(scroller, { scrollHeight: { value: 2000, configurable: true }, clientHeight: { value: 400, configurable: true } });
     fireEvent.scroll(scroller, { target: { scrollTop: 100 } });
     const jump = screen.getByRole("button", { name: "Jump to latest" });
     expect(jump.closest(".composer-wrap")).not.toBeNull();
     fireEvent.click(jump);
     expect(scroller.scrollTop).toBe(2000);
+    expect(scroller).toHaveFocus();
     expect(screen.queryByRole("button", { name: "Jump to latest" })).toBeNull();
+  });
+
+  it("replaces the transcript when switching from a running thread", () => {
+    const [live] = useAppStore.getState().threads;
+    const next = { ...live, sessionId: "s2", title: "Other thread", status: "idle" as const, activeTurnId: undefined, items: [
+      { itemId: "u", kind: "userMessage", status: "completed", text: "Another prompt", turnId: "t" },
+    ] };
+    seedStore({ threads: [live, next] });
+    render(<ThreadView />);
+    expect(screen.getByText("Do the work")).toBeInTheDocument();
+    act(() => useAppStore.setState({ selectedSessionId: "s2" }));
+    expect(screen.getByText("Another prompt")).toBeInTheDocument();
+    expect(screen.queryByText("Do the work")).toBeNull();
+    expect(screen.queryByRole("region", { name: "Task checklist" })).toBeNull();
   });
 
   it("labels a fresh first-message edit separately from a history fork", () => {
@@ -136,42 +176,28 @@ describe("thread layout", () => {
     expect(useAppStore.getState().dockOpen).toBe(true);
   });
 
-  it("uses icon-only pane controls and opens Files and Monitor directly", () => {
-    seedStore({ preview: true, dockOpen: false, inspectorTab: "changes" });
+  it("has three icon-only pane controls: Browser, Terminal and one side panel", () => {
+    seedStore({ preview: true, dockOpen: false, inspectorTab: "files" });
     render(<ThreadView />);
-    const browser = screen.getByRole("button", { name: "Toggle browser" });
-    const terminal = screen.getByRole("button", { name: "Toggle terminal" });
-    const files = screen.getByRole("button", { name: "Toggle files" });
-    const monitor = screen.getByRole("button", { name: "Toggle monitor" });
-    const changes = screen.getByRole("button", { name: "Toggle changes" });
-    for (const button of [browser, terminal, files, monitor, changes]) expect(button.textContent).toBe("");
-    expect(browser).toHaveAttribute("data-tooltip", "Browser");
-    expect(terminal).toHaveAttribute("data-tooltip", expect.stringMatching(/^Terminal/));
-    expect(files).toHaveAttribute("data-tooltip", "Files");
-    expect(monitor).toHaveAttribute("data-tooltip", "Monitor");
-    expect(changes).toHaveAttribute("data-tooltip", expect.stringMatching(/^Changes/));
+    const cluster = screen.getByRole("group", { name: "Panels" });
+    const buttons = within(cluster).getAllByRole("button");
+    expect(buttons.map((button) => button.getAttribute("aria-label"))).toEqual(["Toggle browser", "Toggle terminal", "Toggle changes"]);
+    for (const button of buttons) expect(button.textContent).toBe("");
+    expect(screen.queryByRole("button", { name: "Toggle files" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Toggle monitor" })).toBeNull();
+    const panel = screen.getByRole("button", { name: "Toggle changes" });
+    expect(panel).toHaveAttribute("data-tooltip", expect.stringMatching(/^Changes, files and overview/));
 
-    fireEvent.click(files);
-    expect(useAppStore.getState().inspectorTab).toBe("files");
-    expect(useAppStore.getState().dockOpen).toBe(true);
-    expect(files).toHaveAttribute("aria-pressed", "true");
-    expect(changes).toHaveAttribute("aria-pressed", "false");
-
-    fireEvent.click(monitor);
-    expect(useAppStore.getState().inspectorTab).toBe("activity");
-    expect(useAppStore.getState().dockOpen).toBe(true);
-    expect(files).toHaveAttribute("aria-pressed", "false");
-    expect(monitor).toHaveAttribute("aria-pressed", "true");
-
-    fireEvent.click(changes);
+    // It opens on Changes, stays pressed on any of its tabs, and closes from any of them.
+    fireEvent.click(panel);
     expect(useAppStore.getState().inspectorTab).toBe("changes");
     expect(useAppStore.getState().dockOpen).toBe(true);
-    expect(changes).toHaveAttribute("aria-pressed", "true");
-
-    fireEvent.click(monitor);
-    expect(useAppStore.getState().inspectorTab).toBe("activity");
-    fireEvent.click(monitor);
+    expect(panel).toHaveAttribute("aria-pressed", "true");
+    act(() => useAppStore.getState().setInspectorTab("activity"));
+    expect(panel).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(panel);
     expect(useAppStore.getState().dockOpen).toBe(false);
+    expect(panel).toHaveAttribute("aria-pressed", "false");
   });
 
   it("keeps the title bar outside the main panel, directly before it", () => {
@@ -207,22 +233,16 @@ describe("thread layout", () => {
     expect(setOpen).toHaveBeenLastCalledWith(true);
   });
 
-  it("the Changes toggle lands on a changes/diff tab, not Monitor, Files or Environment", () => {
+  it("the Changes toggle lands on a changes/diff tab, not Overview or Files", () => {
     const setOpen = vi.fn();
     const setTab = vi.fn();
-    // Monitor was the open inspector: switching to Changes must leave it.
+    // Overview was the open view: switching to Changes must leave it.
     seedStore({ dockOpen: false, inspectorTab: "activity", setDockOpen: setOpen, setInspectorTab: setTab });
     const { unmount } = render(<ThreadView />);
     fireEvent.click(within(screen.getByRole("group", { name: "Thread or Changes view" })).getByRole("button", { name: "Changes" }));
     expect(setTab).toHaveBeenCalledWith("changes");
     expect(setOpen).toHaveBeenCalledWith(true);
     unmount();
-    setTab.mockClear();
-    seedStore({ dockOpen: false, inspectorTab: "environment" });
-    const environment = render(<ThreadView />);
-    fireEvent.click(within(screen.getByRole("group", { name: "Thread or Changes view" })).getByRole("button", { name: "Changes" }));
-    expect(setTab).toHaveBeenCalledWith("changes");
-    environment.unmount();
     setTab.mockClear();
     seedStore({ dockOpen: false, inspectorTab: "files" });
     const files = render(<ThreadView />);

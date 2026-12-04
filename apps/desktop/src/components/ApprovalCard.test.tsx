@@ -199,6 +199,14 @@ describe("denial explanations", () => {
     expect(decide).not.toHaveBeenCalled();
   });
 
+  it("copies the command summary to the clipboard", () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    mount(approval({ rawArgs: JSON.stringify({ command: "npm run typecheck" }) }));
+    fireEvent.click(screen.getByRole("button", { name: "Copy command" }));
+    expect(writeText).toHaveBeenCalledWith("npm run typecheck");
+  });
+
   it("Esc inside the denial field stays in the field and keeps the draft", () => {
     const decide = vi.fn(async () => {});
     const heard = vi.fn();

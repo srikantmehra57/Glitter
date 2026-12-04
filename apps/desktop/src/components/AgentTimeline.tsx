@@ -1,13 +1,13 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
 import {
-  BellRing, Bot, Brain, Check, CircleDot, ChevronDown, ChevronRight, CircleAlert, CircleSlash, Copy, FilePen, FileText, Globe, History, Info, Layers, ListChecks,
-  LoaderCircle, Pencil, Play, RotateCcw, Search, SquareTerminal, Target, Undo2, Workflow, Wrench, X,
+  Activity, AlignLeft, BellRing, Check, CircleDot, ChevronRight, CircleAlert, CircleSlash, Copy, Eye, FilePen, FileText, FoldVertical, Globe, Info, Lightbulb, ListChecks,
+  LoaderCircle, Play, RotateCcw, Search, SquareTerminal, Target, Undo2, Workflow, Wrench, X,
 } from "lucide-react";
 import { Orb } from "./Orb";
-import { ACTIVITY_KINDS, activitySummary, activityTitle, agentCounts, backgroundAgents, computeVirtualWindow, estimateRunHeight, groupAgentRuns, parseWorkflowMessage, relativeToWorkspace, runSummary, showTerminalReceipt, stabilizeRuns, type AgentState, type AgentRun, type AgentStep, type AgentStepKind } from "../lib/agent";
-import { copyText, formatArgs, formatDuration, formatTokens, humanizeModelLabel, humanizeProvider, humanizeToolName, shortcutLabel, summarizeArgs } from "../lib/format";
+import { ACTIVITY_KINDS, activitySummary, activityTitle, agentCounts, backgroundAgents, computeVirtualWindow, estimateRunHeight, groupAgentRuns, parseWorkflowMessage, relativeToWorkspace, runSummary, showTerminalReceipt, stabilizeRuns, type AgentState, type AgentRun, type AgentStep, type AgentStepKind, type AgentStepStatus } from "../lib/agent";
+import { copyText, formatArgs, formatDuration, formatTokens, humanizeModelLabel, humanizeProvider, humanizeToolName, summarizeArgs } from "../lib/format";
 import { estimateCallCost, formatCost } from "../lib/cost";
-import { formatTokenSpeed, readTokenSpeed, TOKEN_SPEED_ESTIMATE } from "../lib/tokenSpeed";
+import { formatTokenSpeed, TOKEN_SPEED_ESTIMATE } from "../lib/tokenSpeed";
 import { modelFor } from "../lib/effort";
 import { orchestratorRouteCallFact, orchestratorRouteExecution, orchestratorRouteFacts, orchestratorRouteFallback, orchestratorRouteFloor, orchestratorRouteLabel, orchestratorRouteTitle } from "../lib/orchestrator";
 import { currentThread, useAppStore } from "../lib/store";
@@ -16,7 +16,10 @@ import { approvalPreview } from "../lib/approvalPreview";
 import { EditPreview } from "./EditPreview";
 import { Markdown } from "./Markdown";
 import { Collapse } from "./Presence";
+import { AgentMessage, selectThreadBusy, UserMessage } from "./ThreadMessage";
 import { AgentMark as ProductAgentMark, ModelIcon } from "./AgentPicker";
+import { AgentAvatar, AgentStack, RoleIcon } from "./AgentAvatar";
+import { agentIdentity, distinctNames, itemIdentity } from "../lib/agentIdentity";
 
 
 const LABELS: Partial<Record<AgentStepKind, [running: string, done: string]>> = {
@@ -30,26 +33,49 @@ const LABELS: Partial<Record<AgentStepKind, [running: string, done: string]>> = 
   compaction: ["Compacting context", "Compacted context"],
 };
 
+function CopyChip({ text, ariaLabel, label = "Copy" }: { text: string; ariaLabel: string; label?: string }) {
+  const [copied, setCopied] = useState(false);
+  const timer = useRef<number | null>(null);
+  useEffect(() => () => { if (timer.current != null) window.clearTimeout(timer.current); }, []);
+  return (
+    <>
+      <button
+        type="button"
+        className={`well-copy${copied ? " copied" : ""}`}
+        aria-label={copied ? "Copied to clipboard" : ariaLabel}
+        onClick={(event) => {
+          event.stopPropagation();
+          void copyText(text).then((ok) => {
+            if (!ok) return;
+            setCopied(true);
+            if (timer.current != null) window.clearTimeout(timer.current);
+            timer.current = window.setTimeout(() => setCopied(false), 1600);
+          });
+        }}
+      >
+        {copied ? <Check size={11} aria-hidden="true" /> : <Copy size={11} aria-hidden="true" />}
+        <span>{copied ? "Copied" : label}</span>
+      </button>
+      <span className="visually-hidden" role="status">{copied ? "Copied" : ""}</span>
+    </>
+  );
+}
+
 function StepIcon({ kind }: { kind: AgentStepKind }) {
   const props = { size: 13, "aria-hidden": true } as const;
   switch (kind) {
-    case "reasoning": return <Brain {...props} />;
-    case "read": return <FileText {...props} />;
+    case "reasoning": return <Lightbulb {...props} />;
+    case "read": return <Eye {...props} />;
     case "edit": return <FilePen {...props} />;
     case "search": return <Search {...props} />;
     case "command": return <SquareTerminal {...props} />;
     case "web": return <Globe {...props} />;
-    case "subagent": return <Bot {...props} />;
     case "workflow": return <Workflow {...props} />;
-    case "compaction": return <Layers {...props} />;
+    case "compaction": return <FoldVertical {...props} />;
     case "reminder": return <BellRing {...props} />;
     case "other": return <CircleDot {...props} />;
     default: return <Wrench {...props} />;
   }
-}
-
-function Disclosure({ open }: { open: boolean }) {
-  return <span className="disclosure" aria-hidden="true"><ChevronRight size={12} className={`caret ${open ? "open" : ""}`} /></span>;
 }
 
 /** One quiet mark: the kind of work at rest, its state when that needs attention. */
@@ -57,6 +83,8 @@ function StepStatus({ step }: { step: AgentStep }) {
   if (step.status === "failed") return <CircleAlert size={14} aria-hidden="true" />;
   if (step.status === "running") return <LoaderCircle size={13} className="spin" aria-hidden="true" />;
   if (step.status === "cancelled" || step.status === "skipped") return <CircleSlash size={13} aria-hidden="true" />;
+  // A delegated agent shows its role, not one robot for every child.
+  if (step.kind === "subagent") return <RoleIcon role={itemIdentity(step.item).role} />;
   return <StepIcon kind={step.kind} />;
 }
 
@@ -66,54 +94,85 @@ function seconds(ms?: number) {
   return value < 10 ? `${Math.max(0.1, Math.round(value * 10) / 10)}s` : value < 60 ? `${Math.round(value)}s` : `${Math.floor(value / 60)}m ${Math.round(value % 60)}s`;
 }
 
+function runDateOf(run: AgentRun): Date | null {
+  for (const step of run.steps) {
+    if (!step.item.recordedAt) continue;
+    const parsed = new Date(step.item.recordedAt);
+    if (!Number.isNaN(parsed.getTime())) return parsed;
+  }
+  return null;
+}
+
+function dayStamp(date: Date): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+}
+
+function formatDayDivider(date: Date, now = new Date()): string {
+  const key = dayStamp(date);
+  if (key === dayStamp(now)) return "Today";
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (key === dayStamp(yesterday)) return "Yesterday";
+  return date.toLocaleDateString(undefined, date.getFullYear() === now.getFullYear()
+    ? { month: "short", day: "numeric" }
+    : { month: "short", day: "numeric", year: "numeric" });
+}
+
 function PlanMark({ status }: { status: PlanItem["status"] }) {
-  if (status === "completed") return <span className="plan-mark done"><Check size={9} strokeWidth={3} aria-hidden="true" /></span>;
+  if (status === "completed") return <span className="plan-mark done"><Check size={10} strokeWidth={2.75} aria-hidden="true" /></span>;
   if (status === "inProgress") return <span className="plan-mark active" aria-hidden="true"><i /><i /><i /><i /></span>;
   if (status === "failed") return <span className="plan-mark failed"><X size={10} strokeWidth={3} aria-hidden="true" /></span>;
   if (status === "cancelled" || status === "skipped") return <span className="plan-mark skipped"><CircleSlash size={12} aria-hidden="true" /></span>;
   return <span className="plan-mark" />;
 }
 
-/**
- * The inline plan card is also the checklist inside the floating PlanMenu.
- * `live` is whether a turn is running: once it has stopped, a step the agent
- * left in progress is shown as not done, without a spinner nothing is behind.
- */
-export function PlanView({ items, floating = false, live = true }: { items: PlanItem[]; floating?: boolean; live?: boolean }) {
+const PLAN_STATES: Record<PlanItem["status"], string> = {
+  pending: "Pending",
+  inProgress: "In progress",
+  completed: "Complete",
+  failed: "Failed",
+  cancelled: "Stopped",
+  skipped: "Skipped",
+};
+
+function PlanStep({ item, status = item.status }: { item: PlanItem; status?: PlanItem["status"] }) {
+  return (
+    <li className={`plan-item ${status}`} data-plan-id={item.id} aria-current={status === "inProgress" ? "step" : undefined}>
+      <PlanMark status={status} />
+      <span className="plan-item-text">{status === "inProgress" && item.activeForm ? item.activeForm : item.text}</span>
+      <span className={status === "pending" || status === "completed" ? "visually-hidden" : "plan-item-state"}>{PLAN_STATES[status]}</span>
+    </li>
+  );
+}
+
+function PlanProgress({ done, total }: { done: number; total: number }) {
+  const pct = Math.round((done / Math.max(1, total)) * 100);
+  return (
+    <span className="plan-progress-wrap">
+      <span className="plan-count">{done} of {total}</span>
+      <span className="plan-progress" aria-hidden="true"><span style={{ width: `${pct}%` }} /></span>
+    </span>
+  );
+}
+
+function PlanView({ items, live, outcome }: { items: PlanItem[]; live: boolean; outcome?: string }) {
   const [open, setOpen] = useState(true);
   const [toggled, setToggled] = useState(false);
   if (!items.length) return null;
   const done = items.filter((item) => item.status === "completed").length;
-  const pct = Math.round((done / items.length) * 100);
-  const heading = <>
-    <ListChecks size={14} aria-hidden="true" />
-    <span className="card-title">Plan</span>
-    <span className="plan-count">{done} of {items.length}</span>
-    <span className="plan-progress" aria-hidden="true"><span style={{ width: `${pct}%` }} /></span>
-  </>;
+  const allDone = done === items.length;
+  const stoppedStatus = outcome === "failed" || outcome === "cancelled" ? outcome : "pending";
   return (
-    <section className={`card plan ${floating ? "floating" : ""}`} aria-label="Plan">
-      <div className="plan-head">
-        {floating ? (
-          <div className="card-head plan-popup-head">{heading}</div>
-        ) : (
-          <button type="button" className="card-head" aria-expanded={open} onClick={() => { setToggled(true); setOpen(!open); }}>
-            {heading}
-            <ChevronRight size={13} className={`caret ${open ? "open" : ""}`} aria-hidden="true" />
-          </button>
-        )}
-      </div>
-      <Collapse open={floating || open} animate={!floating && toggled}>{() => (
-        <ol>
-          {items.map((item) => {
-            const status = !live && item.status === "inProgress" ? "pending" : item.status;
-            return (
-              <li key={item.id} className={`plan-item ${status}`}>
-                <PlanMark status={status} />
-                <span>{item.activeForm && status === "inProgress" ? item.activeForm : item.text}</span>
-              </li>
-            );
-          })}
+    <section className={`card plan${open ? " open" : ""}${allDone ? " complete" : ""}`} aria-label="Plan">
+      <button type="button" className="card-head" aria-expanded={open} onClick={() => { setToggled(true); setOpen(!open); }}>
+        <ListChecks size={14} className="card-glyph" aria-hidden="true" />
+        <span className="card-title">Plan</span>
+        <PlanProgress done={done} total={items.length} />
+        <ChevronRight size={13} className={`caret ${open ? "open" : ""}`} aria-hidden="true" />
+      </button>
+      <Collapse open={open} animate={toggled}>{() => (
+        <ol role="list">
+          {items.map((item) => <PlanStep key={item.id} item={item} status={!live && item.status === "inProgress" ? stoppedStatus : item.status} />)}
         </ol>
       )}</Collapse>
     </section>
@@ -126,7 +185,7 @@ export function PlanView({ items, floating = false, live = true }: { items: Plan
  * folds it to one line that still names that step. Finishing or stopping the
  * turn returns the plan to its place in the transcript.
  */
-export function PlanMenu({ items, live = true }: { items: PlanItem[]; live?: boolean }) {
+export function PlanMenu({ items }: { items: PlanItem[] }) {
   const [open, setOpen] = useState(true);
   const listRef = useRef<HTMLOListElement>(null);
   const done = items.filter((item) => item.status === "completed").length;
@@ -150,24 +209,15 @@ export function PlanMenu({ items, live = true }: { items: PlanItem[]; live?: boo
         aria-expanded={open}
         onClick={() => setOpen(!open)}
       >
-        <ListChecks size={14} aria-hidden="true" />
+        <ListChecks size={14} className="card-glyph" aria-hidden="true" />
         <span className="plan-dock-title">Plan</span>
-        {!open && current ? <span className="plan-dock-current">{current.activeForm || current.text}</span> : <span className="grow" />}
-        <span className="plan-menu-count">{done} of {items.length}</span>
-        <span className="plan-dock-progress" aria-hidden="true"><span style={{ width: `${Math.round((done / Math.max(1, items.length)) * 100)}%` }} /></span>
-        <ChevronDown size={13} className="plan-menu-chevron" aria-hidden="true" />
+        {!open && current ? <span className="plan-dock-current" title={current.activeForm || current.text}>{current.activeForm || current.text}</span> : null}
+        <PlanProgress done={done} total={items.length} />
+        <ChevronRight size={13} className={`caret ${open ? "open" : ""}`} aria-hidden="true" />
       </button>
       <Collapse open={open}>{() => (
-        <ol ref={listRef} className="plan-checklist">
-          {items.map((item) => {
-            const status = !live && item.status === "inProgress" ? "pending" : item.status;
-            return (
-              <li key={item.id} data-plan-id={item.id} className={`plan-item ${status}`}>
-                <PlanMark status={status} />
-                <span>{item.activeForm && status === "inProgress" ? item.activeForm : item.text}</span>
-              </li>
-            );
-          })}
+        <ol ref={listRef} className="plan-checklist" role="list">
+          {items.map((item) => <PlanStep key={item.id} item={item} />)}
         </ol>
       )}</Collapse>
     </section>
@@ -206,10 +256,11 @@ function StepRowView({ step }: { step: AgentStep }) {
   const failed = step.status === "failed";
   const running = step.status === "running";
   const labels = LABELS[step.kind];
-  const verb = step.kind === "subagent" ? "Agent" : step.kind === "workflow" ? "Workflow" : step.kind === "reminder" ? "Reminder" : step.kind === "other" ? step.title : labels ? labels[running ? 0 : 1] : step.title;
+  const identity = step.kind === "subagent" ? itemIdentity(step.item) : null;
+  const verb = identity ? identity.name : step.kind === "workflow" ? "Workflow" : step.kind === "reminder" ? "Reminder" : step.kind === "other" ? step.title : labels ? labels[running ? 0 : 1] : step.title;
   const summary = step.kind === "reasoning"
     ? (step.detail ?? "").replace(/[#*_`>]/g, "").split("\n").map((line) => line.trim()).find(Boolean) ?? ""
-    : step.kind === "subagent" ? step.title
+    : identity ? identity.task || step.title
     : step.kind === "reminder" || step.kind === "other" ? (step.detail ?? "").split("\n").map((line) => line.trim()).find(Boolean) ?? ""
     : step.kind === "tool" ? humanizeToolName(step.item.tool ?? "", step.item.kind)
     : step.path || step.command || summarizeArgs(step.item.tool ?? "", step.item.args);
@@ -229,7 +280,9 @@ function StepRowView({ step }: { step: AgentStep }) {
     wasFailed.current = failed;
   }, [failed]);
   const preview = step.kind === "edit" && step.status === "completed" ? completedEditPreview(step.item) : null;
-  const expandable = Boolean(body || preview);
+  const expandable = Boolean(body || preview || (step.kind === "read" && step.path) || step.item.presentation?.artifactPath || stepCheckpoint === "ready" || step.item.truncated);
+  const hasFooterActions = Boolean((step.kind === "read" && step.path) || step.item.presentation?.artifactPath || (stepCheckpoint === "ready" && sessionId && step.item.turnId) || step.item.truncated);
+  const durationLabel = seconds(step.durationMs);
   return (
     <li className={`step ${step.kind} ${step.status} ${open ? "open" : ""}`}>
       <span className="step-node" aria-hidden="true">
@@ -243,31 +296,78 @@ function StepRowView({ step }: { step: AgentStep }) {
           <span className="step-meta">
             {step.item.background ? <span className="task-bg" title={step.item.backgroundInitiator ? `Backgrounded by ${step.item.backgroundInitiator}` : "Running in the background"}>background</span> : null}
             {step.item.exitCode != null && step.item.exitCode !== 0 ? <span className="exit bad">exit {step.item.exitCode}</span> : null}
+            {failed && !step.item.exitCode ? <span className="exit bad">Failed</span> : null}
             {expandable ? <ChevronRight size={12} className={`caret ${open ? "open" : ""}`} aria-hidden="true" /> : null}
           </span>
         </button>
-        <Collapse open={open} animate={toggled}>{() => <>
-        {preview ? <div className="step-edit">
-          <EditPreview preview={preview} completed />
-          <button type="button" className="ghost-btn small" onClick={() => { setInspectorTab("changes"); setDockOpen(true); }}>Open in Changes</button>
-          {step.path ? <button type="button" className="ghost-btn small" onClick={() => void openFile(step.path!)}>Open file</button> : null}
-          {step.output ? <details><summary>Tool output</summary><pre className="step-body">{step.output}</pre></details> : null}
-        </div> : body ? (
-          step.kind === "reasoning" ? <div className="thought"><Markdown>{body}</Markdown></div>
-            : step.kind === "command" ? (
-              <div className="terminal">
-                {step.command ? <div className="terminal-cmd"><span className="prompt">$</span>{step.command}</div> : null}
-                <pre>{step.output || step.error || "No output"}</pre>
-                {step.item.exitCode != null ? <div className={`terminal-exit ${step.item.exitCode === 0 ? "ok" : "bad"}`}>Exit {step.item.exitCode}</div> : null}
+        <Collapse open={open} animate={toggled}>{() => (
+          <div className="step-detail">
+            {preview ? <div className="step-edit">
+              <EditPreview preview={preview} completed />
+              <div className="step-actions">
+                <button type="button" className="ghost-btn small" onClick={() => { setInspectorTab("changes"); setDockOpen(true); }}>Open in Changes</button>
+                {step.path ? <button type="button" className="ghost-btn small" onClick={() => void openFile(step.path!)}>Open file</button> : null}
+                {stepCheckpoint === "ready" && sessionId && step.item.turnId ? <button type="button" className="ghost-btn small" aria-label="Rewind files to this tool call" title="Restore files to the state captured at this tool call, undoing later file changes in the turn" onClick={() => void rewindToStep(sessionId, step.item.turnId!, step.item.itemId)}><Undo2 size={12} aria-hidden="true" />Rewind files to here</button> : null}
+                {durationLabel ? <span className="step-detail-time">{durationLabel}</span> : null}
               </div>
-            )
-            : <pre className={`step-body ${failed ? "failed" : ""}`}>{body}</pre>
-        ) : null}
-        {step.kind === "read" && step.path ? <button type="button" className="ghost-btn small step-open" onClick={() => void openFile(step.path!)}>Open file</button> : null}
-        {step.item.presentation?.artifactPath ? <button type="button" className="ghost-btn small step-open" onClick={() => void openFile(step.item.presentation!.artifactPath!)}>Open saved output</button> : null}
-        {stepCheckpoint === "ready" && sessionId && step.item.turnId ? <button type="button" className="ghost-btn small step-open" aria-label="Rewind files to this tool call" title="Restore files to the state captured at this tool call, undoing later file changes in the turn" onClick={() => void rewindToStep(sessionId, step.item.turnId!, step.item.itemId)}>Rewind files to here</button> : null}
-        <FullOutputLink step={step} />
-        </>}</Collapse>
+              {step.output ? <details className="step-extra"><summary><ChevronRight size={12} className="details-caret" aria-hidden="true" />Tool output</summary><pre className="step-body">{step.output}</pre></details> : null}
+            </div> : body ? (
+              step.kind === "reasoning" ? (
+                <div className="thought">
+                  <div className="thought-bar">
+                    <span className="thought-head"><Lightbulb size={12} aria-hidden="true" />Reasoning{durationLabel ? ` · ${durationLabel}` : ""}</span>
+                    <CopyChip text={body} ariaLabel="Copy reasoning" />
+                  </div>
+                  <div className="thought-body"><Markdown>{body}</Markdown></div>
+                </div>
+              ) : step.kind === "command" ? (
+                <div className={`terminal${failed ? " failed" : ""}`}>
+                  {step.command ? (
+                    <div className="terminal-cmd">
+                      <span className="prompt" aria-hidden="true">$</span>
+                      <span className="terminal-cmd-text">{step.command}</span>
+                      <CopyChip text={step.command} ariaLabel="Copy command" />
+                    </div>
+                  ) : null}
+                  <pre>{step.output || step.error || "No output"}</pre>
+                  {(step.item.exitCode != null || durationLabel || step.output) ? (
+                    <div className={`terminal-exit ${step.item.exitCode == null ? "" : step.item.exitCode === 0 ? "ok" : "bad"}`}>
+                      {step.item.exitCode != null ? <span>Exit {step.item.exitCode}</span> : null}
+                      {durationLabel ? <span className="terminal-duration">{durationLabel}</span> : null}
+                      {step.output ? <span className="terminal-exit-end"><CopyChip text={step.output} ariaLabel="Copy command output" label="Copy output" /></span> : null}
+                    </div>
+                  ) : null}
+                </div>
+              ) : (
+                <div className={`step-well${failed ? " failed" : ""}`}>
+                  <div className="step-well-head">
+                    <span className="step-well-label">{failed ? "Error output" : "Output"}</span>
+                    {durationLabel ? <span className="step-detail-time">{durationLabel}</span> : null}
+                    <CopyChip text={body} ariaLabel={failed ? "Copy error output" : "Copy step output"} />
+                  </div>
+                  <pre className={`step-body ${failed ? "failed" : ""}`}>{body}</pre>
+                </div>
+              )
+            ) : null}
+            {failed && step.error && step.output && step.error !== step.output ? (
+              <div className="step-well failed">
+                <div className="step-well-head">
+                  <span className="step-well-label">Failure detail</span>
+                  <CopyChip text={step.error} ariaLabel="Copy failure detail" />
+                </div>
+                <pre className="step-body failed">{step.error}</pre>
+              </div>
+            ) : null}
+            {!preview && hasFooterActions ? (
+              <div className="step-actions">
+                {step.kind === "read" && step.path ? <button type="button" className="ghost-btn small" onClick={() => void openFile(step.path!)}>Open file</button> : null}
+                {step.item.presentation?.artifactPath ? <button type="button" className="ghost-btn small" onClick={() => void openFile(step.item.presentation!.artifactPath!)}>Open saved output</button> : null}
+                {stepCheckpoint === "ready" && sessionId && step.item.turnId ? <button type="button" className="ghost-btn small" aria-label="Rewind files to this tool call" title="Restore files to the state captured at this tool call, undoing later file changes in the turn" onClick={() => void rewindToStep(sessionId, step.item.turnId!, step.item.itemId)}><Undo2 size={12} aria-hidden="true" />Rewind files to here</button> : null}
+                <FullOutputLink step={step} />
+              </div>
+            ) : preview ? <FullOutputLink step={step} /> : null}
+          </div>
+        )}</Collapse>
       </div>
     </li>
   );
@@ -296,13 +396,15 @@ function ActivityGroupView({ steps, live }: { steps: AgentStep[]; live: boolean 
     failed ? plural(summary.failures || 1, "failure") : "",
     summary.durationMs ? seconds(summary.durationMs) : "",
   ].filter(Boolean).join(" · ");
+  const onlyThoughts = steps.every((step) => step.kind === "reasoning");
   return (
-    <div className={`activity-group ${open ? "open" : ""}${live ? " live" : ""}`}>
+    <div className={`activity-group ${open ? "open" : ""}${live ? " live" : ""}${failed ? " failed" : ""}`}>
       <button type="button" className={`group-head${live ? " live" : ""}${failed ? " failed" : ""}`} aria-expanded={open} title={facts} onClick={() => { setToggled(true); setOpen(!open); }}>
-        <Disclosure open={open} />
+        {live ? <LoaderCircle size={13} className="spin" aria-hidden="true" /> : onlyThoughts ? <Lightbulb size={14} aria-hidden="true" /> : <Activity size={14} aria-hidden="true" />}
         <span className="group-title">{activityTitle(steps, live)}</span>
         {failed ? <span className="group-fail">{plural(summary.failures || 1, "failure")}</span> : null}
         {summary.durationMs ? <span className="group-meta">{seconds(summary.durationMs)}</span> : null}
+        <ChevronRight size={13} className={`caret ${open ? "open" : ""}`} aria-hidden="true" />
       </button>
       <Collapse open={open} animate={toggled}>{() => (
         <div className="activity-body">
@@ -315,225 +417,6 @@ function ActivityGroupView({ steps, live }: { steps: AgentStep[]; live: boolean 
 
 const ActivityGroup = memo(ActivityGroupView, (previous, next) => previous.live === next.live && previous.steps.length === next.steps.length && previous.steps.every((step, index) => step === next.steps[index]));
 
-function messageTimeValue(recordedAt?: string) {
-  if (!recordedAt) return undefined;
-  const date = new Date(recordedAt);
-  if (Number.isNaN(date.getTime())) return undefined;
-  return {
-    text: date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }),
-    title: date.toLocaleString(),
-  };
-}
-
-function MessageActions({ text, recordedAt, tooltipAlign = "start", onEdit, editLabel, onRetry, retryLabel, onRewind, rewindLabel, onRewindFiles, rewindFilesLabel, busy }: {
-  text: string;
-  recordedAt?: string;
-  tooltipAlign?: "start" | "end";
-  onEdit?: () => void;
-  editLabel?: string;
-  onRetry?: () => void;
-  retryLabel?: string;
-  onRewind?: () => void;
-  rewindLabel?: string;
-  onRewindFiles?: () => void;
-  rewindFilesLabel?: string;
-  busy?: boolean;
-}) {
-  const [copied, setCopied] = useState(false);
-  const timer = useRef<number | null>(null);
-  useEffect(() => () => { if (timer.current != null) window.clearTimeout(timer.current); }, []);
-  const time = messageTimeValue(recordedAt);
-  if (!text && !onRetry && !time) return null;
-  return (
-    <div className="msg-foot">
-      {/* The time holds the edge; the hover actions follow it, so a hidden
-          toolbar never pushes the time away from the message it dates. */}
-      {time ? <time className="msg-time" dateTime={recordedAt} title={time.title}>{time.text}</time> : null}
-      {text || onRetry ? (
-        <div className="msg-actions" role="toolbar" aria-label="Message actions">
-          {text ? (
-            <button
-              type="button"
-              className="icon-btn small"
-              aria-label={copied ? "Copied to clipboard" : "Copy message"}
-              data-tooltip={copied ? "Copied" : "Copy"}
-              data-tooltip-side="top"
-              data-tooltip-align={tooltipAlign}
-              onClick={() => {
-                void copyText(text).then((ok) => {
-                  if (!ok) return;
-                  setCopied(true);
-                  if (timer.current != null) window.clearTimeout(timer.current);
-                  timer.current = window.setTimeout(() => setCopied(false), 1500);
-                });
-              }}
-            >
-              {copied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
-            </button>
-          ) : null}
-          {onEdit ? (
-            <button type="button" className="icon-btn small" aria-label={editLabel ?? "Edit message"} data-tooltip={editLabel ?? "Edit"} data-tooltip-side="top" data-tooltip-align={tooltipAlign} disabled={busy} onClick={onEdit}>
-              <Pencil size={13} aria-hidden="true" />
-            </button>
-          ) : null}
-          {onRewind ? (
-            <button type="button" className="icon-btn small" aria-label={rewindLabel ?? "Rewind to here"} data-tooltip={rewindLabel ?? "Rewind"} data-tooltip-side="top" data-tooltip-align={tooltipAlign} disabled={busy} onClick={onRewind}>
-              <Undo2 size={13} aria-hidden="true" />
-            </button>
-          ) : null}
-          {onRewindFiles ? (
-            <button type="button" className="icon-btn small" aria-label={rewindFilesLabel ?? "Rewind and restore files"} data-tooltip={rewindFilesLabel ?? "Rewind and restore files"} data-tooltip-side="top" data-tooltip-align={tooltipAlign} disabled={busy} onClick={onRewindFiles}>
-              <History size={13} aria-hidden="true" />
-            </button>
-          ) : null}
-          {onRetry ? (
-            <button type="button" className="icon-btn small" aria-label={retryLabel ?? "Retry"} data-tooltip={retryLabel ?? "Retry"} data-tooltip-side="top" data-tooltip-align={tooltipAlign} disabled={busy} onClick={onRetry}>
-              <RotateCcw size={13} aria-hidden="true" />
-            </button>
-          ) : null}
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
-/** Whether the open thread is mid-turn or mid-change: a boolean, so it flips rarely instead of tracking every streamed frame. */
-const selectThreadBusy = (state: Parameters<typeof currentThread>[0] & { submitting: boolean; starting: boolean }) => {
-  const thread = currentThread(state);
-  return thread?.status === "running" || state.submitting || state.starting || Boolean(thread?.opening) || Boolean(thread?.configPending) || Boolean(thread?.snapshotPending) || Boolean(thread?.rewindPending);
-};
-
-function UserMessageView({ step }: { step: AgentStep }) {
-  const openFile = useAppStore((state) => state.openFile);
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState("");
-  const editRef = useRef<HTMLTextAreaElement>(null);
-  const openViewer = useAppStore((state) => state.openViewer);
-  const sendPrompt = useAppStore((state) => state.sendPrompt);
-  const editAndResend = useAppStore((state) => state.editAndResend);
-  const rewindToMessage = useAppStore((state) => state.rewindToMessage);
-  const sessionId = useAppStore((state) => state.selectedSessionId);
-  const busy = useAppStore(selectThreadBusy);
-  // The file-aware rewind needs this turn's native checkpoint, with files.
-  const canRestoreFiles = useAppStore((state) => {
-    const current = currentThread(state);
-    const snapshot = step.item.turnId ? current?.snapshots?.[step.item.turnId] : undefined;
-    return Boolean(snapshot && snapshot.state === "ready" && snapshot.files.length);
-  });
-  const text = step.detail ?? "";
-  const resendable = Boolean(text || step.item.images?.length || step.item.refs?.length);
-  useEffect(() => {
-    if (!editing) return;
-    const el = editRef.current;
-    if (el) {
-      el.focus();
-      el.setSelectionRange(el.value.length, el.value.length);
-    }
-  }, [editing]);
-  const resend = (value: string) => {
-    // Canonical edit-and-resend branches the conversation at this message; a
-    // message with no recorded turn falls back to sending a new turn.
-    if (sessionId && step.item.turnId) void editAndResend(sessionId, step.item.turnId, value, step.item.images, step.item.refs);
-    else {
-      useAppStore.setState({ composer: value, images: step.item.images ?? [], contextRefs: step.item.refs ?? [] });
-      void sendPrompt({ resetTaskState: true });
-    }
-  };
-  const save = () => {
-    if (!draft.trim() || busy) return;
-    setEditing(false);
-    resend(draft.trim());
-  };
-  return (
-    <article className="msg user" data-item={step.id}>
-      <div className="bubble">
-        {step.item.refs?.length ? <div className="bubble-refs">{step.item.refs.map((ref) => ref.kind === "folder"
-          ? <span key={ref.id} className="attachment" title={ref.path}><FileText size={11} aria-hidden="true" />{ref.path.split("/").pop()}</span>
-          : <button key={ref.id} type="button" className="attachment" title={`${ref.path} — open file`} onClick={() => void openFile(ref.path)}><FileText size={11} aria-hidden="true" />{ref.path.split("/").pop()}</button>)}</div> : null}
-        {step.item.images?.length ? <div className="submitted-images">{step.item.images.map((image, index) => (
-          <button key={`${image.name}-${index}`} type="button" className="submitted-image" aria-label={`Preview ${image.name}`} title={image.name} onClick={() => openViewer(step.item.images ?? [], index)}>
-            <img src={`data:${image.mediaType};base64,${image.base64Data}`} alt={image.name} />
-          </button>
-        ))}</div> : null}
-        {editing ? (
-          <div className="msg-edit">
-            <textarea
-              ref={editRef}
-              aria-label="Edit message"
-              rows={3}
-              value={draft}
-              disabled={busy}
-              onChange={(event) => setDraft(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Escape" && !busy) {
-                  event.preventDefault();
-                  setEditing(false);
-                } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.nativeEvent.isComposing && draft.trim() && !busy) {
-                  event.preventDefault();
-                  save();
-                }
-              }}
-            />
-            <div className="msg-edit-row">
-              <button type="button" className="chip small" disabled={!draft.trim() || busy} title="Send the edited message as a new turn" onClick={save}>Resend</button>
-              <button type="button" className="ghost-btn small" disabled={busy} onClick={() => setEditing(false)}>Cancel</button>
-              <span className="msg-edit-hint">{shortcutLabel("↵")} to send</span>
-            </div>
-          </div>
-        ) : step.detail ? <Markdown>{step.detail}</Markdown> : null}
-      </div>
-      {!editing ? (
-        <MessageActions
-          text={text}
-          recordedAt={step.item.recordedAt}
-          tooltipAlign="start"
-          busy={busy}
-          onEdit={text ? () => {
-            setDraft(text);
-            setEditing(true);
-          } : undefined}
-          editLabel="Edit and resend"
-          onRetry={resendable ? () => resend(text) : undefined}
-          retryLabel="Resend this message"
-          onRewind={sessionId && step.item.turnId ? () => void rewindToMessage(sessionId, step.item.itemId) : undefined}
-          rewindLabel="Rewind to here"
-          onRewindFiles={sessionId && step.item.turnId && canRestoreFiles ? () => void rewindToMessage(sessionId, step.item.itemId, { restoreFiles: true }) : undefined}
-          rewindFilesLabel="Rewind and restore files"
-        />
-      ) : null}
-    </article>
-  );
-}
-
-const UserMessage = memo(UserMessageView);
-
-function StreamingTokenSpeed({ speed }: { speed: TokenSpeed }) {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, []);
-  const reading = readTokenSpeed(speed, now);
-  if (!reading || reading.idle) return null;
-  return <span className="turn-stats msg-speed" title={TOKEN_SPEED_ESTIMATE}>{formatTokenSpeed(reading.tokensPerSecond)}</span>;
-}
-
-/** The answer a turn settles on. `final` adds its actions once the turn has ended. */
-function AgentMessageView({ step, final, canRetry, tokenSpeed }: { step: AgentStep; final: boolean; canRetry: boolean; tokenSpeed?: TokenSpeed }) {
-  const retryLast = useAppStore((state) => state.retryLast);
-  const busy = useAppStore((state) => currentThread(state)?.status === "running" || state.submitting);
-  const text = step.detail ?? "";
-  return (
-    <article className="msg agent" data-item={step.id}>
-      <div className="agent-message-body"><Markdown>{text}</Markdown></div>
-      {!final && canRetry && tokenSpeed ? <StreamingTokenSpeed speed={tokenSpeed} /> : null}
-      {final ? <MessageActions text={text} recordedAt={step.item.recordedAt} busy={busy} onRetry={canRetry ? () => void retryLast() : undefined} retryLabel="Retry last turn" /> : null}
-    </article>
-  );
-}
-
-const AgentMessage = memo(AgentMessageView);
-
 /**
  * A note the agent wrote between steps: narration, not the answer. One quiet
  * line until the reader opens it, including the newest note of a live turn.
@@ -541,7 +424,8 @@ const AgentMessage = memo(AgentMessageView);
  */
 function AgentNoteView({ step }: { step: AgentStep }) {
   const text = step.detail ?? "";
-  const summary = text.replace(/[#*_`>]/g, "").split("\n").map((line) => line.trim()).find(Boolean) ?? "";
+  // A note of only markup (a rule, an empty fence) still shows its first line rather than a blank row.
+  const summary = text.replace(/[#*_`>]/g, "").split("\n").map((line) => line.trim()).find(Boolean) ?? text.trim().split("\n")[0] ?? "";
   const [open, setOpen] = useState(false);
   // Only a note the reader opens animates; one restored folded must not shift the scroll.
   const [toggled, setToggled] = useState(false);
@@ -552,12 +436,12 @@ function AgentNoteView({ step }: { step: AgentStep }) {
           type="button"
           className="trace-note-head"
           aria-expanded={open}
-          aria-label={open ? "Fold note" : undefined}
-          title={open ? "Fold note" : summary}
+          title={summary}
           onClick={() => { setToggled(true); setOpen(!open); }}
         >
-          <Disclosure open={open} />
-          {open ? null : <span className="trace-note-summary">{summary}</span>}
+          <AlignLeft size={14} aria-hidden="true" />
+          <span className="trace-note-summary">{open ? "Agent update" : summary}</span>
+          <ChevronRight size={13} className={`caret ${open ? "open" : ""}`} aria-hidden="true" />
         </button>
         <Collapse open={open} animate={toggled}>{() => (
           <div className="trace-note-body"><Markdown>{text}</Markdown></div>
@@ -578,7 +462,7 @@ function ContextDivider({ step }: { step: AgentStep }) {
     <div className={`context-divider${failed ? " failed" : ""}${running ? " running" : ""}`} role="separator" aria-label={label} data-item={step.id} title={step.detail || undefined}>
       <span className="context-line" aria-hidden="true" />
       <span className="context-chip">
-        {running ? <LoaderCircle size={12} className="spin" aria-hidden="true" /> : <Layers size={12} aria-hidden="true" />}
+        {running ? <LoaderCircle size={12} className="spin" aria-hidden="true" /> : <FoldVertical size={12} aria-hidden="true" />}
         {label}
       </span>
       <span className="context-line" aria-hidden="true" />
@@ -586,40 +470,58 @@ function ContextDivider({ step }: { step: AgentStep }) {
   );
 }
 
-type TraceEntry = { node: ReactNode; loose?: boolean };
+type TraceEntry = { node: ReactElement; loose?: boolean };
 
 /**
- * A turn's notes and steps form one flat work stream. Once the turn settles on
- * an answer, that work folds to one line above it, so the answer reads on its
- * own. Cards, errors and the plan are `loose`: they never hide inside the fold.
+ * A settled turn summarizes multi-row activity. Plans, agents and errors
+ * keep their recorded positions and stay visible when activity folds.
  */
 function Trace({ entries, steps, holds, foldable, run, isLast }: { entries: TraceEntry[]; steps: AgentStep[]; holds: string[]; foldable: boolean; run: AgentRun; isLast: boolean }) {
-  const [open, setOpen] = useState(!foldable);
+  const foldsByDefault = foldable && run.status !== "failed";
+  const [open, setOpen] = useState(!foldsByDefault);
   const [toggled, setToggled] = useState(false);
-  const wasFoldable = useRef(foldable);
+  const wasFoldedByDefault = useRef(foldsByDefault);
   useEffect(() => {
     // A turn settling in view folds its work away; one restored by the virtual list mounts folded and still.
-    if (foldable && !wasFoldable.current) { setToggled(true); setOpen(false); }
-    wasFoldable.current = foldable;
-  }, [foldable]);
+    if (foldsByDefault && !wasFoldedByDefault.current) { setToggled(true); setOpen(false); }
+    wasFoldedByDefault.current = foldsByDefault;
+  }, [foldsByDefault]);
   const turnMs = useAppStore((state) => completedTurnStats(currentThread(state), run, isLast)?.durationMs);
   const summary = useMemo(() => activitySummary(steps), [steps]);
-  const inside = foldable ? entries.filter((entry) => !entry.loose) : entries;
   if (!entries.length) return null;
   const plural = (count: number, one: string) => `${count} ${one}${count === 1 ? "" : "s"}`;
   const duration = turnMs ? formatDuration(turnMs) : summary.durationMs ? `~${formatDuration(summary.durationMs)}` : "";
-  const stepFact = duration && summary.steps ? plural(summary.steps, "step") : "";
+  const facts = [summary.steps ? plural(summary.steps, "step") : "", holds.length ? plural(holds.length, "update") : ""].filter(Boolean).join(" · ");
+  // Fold each stretch of work around the always-visible cards, preserving
+  // their transcript positions when the reader opens the trace.
+  const sections: ReactNode[] = [];
+  for (let start = 0; start < entries.length;) {
+    const first = entries[start];
+    if (foldable && first.loose) {
+      sections.push(first.node);
+      start++;
+      continue;
+    }
+    let end = start + 1;
+    while (end < entries.length && !(foldable && entries[end].loose)) end++;
+    const rows = entries.slice(start, end);
+    sections.push(<Collapse key={first.node.key} open={!foldable || open} animate={toggled}>{() => <div className={`trace${foldable ? " folded-body" : ""}`}>{rows.map((entry) => entry.node)}</div>}</Collapse>);
+    start = end;
+  }
   return <>
     {foldable ? (
-      <button type="button" className={`trace-head${summary.failures ? " failed" : ""}`} aria-expanded={open} data-holds={holds.join(" ")} onClick={() => { setToggled(true); setOpen(!open); }}>
-        <Disclosure open={open} />
-        <span className="trace-title">{duration ? `Worked for ${duration}` : plural(summary.steps, "step")}</span>
-        {summary.failures ? <span className="group-fail">{plural(summary.failures, "failure")}</span> : null}
-        {stepFact ? <span className="trace-facts">{stepFact}</span> : null}
+      <button type="button" className={`trace-head${open ? " open" : ""}${summary.failures ? " failed" : ""}`} aria-expanded={open} data-holds={holds.join(" ")} onClick={() => { setToggled(true); setOpen(!open); }}>
+        <Activity size={14} className="card-glyph" aria-hidden="true" />
+        <span className="trace-title">Activity</span>
+        <span className="trace-meta">
+          {duration ? <span>Worked for {duration}</span> : null}
+          {facts ? <span>{facts}</span> : null}
+          {summary.failures ? <span className="group-fail">{plural(summary.failures, "failure")}</span> : null}
+        </span>
+        <ChevronRight size={13} className={`caret ${open ? "open" : ""}`} aria-hidden="true" />
       </button>
     ) : null}
-    <Collapse open={!foldable || open} animate={toggled}>{() => <div className="trace">{inside.map((entry) => entry.node)}</div>}</Collapse>
-    {foldable ? entries.filter((entry) => entry.loose).map((entry) => entry.node) : null}
+    {sections}
   </>;
 }
 
@@ -627,7 +529,7 @@ function Trace({ entries, steps, holds, foldable, run, isLast }: { entries: Trac
 function settledAnswerId(steps: AgentStep[]) {
   for (let index = steps.length - 1; index >= 0; index -= 1) {
     const step = steps[index];
-    if (step.kind === "error" || hiddenStep(step)) continue;
+    if (step.kind === "error" || step.item.kind === "taskChecklist" || hiddenStep(step)) continue;
     return step.kind === "message" && step.detail ? step.id : undefined;
   }
   return undefined;
@@ -752,7 +654,10 @@ function ReceiptView({ run, isLast }: { run: AgentRun; isLast: boolean }) {
       <section className="receipt completed" aria-label="Done">
         <div className="receipt-head">
           {/* An undone turn says so in place of Done; its files are back to their state before it. */}
-          <span className={`receipt-status${undone ? " undone" : ""}`} title={undone ? "Files restored to their state before this turn. Thread history is kept." : undefined}><span className="receipt-icon">{undone ? <Undo2 size={13} aria-hidden="true" /> : <Check size={14} strokeWidth={2.2} aria-hidden="true" />}</span><strong>{undone ? "Undone" : "Done"}</strong></span>
+          <span className={`receipt-status${undone ? " undone" : ""}`} title={undone ? "Files restored to their state before this turn. Thread history is kept." : undefined}>
+            <span className="receipt-icon">{undone ? <Undo2 size={11} aria-hidden="true" /> : <Check size={11} strokeWidth={2.6} aria-hidden="true" />}</span>
+            <strong>{undone ? "Undone" : "Done"}</strong>
+          </span>
           {metrics}
           <span className="receipt-actions">
             {snapshotActions}
@@ -802,25 +707,36 @@ function ReceiptView({ run, isLast }: { run: AgentRun; isLast: boolean }) {
     );
   }
   const label = run.status === "cancelled" ? "Stopped" : run.status === "failed" ? "Run failed" : "Interrupted";
+  const recordedError = run.steps.some((step) => step.kind === "error" && step.detail && (!threadError || step.detail === threadError));
   const detail = run.status === "interrupted" && recoveryNotice ? recoveryNotice
     : run.status === "interrupted" ? `${agentName} disconnected mid-run. Completed steps are kept.`
     : run.status === "cancelled" ? "You stopped this run. Completed steps are kept."
+    : recordedError ? "Review the error above, then retry or continue."
     : threadError || "Review the last step, then retry or continue.";
   return (
     <section className={`receipt ${run.status}`} aria-label={label}>
-      <span className="receipt-icon">{run.status === "failed" ? <CircleAlert size={13} aria-hidden="true" /> : <CircleSlash size={12} aria-hidden="true" />}</span>
-      <span className="receipt-text"><strong>{label}</strong> <span className="muted">{detail}</span></span>
-      {metrics}
-      <span className="receipt-actions">
-        {recoveryDismissed ? null : (
-          <>
-            <button className="ghost-btn small" onClick={() => void continueThread()}><Play size={11} />Continue</button>
-            {run.status === "interrupted" ? <button className="ghost-btn small" onClick={() => stopRecovery()}>Leave stopped</button> : null}
-          </>
-        )}
-        <button className="ghost-btn small" onClick={() => void retryLast()}><RotateCcw size={11} />Retry</button>
-        {snapshotActions}
-      </span>
+      <div className="receipt-recovery">
+        <span className="receipt-icon">{run.status === "failed" ? <CircleAlert size={14} aria-hidden="true" /> : <CircleSlash size={13} aria-hidden="true" />}</span>
+        <div className="receipt-text">
+          <div className="receipt-title-row">
+            <strong>{label}</strong>
+            {metrics}
+          </div>
+          <p>{detail}</p>
+        </div>
+      </div>
+      <div className="receipt-footer">
+        <span className="receipt-footer-start">
+          {run.status === "interrupted" && !recoveryDismissed ? <button type="button" className="ghost-btn small" onClick={stopRecovery}>Leave stopped</button> : null}
+          {snapshotActions}
+        </span>
+        <span className="receipt-actions">
+          <button type="button" className={`${recoveryDismissed ? "primary" : "secondary"} small`} onClick={() => void retryLast()}><RotateCcw size={12} aria-hidden="true" />Retry</button>
+          {recoveryDismissed ? null : (
+            <button type="button" className="primary small" onClick={() => void continueThread()}><Play size={12} aria-hidden="true" />Continue</button>
+          )}
+        </span>
+      </div>
       {snapshotNote}
     </section>
   );
@@ -835,96 +751,154 @@ const Receipt = memo(ReceiptView);
  */
 function hiddenStep(step: AgentStep) {
   if (step.kind === "reasoning" && step.status === "running") return true;
+  // Models often emit a text block of only whitespace between tool calls; it has
+  // nothing to read, so it must not become an empty note row or the answer.
+  if (step.kind === "message") return !step.detail?.trim();
   return step.kind === "reminder" && !step.item.text?.trim();
 }
 
-function AgentStateMark({ state }: { state: AgentState }) {
+function AgentStateMark({ state }: { state: AgentStepStatus }) {
   if (state === "running") return <LoaderCircle size={13} className="spin" aria-label="Running" />;
   if (state === "completed") return <Check size={13} strokeWidth={2.6} aria-label="Done" />;
   if (state === "failed") return <CircleAlert size={13} aria-label="Failed" />;
   if (state === "cancelled") return <CircleSlash size={13} aria-label="Stopped" />;
+  if (state === "skipped") return <CircleSlash size={13} aria-label="Skipped" />;
   return <CircleDot size={13} aria-label="Waiting" />;
 }
 
-/** A delegated child's card drills into its read-only transcript. */
-function SubagentControls({ step }: { step: AgentStep }) {
+const SUBAGENT_STATUS: Record<AgentStepStatus, string> = {
+  running: "Running",
+  pending: "Waiting",
+  completed: "Done",
+  failed: "Failed",
+  cancelled: "Stopped",
+  skipped: "Skipped",
+};
+
+function SubagentsCard({ steps }: { steps: AgentStep[] }) {
   const sessionId = useAppStore((s) => s.selectedSessionId);
   const openChild = useAppStore((s) => s.openChild);
-  const item = step.item;
-  if (!sessionId || !item.childSessionId) return null;
+  const counts = new Map<string, number>();
+  const identities = steps.map((step) => itemIdentity(step.item));
+  const names = distinctNames(identities);
+  const rows = steps.map((step, index) => {
+    const state = step.item.status === "pending" ? "pending" : step.status;
+    const label = SUBAGENT_STATUS[state];
+    counts.set(label, (counts.get(label) ?? 0) + 1);
+    return { step, state, label, identity: identities[index], name: names[index] };
+  });
+  const summary = Object.values(SUBAGENT_STATUS)
+    .filter((label) => counts.has(label))
+    .map((label) => `${counts.get(label)} ${label.toLowerCase()}`)
+    .join(" · ");
+  // One agent is named in the head; a team is counted and shown as faces.
+  const title = steps.length === 1 ? names[0] : `${steps.length} agents`;
   return (
-    <div className="agent-controls">
-      <div className="agent-buttons" role="toolbar" aria-label="Subagent controls">
-        <button type="button" className="agent-btn" onClick={() => void openChild(sessionId, item.itemId)} title="Read the child transcript without attaching"><FileText size={12} />Transcript</button>
-      </div>
-    </div>
+    <details className="card agents subagents" aria-label="Delegated agents" open>
+      <summary className="card-head">
+        <AgentStack identities={identities} />
+        <span className="card-title">{title}</span>
+        <span className="subagents-summary">{summary}</span>
+        <ChevronRight size={13} className="caret" aria-hidden="true" />
+      </summary>
+      <ol className="agent-rows" role="list">
+        {rows.map(({ step, state, label, identity, name }) => (
+          <li key={step.id} className={`agent-row-item ${state}`}>
+            <AgentAvatar identity={identity} status={state} />
+            <span className="agent-ident">
+              <span className="agent-name">{name}</span>
+              <span className="agent-task" title={step.title}>{identity.task || step.title}</span>
+            </span>
+            <span className="agent-row-status">{state === "running" ? <LoaderCircle size={11} className="spin" aria-hidden="true" /> : null}{label}{step.item.durationMs ? ` · ${seconds(step.item.durationMs)}` : ""}</span>
+            {sessionId && step.item.childSessionId ? (
+              <button type="button" className="ghost-btn small" aria-label={`Transcript for ${name}: ${step.title}`} onClick={() => void openChild(sessionId, step.id)}>
+                <FileText size={12} aria-hidden="true" />Transcript
+              </button>
+            ) : null}
+          </li>
+        ))}
+      </ol>
+    </details>
   );
 }
 
-/**
- * A workflow or subagent as its own card, one row per agent, updating live. Agents can keep
- * running after the turn that launched them ends, so they never hide inside a step group.
- */
-function AgentsCardView({ step }: { step: AgentStep }) {
-  const workflow = step.kind === "workflow";
-  const counts = workflow ? agentCounts(step.item) : null;
+/** A workflow keeps its own progress and outcome together. */
+function WorkflowCardView({ step }: { step: AgentStep }) {
+  const counts = agentCounts(step.item);
   const state: AgentState = step.status === "running" ? "running" : step.status === "failed" ? "failed" : step.status === "cancelled" ? "cancelled" : "completed";
   const [open, setOpen] = useState(true);
   // Only a click animates the card body; a remount in the virtual list does not.
   const [toggled, setToggled] = useState(false);
-  const outcome = useMemo(() => workflow && state !== "running" ? parseWorkflowMessage(step.item.message) : null, [workflow, state, step.item.message]);
-  const rows = workflow
-    ? (step.item.children ?? []).map((child, index) => {
-        const activity = outcome?.activity.get(child.childId);
-        return {
-        id: `${child.childId}:${child.attempt}`,
-        state: counts!.states[index] as AgentState,
-        title: child.label || `Agent ${index + 1}`,
-        detail: [child.phase, child.attempt > 1 ? `attempt ${child.attempt}` : "", activity?.toolCalls ? `${activity.toolCalls} tool calls` : ""].filter(Boolean).join(" · "),
-        durationMs: child.durationMs ?? activity?.durationMs,
-        tokens: child.usage?.outputTokens,
-        childId: child.childId,
-        attempt: child.attempt,
-      }; })
-    : [{ id: step.id, state, title: step.item.objective || "Subagent", detail: [step.item.role, step.item.controlStatus].filter(Boolean).join(" · "), durationMs: step.item.durationMs, tokens: undefined as number | undefined, childId: undefined as string | undefined, attempt: undefined as number | undefined }];
+  const outcome = useMemo(() => state !== "running" ? parseWorkflowMessage(step.item.message) : null, [state, step.item.message]);
+  const rows = (step.item.children ?? []).map((child, index) => {
+    const activity = outcome?.activity.get(child.childId);
+    // A workflow names its agents ("Conversation UX"); the name also picks the role's face.
+    const identity = agentIdentity(child.label || child.phase || "", { hint: child.label });
+    return {
+      id: `${child.childId}:${child.attempt}`,
+      state: counts.states[index],
+      identity,
+      title: child.label || identity.name,
+      detail: [child.phase, child.attempt > 1 ? `attempt ${child.attempt}` : "", activity?.toolCalls ? `${activity.toolCalls} tool calls` : ""].filter(Boolean).join(" · "),
+      durationMs: child.durationMs ?? activity?.durationMs,
+      tokens: child.usage?.outputTokens,
+    };
+  });
   const status = state === "running"
-    ? counts ? counts.total ? `${counts.completed} of ${counts.total} done` : "Starting…" : "Running"
-    : state === "failed" ? `Failed${step.item.reason ? ` · ${step.item.reason}` : ""}${counts?.total ? ` · ${counts.completed} of ${counts.total} finished` : ""}`
+    ? counts.total ? `${counts.completed} of ${counts.total} done` : "Starting…"
+    : state === "failed" ? `Failed${step.item.reason ? ` · ${step.item.reason}` : ""}${counts.total ? ` · ${counts.completed} of ${counts.total} finished` : ""}`
     : state === "cancelled" ? "Stopped"
-    : counts ? `${counts.total} agents finished` : "Finished";
+    : `${counts.total} agents finished`;
   return (
-    <section className={`card agents ${state}`} aria-label={workflow ? "Workflow agents" : "Subagent"}>
+    <section className={`card agents ${state}${open ? " open" : ""}`} aria-label="Workflow agents">
       <button type="button" className="card-head" aria-expanded={open} onClick={() => { setToggled(true); setOpen(!open); }}>
-        {workflow ? <Workflow size={14} aria-hidden="true" /> : <Bot size={14} aria-hidden="true" />}
-        <span className="card-title">{workflow ? [counts?.total ? `${counts.total} agents` : "Workflow", step.title !== "Workflow" ? step.title : ""].filter(Boolean).join(" · ") : "Agent"}</span>
+        {rows.length ? <AgentStack identities={rows.map((row) => row.identity)} /> : <Workflow size={14} className="card-glyph" aria-hidden="true" />}
+        <span className="card-title">{[counts.total ? `${counts.total} agents` : "Workflow", step.title !== "Workflow" ? step.title : ""].filter(Boolean).join(" · ")}</span>
         <span className={`agents-status ${state}`}>{state === "running" ? <LoaderCircle size={11} className="spin" aria-hidden="true" /> : null}{status}</span>
         <ChevronRight size={13} className={`caret ${open ? "open" : ""}`} aria-hidden="true" />
       </button>
-      <Collapse open={open} animate={toggled}>{() => <>
+      <Collapse open={open} animate={toggled}>{() => (
         <ol className="agent-rows">
           {rows.map((row) => (
             <li key={row.id} className={`agent-row-item ${row.state}`}>
+              <AgentAvatar identity={row.identity} status={row.state} />
+              <span className="agent-ident">
+                <span className="agent-name" title={row.title}>{row.title}</span>
+                {row.detail ? <span className="agent-task">{row.detail}</span> : null}
+              </span>
               <span className="agent-state"><AgentStateMark state={row.state} /></span>
-              <span className="agent-name" title={row.title}>{row.title}</span>
-              {row.detail ? <span className="agent-detail">{row.detail}</span> : null}
               <span className="agent-meta">{[row.durationMs ? seconds(row.durationMs) : "", row.tokens ? `${row.tokens.toLocaleString("en-US")} tokens` : ""].filter(Boolean).join(" · ")}</span>
             </li>
           ))}
-          {workflow && !rows.length ? <li className="agent-message">{state === "running" ? "Starting agents…" : "No agents ran."}</li> : null}
+          {!rows.length ? <li className="agent-message">{state === "running" ? "Starting agents…" : "No agents ran."}</li> : null}
           {outcome?.text ? <li className="agent-message"><Markdown>{outcome.text}</Markdown></li> : null}
           {outcome?.evidence.length ? <li className="agent-message"><strong>Evidence</strong><ul>{outcome.evidence.map((entry, index) => <li key={index}>{entry}</li>)}</ul></li> : null}
           {outcome?.unresolved.length ? <li className="agent-message"><strong>Unresolved</strong><ul>{outcome.unresolved.map((entry, index) => <li key={index}>{entry}</li>)}</ul></li> : null}
           {outcome?.failure ? <li className="agent-message failed">{outcome.failure}</li> : null}
         </ol>
-      {!workflow ? <SubagentControls step={step} /> : null}
-      </>}</Collapse>
+      )}</Collapse>
     </section>
   );
 }
 
-const AgentsCard = memo(AgentsCardView);
+const WorkflowCard = memo(WorkflowCardView);
 
-function RunViewView({ run, header, inline, isLast, onHeightChange, tokenSpeed }: { run: AgentRun; header?: ReactNode; inline?: { after: string; node: ReactNode }; isLast: boolean; onHeightChange?: (id: string, height: number) => void; tokenSpeed?: TokenSpeed }) {
+function SystemErrorCard({ detail, live }: { detail: string; live: boolean }) {
+  return (
+    <div className="system-note" role={live ? "alert" : undefined}>
+      <span className="system-note-icon" aria-hidden="true"><CircleAlert size={14} /></span>
+      <div className="system-note-body">
+        <div className="system-note-head">
+          <span className="system-note-label">Error</span>
+          <CopyChip text={detail} ariaLabel="Copy error message" />
+        </div>
+        <span>{detail}</span>
+      </div>
+    </div>
+  );
+}
+
+function RunViewView({ run, header, dateLabel, dockedChecklistId, isLast, onHeightChange, tokenSpeed }: { run: AgentRun; header?: ReactNode; dateLabel?: string; dockedChecklistId?: string; isLast: boolean; onHeightChange?: (id: string, height: number) => void; tokenSpeed?: TokenSpeed }) {
   const rootRef = useRef<HTMLElement>(null);
   useEffect(() => {
     const el = rootRef.current;
@@ -950,40 +924,42 @@ function RunViewView({ run, header, inline, isLast, onHeightChange, tokenSpeed }
   let answer: ReactNode = null;
   let buffer: AgentStep[] = [];
   let placed = false;
+  const subagents = run.steps.filter((step) => step.kind === "subagent");
   const answerId = settledAnswerId(run.steps);
-  const push = (node: ReactNode, loose = false) => { if (answer) after.push(node); else entries.push({ node, loose }); };
+  const push = (node: ReactElement, loose = false) => { if (answer) after.push(node); else entries.push({ node, loose }); };
   const flush = () => {
     if (!buffer.length) return;
     push(<ActivityGroup key={`g-${buffer[0].id}`} steps={buffer} live={live && buffer.some((step) => step.status === "running")} />);
     traceSteps.push(...buffer);
     buffer = [];
   };
-  // A plan is shown where the agent made it, splitting the activity around it.
-  const place = (step: AgentStep) => {
-    if (!inline || step.id !== inline.after) return;
-    flush();
-    const node = <div key="run-inline" className="run-inline">{inline.node}</div>;
-    if (step.kind === "user") blocks.push(node); else push(node, true);
-  };
   for (const step of run.steps) {
-    if (hiddenStep(step)) { place(step); continue; }
+    if (step.item.kind === "taskChecklist") {
+      if (step.id !== dockedChecklistId && step.item.plan?.length) {
+        flush();
+        push(<div key={step.id} className="run-inline"><PlanView items={step.item.plan} live={live && step.item.status === "inProgress"} outcome={step.item.status} /></div>, true);
+      }
+      continue;
+    }
+    if (hiddenStep(step)) continue;
     if (step.kind === "compaction") {
       flush();
       push(<ContextDivider key={step.id} step={step} />);
-      place(step);
       continue;
     }
-    if (ACTIVITY_KINDS.has(step.kind)) { buffer.push(step); place(step); continue; }
+    if (ACTIVITY_KINDS.has(step.kind)) { buffer.push(step); continue; }
     flush();
     if (step.kind === "user") {
       blocks.push(<UserMessage key={step.id} step={step} />);
       if (header && !placed) { blocks.push(<div key="run-header" className="run-header">{header}</div>); placed = true; }
     }
-    else if (step.kind === "workflow" || step.kind === "subagent") push(<AgentsCard key={step.id} step={step} />, true);
-    else if (step.kind === "error") push(<div key={step.id} className="system-note" role="alert"><CircleAlert size={13} aria-hidden="true" /><span>{step.detail || "Something went wrong."}</span></div>, true);
-    else if (step.detail && step.id === answerId) answer = <AgentMessage key={step.id} step={step} final={!live} canRetry={isLast} tokenSpeed={live && isLast ? tokenSpeed : undefined} />;
+    else if (step.kind === "subagent") {
+      if (step === subagents[0]) push(<SubagentsCard key={step.id} steps={subagents} />, true);
+    }
+    else if (step.kind === "workflow") push(<WorkflowCard key={step.id} step={step} />, true);
+    else if (step.kind === "error") push(<SystemErrorCard key={step.id} detail={step.detail || "Something went wrong."} live={live} />, true);
+    else if (step.detail && step.id === answerId) answer = <AgentMessage key={step.id} step={step} final={!live} partial={!live && run.status !== "completed"} canRetry={isLast && run.status === "completed"} tokenSpeed={live && isLast ? tokenSpeed : undefined} />;
     else if (step.detail) { push(<AgentNote key={step.id} step={step} />); holds.push(step.id); }
-    place(step);
   }
   // While the run is live, the work since the last message belongs to the live status line
   // (it opens to show it), so it isn't repeated above that line.
@@ -991,9 +967,16 @@ function RunViewView({ run, header, inline, isLast, onHeightChange, tokenSpeed }
   flush();
   if (header && !placed) blocks.unshift(<div key="run-header" className="run-header">{header}</div>);
   // One line is already its own summary; a fold over it would only add a click.
-  const foldable = !live && answer != null && entries.filter((entry) => !entry.loose).length > 1;
+  const foldable = !live && entries.filter((entry) => !entry.loose).length > 1;
   return (
     <section ref={rootRef} className={`run ${run.status}`} data-run={run.id}>
+      {dateLabel ? (
+        <div className="run-date" role="separator" aria-label={dateLabel}>
+          <span className="context-line" aria-hidden="true" />
+          <span className="run-date-label">{dateLabel}</span>
+          <span className="context-line" aria-hidden="true" />
+        </div>
+      ) : null}
       {blocks}
       {entries.length || answer || after.length ? (
         <div className="agent-turn">
@@ -1017,21 +1000,24 @@ export function WorkingIndicator({ label, paused, peak, meta, live, agentName = 
   // A compaction is a seam in the trace above, never a step in the live list.
   const actions = live?.filter((step) => step !== thought && step.kind !== "compaction") ?? [];
   return (
-    <div className={`working-wrap${closing ? " closing" : ""}`} aria-live="polite">
+    <div className={`working-wrap${paused ? " paused" : " active"}${peak ? " peak" : ""}${open && live ? " open" : ""}${closing ? " closing" : ""}`} inert={closing}>
+      <span className="visually-hidden" role="status" aria-live="polite">{label}</span>
       <button type="button" className={`working ${peak ? "peak" : ""}`} aria-expanded={live ? open : undefined} disabled={!live} onClick={() => setOpen(!open)}>
         <Orb state={paused ? "breathing" : thinkingOrb !== "auto" ? thinkingOrb : peak ? "solving" : "working"} size={20} speed={peak && !paused ? 1.9 : 1} paused={paused} aria-label={agentName} />
         <span className="working-label" title={label}>{label}</span>
-        {meta ? <span className="working-meta">{meta}</span> : null}
-        {live ? <ChevronRight size={12} className={`caret ${open ? "open" : ""}`} aria-hidden="true" /> : null}
+        {meta ? <span className="working-meta" title={meta}>{meta}</span> : null}
+        {live ? <ChevronRight size={13} className={`caret ${open ? "open" : ""}`} aria-hidden="true" /> : null}
       </button>
       <Collapse open={open && Boolean(live)}>{() => (
-        // The wrapper announces the live status; the steps it opens onto must not be read as one update.
         <div className="working-detail" aria-live="off">
           {actions.length ? <ol className="steps">{actions.map((step) => <StepRow key={step.id} step={step} />)}</ol> : null}
           {thought?.detail ? (
             <div className="thought live">
-              <p className="thought-head"><Brain size={12} aria-hidden="true" />Thinking</p>
-              <Markdown>{thought.detail}</Markdown>
+              <div className="thought-bar">
+                <p className="thought-head"><Lightbulb size={12} aria-hidden="true" />Thinking</p>
+                <CopyChip text={thought.detail} ariaLabel="Copy live thinking" />
+              </div>
+              <div className="thought-body"><Markdown>{thought.detail}</Markdown></div>
             </div>
           ) : null}
           {!thought?.detail && !actions.length ? <p className="working-empty">{thought ? "Reasoning privately. The model hasn't shared its thoughts yet." : "Waiting on the model."}</p> : null}
@@ -1041,7 +1027,7 @@ export function WorkingIndicator({ label, paused, peak, meta, live, agentName = 
   );
 }
 
-export function AgentTimeline({ thread, scrollContainerRef, planFloating = false }: { thread: Thread; scrollContainerRef?: React.RefObject<HTMLDivElement | null>; planFloating?: boolean }) {
+export function AgentTimeline({ thread, scrollContainerRef, dockedChecklistId }: { thread: Thread; scrollContainerRef?: React.RefObject<HTMLDivElement | null>; dockedChecklistId?: string }) {
   // Last render's runs, so a stream frame hands every settled run back as the same
   // object and only the run being written re-renders (see `stabilizeRuns`).
   const previousRuns = useRef<AgentRun[]>([]);
@@ -1070,6 +1056,25 @@ export function AgentTimeline({ thread, scrollContainerRef, planFloating = false
     previousRuns.current = next;
     return next;
   }, [thread.items, thread.activeTurnId, thread.lastTurnId, thread.lastOutcome, thread.pendingApproval, thread.userInputs, thread.status]);
+  // Show a quiet date separator only when a thread spans multiple calendar days.
+  const dateLabels = useMemo(() => {
+    const labels = new Map<string, string>();
+    const dates = runs.map((run) => runDateOf(run));
+    const distinctDays = new Set(dates.filter((date): date is Date => date != null).map(dayStamp));
+    if (distinctDays.size < 2) return labels;
+    const today = new Date();
+    let previousDay: string | null = null;
+    runs.forEach((run, index) => {
+      const date = dates[index];
+      if (!date) return;
+      const key = dayStamp(date);
+      if (key !== previousDay) {
+        labels.set(run.id, formatDayDivider(date, today));
+        previousDay = key;
+      }
+    });
+    return labels;
+  }, [runs]);
   const heightsRef = useRef<Map<string, number>>(new Map());
   const [scrollState, setScrollState] = useState({ top: 0, height: 0 });
 
@@ -1127,18 +1132,18 @@ export function AgentTimeline({ thread, scrollContainerRef, planFloating = false
     }
   }, [runs]);
 
-  const plan = thread.plan?.length && !planFloating ? (
-    <PlanView items={thread.plan} live={thread.status === "running"} />
-  ) : null;
-  const anchor = plan && thread.planAnchor ? thread.planAnchor : undefined;
-  const anchorRun = anchor ? runs.findIndex((run) => run.steps.some((step) => step.id === anchor)) : -1;
-  const headerPlan = anchorRun < 0 ? plan : null;
+  const goalPct = thread.goal?.percentComplete != null ? Math.max(0, Math.min(100, Math.round(thread.goal.percentComplete))) : null;
   const goal = thread.goal?.objective ? (
     <section className="card goal" aria-label="Goal">
       <div className="card-head static">
-        <Target size={14} aria-hidden="true" />
+        <Target size={14} className="card-glyph" aria-hidden="true" />
         <span className="card-title">{thread.goal.objective}</span>
-        {thread.goal.percentComplete != null ? <span className="plan-count">{Math.round(thread.goal.percentComplete)}%</span> : null}
+        {goalPct != null ? (
+          <span className="plan-progress-wrap">
+            <span className="plan-count">{goalPct}%</span>
+            <span className="plan-progress" aria-hidden="true"><span style={{ width: `${goalPct}%` }} /></span>
+          </span>
+        ) : null}
       </div>
       {thread.goal.currentWork || thread.goal.nextWork ? (
         <dl className="goal-body">
@@ -1148,7 +1153,7 @@ export function AgentTimeline({ thread, scrollContainerRef, planFloating = false
       ) : null}
     </section>
   ) : null;
-  const header = goal || headerPlan ? <>{goal}{headerPlan}</> : undefined;
+  const header = goal;
 
   const virtualWindow = useMemo(() => {
     if (!scrollContainerRef?.current) {
@@ -1164,7 +1169,6 @@ export function AgentTimeline({ thread, scrollContainerRef, planFloating = false
   const isVisible = (index: number) => {
     if (!virtualWindow.isVirtualized) return true;
     if (index === runs.length - 1) return true;
-    if (anchorRun >= 0 && index === anchorRun) return true;
     return index >= virtualWindow.startIndex && index <= virtualWindow.endIndex;
   };
 
@@ -1173,9 +1177,12 @@ export function AgentTimeline({ thread, scrollContainerRef, planFloating = false
     <div className="timeline">
       {thread.historyCursor ? (
         <div className="timeline-history">
-          <button type="button" className="ghost-btn small" onClick={onLoadEarlier} disabled={thread.historyLoading} aria-busy={thread.historyLoading || undefined}>
+          <span className="context-line" aria-hidden="true" />
+          <button type="button" className="ghost-btn small history-btn" onClick={onLoadEarlier} disabled={thread.historyLoading} aria-busy={thread.historyLoading || undefined}>
+            {thread.historyLoading ? <LoaderCircle size={12} className="spin" aria-hidden="true" /> : null}
             {thread.historyLoading ? "Loading earlier messages…" : thread.historyFailed ? "Retry earlier messages" : "Load earlier messages"}
           </button>
+          <span className="context-line" aria-hidden="true" />
         </div>
       ) : null}
       {runs.map((run, index) => {
@@ -1190,7 +1197,8 @@ export function AgentTimeline({ thread, scrollContainerRef, planFloating = false
             isLast={index === runs.length - 1}
             tokenSpeed={index === runs.length - 1 ? liveTokenSpeed : undefined}
             header={index === runs.length - 1 ? header : undefined}
-            inline={anchor && index === anchorRun ? { after: anchor, node: plan } : undefined}
+            dateLabel={dateLabels.get(run.id)}
+            dockedChecklistId={run.turnId === thread.activeTurnId ? dockedChecklistId : undefined}
             onHeightChange={onHeightChange}
           />
         );

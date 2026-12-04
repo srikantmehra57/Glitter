@@ -1,5 +1,6 @@
 import { humanizeToolName } from "./format";
-import type { PlanItem, Thread, TranscriptItem, WorkflowChild } from "./types";
+import { itemIdentity } from "./agentIdentity";
+import type { Thread, TranscriptItem, WorkflowChild } from "./types";
 
 export type AgentStepKind =
   | "user"
@@ -90,6 +91,7 @@ function buildStep(item: TranscriptItem): AgentStep {
   if (item.kind === "userMessage") {
     return { id: item.itemId, kind: "user", status: itemStatus(item.status), title: "You", detail: item.text, item };
   }
+  if (item.kind === "taskChecklist") return { id: item.itemId, kind: "other", status: "completed", title: "Plan", item };
   if (item.kind === "reasoning") {
     const detail = item.summary?.filter(Boolean).join("\n") || item.text || item.fallbackText;
     return { id: item.itemId, kind: "reasoning", status: itemStatus(item.status), title: "Planning", detail, item };
@@ -274,13 +276,13 @@ export function hasVisibleReply(items: TranscriptItem[]): boolean {
   for (let index = items.length - 1; index >= 0; index -= 1) {
     const item = items[index];
     if (item.kind === "userMessage") return false;
-    if (item.kind === "reminderChild") continue;
+    if (item.kind === "reminderChild" || item.kind === "taskChecklist") continue;
     return item.kind === "agentMessage" && Boolean((item.text || item.fallbackText)?.trim());
   }
   return false;
 }
 
-// Subagents and workflows are not folded into step groups: they render as their own agents card.
+// Subagents and workflows stay visible outside the folded activity groups.
 export const ACTIVITY_KINDS = new Set<AgentStepKind>(["reasoning", "read", "edit", "search", "command", "web", "tool", "compaction", "reminder", "other"]);
 
 export type AgentState = "pending" | "running" | "completed" | "failed" | "cancelled";
@@ -378,7 +380,10 @@ export function describeAgents(items: TranscriptItem[]): string | undefined {
   const subagents = items.filter((item) => item.kind === "subagent");
   const total = workflows.reduce((sum, item) => sum + agentCounts(item).total, 0) + subagents.length;
   if (!total) return workflows.length ? "Starting agents" : undefined;
-  if (!workflows.length && subagents.length === 1) return `Waiting on agent: ${clip(subagents[0].objective || "subagent", 44)}`;
+  if (!workflows.length && subagents.length === 1) {
+    const identity = itemIdentity(subagents[0]);
+    return `Waiting on ${identity.name}${identity.task ? `: ${clip(identity.task, 44)}` : ""}`;
+  }
   const done = workflows.reduce((sum, item) => sum + agentCounts(item).completed, 0);
   return `Waiting on ${total} agent${total === 1 ? "" : "s"}${done ? ` · ${done} done` : ""}`;
 }
@@ -393,7 +398,7 @@ export function backgroundAgents(items: TranscriptItem[]): TranscriptItem[] {
  * (and the timeline holds back) while the turn runs. Placeholder reminder children are skipped.
  */
 export function trailingWork(items: TranscriptItem[]): AgentStep[] {
-  const steps = currentTurnItems(items).map(stepFromItem);
+  const steps = currentTurnItems(items).filter((item) => item.kind !== "taskChecklist").map(stepFromItem);
   let start = steps.length;
   while (start > 0 && ACTIVITY_KINDS.has(steps[start - 1].kind)) start -= 1;
   return steps.slice(start).filter((step) => !(step.kind === "reminder" && !step.item.text?.trim()));
@@ -480,7 +485,10 @@ export function describeLive(steps: AgentStep[]): string | undefined {
     case "search": return step.command ? `Searching for ${clip(step.command, 40)}` : "Searching the codebase";
     case "command": return step.command ? `Running ${clip(step.command, 48)}` : "Running a command";
     case "web": return step.command ? `Looking up ${clip(step.command, 44)}` : "Searching the web";
-    case "subagent": return `Running an agent: ${clip(step.title, 44)}`;
+    case "subagent": {
+      const identity = itemIdentity(step.item);
+      return `${identity.name}: ${clip(identity.task || step.title, 44)}`;
+    }
     case "workflow": {
       const counts = agentCounts(step.item);
       return counts.total ? `Running ${counts.total} agents · ${counts.completed} done` : "Running a workflow";
@@ -585,37 +593,32 @@ export function runSummary(run: AgentRun): { title: string; changed: string[]; f
   return { title: message.slice(0, 240), changed: [...new Set(edits)], files: new Set(edits).size };
 }
 
-/** Keep the plan's position while its steps only change status; a new list of steps is a new plan, anchored at the latest item. */
-/**
- * Prepend an older history chunk: the chunk is strictly older than anything
- * held, so existing items win every identity collision and the live stream
- * can never be regressed by a page that was already stale on arrival. A fork
- * response covers the same window as early streamed items: its order wins,
- * while held item contents and later live items stay current.
- */
-export function mergeHistoryItems(existing: TranscriptItem[], older: TranscriptItem[], options?: { sameWindow?: boolean }): TranscriptItem[] {
-  if (options?.sameWindow) {
-    const held = new Map(existing.map((item) => [item.itemId, item]));
-    const seeded = new Set(older.map((item) => item.itemId));
-    return [...older.map((item) => held.get(item.itemId) ?? item), ...existing.filter((item) => !seeded.has(item.itemId))];
-  }
-  const held = new Set(existing.map((item) => item.itemId));
-  return [...older.filter((item) => !held.has(item.itemId)), ...existing];
+/** The older page supplies transcript order. An overlapping live item keeps
+ * its latest contents at the position where the journal first recorded it. */
+export function mergeHistoryItems(existing: TranscriptItem[], older: TranscriptItem[]): TranscriptItem[] {
+  const held = new Map(existing.map((item) => [item.itemId, item]));
+  const pageIds = new Set(older.map((item) => item.itemId));
+  return [...older.map((item) => held.get(item.itemId) ?? item), ...existing.filter((item) => !pageIds.has(item.itemId))];
 }
 
-export function planAnchorFor(thread: Pick<Thread, "items" | "plan" | "planAnchor">, next: PlanItem[]): string | undefined {
-  const same = thread.plan?.length === next.length && thread.plan.every((item, index) => item.text === next[index].text);
-  if (thread.planAnchor && (same || !next.length)) return thread.planAnchor;
-  return thread.items[thread.items.length - 1]?.itemId;
+export function dockedChecklist(thread: Thread | undefined) {
+  if (thread?.status !== "running" || !thread.activeTurnId) return undefined;
+  const item = thread.items.find((entry) => entry.kind === "taskChecklist" && entry.turnId === thread.activeTurnId);
+  return item?.status === "inProgress" && item.plan?.some((row) => row.status === "pending" || row.status === "inProgress") ? item : undefined;
 }
 
 /** Estimate run height in pixels before it has been measured in the DOM. */
 export function estimateRunHeight(run: AgentRun): number {
   let est = 70;
+  let hasSubagents = false;
   for (const step of run.steps) {
     if (step.kind === "message") est += step.detail && step.detail.length > 200 ? 120 : 60;
     else if (step.kind === "reasoning") est += 50;
-    else if (step.kind === "workflow" || step.kind === "subagent") est += 160;
+    else if (step.kind === "workflow") est += 160;
+    else if (step.kind === "subagent") {
+      est += hasSubagents ? 32 : 80;
+      hasSubagents = true;
+    }
     else est += 36;
   }
   return Math.max(90, Math.min(1200, est));

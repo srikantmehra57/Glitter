@@ -123,10 +123,11 @@ this for UI work without Rust or a CLI. The website's screenshot script
 This is separate from the mock browser preview above. `browser.ts` in the bridge
 owns one Playwright `BrowserManager`, shared by the built-in Harness's `browser`
 tool and the renderer's `browserOpen` / `browserControl` / `browserClose` verbs.
-Each workspace or worktree root gets a fresh, non-persistent incognito context
+Each thread or workspace draft gets a fresh, non-persistent incognito context
 with one page, disabled downloads, blocked service workers and http(s)-only
 navigation. The renderer's `BrowserPane` shows JPEG frames at 5 fps only while
-visible and forwards pointer/keyboard input through the same per-root queue.
+visible and forwards pointer/keyboard input through the same page queue.
+Sequential Build delegates control the visible parent thread's page.
 
 Read actions (snapshot, screenshot, console, scroll and wait) do not prompt.
 Navigation and page-changing actions require an origin grant in Ask and Auto;
@@ -146,7 +147,7 @@ bundle a browser binary.
 - `App.tsx`: shell layout, global shortcuts, modal mounting.
 - `components/`: one file per surface. Main views: `Sidebar`, `ThreadView`
   (`AgentTimeline`, `Composer`, `ApprovalCard`, `UserInputCards`), `ReviewDock`
-  (`TaskMonitor`), `SettingsModal` (lazy; it loads `ExtensionsView` and
+  (the side panel: Changes, `FilesPanel`, `OverviewPanel`), `SettingsModal` (lazy; it loads `ExtensionsView` and
   `UsageView`), `BrowserPane` (shared Chromium view and controls). The rest
   are pickers, dialogs and visuals (`Orb`, `ModelPicker`, `EffortPicker`).
 - `lib/store.ts`: the single store, with all actions and the bridge event

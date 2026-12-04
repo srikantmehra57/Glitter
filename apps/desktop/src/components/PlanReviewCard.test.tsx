@@ -58,4 +58,16 @@ describe("PlanReviewCard", () => {
     expect(screen.getByText("Plan: Approve this plan?")).toBeInTheDocument();
     expect(useAppStore.getState().threads[0].userInputs).toHaveLength(1);
   });
+
+  it("copies the proposed plan and submits feedback with Cmd/Ctrl+Enter", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    const respond = mount(review());
+    fireEvent.click(screen.getByRole("button", { name: "Copy plan" }));
+    expect(writeText).toHaveBeenCalledWith(plan);
+    const field = screen.getByLabelText("What should change?");
+    fireEvent.change(field, { target: { value: "Keep migration backward compatible." } });
+    fireEvent.keyDown(field, { key: "Enter", metaKey: true });
+    expect(respond).toHaveBeenLastCalledWith("s1", "q-1", { action: "clarify", text: "Keep migration backward compatible." });
+  });
 });

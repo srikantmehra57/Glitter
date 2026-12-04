@@ -13,28 +13,9 @@
  * Files under `node_modules` are not protected: installs write fixtures there.
  */
 
-export const DEFAULT_PROTECTED_PATHS: readonly string[] = [
-  "AGENTS.md", "CLAUDE.md", ".glitter/**", ".agents/**",
-  ".env", ".env.*", ".envrc",
-  "*.pem", "*.key", "*.p12", "*.pfx", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519",
-];
+import { DEFAULT_PROTECTED_PATHS, PROTECTED_PATH_LENGTH, PROTECTED_PATH_LIMIT, protectedPathProblem } from "../../settings-policy.js";
 
-/** Mirrors the native DTO's limits. */
-export const PROTECTED_PATH_LIMIT = 100;
-export const PROTECTED_PATH_LENGTH = 200;
-
-/** Why a pattern cannot be used, or null. */
-export function protectedPathProblem(pattern: string): string | null {
-  const text = pattern.trim();
-  if (!text) return "Write a path or pattern, such as .env or secrets/**.";
-  if (new TextEncoder().encode(text).length > PROTECTED_PATH_LENGTH) return `A pattern is at most ${PROTECTED_PATH_LENGTH} bytes.`;
-  if (/[\u0000-\u001f\u007f-\u009f]/.test(text)) return "A pattern cannot contain control characters.";
-  if (text.startsWith("/") || text.startsWith("~")) return "A pattern names a path inside the workspace.";
-  if (text.split("/").some((part) => part === ".." || part === "." || part === "")) return "A pattern cannot contain empty, . or .. parts.";
-  if (/[[\]{}\\"]/.test(text)) return "A pattern may use * and ? only.";
-  if (text === "**" || text === "*") return "That would protect every file; use a narrower pattern.";
-  return null;
-}
+export { DEFAULT_PROTECTED_PATHS, PROTECTED_PATH_LIMIT, PROTECTED_PATH_LENGTH, protectedPathProblem };
 
 /** Valid, unique patterns in order; invalid ones are dropped. */
 export function normalizeProtectedPaths(patterns: readonly unknown[]): string[] {

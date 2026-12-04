@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { backgroundAgents, describeAgents, describeLive, estimateTurnTokens, hasVisibleReply, trailingWork } from "../lib/agent";
+import { backgroundAgents, describeAgents, describeLive, dockedChecklist, estimateTurnTokens, hasVisibleReply, trailingWork } from "../lib/agent";
 import { GitFork, MessagesSquare, ArrowDown, ArrowUpRight, TriangleAlert, Bug, CircleAlert, FlaskConical, FolderOpen, GitCompareArrows, LoaderCircle, Pencil, ScanSearch, WifiOff, X } from "lucide-react";
-import { BranchGlyph, BrowserGlyph, FolderGlyph, PanelGlyph, PulseGlyph, TerminalGlyph } from "./Glyph";
+import { BranchGlyph, BrowserGlyph, FolderGlyph, PanelGlyph, SearchGlyph, TerminalGlyph } from "./Glyph";
 import { SelectMenu } from "./SelectMenu";
 import { Orb } from "./Orb";
 import { BranchMenu } from "./BranchMenu";
@@ -19,6 +19,7 @@ import { formatDuration, formatTokens } from "../lib/format";
 import { formatTokenSpeed, readTokenSpeed } from "../lib/tokenSpeed";
 import type { Thread } from "../lib/types";
 import { AgentTimeline, PlanMenu, WorkingIndicator } from "./AgentTimeline";
+import { PendingMessage } from "./ThreadMessage";
 import { ReviewDock } from "./ReviewDock";
 import { defaultTier, isPeak, modelFor, tiersFor } from "../lib/effort";
 import { orchestratorRouteFloor, orchestratorRouteLabel } from "../lib/orchestrator";
@@ -120,7 +121,6 @@ export function ThreadView() {
     refreshSuggestions: state.refreshSuggestions,
     selectedSessionId: state.selectedSessionId,
     fileIndex: state.fileIndex,
-    openViewer: state.openViewer,
     closeSideChat: state.closeSideChat,
   })));
   const scroller = useRef<HTMLDivElement>(null);
@@ -129,8 +129,9 @@ export function ThreadView() {
   const positions = useRef(new Map<string, { top: number; follow: boolean }>());
   const [showLatest, setShowLatest] = useState(false);
   // Active plans float above the composer by default; completed plans return to their place in the thread.
-  const planFloating = Boolean(thread && thread.status === "running" && thread.plan?.some((item) => item.status === "pending" || item.status === "inProgress"));
+  const checklist = dockedChecklist(thread);
   const findOpen = useAppStore((state) => state.findOpen);
+  const setFindOpen = useAppStore((state) => state.setFindOpen);
   const terminalOpen = useAppStore((state) => state.terminalOpen);
   const setTerminalOpen = useAppStore((state) => state.setTerminalOpen);
   const browserOpen = useAppStore((state) => state.browserOpen);
@@ -153,7 +154,11 @@ export function ThreadView() {
   const jump = useCallback(() => {
     following.current = true;
     setShowLatest(false);
-    if (scroller.current) scroller.current.scrollTop = scroller.current.scrollHeight;
+    const node = scroller.current;
+    if (node) {
+      node.scrollTop = node.scrollHeight;
+      node.focus({ preventScroll: true });
+    }
   }, []);
   const latest = usePresence(showLatest, EXIT_FAST_MS);
   useEffect(() => {
@@ -179,6 +184,7 @@ export function ThreadView() {
     follow();
     const observer = new ResizeObserver(follow);
     observer.observe(inner);
+    observer.observe(node);
     return () => observer.disconnect();
   }, [thread?.sessionId, empty]);
   const activeAgentId: AgentId = "harness";
@@ -192,7 +198,9 @@ export function ThreadView() {
   const find = usePresence(Boolean(findOpen && thread && workspace && !newThreadView), EXIT_FAST_MS);
   // The live cards leave on the shared `closing` convention: presence keeps them
   // mounted for one rise-out exit instead of dropping them on the same frame.
-  const activity = usePresence(Boolean(thread && thread.status === "running" && !hasVisibleReply(thread.items)));
+  const workingThread = thread?.status === "running" && !hasVisibleReply(thread.items) ? thread : undefined;
+  const lastWorkingThread = useRetained(workingThread);
+  const activity = usePresence(Boolean(workingThread));
   const background = usePresence(Boolean(thread && thread.status !== "running" && describeAgents(backgroundAgents(thread.items))));
   const refreshSuggestions = s.refreshSuggestions;
   const git = s.git;
@@ -216,15 +224,24 @@ export function ThreadView() {
   // cards and the composer, which stays docked at the foot of the column.
   const home = Boolean(workspace && newThreadView && !starting);
   const changesOpen = s.inspectorTab === "changes" || s.inspectorTab === "diff";
-  const toggleInspector = (tab: "changes" | "files" | "activity") => {
-    const active = tab === "changes" ? changesOpen : s.inspectorTab === tab;
-    if (s.dockOpen && active) { s.setDockOpen(false); return; }
-    if (tab === "changes" ? !changesOpen : s.inspectorTab !== tab) s.setInspectorTab(tab);
+  // One button for the side panel: it opens on Changes, and its tabs reach Files and Overview.
+  const toggleSidePanel = () => {
+    if (s.dockOpen) { s.setDockOpen(false); return; }
+    if (!changesOpen && s.inspectorTab !== "graph") s.setInspectorTab("changes");
     s.setDockOpen(true);
   };
   const aboveComposer = useMemo(() => {
-    const planMenu = planFloating && thread?.plan ? <PlanMenu key={thread.sessionId} items={thread.plan} /> : null;
-    const jumpRow = latest.mounted ? <div className="jump-latest-row"><button className={`jump-latest${latest.closing ? " closing" : ""}`} tabIndex={latest.closing ? -1 : undefined} onClick={jump}><ArrowDown size={13} />Jump to latest</button></div> : null;
+    const planMenu = checklist?.plan ? <PlanMenu key={checklist.itemId} items={checklist.plan} /> : null;
+    const isRunning = thread?.status === "running";
+    const jumpRow = latest.mounted ? (
+      <div className="jump-latest-row">
+        <button className={`jump-latest${latest.closing ? " closing" : ""}${isRunning ? " live" : ""}`} tabIndex={latest.closing ? -1 : undefined} onClick={jump}>
+          {isRunning ? <i className="jump-latest-dot" aria-hidden="true" /> : null}
+          <ArrowDown size={13} aria-hidden="true" />
+          Jump to latest
+        </button>
+      </div>
+    ) : null;
     // Starter chips hug the composer's top edge; centred on the empty stage they read as decoration.
     if (!starters.mounted || !workspace) return planMenu || jumpRow ? <>{planMenu}{jumpRow}</> : undefined;
     const predicted = s.suggestionsEnabled && s.suggestions?.workspaceId === workspace.id ? s.suggestions : null;
@@ -245,7 +262,7 @@ export function ThreadView() {
       </div>
       {jumpRow}
     </>;
-  }, [latest.mounted, latest.closing, jump, starters.mounted, starters.closing, workspace, s.suggestionsEnabled, s.suggestions, s.agents, s.setComposer, planFloating, thread?.plan, thread?.sessionId]);
+  }, [latest.mounted, latest.closing, jump, starters.mounted, starters.closing, workspace, s.suggestionsEnabled, s.suggestions, s.agents, s.setComposer, checklist, thread?.status]);
   // The title bar is the window's own strip on the shell; the panel below it is the canvas.
   return <>
     <header className="topbar" data-tauri-drag-region>
@@ -297,13 +314,18 @@ export function ThreadView() {
       <span className="grow" />
       <WorkLocation />
       {branch ? <BranchMenu branch={branch} worktree={Boolean(thread?.worktree)} locked={thread?.status === "running"} /> : null}
-      {/* One instrument cluster for the side panels; the pressed one carries the seam. */}
+      {thread && !newThreadView ? <button type="button" className="icon-btn topbar-action thread-find" aria-label="Find in thread" aria-pressed={findOpen} data-tooltip={`Find in thread  ${shortcutText("find")}`} onClick={() => {
+        const transcriptVisible = Boolean(scroller.current?.clientHeight);
+        if (!transcriptVisible && browserOpen) setBrowserOpen(false);
+        if (!transcriptVisible && s.dockOpen) s.setDockOpen(false);
+        setFindOpen(!transcriptVisible || !findOpen);
+      }}><SearchGlyph size={16} /></button> : null}
+      {/* Three panes share the space beside the thread: Browser, Terminal, and
+          the side panel whose tabs hold Changes, Files and Overview. */}
       <div className="pane-cluster" role="group" aria-label="Panels">
         {workspace ? <button className="icon-btn topbar-action" aria-label="Toggle browser" aria-pressed={browserOpen} data-tooltip="Browser" onClick={() => setBrowserOpen(!browserOpen)}><BrowserGlyph /></button> : null}
         {workspace ? <button className="icon-btn topbar-action" aria-label="Toggle terminal" aria-pressed={terminalOpen} data-tooltip={`Terminal  ${shortcutText("terminal")}`} onClick={() => setTerminalOpen(!terminalOpen)}><TerminalGlyph /></button> : null}
-        {workspace ? <button className="icon-btn topbar-action" aria-label="Toggle files" aria-pressed={s.dockOpen && s.inspectorTab === "files"} data-tooltip="Files" onClick={() => toggleInspector("files")}><FolderGlyph /></button> : null}
-        {workspace ? <button className="icon-btn topbar-action" aria-label="Toggle monitor" aria-pressed={s.dockOpen && s.inspectorTab === "activity"} data-tooltip="Monitor" onClick={() => toggleInspector("activity")}><PulseGlyph /></button> : null}
-        <button className="icon-btn topbar-action" aria-label="Toggle changes" aria-pressed={s.dockOpen && changesOpen} data-tooltip={`Changes  ${shortcutText("toggle-changes")}`} data-tooltip-align="end" onClick={() => toggleInspector("changes")}><PanelGlyph /></button>
+        <button className="icon-btn topbar-action" aria-label="Toggle changes" aria-pressed={s.dockOpen} data-tooltip={`Changes, files and overview  ${shortcutText("toggle-changes")}`} data-tooltip-align="end" onClick={toggleSidePanel}><PanelGlyph /></button>
       </div>
       {/* Compact widths and the expanded dock show Changes full-pane; the
           thread is still one tap away without losing the composer. */}
@@ -336,14 +358,7 @@ export function ThreadView() {
     ) : starting ? (
       // The first message of a new thread, shown at once while its session starts.
       <div className="conversation" aria-label="Agent"><div className="conversation-inner">
-        <div className="timeline"><section className="run running"><article className="msg user"><div className="bubble">
-          {starting.images.length ? <div className="submitted-images">{starting.images.map((image, index) => (
-            <button key={`${image.name}-${index}`} type="button" className="submitted-image" aria-label={`Preview ${image.name}`} title={image.name} onClick={() => s.openViewer(starting.images, index)}>
-              <img src={`data:${image.mediaType};base64,${image.base64Data}`} alt={image.name} />
-            </button>
-          ))}</div> : null}
-          {starting.text ? <p className="pending-text">{starting.text}</p> : null}
-        </div></article></section></div>
+        <div className="timeline"><section className="run running"><PendingMessage text={starting.text} images={starting.images} /></section></div>
         <WorkingIndicator label="Starting thread" />
       </div></div>
     ) : newThreadView ? (
@@ -361,18 +376,18 @@ export function ThreadView() {
         )}
         </section>
       </div>
-    ) : <div className="conversation" ref={scroller} aria-label="Agent" onScroll={() => {
+    ) : <div className="conversation" ref={scroller} role="region" aria-label="Thread messages" tabIndex={0} onScroll={() => {
         const node = scroller.current;
         if (!node) return;
         following.current = node.scrollHeight - node.scrollTop - node.clientHeight < 80;
         setShowLatest(!following.current);
         if (thread) positions.current.set(thread.sessionId, { top: node.scrollTop, follow: following.current });
-      }}><div className="conversation-inner" ref={content} role="log" aria-label="Agent activity" aria-live="off">
-        {thread ? <AgentTimeline thread={thread} scrollContainerRef={scroller} planFloating={planFloating} /> : null}
+      }}><div className="conversation-inner" ref={content} role="log" aria-label="Thread transcript" aria-live="off">
+        {thread ? <AgentTimeline key={`timeline-${thread.sessionId}`} thread={thread} scrollContainerRef={scroller} dockedChecklistId={checklist?.itemId} /> : null}
         <ApprovalCard />
         <UserInputCards />
-        {activity.mounted && thread ? <Activity key={thread.sessionId} thread={thread} closing={activity.closing} /> : null}
-        {background.mounted && thread ? <BackgroundAgents thread={thread} closing={background.closing} /> : null}
+        {activity.mounted && lastWorkingThread && lastWorkingThread.sessionId === thread?.sessionId ? <Activity key={`activity-${thread.sessionId}`} thread={lastWorkingThread} closing={activity.closing} /> : null}
+        {background.mounted && thread ? <BackgroundAgents key={`background-${thread.sessionId}`} thread={thread} closing={background.closing} /> : null}
         {thread?.lastOutcome === "cancelled" && thread.status !== "running" && !thread.items.length ? <p className="muted">Turn cancelled.</p> : null}
       </div></div>}
     </div>

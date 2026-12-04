@@ -1,5 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
-import { Archive, ArrowDown, ArrowUp, Bell, CornerDownLeft, Keyboard, Cpu, FileText, FolderOpen, Gauge, History, Info, MessageSquare, Minimize2, Monitor, Moon, PanelLeft, PanelRight, Pencil, Play, RotateCcw, Search, Settings, ShieldCheck, Square, SquarePen, SquareTerminal, Sun, TextCursorInput } from "lucide-react";
+import { Archive, ArrowDown, ArrowUp, Bell, CornerDownLeft, Keyboard, Cpu, FileText, FolderOpen, Gauge, History, Info, MessageSquare, Minimize2, Monitor, Moon, Pencil, Play, RotateCcw, ShieldCheck, Square, Sun, TextCursorInput } from "lucide-react";
+import { ComposeGlyph, PanelGlyph, SearchGlyph, SettingsGlyph, SidebarGlyph, TerminalGlyph } from "./Glyph";
 import { useShallow } from "zustand/react/shallow";
 import { runBuiltinCommand, shortcutText } from "../lib/commands";
 import { availableBuiltins } from "../lib/composerText";
@@ -80,7 +81,7 @@ export function CommandPalette() {
     const builtin = new Set(availableBuiltins({ thread: Boolean(thread), live: !s.preview }).map((command) => command.name));
     const act = (name: string) => () => { runBuiltinCommand(name); };
     const actions: Command[] = [
-      { id: "new", label: "New thread", icon: <SquarePen size={14} />, shortcut: shortcutText("new-thread"), run: () => void s.newThread() },
+      { id: "new", label: "New thread", icon: <ComposeGlyph size={14} />, shortcut: shortcutText("new-thread"), run: () => void s.newThread() },
       { id: "last", label: "Open last thread", icon: <History size={14} />, run: () => void s.openLastThread() },
       { id: "attention", label: "Next thread needing attention", icon: <Bell size={14} />, shortcut: shortcutText("attention"), hidden: !s.threads.some((item) => item.sessionId !== s.selectedSessionId && !item.archived && needsAttention(item)), run: () => void s.selectNextAttentionThread() },
       { id: "stop", label: "Stop agent", icon: <Square size={14} />, hidden: thread?.status !== "running", run: () => void s.stopTurn() },
@@ -95,15 +96,15 @@ export function CommandPalette() {
       { id: "archive", label: "Archive thread", icon: <Archive size={14} />, shortcut: shortcutText("archive"), hidden: !thread, run: () => { if (thread) s.archiveThread(thread.sessionId); } },
       { id: "open", label: "Open workspace", icon: <FolderOpen size={14} />, run: () => void s.chooseProject() },
       { id: "init", label: "Preview and write AGENTS.md", icon: <FileText size={14} />, keywords: "init set up workspace", hidden: !workspace || !builtin.has("init"), defer: true, run: act("init") },
-      { id: "find", label: "Find in thread", icon: <Search size={14} />, shortcut: shortcutText("find"), hidden: !thread?.items.length, defer: true, run: () => s.setFindOpen(true) },
-      { id: "search", label: "Search threads", icon: <Search size={14} />, shortcut: shortcutText("search-threads"), defer: true, run: () => { s.setThreadSearchOpen(true); window.setTimeout(() => document.getElementById("thread-search")?.focus(), 0); } },
+      { id: "find", label: "Find in thread", icon: <SearchGlyph size={14} />, shortcut: shortcutText("find"), hidden: !thread?.items.length, defer: true, run: () => s.setFindOpen(true) },
+      { id: "search", label: "Search threads", icon: <SearchGlyph size={14} />, shortcut: shortcutText("search-threads"), defer: true, run: () => { s.setThreadSearchOpen(true); window.setTimeout(() => document.getElementById("thread-search")?.focus(), 0); } },
       { id: "next-thread", label: "Next thread", icon: <ArrowDown size={14} />, shortcut: shortcutText("next-thread"), hidden: !thread, run: () => void s.selectAdjacentThread(1) },
       { id: "previous-thread", label: "Previous thread", icon: <ArrowUp size={14} />, shortcut: shortcutText("previous-thread"), hidden: !thread, run: () => void s.selectAdjacentThread(-1) },
       { id: "shortcuts", label: "Keyboard shortcuts", icon: <Keyboard size={14} />, shortcut: shortcutText("shortcuts"), run: () => s.setSettingsOpen(true, "Shortcuts") },
       { id: "composer", label: "Focus composer", icon: <TextCursorInput size={14} />, defer: true, run: () => document.getElementById("prompt")?.focus() },
-      { id: "terminal", label: s.terminalOpen ? "Hide terminal" : "Show terminal", icon: <SquareTerminal size={14} />, shortcut: shortcutText("terminal"), hidden: !workspace, run: () => s.setTerminalOpen(!s.terminalOpen) },
-      { id: "inspector", label: s.dockOpen ? "Hide changes" : "Show changes", icon: <PanelRight size={14} />, shortcut: shortcutText("toggle-changes"), run: () => s.setDockOpen(!s.dockOpen) },
-      { id: "sidebar", label: s.sidebarCollapsed ? "Show sidebar" : "Hide sidebar", icon: <PanelLeft size={14} />, shortcut: shortcutText("toggle-sidebar"), run: () => s.setSidebarCollapsed(!s.sidebarCollapsed) },
+      { id: "terminal", label: s.terminalOpen ? "Hide terminal" : "Show terminal", icon: <TerminalGlyph size={14} />, shortcut: shortcutText("terminal"), hidden: !workspace, run: () => s.setTerminalOpen(!s.terminalOpen) },
+      { id: "inspector", label: s.dockOpen ? "Hide changes" : "Show changes", icon: <PanelGlyph size={14} />, shortcut: shortcutText("toggle-changes"), run: () => s.setDockOpen(!s.dockOpen) },
+      { id: "sidebar", label: s.sidebarCollapsed ? "Show sidebar" : "Hide sidebar", icon: <SidebarGlyph size={14} />, shortcut: shortcutText("toggle-sidebar"), run: () => s.setSidebarCollapsed(!s.sidebarCollapsed) },
       ...THEMES.map((theme) => ({ id: `theme-${theme.mode}`, label: theme.label, icon: theme.icon, keywords: "appearance", hidden: s.theme === theme.mode, run: () => void s.commitSettings({ theme: theme.mode }) })),
     ].map((command) => ({ ...command, section: "Actions" as const }));
     // The list shows this workspace's latest threads; a search reaches every workspace.
@@ -138,12 +139,12 @@ export function CommandPalette() {
         run: () => void s.openFile(path),
       }));
     const settings: Command[] = [
-      { id: "settings", label: "Open settings", section: "Settings", icon: <Settings size={14} />, shortcut: shortcutText("settings"), run: () => s.setSettingsOpen(true) },
+      { id: "settings", label: "Open settings", section: "Settings", icon: <SettingsGlyph size={14} />, shortcut: shortcutText("settings"), run: () => s.setSettingsOpen(true) },
       ...SETTINGS_TABS.map((tab) => ({
         id: `settings-${tab}`,
         label: `Settings · ${SETTINGS_TAB_LABELS[tab]}`,
         section: "Settings" as const,
-        icon: <Settings size={14} />,
+        icon: <SettingsGlyph size={14} />,
         keywords: tab === "Extensions"
           ? "mcp skills plugins"
           : tab === "Models & providers"
@@ -205,7 +206,7 @@ export function CommandPalette() {
       onClick={(event) => { if (event.target === event.currentTarget) s.setPaletteOpen(false); }}
     >
         <div className="palette-search">
-        <Search size={15} aria-hidden="true" />
+        <SearchGlyph size={15} />
         <input
           ref={input}
           // The result list is a listbox this field drives: the combobox wiring

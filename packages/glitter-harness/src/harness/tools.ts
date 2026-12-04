@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { Worker } from "node:worker_threads";
+import { checklistRows } from "./checklist.js";
 import { IgnoreScope } from "./ignore.js";
 import { credentialRoots, spawnIsolated, terminateTree } from "../isolation.js";
 import { killShell, readShell, startShell } from "./shells.js";
@@ -341,8 +342,8 @@ export const BUILTIN_EXTENSION: Extension = {
   // extensions a child must not touch: skills, MCP, questions and plan review.
   // `delegate` can still hand off once more; the leaf profile cannot.
   profiles: {
-    delegate: ["read_file", "list_files", "grep", "write_file", "edit_file", "multi_edit", "bash", "bash_output", "kill_shell", "web_fetch?", "web_search?", "todo_write", "task"],
-    "delegate-leaf": ["read_file", "list_files", "grep", "write_file", "edit_file", "multi_edit", "bash", "bash_output", "kill_shell", "web_fetch?", "web_search?", "todo_write"],
+    delegate: ["read_file", "list_files", "grep", "write_file", "edit_file", "multi_edit", "bash", "bash_output", "kill_shell", "web_fetch?", "web_search?", "browser?", "todo_write", "task"],
+    "delegate-leaf": ["read_file", "list_files", "grep", "write_file", "edit_file", "multi_edit", "bash", "bash_output", "kill_shell", "web_fetch?", "web_search?", "browser?", "todo_write"],
     // Parallel exploration can share the parent's workspace because it cannot
     // write: no shell, edits, MCP, questions or further delegation.
     "delegate-readonly": ["read_file", "list_files", "grep", "todo_write"],
@@ -1299,9 +1300,7 @@ function startBackground(root: string, input: Readonly<Record<string, unknown>>,
 }
 
 function planTool(input: Record<string, unknown>): { value: ToolValue } {
-  const todos = Array.isArray(input.todos) ? input.todos as Array<Record<string, unknown>> : [];
-  const plan = todos.map((todo) => ({ content: str(todo.content), status: ["pending", "in_progress", "completed"].includes(str(todo.status)) ? str(todo.status) : "pending" })).filter((todo) => todo.content);
-  return { value: { kind: "plan", plan } };
+  return { value: { kind: "plan", plan: checklistRows(input.todos) } };
 }
 
 function failure(message: string): ToolOutcome {
