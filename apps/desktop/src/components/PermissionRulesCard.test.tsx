@@ -82,7 +82,7 @@ describe("PermissionRulesCard", () => {
   it("names the deny-only path form so an allow rule is not saved for nothing", () => {
     mount();
     expect(screen.getByText(/Write a rule as Tool\(pattern\)/)).toHaveTextContent("A path — Edit(.env), Read(.env), Edit(src/**) — is deny-only: edits already run in Ask and Auto, and reads never ask.");
-    expect(screen.getByText(/Skips the approval this rule names, for commands, web calls and MCP tools/)).toBeInTheDocument();
+    expect(screen.getByText(/Skips the question for the commands, web calls and MCP tools it names/)).toBeInTheDocument();
   });
 
   it("edits only the selected workspace and clears unfinished input when switching scope", () => {
@@ -94,7 +94,7 @@ describe("PermissionRulesCard", () => {
     expect(input("Always allow")).toHaveValue("");
     expect(list("Always allow").queryByText("Bash(npm test)")).not.toBeInTheDocument();
     expect(list("Never allow").getByText("Edit(local.txt)")).toBeInTheDocument();
-    expect(screen.getByText(/Global rules still apply/)).toBeInTheDocument();
+    expect(screen.getByText(/Rules for all workspaces still apply/)).toBeInTheDocument();
     add("Always allow", "Bash(npm run lint)");
     expect(onWorkspaceChange).toHaveBeenCalledWith("/repo", [{ effect: "deny", rule: "Edit(local.txt)" }, { effect: "allow", rule: "Bash(npm run lint)" }]);
     expect(onChange).not.toHaveBeenCalled();

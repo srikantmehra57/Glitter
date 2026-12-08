@@ -36,7 +36,7 @@ describe("CommandPalette", () => {
     expect(document.getElementById(`${listbox.id}-0`)).toHaveAttribute("aria-selected", "true");
     expect(screen.getByRole("option", { name: /Fix login/ })).toBeInTheDocument();
     expect(screen.queryByRole("option", { name: /Billing export/ })).toBeNull();
-    expect(screen.getByRole("option", { name: "Settings · Diagnostics & about" })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "Settings · About" })).toBeInTheDocument();
 
     await user.type(screen.getByRole("combobox", { name: "Filter commands" }), "billing");
     expect(headings()).toEqual(["Threads"]);

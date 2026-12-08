@@ -45,15 +45,9 @@ signature for the updater to chain to.
 
 ## 1. Version bump
 
-Six manifests carry the version and must move together. The gate enforces this:
+Use `npm run check:versions` to check the release version across manifests
+and lockfiles.
 
-```bash
-npm run check:versions    # fails on any drift
-```
-
-Bump all of: `package.json`, `apps/desktop/package.json`, `apps/website/package.json`,
-`packages/glitter-harness/package.json`, `apps/desktop/src-tauri/Cargo.toml`,
-`apps/desktop/src-tauri/tauri.conf.json`.
 When bumping `NODE_VERSION`, update all six `PINNED_SHA256` entries in
 `packages/glitter-harness/scripts/stage-sidecar.mjs` from that release's signed
 `SHASUMS256.txt.asc`. The stage script checks the OpenPGP signature against the
@@ -71,14 +65,7 @@ date. Anything user-visible must be listed.
 
 ## 3. Gates
 
-```bash
-npm run verify            # versions, typecheck, node + DOM tests, a11y,
-                          # contrast, audit, web build, native tests
-```
-
-Run the gates **serially**. `node --test` and `cargo test` each saturate the
-machine; run concurrently they starve each other's timers and produce spurious
-failures (observed: a bridge test sat 925 s behind a nominal 5 s deadline).
+Run `npm run verify` before packaging.
 
 Run the opt-in [Harness provider evaluation](../evals/harness/README.md) with
 explicit models, credentials and cost bounds when release evidence is available.

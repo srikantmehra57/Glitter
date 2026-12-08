@@ -390,7 +390,7 @@ async function dispatch(method: string, params: Record<string, unknown>) {
     // The agent ships with the app; it is ready once a provider is configured.
     await chatGpt?.load().catch(() => {});
     const ready = harnessProviders(params).length > 0 || Boolean(chatGpt?.authorization);
-    return { agents: [{ id: HARNESS_ID, name: HARNESS_NAME, protocol: "native", found: true, path: null, version: null, verified: true, signIn: "Connect a model provider in Settings → Models & providers.", authenticated: ready }] };
+    return { agents: [{ id: HARNESS_ID, name: HARNESS_NAME, protocol: "native", found: true, path: null, version: null, verified: true, signIn: "Connect a model provider in Settings → Models.", authenticated: ready }] };
   }
   if (method.startsWith("chatGpt")) {
     if (!chatGpt) throw new Error("ChatGPT sign-in is available in the Glitter desktop app.");
@@ -477,6 +477,7 @@ async function dispatchHarness(method: string, params: Record<string, unknown>) 
         skill: skillParam(params.skill),
         forcedShape: shapeParam(params.forcedShape),
         workspaceRestores: workspaceRestoresParam(params.workspaceRestores),
+        continueTask: params.continueTask === true,
       });
     }
     case "steerTurn":

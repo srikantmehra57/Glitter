@@ -39,7 +39,7 @@ const { parseArgs, PERMISSIONS, UsageError, envCredentials, keychainCredentials,
 const cli = join(temporary, 'cli.mjs');
 await build({ entryPoints: [resolve('packages/glitter-harness/src/cli.ts')], bundle: true, platform: 'node', format: 'esm', outfile: cli, logLevel: 'silent', define: { __GLITTER_VERSION__: '"9.9.9-test"' } });
 
-/** The app's model library, as Settings → Models & providers would have saved it. */
+/** The app's model library, as Settings → Models would have saved it. */
 await mkdir(join(temporary, 'harness'), { recursive: true });
 await writeFile(join(temporary, 'harness', 'models.json'), JSON.stringify([{ providerId: 'anthropic', model: 'claude-test', source: 'user', addedAt: '2026-01-01T00:00:00.000Z' }]));
 

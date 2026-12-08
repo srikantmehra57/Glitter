@@ -170,6 +170,12 @@ export type ChatRequest = {
   listedOutput?: number | null;
   /** The host's fitted output reserve, used as the wire cap for this request. */
   outputTokens?: number;
+  /**
+   * One opaque id per thread, sent where a provider routes its prompt cache by
+   * one (OpenAI Responses `prompt_cache_key`), so a thread's calls reach the
+   * machine that holds its prefix. Never a secret or a personal detail.
+   */
+  cacheKey?: string;
   signal?: AbortSignal;
   /** Tests shorten the watchdogs. Production uses the defaults. */
   timeouts?: StreamTimeouts;
@@ -330,7 +336,7 @@ function chatGptFailure(detail: unknown, response: Response, status?: number): P
   if (code === "subscription_sharing_usage_limit_exceeded") return failure("ChatGPT plan usage limit reached. Review your limits in ChatGPT usage settings.", "CHATGPT_PLAN_LIMIT");
   if (code === "subscription_sharing_user_not_eligible") return failure("ChatGPT plan usage is unavailable for this account or workspace.", "MALFORMED_RESPONSE");
   if (code === "subscription_sharing_usage_unavailable" || code === "subscription_sharing_user_unavailable") return failure("ChatGPT plan usage is temporarily unavailable.", "SERVER");
-  if (status === 401 || code === "subscription_sharing_invalid_user") return failure("ChatGPT could not authorize this request. Check your account in Settings → Models & providers.", "CHATGPT_AUTH_REQUIRED");
+  if (status === 401 || code === "subscription_sharing_invalid_user") return failure("ChatGPT could not authorize this request. Check your account in Settings → Models.", "CHATGPT_AUTH_REQUIRED");
   return failure(`ChatGPT plan request failed.${text ? ` ${text.slice(0, 600)}` : ""}`, classifyStreamError(code, text) ?? (status == null ? "MALFORMED_RESPONSE" : undefined));
 }
 
@@ -346,7 +352,7 @@ async function errorText(name: string, response: Response): Promise<string> {
       detail = raw;
     }
   } catch { /* no body */ }
-  const hint = response.status === 401 || response.status === 403 ? " Check the key in Settings → Models & providers." : response.status === 429 ? " The provider is rate-limiting this key; wait, then retry." : "";
+  const hint = response.status === 401 || response.status === 403 ? " Check the key in Settings → Models." : response.status === 429 ? " The provider is rate-limiting this key; wait, then retry." : "";
   return `${name} returned ${response.status}${detail ? `: ${detail.slice(0, 600)}` : ""}.${hint}`;
 }
 
@@ -449,7 +455,7 @@ function withoutThinking(message: ChatMessage): ChatMessage {
  * Prompt-cache breakpoints on the history. The last message writes the prefix
  * the next call reads; the message that ended the previous call is marked too,
  * so the read hits even when a step adds more blocks than the cache looks back
- * over. With the system breakpoint that is three of the four allowed.
+ * over. With the tools and system breakpoints that is all four allowed.
  */
 export function cacheHistory(messages: Array<{ role: string; content: unknown[] }>): Array<{ role: string; content: unknown[] }> {
   const marks = new Set([messages.length - 1, messages.length - 3].filter((index) => index >= 0));
@@ -611,7 +617,7 @@ async function* streamAnthropic(request: ChatRequest): AsyncGenerator<StreamEven
     system: anthropicSystem(request.system),
     messages: cacheHistory(anthropicMessages(messages)),
     stream: true,
-    ...(request.tools.length ? { tools: request.tools.map((tool) => ({ name: tool.name, description: tool.description, input_schema: tool.parameters })) } : {}),
+    ...(request.tools.length ? { tools: anthropicTools(request.tools) } : {}),
     ...reasoning.fields,
   };
   const headers: Record<string, string> = { "x-api-key": request.provider.apiKey, "anthropic-version": "2023-06-01", ...(reasoning.beta ? { "anthropic-beta": reasoning.beta } : {}) };
@@ -675,6 +681,21 @@ async function* streamAnthropic(request: ChatRequest): AsyncGenerator<StreamEven
 }
 
 // ─── OpenAI-compatible Chat Completions ─────────────────────────────────────
+
+/**
+ * Tools lead the cached prefix, and they change less often than the system
+ * prompt: a saved memory or an edited AGENTS.md rewrites the system, not the
+ * tool list. A breakpoint on the last tool keeps the schemas a cache read when
+ * only the system below them changed.
+ */
+export function anthropicTools(tools: readonly ToolSchema[]) {
+  return tools.map((tool, index) => ({
+    name: tool.name,
+    description: tool.description,
+    input_schema: tool.parameters,
+    ...(index === tools.length - 1 ? { cache_control: { type: "ephemeral" } } : {}),
+  }));
+}
 
 /** The cached prefix first, then the part that may change, so a date or mode change does not rewrite the prefix. */
 function anthropicSystem(system: SystemPrompt) {
@@ -813,10 +834,11 @@ async function* streamOpenAi(request: ChatRequest): AsyncGenerator<StreamEvent> 
       const message = typeof error === "string" ? error : error.message ?? "stream error";
       throw new ProviderError(`${request.provider.name}: ${message}`, undefined, typeof error === "string" ? classifyStreamError(undefined, message) : classifyStreamError(error.type ?? error.code, message));
     }
-    const usage = frame.usage as { prompt_tokens?: number; completion_tokens?: number; prompt_tokens_details?: PromptDetails } | undefined;
+    const usage = frame.usage as { prompt_tokens?: number; completion_tokens?: number; prompt_tokens_details?: PromptDetails; prompt_cache_hit_tokens?: number; cached_tokens?: number } | undefined;
     if (usage && (usage.prompt_tokens != null || usage.completion_tokens != null)) {
       // prompt_tokens already includes the cached portion. Subtract it so the uncached counter stays disjoint.
-      const cached = usage.prompt_tokens_details?.cached_tokens ?? 0;
+      // DeepSeek reports the hit as `prompt_cache_hit_tokens` and Moonshot as a top-level `cached_tokens`.
+      const cached = usage.prompt_tokens_details?.cached_tokens ?? usage.prompt_cache_hit_tokens ?? usage.cached_tokens ?? 0;
       yield {
         type: "usage",
         ...(usage.prompt_tokens != null ? { inputTokens: Math.max(0, usage.prompt_tokens - cached), ...(cached ? { cacheReadTokens: cached } : {}) } : {}),
@@ -857,6 +879,8 @@ async function* streamOpenAi(request: ChatRequest): AsyncGenerator<StreamEvent> 
 
 /** Models whose organization cannot receive reasoning summaries; they are asked once, then not again. */
 const NO_SUMMARY = new Set<string>();
+/** Endpoints that refused `prompt_cache_key` (a gateway behind a custom OpenAI address); asked once, then not again. */
+const NO_CACHE_KEY = new Set<string>();
 
 /**
  * The Responses API input. A reply's reasoning items go back verbatim (their
@@ -915,6 +939,8 @@ async function* streamResponses(request: ChatRequest): AsyncGenerator<StreamEven
     input,
     stream: true,
     store: false,
+    // Without a key, a stateless request lands on whichever machine is free and rarely finds its prefix.
+    ...(request.cacheKey && !NO_CACHE_KEY.has(request.provider.root) ? { prompt_cache_key: request.cacheKey } : {}),
     ...(!plan && tools.length ? { tools, parallel_tool_calls: true } : {}),
     ...(plan ? (effort ? { reasoning: { effort } } : {}) : {
       ...(reasoner ? { include: ["reasoning.encrypted_content"], reasoning: { ...(effort ? { effort } : {}), ...(NO_SUMMARY.has(summaryKey) ? {} : { summary: "auto" }) } } : {}),
@@ -929,12 +955,20 @@ async function* streamResponses(request: ChatRequest): AsyncGenerator<StreamEven
   try {
     response = await post(request, url, headers, body);
   } catch (error) {
+    const invalid = error instanceof ProviderError && error.status === 400;
+    // The cache key only steers routing: an endpoint that does not know it is asked again without it.
+    const keyRejected = invalid && "prompt_cache_key" in body && /prompt_cache_key/i.test(error.message);
     // An unverified organization cannot receive reasoning summaries. The reasoning still runs; ask without them.
-    const rejected = !plan && reasoner && error instanceof ProviderError && error.status === 400 && /summar|verif/i.test(error.message);
-    if (!rejected) throw error;
-    NO_SUMMARY.add(summaryKey);
-    const reasoning = body.reasoning as Record<string, unknown>;
-    delete reasoning.summary;
+    const summaryRejected = !keyRejected && !plan && reasoner && invalid && /summar|verif/i.test(error.message);
+    if (!keyRejected && !summaryRejected) throw error;
+    if (keyRejected) {
+      NO_CACHE_KEY.add(request.provider.root);
+      delete body.prompt_cache_key;
+    } else {
+      NO_SUMMARY.add(summaryKey);
+      const reasoning = body.reasoning as Record<string, unknown>;
+      delete reasoning.summary;
+    }
     response = await post(request, url, headers, body);
   }
   let text = "";

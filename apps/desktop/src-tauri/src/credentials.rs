@@ -77,7 +77,7 @@ fn chatgpt_entry() -> Result<keyring::Entry, String> {
 /// `harness/providers.ts` is the catalog; this list only bounds what the
 /// renderer may store, so a forged id can never mint a new entry. Custom
 /// endpoints live outside it, under minted `custom-N` ids.
-pub const PROVIDER_IDS: &[&str] = &["anthropic", "openai", "google", "openrouter", "cline", "kilo", "xai", "deepseek", "groq", "mistral", "nvidia", "ollama", "lmstudio"];
+pub const PROVIDER_IDS: &[&str] = &["anthropic", "openai", "google", "openrouter", "cline", "kilo", "meta", "xai", "deepseek", "groq", "mistral", "nvidia", "ollama", "lmstudio"];
 /// Web search providers the harness's `web_search` tool may hold a key for
 /// (`harness/web.ts`). Stored and masked like model provider keys; each key
 /// only ever goes to its own provider's fixed address.

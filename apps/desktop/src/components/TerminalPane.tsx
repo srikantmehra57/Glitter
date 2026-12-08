@@ -36,7 +36,7 @@ export function TerminalPane() {
   const [status, setStatus] = useState<string | null>(null);
   const [exited, setExited] = useState(false);
   const [sessionSeq, setSessionSeq] = useState(0);
-  const blocked = disableTerminal ? "The Terminal pane is disabled in Settings → Permissions."
+  const blocked = disableTerminal ? "The Terminal pane is turned off in Settings → General."
     : !isTauri() || preview ? "The terminal needs the desktop app with a real workspace."
     : !grantId ? "Open a workspace to use the terminal." : null;
 

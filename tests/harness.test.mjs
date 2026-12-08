@@ -40,10 +40,9 @@ export { createHash } from 'node:crypto';
 export { builtInPrice, mergeModelCost } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/pricing.ts'))};
 export { MemoryStore, memoryExtension, MAX_ENTRIES_PER_SCOPE, MAX_MEMORY_PROMPT_CHARS } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/memory.ts'))};
 export { diagnostics } from ${JSON.stringify(resolve('packages/glitter-harness/src/redaction.ts'))};
-export { PLAYBOOKS_PROMPT, PLAYBOOKS_MAX_CHARS } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/playbooks.ts'))};
 `);
 await build({ entryPoints: [join(temporary, 'entry.ts')], bundle: true, platform: 'node', format: 'esm', outfile, logLevel: 'silent' });
-const { heldShells, webExtension, htmlToText, searchProvider, fetchTool, isPrivateOrLocalAddress, isPrivateOrLocalHost, webUrl, anthropicReasoning, cacheHistory, claudeThinking, HarnessHost, SessionStore, BUILTIN_TOOLS, editProblem, ExtensionRegistry, parseScript, isReadOnly, assessCommand, covers, scopesFor, runGuards, decide, catalogPrompt, discoverSkills, parseFrontmatter, confine, globRegex, runTool, scheduleToolCalls, encodeSegment, writeConfined, repairHistory, interruptedOutput, classifyStreamError, parseRetryAfter, isTruncatedStop, retryBudgetOpen, effortTiers, nativeProviderCredentials, resolveProvider, classifyProviderFailure, McpManager, mcpExtension, createHash, diagnosticEvent, mcpConfigFingerprints, readMcpServers, readMcpConfig, addMcpServer, removeMcpServer, mcpToolName, mcpToolResult, mcpInputSchemaProblem, builtInPrice, mergeModelCost, safeToolIds, anthropicMessages, openAiMessages, responsesInput, UNKNOWN_CONTEXT_WINDOW, UNKNOWN_OUTPUT_TOKENS, budgetWindow, clipRecency, contextBudget, estimateRequestTokens, fitHistory, fitRequest, headTail, outputReserve, requestOutputTokens, skeleton, transcriptOf, summaryRequest, SUMMARY_SYSTEM, summaryCharLimit, COMPACTION_RECORD_VERSION, compileRules, parseRule, compileProtectedPaths, DEFAULT_PROTECTED_PATHS, APP_PROTECTED_PATHS, appProtectedPathProblem, protectedPathProblem, modelCapabilities, capabilityGaps, entryKey, normalizeEntry, normalizeLibrary, seedFromSessions, MemoryStore, memoryExtension, MAX_ENTRIES_PER_SCOPE, MAX_MEMORY_PROMPT_CHARS, diagnostics, PLAYBOOKS_PROMPT, PLAYBOOKS_MAX_CHARS } = await import(pathToFileURL(outfile).href);
+const { heldShells, webExtension, htmlToText, searchProvider, fetchTool, isPrivateOrLocalAddress, isPrivateOrLocalHost, webUrl, anthropicReasoning, cacheHistory, claudeThinking, HarnessHost, SessionStore, BUILTIN_TOOLS, editProblem, ExtensionRegistry, parseScript, isReadOnly, assessCommand, covers, scopesFor, runGuards, decide, catalogPrompt, discoverSkills, parseFrontmatter, confine, globRegex, runTool, scheduleToolCalls, encodeSegment, writeConfined, repairHistory, interruptedOutput, classifyStreamError, parseRetryAfter, isTruncatedStop, retryBudgetOpen, effortTiers, nativeProviderCredentials, resolveProvider, classifyProviderFailure, McpManager, mcpExtension, createHash, diagnosticEvent, mcpConfigFingerprints, readMcpServers, readMcpConfig, addMcpServer, removeMcpServer, mcpToolName, mcpToolResult, mcpInputSchemaProblem, builtInPrice, mergeModelCost, safeToolIds, anthropicMessages, openAiMessages, responsesInput, UNKNOWN_CONTEXT_WINDOW, UNKNOWN_OUTPUT_TOKENS, budgetWindow, clipRecency, contextBudget, estimateRequestTokens, fitHistory, fitRequest, headTail, outputReserve, requestOutputTokens, skeleton, transcriptOf, summaryRequest, SUMMARY_SYSTEM, summaryCharLimit, COMPACTION_RECORD_VERSION, compileRules, parseRule, compileProtectedPaths, DEFAULT_PROTECTED_PATHS, APP_PROTECTED_PATHS, appProtectedPathProblem, protectedPathProblem, modelCapabilities, capabilityGaps, entryKey, normalizeEntry, normalizeLibrary, seedFromSessions, MemoryStore, memoryExtension, MAX_ENTRIES_PER_SCOPE, MAX_MEMORY_PROMPT_CHARS, diagnostics } = await import(pathToFileURL(outfile).href);
 
 const authorization = async (root, home) => ({ workspaceTrusted: true, ...await mcpConfigFingerprints(root, home) });
 
@@ -968,6 +967,85 @@ test('a command passing after it failed this turn counts as progress at the step
   assert.ok(!events.some(({ event, payload }) => event === 'agentNotice' && /stopped after/.test(payload.message ?? '')), 'a finished turn shows no limit notice');
 });
 
+test('Continue restores the last unfinished checklist after reopening compacted history', async () => {
+  const root = await workspace();
+  const store = new SessionStore(await seededStore());
+  const checklist = (id, status) => toolReply(id, 'todo_write', { todos: [
+    { content: 'Read the file', status: 'completed' },
+    { content: 'Verify the change', status },
+  ] });
+  const { calls, fetchImpl } = anthropicStub([
+    () => checklist('p1', 'pending'),
+    () => textReply('Verification remains.'),
+    () => textReply('Pausing here.'),
+    () => textReply('What should I verify?'),
+    () => checklist('p2', 'completed'),
+    () => textReply('Verified.'),
+    () => textReply('Unrelated reply.'),
+  ]);
+  const first = host(fetchImpl, store);
+  const { sessionId } = await first.instance.startSession({ workspaceRoot: root, modelId: 'anthropic/claude-sonnet-9' });
+  await first.instance.sendTurn({ sessionId, text: 'Check the change.' });
+  assert.equal((await settled(first.events, 1)).length, 1);
+  await first.instance.closeSession({ sessionId });
+  await store.append(sessionId, [
+    { type: 'checkpoint', checkpoint: { kind: 'turn', turnId: 'old-continue', state: 'open' } },
+    { type: 'item', item: { itemId: 'old-continue:user', kind: 'userMessage', turnId: 'old-continue', text: 'Continue from the last interruption. Finish remaining work.', status: 'completed' } },
+    { type: 'checkpoint', checkpoint: { kind: 'turn', turnId: 'old-continue', state: 'cancelled' } },
+    { type: 'compaction', version: COMPACTION_RECORD_VERSION, messages: [
+      { role: 'user', content: [{ type: 'text', text: 'Previous conversation summary.' }] },
+    ] },
+  ]);
+
+  const reopened = host(fetchImpl, store);
+  await reopened.instance.resumeSession({ sessionId, workspaceRoot: root, historyLimit: 1 });
+  assert.ok(reopened.events.some(({ event, payload }) => event === 'item' && payload.item.kind === 'taskChecklist'), 'the unfinished plan can be continued without paging back');
+  const turn = await reopened.instance.sendTurn({ sessionId, text: 'Continue', continueTask: true });
+  assert.equal((await settled(reopened.events, 1)).length, 1);
+  const cards = reopened.events.filter(({ event, payload }) => event === 'item' && payload.item.turnId === turn.turnId && payload.item.kind === 'taskChecklist').map(({ payload }) => payload.item);
+  assert.deepEqual(cards[0]?.plan.map((row) => [row.text, row.status]), [['Read the file', 'completed'], ['Verify the change', 'pending']]);
+  assert.deepEqual(cards.at(-1)?.plan.map((row) => row.status), ['completed', 'completed']);
+  assert.match(JSON.stringify(calls[3].body.system), /Verify the change/);
+  assert.match(JSON.stringify(calls[4].body.messages.at(-1)), /1 unfinished step/);
+  await reopened.instance.sendTurn({ sessionId, text: 'Unrelated question' });
+  assert.equal((await settled(reopened.events, 2)).length, 2);
+  assert.doesNotMatch(JSON.stringify(calls[6].body.system), /Verify the change/);
+});
+
+test('a checklist can still be reconciled when the last step in the window is a text reply', async () => {
+  const root = await workspace();
+  const { calls, fetchImpl } = anthropicStub([
+    () => toolReply('p1', 'todo_write', { todos: [{ content: 'Read', status: 'completed' }, { content: 'Verify', status: 'pending' }] }),
+    () => textReply('The file is read.'),
+    () => toolReply('p2', 'todo_write', { todos: [{ content: 'Read', status: 'completed' }, { content: 'Verify', status: 'completed' }] }),
+    () => textReply('Verified.'),
+  ]);
+  const { instance, events } = host(fetchImpl, new SessionStore(await seededStore()));
+  instance.setLimits({ maxSteps: 2 });
+  const { sessionId } = await instance.startSession({ workspaceRoot: root, modelId: 'anthropic/claude-sonnet-9' });
+  await instance.sendTurn({ sessionId, text: 'Read and verify.' });
+  assert.equal((await settled(events, 1)).length, 1);
+  assert.equal(calls.length, 4);
+  assert.match(JSON.stringify(calls[2].body.messages.at(-1)), /1 unfinished step/);
+});
+
+test('the final checklist update at the step limit leaves room to report the result', async () => {
+  const root = await workspace();
+  const { calls, fetchImpl } = anthropicStub([
+    () => toolReply('r1', 'read_file', { path: 'hello.txt' }),
+    () => toolReply('p1', 'todo_write', { todos: [{ content: 'Read', status: 'completed' }] }),
+    () => textReply('Finished reading.'),
+  ]);
+  const { instance, events } = host(fetchImpl, new SessionStore(await seededStore()));
+  instance.setLimits({ maxSteps: 2 });
+  const { sessionId } = await instance.startSession({ workspaceRoot: root, modelId: 'anthropic/claude-sonnet-9' });
+  await instance.sendTurn({ sessionId, text: 'Read the file.' });
+  assert.equal((await settled(events, 1)).length, 1);
+  assert.equal(calls.length, 3);
+  assert.ok(events.some(({ event, payload }) => event === 'item' && payload.item.text === 'Finished reading.'));
+  assert.ok(!events.some(({ event, payload }) => event === 'agentNotice' && /stopped after/.test(payload.message ?? '')));
+});
+
 test('older logs recover only confirmed checklist writes and retain their place on fork', async () => {
   const store = new SessionStore(await seededStore());
   const { instance } = host(anthropicStub([]).fetchImpl, store);
@@ -1833,6 +1911,49 @@ test('custom OpenAI-compatible gateways expose and send reasoning effort', async
   assert.equal(bodies.at(-1).reasoning_effort, 'max', 'a level Kimi K3.1 Pro does not accept is sent as max');
 });
 
+test('Meta Model API discovers chat models and streams a turn with usage', async () => {
+  const root = await workspace();
+  const requests = [];
+  const fetchImpl = async (url, init) => {
+    const endpoint = String(url);
+    assert.equal(init.headers.authorization, 'Bearer LLM_1234_test-key');
+    if (endpoint === 'https://api.meta.ai/v1/models') {
+      const ids = ['muse-spark-1.3', 'muse-spark-1.3-contributor', 'muse-ember-1.1', 'muse-image-1.0', 'muse-voice-transcribe-1.0', 'sam-3.1'];
+      return Response.json({ object: 'list', data: ids.map((id) => ({ id, object: 'model', owned_by: 'meta', created: 1 })) });
+    }
+    assert.equal(endpoint, 'https://api.meta.ai/v1/chat/completions');
+    requests.push(JSON.parse(init.body));
+    return sse([
+      { choices: [{ index: 0, delta: { content: 'Ready.' }, finish_reason: 'stop' }] },
+      { choices: [], usage: { prompt_tokens: 100, completion_tokens: 12 } },
+      '[DONE]',
+    ]);
+  };
+  const events = [];
+  const instance = new HarnessHost((event, payload) => events.push({ event, payload }), new SessionStore(await seededStore()), fetchImpl);
+  instance.setCredentials({ meta: { key: 'LLM_1234_test-key' } });
+  const { models } = await instance.listProviderModels('meta');
+  assert.deepEqual(models.map(({ modelId }) => modelId), ['meta/muse-spark-1.3', 'meta/muse-spark-1.3-contributor', 'meta/muse-ember-1.1']);
+  assert.equal(models[0].contextLimit, 1_048_576);
+  assert.deepEqual(models[0].reasoningEfforts, ['minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+  assert.equal(models[0].defaultReasoningEffort, 'high');
+  assert.deepEqual(models[1].reasoningEfforts, ['minimal', 'low', 'medium', 'high', 'xhigh']);
+  assert.equal(models[2].defaultReasoningEffort, 'max');
+
+  const { sessionId } = await instance.startSession({ workspaceRoot: root, modelId: models[0].modelId, effort: 'max' });
+  await instance.sendTurn({ sessionId, text: 'Say ready' });
+  await until(events, ({ event }) => event === 'turnCompleted');
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].model, 'muse-spark-1.3');
+  assert.equal(requests[0].reasoning_effort, 'max');
+  assert.equal(requests[0].stream, true);
+  assert.deepEqual(requests[0].stream_options, { include_usage: true });
+  assert.equal(events.filter(({ payload }) => payload.item?.kind === 'agentMessage').at(-1).payload.item.text, 'Ready.');
+  const { call } = events.find(({ event, payload }) => event === 'modelCall' && payload.sessionId === sessionId).payload;
+  assert.equal(call.inputTokens, 100);
+  assert.equal(call.outputTokens, 12);
+});
+
 test('NVIDIA NIM lists its chat models and runs a tool-call turn over the OpenAI wire', async () => {
   const root = await workspace();
   const requests = [];
@@ -2213,7 +2334,7 @@ test('a rate-limited call is retried, and an unconfigured provider fails with wh
   await instance.setModel({ sessionId, modelId: 'openai/gpt-5' });
   await instance.sendTurn({ sessionId, text: 'again' });
   const failed = await until(events, ({ event }) => event === 'turnCompleted');
-  assert.match(failed.payload.outcome.params.error.message, /OpenAI has no key\. Add it in Settings → Models & providers/);
+  assert.match(failed.payload.outcome.params.error.message, /OpenAI has no key\. Add it in Settings → Models/);
 });
 
 test('an unknown context window is named without switching the model', async () => {
@@ -2260,7 +2381,7 @@ test('the provisional window stops oversized input and accepts it after the user
   const failed = await until(events, ({ event }) => event === 'turnCompleted');
   assert.equal(failed.payload.outcome.params.terminal, 'failed');
   assert.match(failed.payload.outcome.params.error.message, /provisional 32,768-token budget.*context window is unknown/i);
-  assert.match(failed.payload.outcome.params.error.message, /Settings → Models & providers/);
+  assert.match(failed.payload.outcome.params.error.message, /Settings → Models/);
   assert.equal(calls.length, 0, 'a request above the fallback is not sent');
   assert.equal(events.some(({ event, payload }) => event === 'sessionFacts' && payload.context?.windowTokens === UNKNOWN_CONTEXT_WINDOW), false, 'the fallback is never presented as the provider window');
   assert.match(JSON.stringify((await store.read(sessionId)).messages), /ORIGINAL-REQUEST/);
@@ -5213,6 +5334,9 @@ test("a pending question's batch is not repaired on resume", async () => {
   const { messages, question: still } = await store.read('h-ask-pending');
   assert.equal(messages.at(-1).role, 'assistant', 'no filler was appended');
   assert.ok(still, 'the question record survives');
+  const declined = await instance.respondUserInput({ sessionId: 'h-ask-pending', userInputId: resumed.userInputs[0].userInputId, response: { action: 'cancel' } });
+  await instance.stop();
+  assert.equal(declined.turnId, undefined, 'declining an older Build question also stops the task');
 });
 
 test('an open turn is not resumed, and a second open is quiet', async () => {
@@ -6712,6 +6836,85 @@ test('ask_user ends the turn with a question, and the answer continues in a new 
   await assert.rejects(instance.respondUserInput({ sessionId, userInputId, response: { action: 'cancel' } }), /no longer pending/);
 });
 
+test('Build streams progress and waits for an approach decision before tools or queued work', async () => {
+  const root = await workspace();
+  const replyReady = Promise.withResolvers();
+  const { calls, fetchImpl } = anthropicStub([
+    () => toolReply('inspect', 'read_file', { path: 'hello.txt' }),
+    async () => {
+      await replyReady.promise;
+      const toolFrames = (index, id, name, input) => toolReply(id, name, input).slice(4, -1).map((frame) => ({ ...frame, index }));
+      return [
+        ...textReply('The data layer could use SQLite locally or Postgres on a server.').slice(0, -1),
+        ...toolFrames(1, 'early-write', 'write_file', { path: 'db.txt', content: 'SQLite' }),
+        ...toolFrames(2, 'choice', 'ask_user', databaseQuestion),
+        ...toolFrames(3, 'late-write', 'write_file', { path: 'backup.txt', content: 'SQLite' }),
+        { type: 'message_delta', delta: { stop_reason: 'tool_use' } },
+      ];
+    },
+    () => toolReply('chosen-write', 'write_file', { path: 'db.txt', content: 'Postgres' }),
+    () => textReply('Using Postgres.'),
+    () => textReply('Handled the follow-up.'),
+  ]);
+  const { instance, events } = host(fetchImpl, new SessionStore(await seededStore()));
+  const { sessionId } = await instance.startSession({ workspaceRoot: root, mode: 'build', approvalMode: 'onRequest' });
+  await instance.sendTurn({ sessionId, text: 'Set up a data layer.' });
+  const queued = await instance.sendTurn({ sessionId, text: 'Summarize the README.', ifBusy: 'queue' });
+  assert.equal(queued.disposition, 'queued');
+  replyReady.resolve();
+
+  const asked = await until(events, ({ event, payload }) => event === 'userInputs' && payload.requests.length);
+  const update = indexOf(events, ({ event, payload }) => event === 'item' && payload.item.kind === 'agentMessage' && payload.item.status === 'inProgress');
+  assert.ok(update >= 0 && update < events.indexOf(asked), 'assistant progress reaches the client before the question');
+  await assert.rejects(stat(join(root, 'db.txt')), { code: 'ENOENT' });
+  await assert.rejects(stat(join(root, 'backup.txt')), { code: 'ENOENT' });
+  assert.equal(calls.length, 2, 'queued work stays behind the pending question');
+  assert.equal(events.some(({ event, payload }) => event === 'turnStarted' && payload.turnId === queued.turnId), false);
+  const system = calls[0].body.system.map((block) => block.text).join('\n');
+  assert.match(system, /progress update.*first tool call/);
+  assert.match(system, /materially different approaches[\s\S]*ask_user before choosing or making changes/);
+
+  await instance.respondUserInput({ sessionId, userInputId: asked.payload.requests[0].userInputId, response: { action: 'answer', answers: [{ questionId: 'q1', selectedLabel: 'Postgres' }] } });
+  await settled(events, 3);
+  const toolResults = calls[2].body.messages.at(-1).content.filter((block) => block.type === 'tool_result');
+  assert.deepEqual(toolResults.map((block) => block.tool_use_id), ['early-write', 'choice', 'late-write']);
+  assert.match(toolResults[1].content, /Postgres/);
+  assert.equal(toolResults[0].is_error, true);
+  assert.equal(toolResults[2].is_error, true);
+  assert.equal(await readFile(join(root, 'db.txt'), 'utf8'), 'Postgres');
+  await assert.rejects(stat(join(root, 'backup.txt')), { code: 'ENOENT' });
+  assert.equal(events.filter(({ event }) => event === 'turnStarted').at(-1).payload.turnId, queued.turnId);
+});
+
+test('declining a required Build question leaves the proposed work stopped after reopening', async () => {
+  const root = await workspace();
+  const store = new SessionStore(await seededStore());
+  const first = host(anthropicStub([() => toolReply('choice', 'ask_user', databaseQuestion)]).fetchImpl, store);
+  const { sessionId } = await first.instance.startSession({ workspaceRoot: root, mode: 'build' });
+  await first.instance.sendTurn({ sessionId, text: 'Set up a data layer.' });
+  await until(first.events, ({ event, payload }) => event === 'userInputs' && payload.requests.length);
+  await first.instance.stop();
+
+  const { calls, fetchImpl } = anthropicStub([() => textReply('I picked SQLite.')]);
+  const second = host(fetchImpl, store);
+  const reopened = await second.instance.resumeSession({ sessionId, workspaceRoot: root });
+  const response = await second.instance.respondUserInput({ sessionId, userInputId: reopened.userInputs[0].userInputId, response: { action: 'cancel' } });
+  assert.equal(response.turnId, undefined);
+  assert.equal(calls.length, 0);
+  assert.equal(second.events.some(({ event }) => event === 'turnStarted'), false);
+});
+
+test('Build asks in the reply when its client cannot display structured questions', async () => {
+  const root = await workspace();
+  const { calls, fetchImpl } = anthropicStub([() => textReply('Should the data layer use SQLite or Postgres?')]);
+  const { instance, events } = host(fetchImpl, new SessionStore(await seededStore()), { questionChannel: false });
+  const { sessionId } = await instance.startSession({ workspaceRoot: root, mode: 'build' });
+  await instance.sendTurn({ sessionId, text: 'Set up a data layer.' });
+  await settled(events, 1);
+  assert.ok(!toolNames(calls[0].body).includes('ask_user'));
+  assert.match(calls[0].body.system.map((block) => block.text).join('\n'), /present the viable approaches and their trade-offs in your reply. End the turn and wait/);
+});
+
 test('a pending question survives a restart, and a new message settles one left unanswered', async () => {
   const root = await workspace();
   const store = new SessionStore(await seededStore());
@@ -6766,10 +6969,10 @@ test('ask_user refuses malformed questions and a second ask in one reply, and is
   assert.match(calls[1].body.messages.at(-1).content[0].content, /needs no options \(a free answer\) or 2 to 6 options/);
   const request = events.find(({ event, payload }) => event === 'userInputs' && payload.requests.length).payload.requests[0];
   assert.equal(request.toolCallId, 'x1');
-  await instance.respondUserInput({ sessionId, userInputId: request.userInputId, response: { action: 'cancel' } });
+  await instance.respondUserInput({ sessionId, userInputId: request.userInputId, response: { action: 'answer', answers: [{ questionId: 'q1', selectedLabel: 'Postgres' }] } });
   await settled(events, 2);
   const results = calls[2].body.messages.at(-1).content;
-  assert.match(results[0].content, /declined to answer/);
+  assert.match(results[0].content, /Postgres/);
   assert.match(results[1].content, /Only one set of questions can wait at a time/);
   const headless = host(anthropicStub([() => textReply('hi')]).fetchImpl, new SessionStore(await seededStore()), { approvalChannel: false });
   const opened = await headless.instance.startSession({ workspaceRoot: root });
@@ -7103,6 +7306,21 @@ test('MCP input schemas are bounded and cannot use remote references', () => {
   let deep = { type: 'string' };
   for (let i = 0; i < 14; i += 1) deep = { type: 'object', properties: { x: deep } };
   assert.match(mcpInputSchemaProblem(deep), /nested deeper/);
+});
+
+test('MCP input schemas may name a parameter after a keyword', () => {
+  // Playwright's browser_take_screenshot and browser_fill_form both have a
+  // parameter called "type"; it is a name, not the type keyword.
+  const screenshot = { type: 'object', properties: { type: { type: 'string', enum: ['png', 'jpeg'], default: 'png' }, filename: { type: 'string' } }, additionalProperties: false, $schema: 'http://json-schema.org/draft-07/schema#' };
+  const fillForm = { type: 'object', properties: { fields: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, type: { type: 'string', enum: ['textbox', 'checkbox', 'radio', 'combobox', 'slider'] }, ref: { type: 'string' }, value: { type: 'string' } }, required: ['name', 'type', 'ref', 'value'], additionalProperties: false } } }, required: ['fields'] };
+  assert.equal(mcpInputSchemaProblem(screenshot), undefined);
+  assert.equal(mcpInputSchemaProblem(fillForm), undefined);
+  assert.equal(mcpInputSchemaProblem({ type: 'object', properties: { required: { type: 'boolean' }, items: { type: 'string' } } }), undefined);
+  // Data is data: a default or enum value may hold any shape.
+  assert.equal(mcpInputSchemaProblem({ type: 'object', default: { type: 'anything', required: 'yes' }, enum: [{ type: 1 }] }), undefined);
+  // A property's schema is still checked, and references stay local everywhere.
+  assert.match(mcpInputSchemaProblem({ type: 'object', properties: { type: { type: 'bogus' } } }), /invalid type/);
+  assert.match(mcpInputSchemaProblem({ type: 'object', default: { $ref: 'https://example.com/x.json' } }), /remote or invalid \$ref/);
 });
 
 test('missing MCP config files mean no servers, not invalid JSON', async () => {
@@ -10410,23 +10628,20 @@ test('HarnessHost shares project memory across worktrees, preserves stable cache
   await hostB.stop();
 });
 
-test('built-in playbooks ride every turn in the cached prefix, bounded, before skills and project rules', async () => {
-  assert.ok(PLAYBOOKS_PROMPT.length <= PLAYBOOKS_MAX_CHARS, `playbooks stayed bounded at ${PLAYBOOKS_PROMPT.length} chars`);
-  for (const topic of ['Engineering', 'Debugging', 'Code review', 'Testing and Playwright', 'Modern web platform', 'Frontend design', 'Writing', 'Product thinking', 'System design']) {
-    assert.match(PLAYBOOKS_PROMPT, new RegExp(`^${topic}`, 'm'), `${topic} is covered`);
-  }
+test('turn prompts carry project guidance only for trusted workspaces', async () => {
   const root = await workspace();
   await writeFile(join(root, 'AGENTS.md'), 'Project rule: tabs, never spaces.');
   const { instance } = host(anthropicStub([]).fetchImpl, new SessionStore(await seededStore()));
   const { sessionId } = await instance.startSession({ workspaceRoot: root, modelId: 'anthropic/claude-sonnet-9' });
   const live = instance.sessions.get(sessionId);
-  for (const [mode, delegationDepth, workspaceTrusted] of [['build', 0, true], ['plan', 0, false], ['build', 1, true]]) {
-    const turn = instance.registry.snapshot({ sessionId, turnId: `pb-${mode}-${delegationDepth}`, workspaceRoot: root, mode, delegationDepth, workspaceTrusted });
+  for (const workspaceTrusted of [false, true]) {
+    const turn = instance.registry.snapshot({
+      sessionId, turnId: `project-policy-${workspaceTrusted}`, workspaceRoot: root,
+      mode: 'build', delegationDepth: 0, workspaceTrusted,
+    });
     const system = await instance.systemPrompt(live, turn);
-    assert.ok(system.stable.includes(PLAYBOOKS_PROMPT), `${mode} turn at depth ${delegationDepth} carries the playbooks`);
-    assert.ok(!system.volatile.includes('Built-in playbooks'), 'the playbooks never join the volatile half');
-    if (workspaceTrusted && delegationDepth === 0) {
-      assert.ok(system.stable.indexOf(PLAYBOOKS_PROMPT) < system.stable.indexOf('Project rule: tabs'), 'project rules follow, so they win');
-    }
+    assert.equal(system.stable.includes('Project rule: tabs'), workspaceTrusted);
+    assert.doesNotMatch(system.stable, /Built-in playbooks/);
+    assert.doesNotMatch(system.volatile, /Built-in playbooks/);
   }
 });

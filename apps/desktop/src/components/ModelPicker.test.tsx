@@ -86,11 +86,11 @@ it("restores model focus when a provider switch unlocks the loaded catalog", () 
   expect(screen.getByRole("option")).toHaveFocus();
 });
 
-it("points an empty library at Models & providers", () => {
+it("points an empty library at Models", () => {
   const onManageModels = vi.fn();
   render(<ModelPicker models={[]} loading={false} disabled={false} onChange={vi.fn()} onManageModels={onManageModels} />);
   fireEvent.click(screen.getByRole("button", { name: "Model" }));
-  expect(screen.getByText("No models yet. Add a model in Settings → Models & providers.")).toBeInTheDocument();
+  expect(screen.getByText("No models yet. Add a model in Settings → Models.")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Manage models & providers" }));
   expect(onManageModels).toHaveBeenCalled();
 });
@@ -118,7 +118,7 @@ it("lists each Harness provider as a provider of its own, with no Harness row ov
   expect(screen.queryByRole("option", { name: /Claude Sonnet/ })).toBeNull();
 });
 
-it("lists every model in the library, and links to Models & providers", () => {
+it("lists every model in the library, and links to Models", () => {
   const models: Model[] = [
     { modelId: "anthropic/claude-sonnet", providerId: "anthropic", displayLabel: "Claude Sonnet" },
     { modelId: "anthropic/claude-haiku", providerId: "anthropic", displayLabel: "Claude Haiku" },

@@ -42,6 +42,7 @@ export const PROVIDER_ENV: Record<string, string[]> = {
   openrouter: ["OPENROUTER_API_KEY"],
   cline: ["CLINE_API_KEY"],
   kilo: ["KILO_API_KEY"],
+  meta: ["META_API_KEY"],
   xai: ["XAI_API_KEY"],
   deepseek: ["DEEPSEEK_API_KEY"],
   groq: ["GROQ_API_KEY"],
@@ -146,19 +147,19 @@ export type AppDefaults = {
   modelId?: string;
   effort?: string;
   approvalMode?: string;
-  /** Settings → Permissions' global rules. Workspace rules are installed separately, by canonical root. */
+  /** Settings → Agent' global rules. Workspace rules are installed separately, by canonical root. */
   rules: SettingsPermissionRule[];
   /** The canonical-root rules for the workspace passed to `appDefaults`; absent when no root was given. */
   workspaceRules?: SettingsPermissionRule[];
-  /** Settings → Permissions' protected paths; absent means the defaults. */
+  /** Settings → Agent' protected paths; absent means the defaults. */
   protectedPaths?: string[];
-  /** Settings → Permissions' run limits, normalized to the shared bounds. */
+  /** Settings → Agent' run limits, normalized to the shared bounds. */
   limits?: HarnessLimits;
-  /** Settings → Permissions' post-tool hooks; absent means none. */
+  /** Settings → Agent' post-tool hooks; absent means none. */
   hooks?: UserHook[];
-  /** Settings → Permissions' post-edit diagnostics; absent means disabled. */
+  /** Settings → Agent' post-edit diagnostics; absent means disabled. */
   diagnostics?: DiagnosticsSettings;
-  /** Settings → Models & providers' fallback chain; absent means none. */
+  /** Settings → Models' fallback chain; absent means none. */
   fallbacks?: string[];
 };
 

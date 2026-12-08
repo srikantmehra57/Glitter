@@ -26,40 +26,13 @@ jobs:
         with:
           workspaces: apps/desktop/src-tauri
           cache-on-failure: true
-      # generate_context! bakes frontendDist at compile time, so the web
-      # bundle must exist before cargo builds — even for tests.
-      - name: Build web + bridge bundles
-        run: npm ci && npm run build:bridge && npm run build:ui
-      - name: Renderer chunks stay split
-        run: node scripts/check-chunks.mjs
-      # tauri-build hard-fails when the externalBin file is absent, even
-      # though debug/test builds spawn ambient node and never run the
-      # staged runtime. Stage it exactly like a release build does.
+      - run: npm ci
+      # tauri-build checks the externalBin path even in tests.
       - name: Stage bridge sidecar
         run: npm run build:sidecar -w @glitter/harness
-      # RELEASING.md counts the website build among the verify gates; a
-      # broken site used to ship undetected.
-      - name: Build website
-        run: npm run build:website
-      - name: Node tests
-        run: npm test
-        # Bound the step so a leaked handle cannot burn a full job window.
-        timeout-minutes: 20
-      - name: DOM component tests
-        run: npm run test:ui
-      - name: Typecheck
-        run: npm run typecheck
-      # `npm run verify` runs these as release gates; CI has to actually run them.
-      - name: Version manifests agree
-        run: npm run check:versions
-      - name: Dependency advisories
-        run: npm audit --audit-level=high
-      - name: Colour contrast (WCAG AA)
-        run: npm run check:contrast
-      - name: Accessibility sweep
-        run: npm run check:a11y
-      - name: Native tests (incl. mock-app shell e2e)
-        run: npm run test:native
+      - name: Run the same serial verification as local changes
+        run: npm run verify
+        timeout-minutes: 30
       - name: Clippy
         run: cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets --no-deps -- -D warnings
 

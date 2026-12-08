@@ -1,4 +1,4 @@
-import { effortTiers, isCustomProvider, type Tier } from "./providers.js";
+import { effortTiers, isCustomProvider, META_CHAT_MODEL, type Tier } from "./providers.js";
 
 /**
  * What the harness knows about one resolved model. A null value is an explicit
@@ -31,7 +31,7 @@ const OUTPUT_TOKENS = 32_000;
 const SMALL_OUTPUT_TOKENS = 8_192;
 
 /** Providers whose Chat Completions streams accept `include_usage`. */
-const STREAMING_USAGE = new Set(["openai", "openrouter", "xai", "deepseek", "groq", "google"]);
+const STREAMING_USAGE = new Set(["openai", "openrouter", "xai", "deepseek", "groq", "google", "meta"]);
 
 export function modelCapabilities(input: {
   providerId: string;
@@ -80,6 +80,7 @@ function familyContext(providerId: string, model: string): number | null {
   if (family === "openai") return /gpt-5/.test(name) ? 400_000 : /gpt-4\.1/.test(name) ? 1_047_576 : /^o\d/.test(name) ? 200_000 : /gpt-4o/.test(name) ? 128_000 : null;
   if (family === "google") return /gemini/.test(name) ? 1_048_576 : null;
   if (family === "xai") return /grok-4/.test(name) ? 256_000 : /grok-3/.test(name) ? 131_072 : null;
+  if (family === "meta" && META_CHAT_MODEL.test(name)) return 1_048_576;
   if (family === "deepseek") return 128_000;
   return null;
 }
@@ -97,6 +98,7 @@ function imageCapability(providerId: string, model: string, wire: "anthropic" | 
     ? /claude/i.test(name)
     : providerId === "openai" ? /^(gpt-4o|gpt-4\.1|gpt-5|o\d)/.test(name)
     : providerId === "google" ? /gemini/.test(name)
+    : providerId === "meta" ? META_CHAT_MODEL.test(name)
     : (providerId === "cline" || providerId === "kilo") && /^(anthropic\/.*claude|openai\/(gpt-4o|gpt-4\.1|gpt-5|o\d)|google\/gemini)/.test(name);
   return vision ? { value: true, source: "family" } : { value: null, source: "unknown" };
 }

@@ -361,6 +361,9 @@ input[type="checkbox"]:checked::before { transform: scale(1); }
 input[type="checkbox"]:disabled { cursor: default; }
 :where(button, select, input, textarea, a, [tabindex]):focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 button:disabled, select:disabled { cursor: not-allowed; opacity: 0.45; }
+/* A button busy with its own action keeps focus, so it is aria-disabled rather
+   than disabled (which blurs it). It looks the same and takes no pointer. */
+button[aria-disabled="true"] { opacity: 0.45; pointer-events: none; }
 /* The main panel takes focus from the skip link and from clicks on the transcript
    (tabIndex -1). It is a landing spot, not a control: a ring round the whole
    panel after the next keypress would read as an error. */
@@ -2100,14 +2103,14 @@ html[data-theme="light"] .boot-slab { box-shadow: inset 0 1px 0 rgba(255, 238, 2
 .turn-rail:is(:hover, :focus-within) button:hover { background: var(--hover); color: var(--ink); }
 .turn-rail:is(:hover, :focus-within) button.active { color: var(--ink); }
 .turn-rail button:focus-visible { outline-offset: -2px; }
-/* Quiet tonal shade ladder for chat sections: separation by fill, not wireframe outlines. */
-.thread-main, .dock {
+/* Tonal surfaces shared by the thread, its side panes and Settings. */
+.thread-main, .dock, .settings-dialog {
   --chat-fill: color-mix(in oklab, var(--surface-2) 60%, var(--surface-3));
   --chat-fill-strong: var(--surface-3);
   --chat-fill-recessed: color-mix(in oklab, var(--bg) 55%, var(--surface));
   --chat-fill-band: color-mix(in oklab, var(--ink) 3.2%, transparent);
 }
-html[data-theme="light"] :is(.thread-main, .dock) {
+html[data-theme="light"] :is(.thread-main, .dock, .settings-dialog) {
   --chat-fill: color-mix(in oklab, var(--bg) 52%, var(--surface));
   --chat-fill-strong: color-mix(in oklab, var(--bg) 82%, var(--surface));
   --chat-fill-recessed: var(--surface-2);

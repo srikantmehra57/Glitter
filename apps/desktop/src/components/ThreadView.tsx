@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { backgroundAgents, describeAgents, describeLive, dockedChecklist, estimateTurnTokens, hasVisibleReply, trailingWork } from "../lib/agent";
+import { backgroundAgents, describeAgents, describeLive, describeProgress, dockedChecklist, estimateTurnTokens, hasVisibleReply, trailingWork } from "../lib/agent";
 import { GitFork, MessagesSquare, ArrowDown, ArrowUpRight, TriangleAlert, Bug, CircleAlert, FlaskConical, FolderOpen, GitCompareArrows, LoaderCircle, Pencil, ScanSearch, WifiOff, X } from "lucide-react";
 import { BranchGlyph, BrowserGlyph, FolderGlyph, PanelGlyph, SearchGlyph, TerminalGlyph } from "./Glyph";
 import { SelectMenu } from "./SelectMenu";
@@ -44,7 +44,8 @@ function Activity({ thread, closing = false }: { thread: Thread; closing?: boole
   const routeFloor = route ? orchestratorRouteFloor(route) : undefined;
   const meta = [formatDuration(now - (thread.turnStartedAt ?? seen)), route ? `${orchestratorRouteLabel(route)} route${routeFloor ? " · floor" : ""}` : "", tokens, speed].filter(Boolean).join(" · ");
   const live = useMemo(() => trailingWork(thread.items), [thread.items]);
-  const label = thread.userInputs?.length ? "Waiting for your answer" : thread.pendingApproval ? "Waiting for approval" : thread.cancelRequested ? "Stopping…" : describeLive(live) ?? describeAgents(backgroundAgents(thread.items)) ?? thread.goal?.currentWork ?? "Thinking";
+  const progress = thread.config?.mode !== "plan" && thread.activeTurnId && live.length ? describeProgress(thread.items, thread.activeTurnId) : undefined;
+  const label = thread.userInputs?.length ? "Waiting for your answer" : thread.pendingApproval ? "Waiting for approval" : thread.cancelRequested ? "Stopping…" : progress ?? describeLive(live) ?? describeAgents(backgroundAgents(thread.items)) ?? thread.goal?.currentWork ?? "Thinking";
   const models = useAppStore((state) => state.models);
   const model = modelFor(models, thread.config ?? {});
   const tiers = tiersFor(model);

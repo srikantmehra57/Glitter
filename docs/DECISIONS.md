@@ -7,28 +7,34 @@ must respect. Don't log routine changes here; they belong in git history and
 
 ---
 
-### Common working practice is built into the prompt, not loaded as skills
+### Settings is seven pages, with detail one level down
 
 - **Date:** 2026-12-05
-- **Decision:** Harness carries a fixed set of playbooks in every turn's stable
-  system prompt (`harness/playbooks.ts`): engineering, debugging, code review,
-  testing with Playwright, the modern web platform, frontend design, plain
-  writing, product thinking and system design. The text is condensed and
-  written for Glitter, not copied from any skill set. It is registered after
-  the built-in tools and before skills, and project rules are appended after
-  it, so an installed skill adds depth and a repository's `AGENTS.md` wins.
-- **Why:** This practice applies to most turns. Offered only as skills, it
-  costs a tool call each time it is loaded, and a model that must decide to
-  load guidance often does not. Static text in the cached prefix is paid for
-  once per thread.
+- **Decision:** Settings has seven pages in three clusters (General,
+  Appearance · Models, Agent, Extensions · Usage, About). A page is a short
+  list of grouped rows; anything with its own list or form (a provider, Add a
+  provider, Fallback models, Orchestrator, Web search, Protected files, Allow &
+  deny rules, Run limits, Memory, Hooks, Diagnostics, Archived threads, Slash
+  commands, Keyboard shortcuts) is a sub-page reached from a row. The open
+  sub-pages are a stack in the store (`settingsStack`), and
+  `setSettingsOpen(true, tab, stack)` opens any place in the tree.
+  `lib/settingsNav.ts` names every page, sub-page and searchable setting once.
+- **Why:** Eleven pages of long, mixed cards made people hunt. A short root
+  page that shows each setting's current value answers most visits without
+  scrolling, and a sub-page gives a detailed list the whole column instead of
+  a card inside a card.
 - **Consequences:**
-  - The section is bounded by `PLAYBOOKS_MAX_CHARS` (8,000), pinned by a test,
-    because every request carries it, delegated children included. Detail
-    belongs in the bundled store skills (`playwright-testing`, `web-platform`,
-    `plain-writing`, `product-spec` and the existing ones), not here.
-  - The playbooks cannot be switched off. A user who disagrees with one writes
-    the opposite rule in `~/.glitter/AGENTS.md` or the project's `AGENTS.md`,
-    which the prompt places later and tells the model to prefer.
+  - A new setting goes on an existing page or sub-page, registers in
+    `SETTINGS_INDEX` with a `data-setting` id on its row so search can land on
+    it, and uses the row primitives in `SettingsSection.tsx`. A new page is a
+    design decision and changes `docs/DESIGN_SYSTEM.md`.
+  - Saved page names from earlier builds are mapped, not dropped
+    (`RETIRED_SETTINGS_TABS` in `lib/sessionMemory.ts`). Entries below that
+    name older pages mean: Models & providers, Providers and Orchestrator →
+    Models; Permissions and Automation → Agent; Threads and Shortcuts →
+    General; Theme → Appearance; Diagnostics → About.
+  - Messages that send people to Settings name the current path, such as
+    "Settings → Models" or "Settings → Agent".
 
 ---
 
@@ -2383,8 +2389,13 @@ must respect. Don't log routine changes here; they belong in git history and
   way an approval does. A model reply that asks ends its turn: the question,
   with the other results of the same batch, is written to the session log, and
   the thread is idle with the question card showing. The answer becomes that
-  call's result and a new turn continues from it. Declining or explaining
-  continues too, with a result that says so, so the history stays valid.
+  call's result and a new turn continues from it. Written explanations can
+  continue the task. Declining a required Build question stops its task.
+- **Build decisions:** The agent reports progress as live assistant text and
+  asks about material choices the user has left open before making changes.
+  A Build reply with `ask_user` skips the other tools in that reply. Queued
+  turns wait for the required question to settle. After an answer the model
+  can issue fresh tool calls based on the decision.
 - **Why:** A question can wait for hours. Holding a turn, a provider stream
   and an abort controller open for that long is fragile, and a 10-minute
   expiry like approvals have would throw the question away. A logged question
@@ -2984,3 +2995,32 @@ must respect. Don't log routine changes here; they belong in git history and
   closed; the receipt is durable and the CLI prints that fact. A custom
   `GLITTER_HARNESS_DIR` has no native assets unless the desktop also uses that
   store.
+
+### Squircle corners in WebKit come from a build-time clip
+
+- **Date:** 2026-12-05
+- **Decision:** Every rounded corner is the CSS `squircle` at the "Continuous"
+  token values in both engines. Chromium draws it with `corner-shape`; macOS
+  WebKit, which Glitter ships in and which has no `corner-shape` (checked on
+  macOS 27.2), gets it from `apps/desktop/squircle.mjs`, a PostCSS pass in the
+  Vite build. After each rule that sets a radius it inserts a twin, behind
+  `@supports (not (corner-shape: squircle)) and (clip-path: shape(…))`, that
+  shrinks the circular radius to 0.53 of the squircle's and records the four
+  corners in registered, non-inheriting `--sq-*` properties. One
+  zero-specificity `:where(…)` rule clips those elements with a `shape()` that
+  spans 9999px past the box and removes only the four slivers between that
+  circle and the squircle. A single cubic per corner fits the superellipse to
+  0.5% of the radius; WebKit's output matches Chromium's native squircle to
+  anti-aliasing.
+- **Reason:** A mask was tried first, but WebKit clips a masked element to its
+  border box even with `mask-clip: no-clip`, which drops shadows, focus rings
+  and overflowing menus. A clip that reaches past the box keeps all three, and
+  because the circle sits inside the squircle (at most 0.022 of the radius
+  away), borders and shadows still trace the curve. Doing it at build time
+  needs no runtime script and no change to any component.
+- **Consequences:** Each rounded element becomes a stacking context in WebKit
+  (clip-path), and content that crosses an element's own corner loses a sliver
+  under 0.5px. A rule that sets its own `clip-path` keeps it and is not curved.
+  A circle that is round by size rather than by `50%` must join the
+  `corner-shape: round` list, which also resets the polyfill. When WebKit ships
+  `corner-shape`, the twins switch themselves off and the pass can be removed.

@@ -39,6 +39,20 @@ describe("thread layout", () => {
     expect(screen.getByRole("region", { name: "Plan" }).closest(".conversation")).not.toBeNull();
   });
 
+  it("shows the latest Build update in the working line while the activity stays folded", () => {
+    const [thread] = useAppStore.getState().threads;
+    seedStore({ threads: [{ ...thread, config: { mode: "build" }, items: [...thread.items,
+      { itemId: "older", kind: "agentMessage", turnId: "t", status: "completed", text: "I’ll trace how the cache is populated." },
+      { itemId: "read", kind: "toolCall", turnId: "t", status: "completed", tool: "read_file" },
+      { itemId: "progress", kind: "agentMessage", turnId: "t", status: "completed", text: "I found a stale cache entry.\n\nI’ll check how it is invalidated." },
+      { itemId: "test", kind: "toolCall", turnId: "t", status: "inProgress", tool: "read_file" },
+    ] }] });
+    const { container } = render(<ThreadView />);
+    expect(container.querySelector(".trace-head")).toHaveAttribute("aria-expanded", "false");
+    expect(container.querySelector(".working-label")).toHaveTextContent("I found a stale cache entry.");
+    expect(screen.queryByText("I’ll check how it is invalidated.")).toBeNull();
+  });
+
   it("keeps a stopped checklist through a quick follow-up, then drops it once a second planned task writes its own", () => {
     const first = useAppStore.getState().threads[0];
     const history = first.items.map((item) => item.plan ? { ...item, status: "cancelled", plan: [

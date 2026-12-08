@@ -33,6 +33,8 @@ export type PendingQuestion = {
   /** The transcript item's identity fields, to complete it when the answer arrives. */
   item: Record<string, unknown>;
   questions: Question[];
+  /** Build questions stop their task when the user declines. */
+  requiresAnswer?: boolean;
   intent?: UserInputIntent;
   /** A Builder question completes in its own session, not the thread history. */
   target?: "builder";
@@ -247,7 +249,9 @@ export function settlement(pending: PendingQuestion, response: UserInputResponse
     return { output: `The user did not choose an answer. They wrote instead:\n${reply}`, summary: `Explained: ${reply}`, outcome: "clarified", continueTurn: true };
   }
   if (response.action === "cancel") {
+    if (pending.requiresAnswer) return { output: "The user declined to answer. Stop work that depends on this choice unless the user later gives direction.", summary: "Declined to answer", outcome: "cancelled", continueTurn: false };
     return { output: "The user declined to answer. Go on with your best judgment and say what you assumed, or stop if you cannot.", summary: "Declined to answer", outcome: "cancelled", continueTurn: true };
   }
-  return { output: "The user did not answer and sent a new message instead. If that message answers the question, use it.", summary: "Not answered", outcome: "superseded", continueTurn: false };
+  const direction = pending.requiresAnswer ? " Leave changes that depend on the choice pending until the user gives direction." : "";
+  return { output: `The user did not answer and sent a new message instead. If that message answers the question, use it.${direction}`, summary: "Not answered", outcome: "superseded", continueTurn: false };
 }

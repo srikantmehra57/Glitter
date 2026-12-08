@@ -29,7 +29,7 @@ const { mcpServerNameProblem, mcpServerSummary, parseMcpArguments, parseMcpKeyVa
 const { entryKey, normalizeEntry, normalizeLibrary, seedFromSessions } = await bundle('packages/glitter-harness/src/harness/library.ts');
 const { extensionArt, EXTENSION_TONES } = await bundle('apps/desktop/src/lib/extensionArt.ts');
 const { readGithubSource, componentSummary, unsupportedSummary, discoverRows, installedFromMarketplace, pluginTitle, selectableParts, FEATURED_SOURCES } = await bundle('apps/desktop/src/lib/pluginLibrary.ts');
-const { SETTINGS_NAV_GROUPS, SETTINGS_TAB_LABELS, SETTINGS_TAB_COPY, settingsTabsMatching } = await bundle('apps/desktop/src/lib/settingsNav.ts');
+const { SETTINGS_NAV_GROUPS, SETTINGS_TAB_LABELS, SETTINGS_TAB_COPY, SETTINGS_INDEX, SETTINGS_SUBPAGES, settingsTabsMatching, settingsSearch, settingsEntryPath } = await bundle('apps/desktop/src/lib/settingsNav.ts');
 const { SETTINGS_TABS } = await bundle('apps/desktop/src/lib/types.ts');
 
 test('groups transcript items into agent runs by turnId', () => {
@@ -373,9 +373,9 @@ test('sidebar density and reduced motion persist safely and can be found in Appe
   assert.equal(saved.reduceMotion, true);
   assert.equal(settingsFields({ ...DEFAULT_SETTINGS, sidebarDensity: 'dense' }).sidebarDensity, 'standard');
   assert.equal(settingsFields({ ...DEFAULT_SETTINGS, reduceMotion: 'yes' }).reduceMotion, false);
-  assert.ok(settingsTabsMatching('zoom').includes('Theme'));
-  assert.deepEqual(settingsTabsMatching('reduce motion'), ['Theme']);
-  assert.deepEqual(settingsTabsMatching('compact'), ['Theme']);
+  assert.ok(settingsTabsMatching('zoom').includes('Appearance'));
+  assert.deepEqual(settingsTabsMatching('reduce motion'), ['Appearance']);
+  assert.deepEqual(settingsTabsMatching('compact'), ['Appearance']);
   const css = readFileSync('apps/desktop/src/styles.css', 'utf8');
   assert.ok(css.includes('html[data-sidebar-density="comfortable"] .sidebar { --sidebar-row-height: 34px; }'));
   assert.ok(css.includes('html[data-sidebar-density="compact"] .sidebar { --sidebar-row-height: 26px; }'));
@@ -405,10 +405,10 @@ test('the interface font is an available sans-serif, and an unknown choice stays
   assert.equal(resolveTheme({ ...base, uiFont: 'helvetica' }, desktop).properties['--font-sans'], UI_FONT_STACKS.helvetica);
   assert.equal(resolveTheme({ ...base, uiFont: 'inter' }, desktop).properties['--font-sans'], UI_FONT_STACKS.inter);
   assert.equal(resolveTheme({ ...base, uiFont: 'googleSans' }, desktop).properties['--font-sans'], UI_FONT_STACKS.googleSans);
-  assert.ok(settingsTabsMatching('helvetica').includes('Theme'));
-  assert.ok(settingsTabsMatching('futura').includes('Theme'));
-  assert.ok(settingsTabsMatching('inter').includes('Theme'));
-  assert.ok(settingsTabsMatching('google').includes('Theme'));
+  assert.ok(settingsTabsMatching('helvetica').includes('Appearance'));
+  assert.ok(settingsTabsMatching('futura').includes('Appearance'));
+  assert.ok(settingsTabsMatching('inter').includes('Appearance'));
+  assert.ok(settingsTabsMatching('google').includes('Appearance'));
   assert.deepEqual(settingsTabsMatching('new york'), []);
   assert.deepEqual(settingsTabsMatching('serif'), []);
 });
@@ -435,15 +435,16 @@ test('prompt history normalizes older saves and keeps the last 50 per workspace'
   assert.deepEqual(loaded.promptHistory.bad, []);
 });
 
-test('settings navigation survives memory persistence, migrates About, and falls back to Models & providers', async () => {
+test('settings navigation survives memory persistence, maps retired pages onto the new ones, and falls back to General', async () => {
   let saved;
   const memory = new SessionMemoryPersistence({ get: async () => saved, set: async (_key, value) => { saved = value; }, save: async () => {} });
-  assert.equal((await memory.load()).settingsTab, 'Models & providers');
-  await memory.save(normalizeMemory({ settingsTab: 'Automation' }));
-  assert.equal((await memory.load()).settingsTab, 'Automation');
-  assert.equal(normalizeMemory({ settingsTab: 'About' }).settingsTab, 'Diagnostics');
-  assert.equal(normalizeMemory({ settingsTab: 'Missing' }).settingsTab, 'Models & providers');
-  assert.equal(normalizeMemory({ settingsTab: null }).settingsTab, 'Models & providers');
+  assert.equal((await memory.load()).settingsTab, 'General');
+  await memory.save(normalizeMemory({ settingsTab: 'Agent' }));
+  assert.equal((await memory.load()).settingsTab, 'Agent');
+  assert.equal(normalizeMemory({ settingsTab: 'Automation' }).settingsTab, 'Agent');
+  assert.equal(normalizeMemory({ settingsTab: 'Diagnostics' }).settingsTab, 'About');
+  assert.equal(normalizeMemory({ settingsTab: 'Missing' }).settingsTab, 'General');
+  assert.equal(normalizeMemory({ settingsTab: null }).settingsTab, 'General');
 });
 
 test('dock width normalizes saved values and stays in bounds on screen', () => {
@@ -1076,9 +1077,9 @@ test('Discover merges the bundled store with every source, filtered by kind, sou
   assert.equal(discoverRows(entries, null, '', 'all', 'all').length, 3, 'no library yet still shows the store');
 });
 
-test('every Settings page has one name, one group and a line under its title, and search finds it', () => {
-  const grouped = SETTINGS_NAV_GROUPS.flatMap((group) => group.tabs);
-  assert.deepEqual([...grouped].sort(), [...SETTINGS_TABS].sort(), 'each page sits in exactly one group');
+test('every Settings page has one name, one cluster and a line under its title, and search finds it', () => {
+  const grouped = SETTINGS_NAV_GROUPS.flat();
+  assert.deepEqual([...grouped].sort(), [...SETTINGS_TABS].sort(), 'each page sits in exactly one cluster');
   assert.equal(new Set(grouped).size, grouped.length);
   for (const tab of SETTINGS_TABS) {
     assert.ok(SETTINGS_TAB_LABELS[tab], `${tab} has a name`);
@@ -1086,18 +1087,33 @@ test('every Settings page has one name, one group and a line under its title, an
   }
   assert.ok(!SETTINGS_TABS.includes('Account') && !SETTINGS_TABS.includes('Agents'), 'no external agent pages remain');
   assert.deepEqual(settingsTabsMatching(''), [...SETTINGS_TABS]);
-  assert.ok(settingsTabsMatching('api key').includes('Models & providers'));
-  assert.ok(settingsTabsMatching('test latency').includes('Models & providers'));
-  assert.ok(settingsTabsMatching('slash').includes('Shortcuts'));
+  assert.ok(settingsTabsMatching('api key').includes('Models'));
+  assert.ok(settingsTabsMatching('fallback').includes('Models'));
+  assert.ok(settingsTabsMatching('slash').includes('General'));
+  assert.ok(settingsTabsMatching('spend cap').includes('Agent'));
   assert.deepEqual(settingsTabsMatching('zzzz'), []);
 });
 
-test('a remembered Account, Agents or Providers page opens Models & providers, where the built-in agent is set up', () => {
-  assert.equal(normalizeMemory({ settingsTab: 'Account' }).settingsTab, 'Models & providers');
-  assert.equal(normalizeMemory({ settingsTab: 'Agents' }).settingsTab, 'Models & providers');
-  assert.equal(normalizeMemory({ settingsTab: 'Providers' }).settingsTab, 'Models & providers');
-  assert.equal(normalizeMemory({ settingsTab: 'Theme' }).settingsTab, 'Theme');
-  assert.equal(normalizeMemory({ settingsTab: 'Gone' }).settingsTab, 'Models & providers');
+test('settings search ranks names first, says where each result lives, and every sub-page it opens exists', () => {
+  assert.equal(settingsSearch('run')[0].id, 'limits');
+  assert.equal(settingsEntryPath(settingsSearch('run limits')[0]), 'Agent');
+  assert.equal(settingsEntryPath(settingsSearch('chatgpt')[0]), 'Models');
+  assert.deepEqual(settingsSearch('   '), []);
+  assert.equal(new Set(SETTINGS_INDEX.map((entry) => entry.id)).size, SETTINGS_INDEX.length, 'ids are unique, so a row can be flashed');
+  for (const entry of SETTINGS_INDEX) {
+    for (const page of entry.stack ?? []) {
+      assert.ok(page.startsWith('provider:') || page.startsWith('connect:') || SETTINGS_SUBPAGES[page], `${entry.id} opens ${page}`);
+      if (SETTINGS_SUBPAGES[page]) assert.equal(SETTINGS_SUBPAGES[page].tab, entry.tab, `${page} sits on ${entry.tab}`);
+    }
+  }
+});
+
+test('a remembered page from the old Settings opens the page that now holds its settings', () => {
+  for (const [old, now] of [['Account', 'Models'], ['Agents', 'Models'], ['Providers', 'Models'], ['Models & providers', 'Models'], ['Orchestrator', 'Models'], ['Permissions', 'Agent'], ['Threads', 'General'], ['Shortcuts', 'General'], ['Theme', 'Appearance']]) {
+    assert.equal(normalizeMemory({ settingsTab: old }).settingsTab, now, old);
+  }
+  assert.equal(normalizeMemory({ settingsTab: 'Appearance' }).settingsTab, 'Appearance');
+  assert.equal(normalizeMemory({ settingsTab: 'Gone' }).settingsTab, 'General');
 });
 
 test('a derived thread title drops attachment markers and keeps the words', () => {
@@ -1135,9 +1151,9 @@ test('permission rules normalize to what the native side accepts and stay findab
   assert.deepEqual(settingsFields(DEFAULT_SETTINGS).harnessRules, []);
   assert.deepEqual(settingsFields({ ...DEFAULT_SETTINGS, workspaceHarnessRules: { '/repo': rules, relative: rules, '/other': [] } }).workspaceHarnessRules, { '/repo': normalized });
   assert.deepEqual(settingsFields({ ...DEFAULT_SETTINGS, workspaceHarnessRules: null }).workspaceHarnessRules, {});
-  assert.ok(settingsTabsMatching('workspace rules').includes('Permissions'));
-  assert.ok(settingsTabsMatching('project rules').includes('Permissions'));
-  for (const query of ['rules', 'denylist', 'always allow', 'permission rules']) assert.ok(settingsTabsMatching(query).includes('Permissions'), query);
+  assert.ok(settingsTabsMatching('workspace rules').includes('Agent'));
+  assert.ok(settingsTabsMatching('project rules').includes('Agent'));
+  for (const query of ['rules', 'denylist', 'always allow', 'permission rules']) assert.ok(settingsTabsMatching(query).includes('Agent'), query);
 
   // Run limits (L8): clamped to the shared bounds on load, garbage falls back to defaults.
   const limits = { maxSteps: 40, maxSubagentSteps: 5, approvalTtlMs: 45_000, retryElapsedMs: 60_000 };
@@ -1148,5 +1164,5 @@ test('permission rules normalize to what the native side accepts and stay findab
     assert.equal(Number.isFinite(normalized.maxSteps), true);
     assert.equal(normalized.maxSubagentSteps >= 1 && normalized.maxSubagentSteps <= 100, true);
   }
-  for (const query of ['steps limit', 'retry', 'unattended']) assert.ok(settingsTabsMatching(query).includes('Permissions'), query);
+  for (const query of ['steps limit', 'retry', 'unattended']) assert.ok(settingsTabsMatching(query).includes('Agent'), query);
 });

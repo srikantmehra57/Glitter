@@ -51,7 +51,7 @@ function runShortcut(id: ShortcutId) {
   switch (id) {
     case "palette": state.setPaletteOpen(true); break;
     case "settings": state.setSettingsOpen(true); break;
-    case "shortcuts": state.setSettingsOpen(true, "Shortcuts"); break;
+    case "shortcuts": state.setSettingsOpen(true, "General", ["shortcuts"]); break;
     case "open-workspace": void state.chooseProject(); break;
     case "toggle-sidebar": state.setSidebarCollapsed(!state.sidebarCollapsed); break;
     case "toggle-changes":

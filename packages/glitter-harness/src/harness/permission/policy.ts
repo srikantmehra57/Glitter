@@ -18,7 +18,7 @@ export type PolicyInput = {
   mode: ApprovalMode;
   planMode: boolean;
   grants: readonly Grant[];
-  /** The protected-path pattern an edit's path falls under (Settings → Permissions), if any. */
+  /** The protected-path pattern an edit's path falls under (Settings → Agent), if any. */
   protectedPath?: (path: string) => string | undefined;
 };
 

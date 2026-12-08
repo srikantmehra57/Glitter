@@ -455,7 +455,7 @@ function ComposerView({ above }: { above?: ReactNode }) {
   const setOrchestratorMode = (enabled: boolean) => {
     if (!enabled) { void s.setSessionConfig({ orchestrator: null }); return; }
     // Incomplete roles cannot route a turn: the model chip leads to Settings.
-    if (!settingsOrchestrator) { s.setSettingsOpen(true, "Orchestrator"); return; }
+    if (!settingsOrchestrator) { s.setSettingsOpen(true, "Models", ["orchestrator"]); return; }
     void s.setSessionConfig({ orchestrator: settingsOrchestrator });
   };
   const chooseGoal = (goal: OrchestratorGoal) => {
@@ -506,7 +506,7 @@ function ComposerView({ above }: { above?: ReactNode }) {
           <div className="composer-status" role="status">
             {chatGptLimited ? <span className="status-issue"><span>ChatGPT plan usage limit reached</span><ChatGptUsageLink primary /></span>
               : chatGptModel && chatGptConnected ? <span className="status-plan"><span>Using ChatGPT plan</span><ChatGptUsageLink /></span>
-                : chatGptModel ? <span className="status-issue"><span>Connect your ChatGPT plan to use this model.</span><button type="button" className="text-btn" onClick={() => s.setSettingsOpen(true, "Models & providers")}>Open Settings</button></span> : null}
+                : chatGptModel ? <span className="status-issue"><span>Connect your ChatGPT plan to use this model.</span><button type="button" className="text-btn" onClick={() => s.setSettingsOpen(true, "Models", [`provider:${CHATGPT_PROVIDER_ID}`])}>Open Settings</button></span> : null}
             {!s.booting && (s.modelsError || (!s.modelsLoading && !s.models.length)) ? <span className="status-issue"><span>{s.modelsError || "No models found."}</span><button className="ghost-btn small" onClick={() => void s.refreshModels().catch((error) => useAppStore.setState({ modelsError: describeError("Could not load models", error) }))}>Retry</button></span> : null}
             {canContinue && !thread?.hasItems ? <span className="status-actions">
               <button className="ghost-btn small" onClick={() => void s.continueThread()}><Play size={11} />Continue</button>
@@ -799,11 +799,11 @@ function ComposerView({ above }: { above?: ReactNode }) {
               title={thread?.configPending ? "Applying your last change…" : lockReason}
               onChange={(next) => void s.setSessionConfig({ modelId: next.modelId, providerId: next.providerId })}
               onRescan={async () => { await s.refreshDetection(); await s.refreshModels(true); }}
-              onManageModels={() => s.setSettingsOpen(true, "Models & providers")}
+              onManageModels={() => s.setSettingsOpen(true, "Models")}
               orchestrator={orchestrator}
               orchestratorReady={Boolean(settingsOrchestrator)}
               onOrchestratorChange={setOrchestratorMode}
-              onManageOrchestrator={() => s.setSettingsOpen(true, "Orchestrator")}
+              onManageOrchestrator={() => s.setSettingsOpen(true, "Models", ["orchestrator"])}
             />
             {/* Orchestrator replaces effort with its goal in the same footprint. */}
             {orchestrator ? (

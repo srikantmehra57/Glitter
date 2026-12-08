@@ -15,14 +15,6 @@ superseded, including the retired Muse and ACP integrations.
 
 ### Added
 
-- **Built-in playbooks.** Harness now works from a built-in set of practices on
-  every turn, without loading a skill: understanding code before changing it,
-  minimal verified changes, root-cause debugging, correctness-first review,
-  stable Playwright tests, current web platform features and Core Web Vitals,
-  deliberate frontend design, plain writing without the tells of generated
-  text, product specs and system design. Your own and your project's
-  `AGENTS.md` still take precedence.
-
 - **Four new skills in the store.** Playwright testing, Modern web platform,
   Plain writing and Product spec give the agent depth on demand. The Frontend
   bundle now includes Modern web platform and Playwright testing, and Docs and
@@ -216,6 +208,27 @@ superseded, including the retired Muse and ACP integrations.
   stays unpriced rather than guessed.
 
 ### Changed
+
+- **Settings icons.** The rail, search results, page headings and setting
+  rows use bare monochrome symbols with Glitter's shared stroke weights.
+
+- **Squircle corners in the Mac app.** Every rounded surface, from the
+  composer and popovers to buttons, rows, cards and icons, now has
+  Apple-style continuous corners in the installed app, not only in the
+  browser preview. Circles and pill switches stay round.
+
+- **A new Settings, rebuilt from the ground up.** Seven pages instead of
+  eleven: General, Appearance, Models, Agent, Extensions, Usage and About.
+  Each page is a short list of rows that say what they are and what they are
+  set to; anything detailed (a provider, Run limits, Memory, Keyboard
+  shortcuts, Archived threads) is one click away on its own page, with **Back**
+  in the top bar. Search lands on the setting itself and highlights it. Models
+  lists your providers first: open one to see its models, test them, browse its
+  catalog or change its connection, and **Add a provider** is one list with a
+  search. The Agent page puts approvals, safety, limits and memory together.
+  Every change still saves as you make it, and **Done** (or Esc) closes
+  Settings. A page you had open in an older build opens the page that now
+  holds its settings.
 
 - **Replies write themselves smoothly.** Streamed text no longer lands in
   bursts or shakes the thread. It is revealed at a steady reading pace, whole
@@ -464,6 +477,9 @@ superseded, including the retired Muse and ACP integrations.
 
 ### Fixed
 
+- **Agent startup after a local release build.** The build embeds the bridge
+  checksum from the current checkout. A missing script stops packaging before
+  an unusable app can be installed.
 - **A running turn shows only what matters.** Tool calls, thoughts and notes fold
   into one Activity row while the agent works, instead of piling up as rows. The
   checklist, the live status line and the agent's answer carry the progress.
@@ -486,6 +502,10 @@ superseded, including the retired Muse and ACP integrations.
 - **Stale plan after Continue.** When a stopped task is continued, its unfinished
   Plan card no longer stays behind in the thread beside the new live plan.
   Finished plans remain as history.
+- **Continue restores checklist progress.** The new turn starts from saved
+  checklist rows, including after reopening the app. A turn that makes
+  checklist progress can still reconcile its steps at the step limit, and a
+  final checklist update leaves room for the agent to report its result.
 - **Browser verification.** Glitter can use Chromium from existing Playwright
   caches and shows setup guidance when it cannot find a browser. The pane starts
   streaming as soon as its first page opens. Workspace removal closes its draft

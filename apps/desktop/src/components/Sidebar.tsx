@@ -723,7 +723,7 @@ export function Sidebar({ onOpenThreads }: { onOpenThreads?: () => void } = {}) 
     : checking ? { tone: "idle", label: "Starting the agent…" }
     : s.offline ? { tone: "bad", label: "Offline" }
     : ready.length ? null
-    : { tone: "warn", label: "Add a provider key", tab: "Models & providers" };
+    : { tone: "warn", label: "Add a provider key", tab: "Models" };
   const statusTitle = undefined;
   const profileName = s.preview ? "Preview" : "Profile";
   const profileDetail = s.preview ? "Demo data" : "Preferences on this Mac";
@@ -734,7 +734,7 @@ export function Sidebar({ onOpenThreads }: { onOpenThreads?: () => void } = {}) 
     if (item.id !== s.selectedWorkspaceId) void s.selectWorkspace(item.id);
     newThread();
   };
-  const openSettings = (tab?: SettingsTab) => { setProfileOpen(false); s.setSettingsOpen(true, tab); };
+  const openSettings = (tab?: SettingsTab, stack?: string[]) => { setProfileOpen(false); s.setSettingsOpen(true, tab, stack); };
   const searchShown = s.threadSearchOpen || Boolean(s.threadSearch);
   const closeWorkspaceMenu = (id: string) => {
     setWsMenu(null);
@@ -862,7 +862,7 @@ export function Sidebar({ onOpenThreads }: { onOpenThreads?: () => void } = {}) 
       <div className="section-label">
         <span>Workspaces</span>
         <span className="section-actions">
-          {archivedCount ? <button className="icon-btn small" aria-label={`Archived threads (${archivedCount})`} data-tooltip="Archived threads" onClick={() => s.setSettingsOpen(true, "Threads")}><Archive size={13} /></button> : null}
+          {archivedCount ? <button className="icon-btn small" aria-label={`Archived threads (${archivedCount})`} data-tooltip="Archived threads" onClick={() => s.setSettingsOpen(true, "General", ["archived"])}><Archive size={13} /></button> : null}
           <button className="icon-btn small" aria-label="Open workspace" data-tooltip={`Open workspace  ${shortcutText("open-workspace")}`} data-tooltip-align="end" onClick={() => void s.chooseProject()}><PlusGlyph size={14} /></button>
         </span>
       </div>
@@ -1026,9 +1026,9 @@ export function Sidebar({ onOpenThreads }: { onOpenThreads?: () => void } = {}) 
                   <span className="profile-menu-copy"><strong>{profileName}</strong><span>{profileDetail}</span></span>
                 </div>
                 <div className="menu-sep" aria-hidden="true" />
-                <button type="button" role="menuitem" onClick={() => openSettings("Theme")}><Palette size={13} aria-hidden="true" />App theme</button>
+                <button type="button" role="menuitem" onClick={() => openSettings("Appearance")}><Palette size={13} aria-hidden="true" />App theme</button>
                 <button type="button" role="menuitem" onClick={() => openSettings("Usage")}><ChartColumn size={13} aria-hidden="true" />Usage stats</button>
-                <button type="button" role="menuitem" onClick={() => openSettings("Shortcuts")}><Keyboard size={13} aria-hidden="true" />Commands &amp; shortcuts</button>
+                <button type="button" role="menuitem" onClick={() => openSettings("General", ["shortcuts"])}><Keyboard size={13} aria-hidden="true" />Keyboard shortcuts</button>
                 <button type="button" role="menuitem" onClick={() => openSettings()}><SettingsGlyph size={13} />Settings<span className="menu-hint">{shortcutText("settings")}</span></button>
               </div>
             ) : null}

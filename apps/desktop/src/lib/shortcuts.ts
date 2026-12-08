@@ -1,5 +1,5 @@
 /**
- * Every keyboard shortcut the app answers to, in one list. Settings → Shortcuts
+ * Every keyboard shortcut the app answers to, in one list. Settings → General → Keyboard shortcuts
  * (also the sheet behind the shortcut key) renders it, the key handler and the
  * native menu take their bindings from it, and the user's overrides are checked
  * against it. A binding added anywhere else is invisible to all three.

@@ -489,7 +489,7 @@ struct ChatGptSignOutParams {
     account_id: String,
 }
 
-/// Settings → Permissions' rules for the built-in agent. The bridge parses the
+/// Settings → Agent' rules for the built-in agent. The bridge parses the
 /// pattern; here only the effect is closed and the list and each rule bounded.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -498,7 +498,7 @@ struct HarnessRulesParams {
     rules: Vec<PermissionRuleParam>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     grant_id: Option<String>,
-    /// Settings → Permissions' protected paths. Absent keeps the bridge's
+    /// Settings → Agent' protected paths. Absent keeps the bridge's
     /// current set (the defaults). Each one is a workspace-relative glob.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     protected_paths: Option<Vec<String>>,
@@ -524,7 +524,7 @@ const RULE_LIMIT: usize = 300;
 const PROTECTED_PATHS_LIMIT: usize = 100;
 const PROTECTED_PATH_LIMIT: usize = 200;
 
-/// Settings → Permissions' post-tool hooks for the built-in agent. Each runs a
+/// Settings → Agent' post-tool hooks for the built-in agent. Each runs a
 /// shell command in the workspace sandbox after a matching tool finishes.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -533,7 +533,7 @@ struct HarnessHooksParams {
     hooks: Vec<HookParam>,
 }
 
-/// Settings → Models & providers' ordered fallback chain for manual threads.
+/// Settings → Models' ordered fallback chain for manual threads.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct HarnessFallbacksParams {
@@ -548,7 +548,7 @@ struct HookParam {
     command: String,
 }
 
-/// Settings → Permissions' post-edit diagnostics for the built-in agent. Each
+/// Settings → Agent' post-edit diagnostics for the built-in agent. Each
 /// command runs in the workspace sandbox after an edit to a matching file.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -578,7 +578,7 @@ const DIAGNOSTIC_EXTENSIONS_LIMIT: usize = 10;
 const DIAGNOSTIC_EXTENSION_LIMIT: usize = 16;
 const DIAGNOSTIC_COMMAND_LIMIT: usize = 4096;
 
-/// Settings → Permissions' run limits for the built-in agent. The same bounds
+/// Settings → Agent' run limits for the built-in agent. The same bounds
 /// live in the bridge (`harness/host.ts`) and in the renderer's
 /// `HARNESS_LIMITS_BOUNDS` (`lib/types.ts`); the desktop DTO refuses anything
 /// outside them before the bridge ever sees it.
@@ -610,7 +610,7 @@ fn check_limit(method: &str, name: &str, value: u64, (min, max): (u64, u64)) -> 
     Ok(())
 }
 
-/// Settings → Orchestrator's role check: one probe against one Harness model.
+/// Settings → Models → Orchestrator's role check: one probe against one Harness model.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct OrchestratorProbeParams {
@@ -770,6 +770,8 @@ struct SendTurnParams {
     /// This message's override from the goal popover.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     forced_shape: Option<RouteShape>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    continue_task: Option<bool>,
 }
 
 /// A structured skill invocation: the host resolves the selector.
@@ -1945,6 +1947,7 @@ mod tests {
             ("sendTurn", json!({ "sessionId": "s-1", "text": "hi", "reasoningEffort": "none", "images": [{ "mediaType": "image/png", "base64Data": "aGk=" }], "clientTurnId": "t-1" })),
             ("sendTurn", json!({ "agentId": "harness", "sessionId": "s-1", "text": "", "images": [] })),
             ("sendTurn", json!({ "sessionId": "s-1", "text": "later", "ifBusy": "queue" })),
+            ("sendTurn", json!({ "sessionId": "s-1", "text": "Continue", "continueTask": true })),
             ("sendTurn", json!({ "sessionId": "s-1", "text": "", "skill": { "selector": "fix-bug", "arguments": "auth.ts" } })),
             ("sendTurn", json!({ "agentId": "harness", "sessionId": "h-1", "text": "hi", "forcedShape": "direct-small" })),
             ("setOrchestrator", json!({ "agentId": "harness", "sessionId": "h-1" })),
@@ -2054,6 +2057,7 @@ mod tests {
     fn wrong_types_and_shapes_are_rejected() {
         assert!(validate_params("sendTurn", &json!({ "sessionId": 42, "text": "t" })).is_err());
         assert!(validate_params("sendTurn", &json!({ "sessionId": "s", "text": ["t"] })).is_err());
+        assert!(validate_params("sendTurn", &json!({ "sessionId": "s", "text": "t", "continueTask": "true" })).is_err());
         assert!(validate_params("listSessions", &json!({ "limit": "many" })).is_err());
         assert!(validate_params("listModels", &json!({ "refresh": "true" })).is_err());
         assert!(validate_params("listSessions", &json!({ "limit": 1.5 })).is_err());

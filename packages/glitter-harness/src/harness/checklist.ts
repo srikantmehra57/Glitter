@@ -1,3 +1,5 @@
+import { GENERIC_CONTINUE_PROMPT, HARNESS_CONTINUE_PROMPT } from "../protocol.js";
+
 /** todo_write replaces the full list. One transcript id keeps every revision
  * at the first update's position in the journal, including on replay or fork. */
 export function checklistItem(turnId: string, todos: Array<{ content: string; status: string }>) {
@@ -21,6 +23,46 @@ export function checklistRows(todos: unknown): Array<{ content: string; status: 
     const status = "status" in row && (row.status === "in_progress" || row.status === "completed") ? row.status : "pending";
     return [{ content: row.content, status }];
   });
+}
+
+/** A saved Continue may predate checklist carryover. Walk past such turns only. */
+function lastTaskChecklist(items: Array<Record<string, unknown>>, turnId: string) {
+  let target: string | undefined = turnId;
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const item = items[index];
+    if (typeof item.turnId !== "string") continue;
+    target ??= item.turnId;
+    if (item.turnId !== target) continue;
+    if (item.kind === "taskChecklist") return item;
+    if (item.kind === "userMessage" && item.itemId === `${target}:user`) {
+      if (item.text !== GENERIC_CONTINUE_PROMPT && item.text !== HARNESS_CONTINUE_PROMPT) break;
+      target = undefined;
+    }
+  }
+  return undefined;
+}
+
+/** Read the latest task's open checklist from the transcript, including legacy projections. */
+export function unfinishedChecklist(items: Array<Record<string, unknown>>, turnId: string | undefined) {
+  const saved = turnId && lastTaskChecklist(items, turnId);
+  if (!saved || !Array.isArray(saved.plan)) return undefined;
+  const rows = checklistRows(saved.plan.map((row: unknown) => {
+    if (!row || typeof row !== "object" || !("text" in row) || !("status" in row)) return undefined;
+    return { content: row.text, status: row.status === "inProgress" ? "in_progress" : row.status };
+  }));
+  return rows.some((row) => row.status !== "completed") ? { saved, rows } : undefined;
+}
+
+export function checklistContinuation(rows: ReturnType<typeof checklistItem>["plan"]): string {
+  const open = rows.filter((row) => row.status !== "completed");
+  const done = rows.filter((row) => row.status === "completed");
+  const describe = (group: typeof rows) => group.slice(0, 12).map((row) => `- ${JSON.stringify(row.text.slice(0, 200))}`);
+  return [
+    "The user chose to continue the previous task. This is its saved checklist.",
+    `Remaining (${open.length}):`, ...describe(open),
+    `Completed (${done.length}):`, ...describe(done),
+    "Resume the remaining work using the recorded results and current workspace state. Use todo_write to keep the full checklist accurate as you work.",
+  ].join("\n");
 }
 
 /** How many times one turn is sent back to finish its open checklist steps. */

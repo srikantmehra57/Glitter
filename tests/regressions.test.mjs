@@ -490,6 +490,26 @@ test('an agent process exit invalidates opened sessions and says so once', async
   assert.deepEqual(store.getState().threads[0].userInputs, []);
 });
 
+test('Continue reconnects an interrupted Harness thread before resuming the task', async () => {
+  const store = await frontendStore({}, true);
+  const calls = [];
+  globalThis.storeBridge = async (method, params) => {
+    calls.push([method, params]);
+    return method === 'sendTurn' ? { turnId: 'next' } : {};
+  };
+  store.setState({ preview: false, selectedWorkspaceId: 'w', selectedSessionId: 's',
+    workspaces: [{ id: 'w', path: '/repo', name: 'repo', grantId: 'w-grant' }],
+    threads: [{ ...thread('s', '/repo'), agentId: 'harness', opened: false, lastOutcome: 'interrupted' }],
+  });
+  await store.getState().continueThread();
+  const taskCalls = calls.filter(([method]) => method === 'resumeSession' || method === 'sendTurn');
+  assert.deepEqual(taskCalls.map(([method]) => method), ['resumeSession', 'sendTurn']);
+  assert.equal(taskCalls[1][1].sessionId, 's');
+  assert.equal(taskCalls[1][1].continueTask, true);
+  assert.match(taskCalls[1][1].text, /outcome is unknown/);
+  assert.equal(store.getState().threads[0].activeTurnId, 'next');
+});
+
 // F1.6. The agent now says `stopping` when a tool outlives the wait; the app must not call that finished.
 test('Stop that is still waiting on a tool says so and leaves the thread running', async () => {
   const store = await frontendStore();
@@ -670,51 +690,71 @@ function nodes(element) {
   return [element, ...children.flatMap(nodes)];
 }
 async function settingsComponent() {
+  globalThis.document ??= { documentElement: { dataset: {} } };
+  // The notice's timer must not hold the test process open.
+  globalThis.window = { ...(globalThis.window ?? {}), setTimeout: (...args) => setTimeout(...args).unref(), clearTimeout };
   const runtime = hooks(); globalThis.componentHooks = runtime;
   const commits = [];
-  const state = { ...DEFAULT_SETTINGS, models: [], agents: [], settingsOpen: true, settingsTab: "Models & providers", preview: false, hostInfo: null,
-    setSettingsOpen: (value, tab) => { state.settingsOpen = value; if (tab) state.settingsTab = tab; },
+  const state = { ...DEFAULT_SETTINGS, models: [], agents: [], threads: [], settingsOpen: true, settingsTab: "Agent", settingsStack: [], preview: false, hostInfo: null, providerStatus: [],
+    setSettingsOpen: (value, tab, stack) => { state.settingsOpen = value; if (tab) { state.settingsTab = tab; state.settingsStack = stack ?? []; } },
+    setSettingsStack: (stack) => { state.settingsStack = stack; },
     loadModelCatalog: async () => state.models,
     commitSettings: async patch => { commits.push(patch); Object.assign(state, patch); },
     startHost: async () => { state.restarts = (state.restarts ?? 0) + 1; },
   };
   globalThis.componentState = state;
+  // Every icon the Settings tree imports, read from the source so a new icon never breaks this boundary.
+  const { readdirSync, readFileSync } = await import('node:fs');
+  const folder = 'apps/desktop/src/components';
+  const icons = new Set(readdirSync(folder).filter((name) => name.endsWith('.tsx')).flatMap((name) =>
+    [...readFileSync(`${folder}/${name}`, 'utf8').matchAll(/import\s*\{([^}]*)\}\s*from\s*"lucide-react"/g)]
+      .flatMap((match) => match[1].split(',').map((part) => part.trim()).filter((part) => part && !part.startsWith('type ')).map((part) => part.split(/\s+as\s+/)[0]))));
+  const pages = {};
+  const page = (name) => { const component = () => null; component.displayName = name; pages[name] = component; return component; };
+  globalThis.settingsPages = { General: page('GeneralPage'), Appearance: page('AppearancePage'), Agent: page('AgentPage'), About: page('AboutPage'), Models: page('ModelsPage') };
   const { SettingsModal } = await bundle('apps/desktop/src/components/SettingsModal.tsx', {
     'react/jsx-runtime': 'export const jsx=(type,props,key)=>({type,props,key});export const jsxs=jsx;export const Fragment=Symbol.for("react.fragment");',
-    react: 'export const useState=(...args)=>globalThis.componentHooks.useState(...args); export const useRef=(...args)=>globalThis.componentHooks.useRef(...args); export const useEffect=(...args)=>globalThis.componentHooks.useEffect(...args); export const useId=(()=>{let n=0;return()=>`id-${++n}`})(); export const useDeferredValue=(value)=>value; export const lazy=(load)=>{const component=()=>null;component.load=load;return component;}; export const Suspense=(props)=>props.children ?? null;',
+    react: 'export const useState=(...args)=>globalThis.componentHooks.useState(...args); export const useRef=(...args)=>globalThis.componentHooks.useRef(...args); export const useEffect=(...args)=>globalThis.componentHooks.useEffect(...args); export const useLayoutEffect=useEffect; export const useId=(()=>{let n=0;return()=>`id-${++n}`})(); export const useDeferredValue=(value)=>value; export const lazy=(load)=>{const component=()=>null;component.load=load;return component;}; export const Suspense=(props)=>props.children ?? null;',
     'zustand/react/shallow': 'export const useShallow=(selector)=>selector;',
-    '../lib/store': 'export const useAppStore=()=>globalThis.componentState;useAppStore.getState=()=>globalThis.componentState;export const applyTheme=()=>{};export const hasWindowMaterial=()=>false;export const currentThread=()=>undefined;export const currentWorkspace=()=>undefined;',
-    '../lib/bridge': 'export const openLogFolder=async()=>"/preview/logs/app.log";export const diagnosticsSnapshot=async()=>({os:"browser-preview",arch:"",logTail:[]});export const providerKeysGet=async(ids)=>ids.map((id)=>({id,configured:false,keyHint:null,baseUrl:null}));export const providerKeySet=async()=>[];export const openUrl=async()=>{};',
-    'lucide-react': 'const I=()=>null;export const Activity=I,Archive=I,ArchiveRestore=I,ArrowLeft=I,ArrowRight=I,Bot=I,ChartNoAxesColumn=I,Check=I,ChevronDown=I,ChevronRight=I,Command=I,Cpu=I,Eye=I,EyeOff=I,ExternalLink=I,FilePlus=I,FolderOpen=I,Globe=I,Info=I,KeyRound=I,LoaderCircle=I,Lock=I,MessagesSquare=I,Minus=I,Monitor=I,Moon=I,Palette=I,PanelLeft=I,Plug=I,Plus=I,Puzzle=I,RefreshCw=I,Search=I,Settings2=I,ShieldAlert=I,ShieldCheck=I,SlidersHorizontal=I,Sun=I,Trash2=I,TriangleAlert=I,Workflow=I,X=I;',
-    './SelectMenu': 'export const SelectMenu=()=>null;',
-    './OrchestratorPanel': 'export const OrchestratorPanel=()=>null;',
-    './AgentPicker': 'export const AgentMark=()=>null;export const ProviderMark=()=>null;export const ModelIcon=()=>null;',
+    '../lib/store': 'export const useAppStore=()=>globalThis.componentState;useAppStore.getState=()=>globalThis.componentState;',
+    '../lib/dialogFocus': 'export const useModalDialog=()=>{};',
+    'lucide-react': `const I=()=>null;export const ${[...icons].map((name) => `${name}=I`).join(',')};`,
+    './SettingsSection': 'export const Tile=()=>null;',
+    './SettingsGeneral': 'export const GeneralPage=globalThis.settingsPages.General;',
+    './SettingsAppearance': 'export const AppearancePage=globalThis.settingsPages.Appearance;',
+    './SettingsAgent': 'export const AgentPage=globalThis.settingsPages.Agent;',
+    './SettingsAbout': 'export const AboutPage=globalThis.settingsPages.About;',
+    './ModelsProviders': 'export const ModelsPage=globalThis.settingsPages.Models;',
     './ExtensionsView': 'export const ExtensionsView=()=>null;',
-    './ModelsProviders': 'export const ModelsProviders=()=>null;',
     './UsageView': 'export const UsageView=()=>null;',
   });
   const render = () => runtime.render(SettingsModal);
   render(); render();
   return { state, commits, render };
 }
-test('Settings saves every preference as it changes, and Back closes without a pending step', async () => {
+const navButton = (tree, label) => tree.find(node => node.type === 'button' && nodes(node).some(child => child.type === 'span' && child.props.children === label));
+const openPage = (tree) => tree.find(node => typeof node.type === 'function' && node.props?.draft && node.props?.edit);
+test('Settings saves every preference as it changes, drills into a sub-page and back, and Done closes without a pending step', async () => {
   const { state, commits, render } = await settingsComponent();
   let tree = nodes(render());
   assert.ok(!tree.some(node => node.type === 'button' && node.props.children === 'Cancel'), 'nothing waits for a restart, so there is nothing to cancel');
-  tree.find(node => node.props?.['aria-label'] === 'Permissions').props.onClick();
-  tree = nodes(render());
-  tree.find(node => typeof node.type === 'function' && node.props?.draft && node.props?.onChange).props.onChange({ defaultApprovalMode: 'denyUnmatched' });
+  assert.ok(!navButton(tree, 'Agents') && !navButton(tree, 'Permissions'), 'the old pages are gone');
+  openPage(tree).props.edit({ defaultApprovalMode: 'denyUnmatched' });
   await new Promise(setImmediate);
   assert.deepEqual(commits, [{ defaultApprovalMode: 'denyUnmatched' }]);
+  openPage(nodes(render())).props.push('limits');
+  assert.deepEqual(state.settingsStack, ['limits']);
   tree = nodes(render());
-  assert.ok(!tree.some(node => node.props?.['aria-label'] === 'Agents'), 'there is no Agents page');
-  tree.find(node => node.props?.['aria-label'] === 'Theme').props.onClick();
+  assert.equal(openPage(tree).props.view, 'limits', 'the page is told which sub-page is open');
+  tree.find(node => node.props?.['aria-label'] === 'Back to Agent').props.onClick();
+  assert.deepEqual(state.settingsStack, []);
+  navButton(nodes(render()), 'Appearance').props.onClick();
+  assert.equal(state.settingsTab, 'Appearance');
   tree = nodes(render());
-  const theme = tree.find(node => typeof node.type === 'function' && node.props?.draft && node.props?.onChange);
-  nodes(theme.type(theme.props)).filter(node => node.props?.role === 'radio')[1].props.onClick();
+  assert.equal(openPage(tree).type, globalThis.settingsPages.Appearance);
+  openPage(tree).props.edit({ theme: 'light' });
   await new Promise(setImmediate);
-  tree = nodes(render());
-  tree.find(node => node.props?.['aria-label'] === 'Back to Glitter').props.onClick();
+  nodes(render()).find(node => node.props?.['aria-label'] === 'Close settings').props.onClick();
   assert.equal(state.settingsOpen, false);
   assert.equal(state.defaultApprovalMode, 'denyUnmatched'); assert.equal(state.theme, 'light');
   assert.equal(state.restarts ?? 0, 0);
@@ -722,11 +762,8 @@ test('Settings saves every preference as it changes, and Back closes without a p
 test('A failed Settings save is shown and keeps the dialog open', async () => {
   const { state, render } = await settingsComponent();
   state.commitSettings = async () => { throw new Error('credential store locked'); };
-  let tree = nodes(render());
-  tree.find(node => node.props?.['aria-label'] === 'Theme').props.onClick();
-  tree = nodes(render());
-  const theme = tree.find(node => typeof node.type === 'function' && node.props?.draft && node.props?.onChange);
-  nodes(theme.type(theme.props)).filter(node => node.props?.role === 'radio')[1].props.onClick();
+  navButton(nodes(render()), 'Appearance').props.onClick();
+  openPage(nodes(render())).props.edit({ theme: 'light' });
   await new Promise(setImmediate);
   assert.equal(state.settingsOpen, true);
   assert.ok(nodes(render()).some(node => node.props?.role === 'status' && String(node.props.children).includes('credential store locked')));

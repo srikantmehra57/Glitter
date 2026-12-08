@@ -31,7 +31,7 @@ describe("TerminalPane", () => {
   it("keeps the terminal closed when the saved preference disables it", () => {
     seedStore({ terminalOpen: true, disableTerminal: true });
     render(<TerminalPane />);
-    expect(screen.getByRole("status")).toHaveTextContent("disabled in Settings → Permissions");
+    expect(screen.getByRole("status")).toHaveTextContent("turned off in Settings → General");
     expect(document.querySelector(".terminal-host")).toBeNull();
   });
 });

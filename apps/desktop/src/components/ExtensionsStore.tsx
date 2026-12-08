@@ -50,7 +50,7 @@ export function ExtensionsStore({ source: controlledSource, onSource, onOpen }: 
   const [filter, setFilter] = useState<DiscoverKind>("all");
   const [ownSource, setOwnSource] = useState("all");
   const [limit, setLimit] = useState(PAGE);
-  const [busy, setBusy] = useState<string | null>(null);
+  const [busy, setBusy] = useState<{ id: string; op: "install" | "remove" } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const source = controlledSource ?? ownSource;
@@ -93,7 +93,7 @@ export function ExtensionsStore({ source: controlledSource, onSource, onOpen }: 
       });
       if (!ok) return;
     }
-    setBusy(entry.id); setActionError(null); setNotice(null);
+    setBusy({ id: entry.id, op: "install" }); setActionError(null); setNotice(null);
     try {
       const result = await s.installCatalogEntry(entry.id, harnessThread?.sessionId);
       const installed = [...result.installedSkills, ...result.installedServers];
@@ -115,7 +115,7 @@ export function ExtensionsStore({ source: controlledSource, onSource, onOpen }: 
       danger: true,
     });
     if (!ok) return;
-    setBusy(entry.id); setActionError(null); setNotice(null);
+    setBusy({ id: entry.id, op: "remove" }); setActionError(null); setNotice(null);
     try {
       const result = await s.removeCatalogEntry(entry.id, harnessThread?.sessionId);
       if (result.errors.length) setActionError(`${entry.name}: ${result.errors.join(" ")}`);
@@ -129,7 +129,8 @@ export function ExtensionsStore({ source: controlledSource, onSource, onOpen }: 
   };
 
   const catalogCard = (entry: CatalogEntry) => {
-    const isBusy = busy === entry.id;
+    const isBusy = busy?.id === entry.id;
+    const working = isBusy ? busy?.op : undefined;
     const blocked = entry.requiresWorkspace && !workspace?.grantId;
     return (
       <li key={`catalog:${entry.id}`} className={`catalog-card${entry.installed ? " installed" : ""}`}>
@@ -153,19 +154,27 @@ export function ExtensionsStore({ source: controlledSource, onSource, onOpen }: 
         </div> : null}
         <div className="catalog-card-foot">
           {blocked ? <span className="extension-meta">Open a workspace to install this server.</span> : <span className="catalog-source">Bundled with Glitter</span>}
+          {/* The last button is one element that turns from Install into Remove
+              and back, and a busy button is aria-disabled, not disabled: either
+              change would otherwise drop focus to the page mid-install, and the
+              webview then rings the whole Settings pane. */}
           <span className="extension-actions">
-            {entry.installed || entry.installedParts > 0 ? <button type="button" className="ghost-btn small" disabled={isBusy} title={`Remove ${entry.name}`} onClick={() => void remove(entry)}>
-              <Trash2 size={11} />{isBusy ? "Working…" : "Remove"}
+            {!entry.installed && entry.installedParts > 0 ? <button type="button" className="ghost-btn small" aria-disabled={isBusy || undefined} title={`Remove ${entry.name}`} onClick={() => { if (!isBusy) void remove(entry); }}>
+              <Trash2 size={11} />{working === "remove" ? "Removing…" : "Remove"}
             </button> : null}
-            {!entry.installed ? <button
+            {entry.installed ? <button key="action" type="button" className="ghost-btn small" aria-disabled={isBusy || undefined} title={`Remove ${entry.name}`} onClick={() => { if (!isBusy) void remove(entry); }}>
+              <Trash2 size={11} />{working === "remove" ? "Removing…" : "Remove"}
+            </button> : <button
+              key="action"
               type="button"
               className="secondary small catalog-install"
-              disabled={isBusy || blocked}
+              aria-disabled={isBusy || undefined}
+              disabled={blocked}
               title={blocked ? "Open a workspace to install this server" : `Install ${entry.name}`}
-              onClick={() => void install(entry)}
+              onClick={() => { if (!isBusy) void install(entry); }}
             >
-              <Download size={11} />{isBusy ? "Installing…" : entry.installedParts > 0 ? "Finish install" : "Install"}
-            </button> : null}
+              <Download size={11} />{working === "install" ? "Installing…" : entry.installedParts > 0 ? "Finish install" : "Install"}
+            </button>}
           </span>
         </div>
       </li>

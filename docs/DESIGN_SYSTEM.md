@@ -55,9 +55,9 @@ document should be corrected.
 | Browser | The shared, agent-controllable Chromium pane. Not the mock browser preview used for UI development, and not the user's normal browser profile |
 | Local / Worktree | Where a thread works: the workspace folder, or its own checkout on a `glitter/` branch. Not “sandbox”, “copy” or “isolated mode” |
 | Stop | Cancel turn (button label: Stop) |
-| Provider | Where models come from, as the model picker and Settings → Models & providers list them. Connect with a ChatGPT plan, an API key, or a local endpoint. |
+| Provider | Where models come from, as the model picker and Settings → Models list them. Connect with a ChatGPT plan, an API key, or a local endpoint. |
 | Built-in agent | Glitter’s own agent (`harness` in code). In copy it is “the built-in agent”; the composer addresses it by its model (“Ask Claude Sonnet 5…”), and before one resolves by the connected provider’s name (“Ask Anthropic to…”) — never by the code name |
-| Custom endpoint | A provider the user adds in Settings → Models & providers: their own name for it, its API type (OpenAI-compatible or Anthropic), its address, and a key only when the endpoint needs one. Not “custom provider” in copy |
+| Custom endpoint | A provider the user adds in Settings → Models: their own name for it, its API type (OpenAI-compatible or Anthropic), its address, and a key only when the endpoint needs one. Not “custom provider” in copy |
 | Source | A plugin marketplace added from GitHub in Extensions → Sources; its plugins list in Discover. “Marketplace” only tags the kind of repository in a preview |
 | Allow in thread | An approval that reaches past this one call, for the rest of the thread. Its scope names what it covers (this exact command, a command prefix, one program, a file, a folder, the workspace). Not “session”, “rule” or “whitelist” |
 
@@ -131,8 +131,8 @@ the interface resolves to dark, including the dark half of `system`.
 **Accents.** `ember` (Ember) is the default: molten gold, the colour of the seam
 in the mark. The accent is the seam, the check on a chosen row, focus, links and
 live state — **never a button fill**. The accent reaches every surface through
-the seam, never through fills: the open thread and the open Settings page (a
-vertical seam mark and the icon in `--accent-text`), the chosen tab of every
+the seam, never through fills: the open thread (a vertical seam mark), the
+open Settings page (tonal `--nav-active` and the icon in `--accent-text`), the chosen tab of every
 tab strip (a short seam under the tile), each dialog's top edge, the home's
 title rule, markdown list markers (`--accent-text`) and a scrollbar thumb under
 the pointer. Primary buttons and Send are ink slabs
@@ -258,12 +258,24 @@ A row inside a popover takes a smaller corner than the popover, so the two
 curves stay concentric. Sections that nest inside a bordered surface use
 `calc(var(--r-*) - 1px)` so their corner follows the parent's edge.
 
-Where the engine supports `corner-shape`, every corner is an Apple-style
-continuous curve (`squircle`) and the tokens take the larger "Continuous"
-values, since a squircle of the same radius reads tighter. macOS WebKit does not
-support it yet, so the app draws circular arcs at the base values. Circles opt
-back out with `corner-shape: round`; a new circle (Send, the live point, a
-thread's pip, plan marks) needs adding to that list in `styles.css`.
+Every corner is an Apple-style continuous curve (the CSS `squircle`), and the
+tokens take the larger "Continuous" values, since a squircle of the same radius
+reads tighter. Chromium draws it natively with `corner-shape`. macOS WebKit, the
+engine Glitter ships in, has no `corner-shape`, so `apps/desktop/squircle.mjs`
+(a PostCSS pass in the Vite build) draws the same curve: after each rule that
+sets a radius it adds a twin that shrinks the circular radius to 0.53 of it, a
+circle that sits just inside the squircle, and a zero-specificity `clip-path:
+shape()` trims the hairline slivers between the two. The clip reaches far past
+the box, so shadows, focus rings and overflowing content are untouched; only
+content that crosses an element's own corner loses a sliver under 0.5px.
+Engines with neither feature keep circular arcs at the base values.
+
+Write radii as before: one `border-radius` with tokens or lengths. The pass
+leaves circles (50% and up), pills (99px and up), micro marks (4px and below),
+`inherit`, keyframes, scrollbar pseudo-elements and any rule that sets its own
+`clip-path` as they are. An element that is a circle by size but not by value
+(Send, the live point, a thread's pip, plan marks) needs adding to the
+`corner-shape: round` list in `styles.css`, which opts it out of both engines.
 
 Micro marks — inline code, key caps, checkboxes, chart swatches — keep their own
 small radii.
@@ -610,9 +622,12 @@ and align inward from the trailing edge.
 
 While the turn runs, its tool calls, thoughts and notes already sit behind that
 same single **Activity** row (a spinner replaces its mark while live), folded
-until opened, so the thread shows only the checklist, agents, errors, the live
-status line and the answer, as in Claude Code. A turn with one row of work shows
-that row on its own. Work with multiple activity rows gets one borderless **Activity** row
+until opened, so the thread shows the checklist, agents, errors, the live
+status line and the answer. While Build mode continues working after an update,
+the live status line shows the update's first line. Waiting and stopping labels
+take priority, and the complete update stays in the activity trace. A turn with
+one row of work shows that row on its own. Work with multiple activity rows gets
+one borderless **Activity** row
 directly on the canvas (taking `--hover` only on hover or when open, with bare
 monochrome icons and danger text only on the failure count). It shows **Worked
 for 3m 21s** when timing is available (summed step time is marked `~`), step and
@@ -720,8 +735,10 @@ about six rows and scrolls itself to keep the current step in view. Escape and
 outside clicks leave it alone (Escape still stops the turn). Each turn owns its
 checklist. Finishing or stopping restores the card to the position of its first
 update in that turn. Revising or reordering steps keeps it there. Reopening a
-thread restores those cards, and a history fork keeps them up to its cut. A
-follow-up docks a checklist only after it writes its own.
+thread restores those cards, and a history fork keeps them up to its cut.
+**Continue** docks the previous turn's unfinished checklist in the new turn
+with its recorded progress. A regular follow-up docks a checklist when it
+writes one.
 
 A turn that completes with plan steps still pending or in progress never reads
 as Done: its receipt says **Ended early** with a `--warning`-tinted dashed-circle
@@ -819,7 +836,7 @@ It lists connected providers in a fixed order, with no Agents section. A dot
 marks the provider the thread's model comes from. The list shows that provider's
 models; catalogs that mix labs group them under lab headings inside the list,
 never as a third level. Search spans every provider, with provider headings. The
-library in Settings → Models & providers decides which models are offered; the
+library in Settings → Models decides which models are offered; the
 old hide switches are retired. Removing a library entry leaves existing threads
 unchanged. The foot sits on a quiet `--pop-band` strip and links to managing the
 library. One click on a row picks it and closes. A built-in agent thread gets
@@ -932,147 +949,220 @@ invented line statistics.
 
 ### Settings
 
-Settings is a full-window page, not a floating dialog. Its categories rail is
-fixed at 240px (`--settings-nav-width`), independently of the chat sidebar's
-user-resizable width, with 12px gutters. Opening focuses the page itself, so no
-control greets it with a focus ring. Settings takes the place of the app view:
-the app steps back (fades and hides) while it is open and fades back as it
-closes. The rail is opaque `--bg` and the page is opaque `--surface`, split by
-one hairline; neither inherits the chat shell's translucency, glass or glow.
-With "Tint the sidebar" on, the rail takes the same `--sidebar-wash` and
-`--wash-meta` as the chat sidebar; the page never does. The open category is
-`--active` with a vertical seam at its leading edge (growing in from
-`scaleY(0.3)`) and its icon in `--accent-text`. The title-bar strip of the categories holds **Back** after the window
-controls; the page's own strip holds the save hint and Close (Esc). Both strips
-drag the window.
+Settings is a full-window place, not a floating dialog, built like the
+settings of a phone: a short list of places, each a short list of rows, and
+anything detailed one level down. Nothing on a page needs explaining before it
+can be used; every row says what it is, what it is set to, and, when that is
+not obvious, one sentence on what it does.
 
-**Information architecture.** Pages are named once, in `lib/settingsNav.ts`,
-and the navigation, search and the command palette all read those names.
+**Shell.** A 232px rail (`--settings-nav-width`, independent of the chat
+sidebar's width) in opaque `--bg` beside the page in opaque `--surface`. The
+two meet on tone alone: no hairline, glass or glow. With "Tint with accent
+color" on, the rail takes `--sidebar-wash`; the page never does. Opening
+focuses the page itself, so no control greets it with a ring, and the app view
+steps back through `html[data-settings]` while Settings is open.
 
-| Group | Pages |
-|---|---|
-| AI | Models & providers · Orchestrator |
-| Workspace | Extensions · Safety & permissions · Hooks & diagnostics · Threads & memory |
-| App | General · Appearance · Commands & shortcuts · Usage |
-| System | Diagnostics & about |
+- **Rail.** The title-bar strip (window controls, drags the window), then a
+  30px search field in `--nav-fill`, then the seven pages as 32px rows: a 22px
+  icon column and the name. Pages sit in three unlabelled clusters split by
+  space. The open page uses `--nav-active`.
+- **Top bar** of the page, `--titlebar-height` tall and draggable, is a
+  three-column grid: **‹ Parent** (only on a sub-page, naming where it goes
+  back to) leading; the current title in the centre, which fades in once the
+  page scrolls past its own heading, with a 14px fade under the bar; and
+  **Done** trailing, a quiet capsule in `--nav-fill` (Esc does the same).
+- **Reading column**: centred, 660px wide (820px for Usage and Extensions),
+  with `4px 40px 96px` padding and a stable scrollbar gutter.
 
-  Settings search matches both category pages and 30 setting-level **Jump to
-  setting** targets (`SETTINGS_SECTIONS` in `lib/settingsNav.ts`), switching
-  pages, scrolling directly to `[data-setting-section]`, and flashing a subtle
-  highlight ring. The top strip shows the active `Group / Page` breadcrumb
-  on the left beside the auto-save status on the right.
+**Information architecture.** `lib/settingsNav.ts` names every page,
+sub-page and searchable setting once; the rail, search, the command palette
+and the sidebar menu all read it.
 
-- **Models & providers**: one page for where models come from and which models
-  the picker offers. An affected upgrade opens with the existing
-  `.settings-callout` treatment: **Your model library replaces hide switches**.
-  It explains that saved hide choices exclude automatic imports, while explicit
-  additions and existing threads stay unchanged. **Got it** saves the
-  acknowledgement without clearing those exclusions. When an earlier build
-  already removed the choices, the notice says they are unavailable and asks
-  the user to review the library instead of claiming to restore them. New
-   installs and unused old switches need no notice. There is no overview
-   strip, anchor row or provider filter bar: the page is four sections —
-   **Providers**, **New thread defaults**, **Fallback models** and **Web
-   search**. The **Providers** head carries **Add provider** and, past four
-   models, a **Filter models** field that matches a model's name or its
-   provider's (a provider with no match steps out of the list).
-   **Use your ChatGPT plan** sits under the Providers head in the standard
-   Settings card. **Continue with ChatGPT** opens sign-in in the system browser.
-   Onboarding offers the same button beside **Add a provider key**. The card
-   shows the active account, saved accounts, plan consent and sign-out controls.
-   First plan authorization opens an informational **Got it** dialog. The
-   connected **ChatGPT plan** provider card offers the active account’s catalog
-   and model library controls. Account changes happen in the account card.
-   With no
-   provider connected (or while adding one) the head's actions hide and a
-   gallery card shows filter tabs (**All**, **Model labs**, **Gateways &
-   hosting**, **On this Mac**) and search above built-in cards grouped under
-   those categories, with **Create custom endpoint** first. Each connected
-   provider is a card whose head is one grid row that never wraps: its 32px
-   mark; its name, a **Connected** status dot (success with ≥1 model, warning
-   with none) and one truncating meta line — API format, endpoint host and the
-   credential mask; then 28px icon buttons with tooltips — **Test all** (two or
-   more models), **Quick add** (the inline catalog), **Edit connection** and
-   **Remove** (danger on hover) — and **Add model** as the one labelled
-   button. Opening **Edit connection** (and new-provider setup) reveals the
-   connection form in a recessed drawer under the head: **Name** (custom
-   endpoints only), **Base URL** and **API format** side by side, and **API
-   key**, then one primary action (**Connect**, **Enable**, **Add endpoint**,
-   or **Save** enabled only when dirty). A hosted provider's Base URL is
-   read-only — the key is only ever sent to that fixed address — and its API
-   format is a read-only line; custom endpoints edit both, and local servers
-   edit the address with a **Reset default** action. The key field has a
-   show/hide eye; once a key is saved the field shows only its mask and asks
-   for a new key to replace it. Custom endpoints are minted by the keychain
-   under their own id; the app shows only the user's name, and the endpoint's
-   mark is its initials on the custom tile. Any number can coexist, each its
-   own card and provider in the model picker; changing an endpoint's address
-   clears the saved key unless a new one is entered, so a saved key is never
-   sent to a new server. Under the head, the provider's models hang on its
-   title column (64px in): the display name, raw id when renamed, a
-   **Default** tag, a **Fallback #N** tag, modality tags, and one truncating
-   spec line (context, output cap, effort range, price), with **Set as
-   default** (on hover), **Edit**, **Test** (latency chip; a failure keeps the
-   spec line and shows the error) and **Remove**; an empty card offers
-   **Browse catalog** and **Add model**.
-   **New thread defaults** follows — the default model and reasoning effort,
-   chosen from the connected library, with **Refresh details** in its section
-   header. A saved default that left the library stays visible in the picker,
-   labelled **Saved selection · not in the current catalog**. **Fallback
-   models** follows defaults — an ordered chain of up to five models via
-   `SelectMenu`, filtered to connected providers and flagging any entry whose
-   provider disconnected or model left the library. Fallbacks apply to API
-   providers and local models. **Web search** is the last
-   section: optional, its help names the active provider once one is keyed;
-   Tavily, Brave Search and Exa list as rows with an **Active** / **Saved**
-   badge, key mask, collapsible key form with show/hide
-   eye, and **Get a key at** link. The first key saved is the one used.
-   **Add model** opens the **Model Adder Studio** (`880px` split-pane when
-   adding, `560px` focused form when editing): the left catalog pane shows a
-   scrollable **Model suggestions** browser with search, capability filter pills
-   (**All**, **Vision**, **Reasoning**, **Free**), **In library** badges,
-   context/price subtitles, **Refresh**, and a **Multi-add** batch mode with
-   one-click bulk saving. The right pane shows a **Live preview card** (how
-   the model will appear in the thread picker, with an inline **Test reply**
-   probe directly inside the dialog), a **Smart configuration** switch (on by
-   default — fills what the provider reports when picking a suggestion or
-   typing a known id; off sets only the id), **Provider** & **Model ID**, then
-   **Context window** and **Max output tokens** side by side with quick preset
-   pills (`32K`/`128K`/`200K`/`400K`/`1M` and `8K`/`16K`/`32K`/`64K`).
-   **Advanced settings** holds the display name, effort levels as chips with
-   one marked **Default**, image/document/video support, and optional USD/1M
-   **Input price** & **Output price** inputs with **Free ($0)** and **Clear**
-   helpers. Field groups keep 18px between them inside Settings, label icons
-   sit inline with their words, and **Advanced settings** is a caret
-   disclosure above a hairline, not a native marker. The context and output
-   fields use the placeholder **Automatic**.
-   When the context window is unknown, the harness uses a provisional request
-   budget and says so without presenting it as the model's actual window. The
-   output value is the maximum the model may use: the harness may lower it to
-   leave room in the known or provisional budget and says when it does. With no
-   value it uses the model listing or a bounded fallback. The cap reaches the
-   wire as Anthropic's `max_tokens`, OpenAI's `max_output_tokens`, or a
-   gateway's `max_tokens`. Model ids retain all vendor/path segments after the
-   hosting provider's prefix. Provider and model id are fixed during edits, so
-   editing metadata cannot silently create a second entry. The footer provides
-   **Reset form**, the provider summary, **Cancel**, **Save & add another**
-   (in add mode), and **Add model** / **Save changes**.
-- **Orchestrator**: **Routing** is one card — **Use Orchestrator for new
-  threads** (off by default; its help states what is true now: off, on, or on
-  but missing a Lead or Builder, in warning) and **Goal** (Optimize for cost,
-  Balanced or Optimize for output, the help repeating the goal's one-line
-  summary). There is no pipeline strip. **Roles** follows: Lead, Builder and
-  Small-task model pickers over the model library, where Small-task offers
-  **Same as Builder**. Each picker carries its role's fixed capability check
-  underneath: a spinner while it runs, then a quiet **Ready** or **Not
-  supported** chip with the reason and an icon button to run it again. An
-  inherited Small-task shows the Builder's check. An **Advanced** disclosure
-  under the card holds the Router picker (**Same as Small-task**); the Router
-  is checked only once it opens. A missing catalog shows one quiet card linking
-  to Models & providers; an enabled but incomplete setup states that a Lead and
-  Builder are required. **Data disclosure** is a callout naming each provider
-  that will receive prompts and code, grouped by role order, and local
-  providers. It applies to built-in agent threads only.
+| Cluster | Page | Holds | One level down |
+|---|---|---|---|
+| 1 | General | Open files in, Notifications, Terminal; Show threads from; Starter suggestions and their model | Archived threads · Slash commands · Keyboard shortcuts |
+| 1 | Appearance | Theme, Accent color, Dark style, Font; Interface zoom, Reduce motion; sidebar Density, Translucency, Tint; Thinking animation | — |
+| 2 | Models | Providers; Default model and Reasoning effort for new threads | A provider's page · Add a provider · Connect · Fallback models · Orchestrator · Web search |
+| 2 | Agent | Approvals for new threads; Trust this workspace; Spend cap per thread | Protected files · Allow & deny rules · Run limits · Memory · Hooks · Diagnostics |
+| 2 | Extensions | Discover, Installed, Sources | (the extension's own detail) |
+| 3 | Usage | Tokens and estimated spend on this Mac | — |
+| 3 | About | Version, status, help and privacy | — |
+
+A page from an earlier build that a saved preference still names opens the
+page that now holds its settings (`Models & providers`, `Providers`,
+`Orchestrator` → Models; `Permissions`, `Automation` → Agent; `Threads`,
+`Shortcuts` → General; `Theme` → Appearance; `Diagnostics` → About).
+Sub-pages live in `settingsStack` in the store; `setSettingsOpen(true, tab,
+stack)` opens Settings anywhere in that tree (the composer opens
+Orchestrator, the sidebar opens Archived threads and Keyboard shortcuts).
+
+**Page anatomy.** A page opens with its head: a 24px icon in a 40px column, the
+page name in `--text-2xl` weight 600, and one sentence in `--secondary`. A
+sub-page head drops the page icon. A provider's page uses the provider's mark
+on a 52px card and shows its connection status, API type, endpoint and key
+mask. Below the head, a page is a stack of groups `--settings-gap` (28px) apart:
+
+- A **group** is an engraved heading — `--text-2xs`, weight 500,
+  `--label-tracking`, uppercase, `--tertiary`, aligned with the row text
+  gutter — with optional actions at its trailing edge (text buttons or 28px
+  icon buttons), then a card, then an optional footer sentence in
+  `--text-sm` `--tertiary`. A group may have no visible heading; it is then
+  named for assistive technology only.
+- A **card** is `--chat-fill` with `--r-lg` and no border or shadow. It does
+  not clip, so menus and tooltips can leave it; its first and last rows take
+  its corners. Rows in a card are a dense list of names and values, so they are
+  split by a 1px hairline (`--settings-sep`, 7% ink), inset to where the row's
+  text starts. This is the one hairline Settings draws (see DESIGN.md's
+  dense-list exception). A hovered row hides the lines above and below it.
+- A **row** is at least 52px tall with `10px 16px` padding: an optional 28px
+  icon column, the label in `--text-md` with an optional help sentence under it
+  in `--text-sm`, and its control or value at the trailing edge (controls take
+  at most 62% of the row). Row kinds, all in `SettingsSection.tsx`:
+  - `Row`: a label and a control (select, field, stepper, button).
+  - `SwitchRow`: the whole row toggles the shared switch.
+  - `NavRow`: a value in `--tertiary` and a chevron; opens a sub-page. Its
+    value may instead be `.row-attention` (warning text with a triangle, e.g.
+    **Needs attention**, **Add a model**) or `.row-pill` (e.g. **Sign in**).
+    An accent `NavRow` is an action (**Add a provider**); a danger one is a
+    centred red action (**Remove Anthropic**) that always confirms.
+  - Choice rows: a radio list where the chosen row shows a filled check.
+- **Icons** sit directly on the surface. Rows use 16px marks and page heads
+  use 24px marks in `--secondary`. Rail and search icons repeat the page
+  symbols at 15px in `--tertiary`, with `--ink` on the active item. Status uses
+  words or a badge.
+
+**Controls.** Selects (`SelectMenu`) are 232px wide in a recessed
+`--chat-fill-recessed` well and portal outside the scroller on the `--pop-*`
+ladder. A segmented control (`Segmented`) is a recessed track with a raised
+`--chat-fill-strong` thumb that slides to the chosen segment. Numbers use
+`LimitInput`: a short field with an optional prefix and unit, described as
+"unit, min to max", that clamps and commits on blur or Enter. The translucency
+slider shows its value beside the track, repaints while dragging and saves
+when the gesture ends. Switches are the app's shared 36×22 switch. Theme
+choices are three small window previews; accent choices are swatches; the
+thinking animation is a gallery of live orbs, five across.
+
+**Search.** Typing in the rail's search replaces the page list with up to 12
+matching settings (a listbox): each shows its page icon, its name and where it
+lives (**Agent › Run limits**). Names that start with the query come first.
+↑/↓ move, Enter opens, Escape clears. A result on a sub-page opens that
+sub-page; a result for a row scrolls to it, lights it once in `--accent-soft`
+over 1.6s and puts focus on its control. No match shows the query and three
+examples to try.
+
+**Motion.** The rail highlight moves at once; the page renders a beat later
+through `useDeferredValue`, so a heavy page never holds up the click. A
+different page rises 6px and fades in; a deeper page slides in from the
+trailing side and a shallower one from the leading side (28px), all over
+`--dur-3` with `--ease-out`. Reduced motion removes them.
+
+**Saving.** Every setting is a preference and saves as it changes; there is
+no Save, Cancel or hint about saving. A failed save shows a toast in
+`--pop-bg` at the foot of the window and leaves the page in place. Copying
+diagnostics, saving a connection and similar confirmations use the same toast.
+
+**Pages.**
+
+- **General**: **Workspace** — Open files in, Notifications, Terminal (turning
+  it off hides the pane; the agent's commands follow the Agent page either
+  way). **Threads** — Show threads from, and Archived threads ›, where each
+  archived thread can be restored or deleted, and all of them deleted at once
+  after a confirmation that says saved and delegated conversations go too.
+  **Composer** — Starter suggestions (and, when on, the model that writes
+  them), Slash commands › (your commands, each removable, and a form for a new
+  one) and Keyboard shortcuts › (a filterable list grouped by area; a
+  shortcut's keys are a button that records new ones, a changed one offers
+  **Reset**, and **Reset all** undoes every change).
+- **Appearance**: **Color and type** (theme previews, accent, Dark style,
+  Font), **Display** (Interface zoom stepper and Reduce motion), **Sidebar**
+  (Density, Translucency where the window supports it, Tint with accent color)
+  and **Thinking animation**. Zoom shares the View menu's session preference.
+- **Models**: one callout for an upgrade from hide switches (**Your model
+  library replaces hide switches**, **Got it**), then **Providers**: ChatGPT
+  first (**Sign in** until it is), each connected provider with its model
+  count, and **Add a provider** (or **Connect your first provider**). The
+  footer says keys stay in the Keychain. **New threads** holds the default
+  model and reasoning effort, with **Refresh** in the heading; a saved default
+  that left the library says so and offers **Use the agent’s default**.
+  **More model settings** opens Fallback models (its count or Off),
+  Orchestrator (On, Off or Needs roles) and Web search.
+  - *A provider's page*: for ChatGPT, **Accounts** (the active account, saved
+    accounts, Another account, plan consent and sign-out). Then **Models**,
+    with **Test all**, **Browse catalog** and **Add model** in its heading:
+    each model is a row with its name, tags (**Default**, **Fallback N**,
+    image, document, video), one spec line (context, output, effort, price),
+    a test result chip, and on hover **Set as default**, **Test**, **Edit** and
+    **Remove**. **Browse catalog** opens the provider's catalog under the card
+    with a search and **Add** per entry. **Connection** holds the connection
+    form (below), and a danger row removes the provider.
+  - *Add a provider*: search and a segmented filter (**All**, **Labs**,
+    **Gateways**, **Local**), **Custom endpoint** first, then providers by
+    category. Meta Model API appears under **Labs**. Choosing a provider
+    opens *Connect*, its connection form. Connecting lands on the provider's page.
+  - *Connection form*: **Name** (custom endpoints only), **Base URL** and
+    **API format**, and **API key** with a show/hide eye; one primary action.
+    A hosted provider's address and format are read-only, so a key is only ever
+    sent to that fixed address; a local server's address can be edited and
+    reset. A saved key shows only its mask and asks for a new key to replace
+    it. Custom endpoints are minted by the Keychain under their own id; any
+    number can coexist. Changing an endpoint's address clears its saved key
+    unless a new one is entered.
+  - *Fallback models*: an ordered list of up to five models, each with its
+    rank, a warning when its provider or model is gone, and move and remove
+    buttons; **Add a model** picks from connected providers.
+  - *Orchestrator*: **Use Orchestrator for new threads** and **Goal** (cost,
+    balanced or output), **Roles** (Lead, Builder, Small-task, each with its
+    capability check: a spinner, then **Ready** or **Not supported** and a
+    retry), the Router under **Advanced**, and **Where your code goes**, naming
+    each provider that will receive prompts and code. With no providers it
+    links back to Models.
+  - *Web search*: Tavily, Brave Search and Exa as rows with an **Active** or
+    **Saved** badge, the key mask and **Add key** / **Replace key** /
+    **Remove**; the key form opens under its row. The first key saved is used.
+  - **Add model** opens the **Model Adder Studio**:
+  **Add model** opens the **Model Adder Studio** (`880px` split-pane when
+  adding, `560px` focused form when editing): the left catalog pane shows a
+  scrollable **Model suggestions** browser with search, capability filter pills
+  (**All**, **Vision**, **Reasoning**, **Free**), **In library** badges,
+  context/price subtitles, **Refresh**, and a **Multi-add** batch mode with
+  one-click bulk saving. The right pane shows a **Live preview card** (how
+  the model will appear in the thread picker, with an inline **Test reply**
+  probe directly inside the dialog), a **Smart configuration** switch (on by
+  default — fills what the provider reports when picking a suggestion or
+  typing a known id; off sets only the id), **Provider** & **Model ID**, then
+  **Context window** and **Max output tokens** side by side with quick preset
+  pills (`32K`/`128K`/`200K`/`400K`/`1M` and `8K`/`16K`/`32K`/`64K`).
+  **Advanced settings** holds the display name, effort levels as chips with
+  one marked **Default**, image/document/video support, and optional USD/1M
+  **Input price** & **Output price** inputs with **Free ($0)** and **Clear**
+  helpers. Field groups keep 18px between them inside Settings, label icons
+  sit inline with their words, and **Advanced settings** is a caret
+  disclosure above a hairline, not a native marker. The context and output
+  fields use the placeholder **Automatic**.
+  When the context window is unknown, the harness uses a provisional request
+  budget and says so without presenting it as the model's actual window. The
+  output value is the maximum the model may use: the harness may lower it to
+  leave room in the known or provisional budget and says when it does. With no
+  value it uses the model listing or a bounded fallback. The cap reaches the
+  wire as Anthropic's `max_tokens`, OpenAI's `max_output_tokens`, or a
+  gateway's `max_tokens`. Model ids retain all vendor/path segments after the
+  hosting provider's prefix. Provider and model id are fixed during edits, so
+  editing metadata cannot silently create a second entry. The footer provides
+  **Reset form**, the provider summary, **Cancel**, **Save & add another**
+  (in add mode), and **Add model** / **Save changes**.
+- **Agent**: **Approvals** — the default for new threads as a choice list,
+  each mode with its tile, name, a **Recommended** or **Strict** badge where it
+  applies, and one sentence; Full access is chosen per thread from the composer.
+  **Safety** — Trust this workspace (when one is open; turning it off
+  confirms), Protected files › (removable chips and an add field) and Allow &
+  deny rules › (a scope picker for all workspaces or one, **Always allow** and
+  **Never allow** chip lists that refuse invalid patterns, and **How to write a
+  rule**). **Limits** — Spend cap per thread inline, and Run limits › (steps
+  per turn and per delegated run, approval expiry, the retry budget).
+  **Memory and automation** — Memory › (saved memories by scope, a form to add
+  one, and clearing a scope after a confirmation), Hooks › and Diagnostics ›.
+  A sub-page whose settings failed to load or apply shows **Needs attention**
+  on its row.
 - **Extensions**: a bar of three tabs — **Discover**, **Installed** and
   **Sources**, each with a count — and **Add from GitHub** (primary) at its
   right; the bar sticks to the top of the page while it scrolls, and a tab
@@ -1084,37 +1174,8 @@ and the navigation, search and the command palette all read those names.
   exact reviewed workspace/home configuration, keep it disabled, or revoke
   approval. Changes invalidate the old approval; secret values and raw
   argument text never enter the review.
-- **Safety & permissions** (`Permissions`): approvals for new threads, a
-  **Disable Terminal pane** switch, **Protected files**, built-in agent rules
-  (All workspaces or per-workspace **Always allow** / **Never allow** cards,
-  rejecting invalid patterns and explaining failures with retry), and **Run limits**
-  (turn steps, delegated steps, approval expiry, retry budget and USD spend cap).
-- **Hooks & diagnostics** (`Automation`): extracted from Permissions into its
-  own Workspace page for **Post-tool hooks** (sandboxed formatters/scripts after
-  matching tools) and **Post-edit diagnostics** (linter, typecheck or compiler
-  feedback after edits).
-- **Threads & memory** (`Threads`): thread list cutoff (`Show threads updated
-  within`), **Durable memory** (`MemoryCard` — lists global and
-  trusted-project memories, adds a note across
-  `fact`/`preference`/`workflow`/`decision`/`pitfall` with secret rejection,
-  deletes entries, or confirms clearing a scope), and **Archived threads**
-  (restore or permanently delete archived threads); archived/thread deletion
-  uses the existing destructive confirmation stating that saved and delegated
-  conversations are permanently deleted. A failed deletion keeps the thread and
-  unsent draft available for retry; Archive stays reversible.
-- **Commands & shortcuts** (`Shortcuts`): custom slash commands above a
-  filterable keyboard shortcut directory with remapping and reset.
-- **Diagnostics & about** (`Diagnostics`): unifies runtime/sandbox health
-  (`This app`, `Copy diagnostics`, `Open logs`, workspace trust controls) with
-  **About & privacy** (`Glitter` version card, `What Glitter is`, `Privacy and
-  your data`). Saved tab preference `"About"` migrates to `"Diagnostics"`.
-- **Appearance**: Interface theme, Display & accessibility (native interface
-  zoom and Reduce interface motion), Font, Accent color, Sidebar (row density,
-  translucency where supported, and tint), then Thinking orb. Density and motion
-  save with the other settings; zoom uses the same session-memory preference as
-  the View menu. Standard density and Reduce motion off preserve the original look.
-- **Usage**: the heading reads **Usage** with one sentence under it and
-  **Refresh** / **Clear history** at its right. Every figure is named in plain
+- **Usage**: the page head carries **Refresh** and **Clear history** at its
+  right. Every figure is named in plain
   words; there is no flow diagram, hour grid or effort chart. In order:
   1. **Filters**: `7 days` / `30 days` / `90 days` / `All year`, a
      **Workspace** select (when more than one workspace has usage in range) and,
@@ -1142,71 +1203,28 @@ names the thread and offers **View all threads**, and a thread with no recorded
 calls gets an honest empty message. Ordinary Settings navigation clears the
 filter; it is not persisted.
 
-**Motion.** The category highlight moves on the click; the page renders a beat
-later (`useDeferredValue`) and fades up 4px over `--dur-2`, transform and
-opacity only. Cards below the fold use `content-visibility: auto`. The app view
-steps back through `html[data-settings]`, never an app-wide `:has()`.
+  A thread menu's **View model trajectory** opens this page and scrolls to
+  **Recent turns** (`usage-trajectory-title`). Only that card is filtered to
+  the thread; the totals and charts stay app-wide. A quiet banner names the
+  thread and offers **View all threads**. Ordinary navigation clears the
+  filter; it is not persisted.
+- **About**: a centred card with the Glitter mark, the version and one
+  sentence on what Glitter is; **Status** (the agent, and the command sandbox
+  with its platform); **Help** (**Copy diagnostics**, which copies redacted
+  diagnostics and says so, and **Open logs**); **Privacy** (where prompts and
+  code go, and that keys, threads, usage and logs stay on this Mac).
 
-**Layout.** One centred column (`.settings-column`, 720px) on every page except
-Usage, which is 880px. The desktop scroller has 20px top, 48px horizontal and
-96px bottom padding. The page head is the title (`--text-2xl`) and one
-sentence, closed by a hairline 24px below it, so a page's sections start on
-their own ground. Usage keeps the same head with Refresh and Clear history at
-its right. A section is a heading (`.settings-card-heading`, `--text-lg` 600)
-with one line of `--secondary` help, then a card; sections are
-`--settings-gap` (40px) apart — a heading that follows a card, list or note, and
-every `[data-setting-section]` after the first, take that margin. **Cards are
-raised panels**: `--settings-card-bg` (`--surface-2`) with a 1px `--border`,
-`--r-md` corners and the bevel, rows split by hairlines. Controls inside a card
-are recessed into the page (`--settings-control-bg`, `--surface`). Reference
-text that most readers skip sits behind a `.settings-disclosure` caret line
-under its card ("How to write a rule", Orchestrator's **Advanced**).
+New-thread defaults read the model library when Models opens and never reuse
+or replace a conversation's model list. They show loading and errors, name a
+saved selection that is not in the library, and keep the preference until the
+user chooses another model or the agent's default.
 
-- A setting is a row in a card (`.setting-row`): at least 60px tall with 14px
-  vertical and 18px horizontal padding, name and help on the left, and the
-  control on the right. Selects and text fields are 240px wide and 32px high;
-  small buttons are 26px high. Focus uses a 2px `--accent-soft` ring around a
-  `--focus` border.
-- Navigation search and category rows are 32px high. Group labels are uppercase
-  `--text-2xs`; the selected category uses a neutral `--active` fill and `--ink`
-  text rather than an accent well or decorative shadow.
-- Short repeated values (protected paths, allow and deny rules) are
-  chips with a remove cross (`.chip-list`, `.path-chip`) above the add field,
-  not one 48px row each. Allow and deny lists share one **Tool rules** card
-  with the scope picker, each marked by an 8px success or danger dot.
-- A sentence that qualifies a card sits 10px under it (`.settings-note`); context
-  that needs a box uses `.settings-callout`; an empty state with a next action
-  uses `.settings-empty`.
-- Switches use `.toggle`: a compact 32×18 pill track in `--accent-fill` when on,
-  with a 14px round knob in `--accent-contrast` and an invisible expanded hit
-  area. Exclusive choices use the radio list.
-- A continuous value uses `.slider`: a thin track filled to a round thumb, with
-  the value beside it. It repaints while it is dragged and saves once, when the
-  gesture ends.
-
-**Saving.** Preferences save as they change, and the page strip says so.
-Messages (copied, a failed save) appear as a glass toast at the foot, never as a banner that
-shifts the page.
-
-Select menus portal directly into the page, outside its scroller. Their
-positions use the page's padding box; viewport coordinates belong only to menus
-outside a dialog. Keep every option within the page and choose the side with
-room. While `html[data-settings="open"]`, portaled Settings menus use the same
-`--r-sm` corners, neutral selected state and opaque `--surface-2` fill without
-backdrop blur; this root-scoped exception must not restyle composer or review
-menus.
-
-New-thread defaults read the model library when Models & providers opens.
-They never reuse or replace a conversation's model list. Show loading or
-errors, and identify a saved selection that is not in the library explicitly;
-preserve the preference until the user chooses another model or the agent's
-default.
-
-At widths up to 960px the scroller uses 24px top, 28px horizontal and 64px
-bottom padding, and setting controls narrow to 210px. At widths up to 720px the
-categories become one scrolling row above the page, group labels and the version
-line hide, the scroller uses 20px top, 16px horizontal and 56px bottom padding,
-and setting rows wrap their controls instead of overflowing.
+**Narrow windows.** Up to 960px the rail is 204px, the column padding 28px
+and selects 200px. Up to 720px the rail becomes one horizontally scrolling row
+of pages above the page, search results become a vertical list capped at a
+third of the window, rows with a control wrap it under the label, and the
+column padding is 16px. At 480px and below, selects take the full row and the
+theme previews stack.
 
 ### Extension library
 
@@ -1479,6 +1497,10 @@ Centered, 420px, search field + command rows with shortcut glyphs. Arrow keys + 
 - Tab order: sidebar → thread → composer → inspector
 - Skip link retained
 - Minimum hit target 28px (32px preferred for primary)
+- A button busy with its own action (Install, Remove) is `aria-disabled`, not
+  `disabled`, and a control that changes role in place (Install → Remove) stays
+  one element. Disabling or replacing the focused button drops focus to the
+  page, and the webview then rings the whole scrollable Settings pane.
 
 ---
 
@@ -1573,7 +1595,7 @@ The foot sits under a hairline: offline or provider setup status gets a row
 while it lasts, then one utility strip. Its labelled **profile** trigger shows
 **Profile**, or **Preview** for demo data. It opens an upward
 stone menu with the identity at its head and the frequent destinations: **App
-theme**, **Usage stats**, **Commands & shortcuts**, and **Settings**. This is a
+theme**, **Usage stats**, **Keyboard shortcuts**, and **Settings**. This is a
 shortcut menu, not an Account settings page. Usage (a bar-chart mark and today's
 tokens on this Mac) and Settings remain direct icon buttons beside the profile;
 Usage opens its page directly, with no popup in between. The list scrolls

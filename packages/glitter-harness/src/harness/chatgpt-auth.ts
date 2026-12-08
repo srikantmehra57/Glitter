@@ -42,7 +42,7 @@ const string = (value: unknown): string => typeof value === "string" ? value : "
 const random = () => randomBytes(32).toString("base64url");
 const issuedClient = (value: string) => value !== NEW_CLIENT && /^[\x21-\x7e]{1,256}$/.test(value);
 const hasPlan = (account: Account | undefined) => account?.tokens?.scopes.includes(PLAN_SCOPE) === true;
-const reconnect = () => new ProviderError("Reconnect your ChatGPT account in Settings → Models & providers.", undefined, "CHATGPT_AUTH_REQUIRED");
+const reconnect = () => new ProviderError("Reconnect your ChatGPT account in Settings → Models.", undefined, "CHATGPT_AUTH_REQUIRED");
 
 function equal(a: string, b: string) {
   const left = Buffer.from(a);

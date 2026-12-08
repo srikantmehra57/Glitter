@@ -11,6 +11,15 @@ export const TRANSCRIPT_PAGE_SIZE = 100;
 /** The most items one history page returns, whatever a caller asks for. */
 export const TRANSCRIPT_PAGE_MAX = 250;
 
+/** These messages also identify Continue actions in older saved transcripts. */
+export const GENERIC_CONTINUE_PROMPT = "Continue from the last interruption. Finish remaining work.";
+export const HARNESS_CONTINUE_PROMPT = [
+  "Continue from the results already recorded in this thread.",
+  "Do not re-run a tool whose result says its outcome is unknown, that it did not run, or that its approval was not kept.",
+  "Do not start another delegated child for a task that already names one.",
+  "Finish only the work those results show is still undone.",
+].join(" ");
+
 /** `guarded` is Auto. */
 export type ApprovalMode = "allowAll" | "promptUnmatched" | "onRequest" | "denyUnmatched" | "guarded";
 export type ReasoningEffort = "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra";

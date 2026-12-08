@@ -77,7 +77,7 @@ async function main(argv: string[]): Promise<number> {
   host = new HarnessHost((event, payload) => {
     if (isAcp) acpServer?.onHostEvent(event, payload as Json);
     else session.event(event, payload as Json);
-  }, new SessionStore(dataDir), fetch, {}, (sessionId, root) => policy?.authorization(sessionId, root));
+  }, new SessionStore(dataDir), fetch, { questionChannel: !isAcp }, (sessionId, root) => policy?.authorization(sessionId, root));
   const reportProblems = (problems: string[]) => {
     if (problems.length && !args.print) renderer.notice(`Some saved permission rules were skipped: ${problems.join(" ")}`);
   };
@@ -113,7 +113,7 @@ async function main(argv: string[]): Promise<number> {
     if (args.command === "pin") return await pinThread(host, workspaceRoot, args);
     if (args.command === "archive") return await archiveThread(host, workspaceRoot, args);
     if (!configuredProviders(credentials).length) {
-      process.stderr.write("glitter: no model provider is set up. Add an API key in Glitter → Settings → Models & providers, or set one such as ANTHROPIC_API_KEY.\n");
+      process.stderr.write("glitter: no model provider is set up. Add an API key in Glitter → Settings → Models, or set one such as ANTHROPIC_API_KEY.\n");
       return 1;
     }
     if (args.command === "models") return await listModels(host);

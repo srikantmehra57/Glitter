@@ -72,7 +72,7 @@ type Props = {
   orchestratorReady?: boolean;
   /** Turns Orchestrator on or off for this thread. */
   onOrchestratorChange?: (enabled: boolean) => void;
-  /** Settings → Orchestrator, opened when the roles are incomplete. */
+  /** Settings → Models → Orchestrator, opened when the roles are incomplete. */
   onManageOrchestrator?: () => void;
 };
 
@@ -107,7 +107,7 @@ export function ModelPicker({ models, customProviders: customs = [], value, load
      const available = models.filter((model) => !model.unavailable);
      const catalog: Catalog = { models: available, loading };
      const providers = providerIds(available);
-    // With no key yet, the agent still gets a row that leads to Models & providers.
+    // With no key yet, the agent still gets a row that leads to Models.
     if (!providers.length) return [{ id: "harness:", name: loading ? "Your providers" : "Add a provider", mark: <span className="rail-key"><KeyRound size={12} aria-hidden="true" /></span>, catalog, models: [], hidden: 0 }];
     return providers.map((providerId) => {
       const own = available.filter((model) => model.providerId === providerId);
@@ -236,8 +236,8 @@ export function ModelPicker({ models, customProviders: customs = [], value, load
   const summary = sourceLoading ? "Loading…" : needle ? `${rows.length} ${rows.length === 1 ? "match" : "matches"}` : `${rows.length} ${rows.length === 1 ? "model" : "models"}${freeCount ? ` · ${freeCount} free` : ""}`;
   const emptyText = query ? `No models match “${query}”.`
     : source?.catalog.error ? `${source.name} could not list its models. ${source.catalog.error}`
-    : source?.unavailable ? "This provider needs its key again. Reconnect it in Settings → Models & providers."
-    : "No models yet. Add a model in Settings → Models & providers.";
+    : source?.unavailable ? "This provider needs its key again. Reconnect it in Settings → Models."
+    : "No models yet. Add a model in Settings → Models.";
 
   return (
     <div ref={root} className="picker model-picker" title={title}>

@@ -165,7 +165,7 @@ export const EMPTY_MEMORY: SessionMemory = {
   promptHistory: {},
   lineComments: {},
   recentCommands: [],
-  settingsTab: "Models & providers",
+  settingsTab: "General",
   dockOpen: true,
   dockWidth: DOCK_DEFAULT_WIDTH,
   zoom: 1,
@@ -179,11 +179,26 @@ type Store = {
   save(): Promise<unknown>;
 };
 
-/** Account, Agents and Providers held the agent connection; it now lives under Models & providers. About moved into Diagnostics & about. */
+/**
+ * Settings pages saved by earlier builds, mapped to the page that now holds
+ * what they showed. Anything unknown opens General.
+ */
+const RETIRED_SETTINGS_TABS: Record<string, SettingsTab> = {
+  Account: "Models",
+  Agents: "Models",
+  Providers: "Models",
+  "Models & providers": "Models",
+  Orchestrator: "Models",
+  Permissions: "Agent",
+  Automation: "Agent",
+  Threads: "General",
+  Shortcuts: "General",
+  Theme: "Appearance",
+  Diagnostics: "About",
+};
+
 function settingsTabOf(saved: string | undefined): SettingsTab {
-  if (saved === "Account" || saved === "Agents" || saved === "Providers") return "Models & providers";
-  if (saved === "About") return "Diagnostics";
-  return SETTINGS_TABS.find((tab) => tab === saved) ?? "Models & providers";
+  return SETTINGS_TABS.find((tab) => tab === saved) ?? (saved ? RETIRED_SETTINGS_TABS[saved] : undefined) ?? "General";
 }
 
 export function normalizeMemory(value: Partial<SessionMemory> | undefined): SessionMemory {

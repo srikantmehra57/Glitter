@@ -6,10 +6,10 @@ import {
   harnessDiagnosticProblem,
 } from "../lib/harnessDiagnostics";
 import type { DiagnosticsSettings } from "../lib/types";
-import { SectionHead, SettingRow } from "./SettingsSection";
+import { Group, Row, SwitchRow } from "./SettingsSection";
 
 /**
- * Settings → Permissions: post-edit diagnostics for the built-in agent. Each
+ * Settings → Agent: post-edit diagnostics for the built-in agent. Each
  * command runs in the workspace sandbox after an edit to a matching file; the
  * output is a notice and a labelled block in the tool result the model reads.
  * A failing command never fails the turn.
@@ -39,33 +39,29 @@ export function DiagnosticsCard({ diagnostics, onChange, syncError, onRetry }: {
     setProblem(null);
   };
   return <>
-    <SectionHead title="Diagnostics" help="Feed compiler and linter errors back after edits, without the agent running them by hand." />
-    {syncError ? <div className="settings-note danger" role="alert">
+    {syncError ? <div className="settings-error" role="alert">
       <p>{syncError}</p>
       {onRetry ? <button type="button" className="text-btn" onClick={onRetry}>Retry applying diagnostics</button> : null}
     </div> : null}
-    <section className="settings-card" aria-label="Post-edit diagnostics">
-      <SettingRow label={<span id="diagnostics-enabled-label" className="setting-label">Run diagnostics after edits</span>} help="Use the commands below when a file the agent edited matches their extension.">
-        <button type="button" role="switch" aria-labelledby="diagnostics-enabled-label" aria-checked={enabled} className="toggle" onClick={() => onChange({ ...diagnostics, enabled: !enabled })}><i /></button>
-      </SettingRow>
-      <section className="permission-rules" aria-label="Diagnostics rules">
-        {rules.length ? <ul>
-          {rules.map((rule, index) => <li key={`${rule.extensions.join(",")}:${rule.command}:${index}`}>
-            <span><strong>{rule.extensions.join(", ")}</strong> → {rule.command}</span>
-            <button type="button" className="ghost-btn small" aria-label={`Remove diagnostics for ${rule.extensions.join(", ")}`} onClick={() => onChange({ ...diagnostics, rules: rules.filter((_, kept) => kept !== index) })}>Remove</button>
-          </li>)}
-        </ul> : null}
-        <form onSubmit={(event) => { event.preventDefault(); add(); }}>
-          <div className="permission-rule-form">
-            <input aria-label="File extensions, separated by commas" value={extensions} placeholder=".ts, .tsx" maxLength={HARNESS_DIAGNOSTIC_EXTENSIONS_FIELD_LENGTH} spellCheck={false} disabled={!enabled || full} onChange={(event) => { setExtensions(event.target.value); setProblem(null); }} />
-            <input aria-label="Diagnostics command" value={command} placeholder="npm run typecheck" maxLength={HARNESS_DIAGNOSTIC_COMMAND_LENGTH} spellCheck={false} disabled={!enabled || full} onChange={(event) => { setCommand(event.target.value); setProblem(null); }} />
-            <button type="submit" className="secondary small" disabled={!enabled || full}>Add rule</button>
-          </div>
-          {problem ? <p className="settings-note danger" role="alert">{problem}</p> : null}
-          {full ? <p className="settings-note" role="status">The list holds {HARNESS_DIAGNOSTIC_RULES_LIMIT} rules. Remove one to add another.</p> : null}
-        </form>
-      </section>
-    </section>
-    <p className="settings-note">Diagnostics run in the workspace sandbox with no network, after the matching edit finishes. Their output is shown as a notice and passed back to the agent as labelled data; the command itself is not. A failing command never fails the turn. Use a dot-prefixed extension such as .ts or .d.ts.</p>
+    <Group label="Post-edit diagnostics">
+      <SwitchRow label="Run diagnostics after edits" help="Runs the commands below when a file the agent edited matches their extension." checked={enabled} onChange={(on) => onChange({ ...diagnostics, enabled: on })} />
+    </Group>
+    {rules.length ? <Group title="Commands" label="Diagnostics rules">
+      {rules.map((rule, index) => <Row key={`${rule.extensions.join(",")}:${rule.command}:${index}`} label={<span className="setting-label rule-text">{rule.command}</span>} help={`After editing ${rule.extensions.join(", ")}`}>
+        <button type="button" className="ghost-btn small" aria-label={`Remove diagnostics for ${rule.extensions.join(", ")}`} onClick={() => onChange({ ...diagnostics, rules: rules.filter((_, kept) => kept !== index) })}>Remove</button>
+      </Row>)}
+    </Group> : null}
+    <Group title="New command" label="New diagnostics command" footer="Commands run in the workspace sandbox with no network, after the edit. Their output reaches the agent as labelled data, and a failing command never fails the turn.">
+      <form className="settings-form" onSubmit={(event) => { event.preventDefault(); add(); }}>
+        <div className="settings-form-grid">
+          <div className="field"><label htmlFor="diagnostic-extensions">For files ending in</label><input id="diagnostic-extensions" aria-label="File extensions, separated by commas" value={extensions} placeholder=".ts, .tsx" maxLength={HARNESS_DIAGNOSTIC_EXTENSIONS_FIELD_LENGTH} spellCheck={false} disabled={!enabled || full} onChange={(event) => { setExtensions(event.target.value); setProblem(null); }} /></div>
+          <div className="field"><label htmlFor="diagnostic-command">Run</label><input id="diagnostic-command" aria-label="Diagnostics command" value={command} placeholder="npm run typecheck" maxLength={HARNESS_DIAGNOSTIC_COMMAND_LENGTH} spellCheck={false} disabled={!enabled || full} onChange={(event) => { setCommand(event.target.value); setProblem(null); }} /></div>
+        </div>
+        <div className="settings-form-foot">
+          {problem ? <p className="settings-error" role="alert">{problem}</p> : full ? <p className="settings-hint" role="status">The list holds {HARNESS_DIAGNOSTIC_RULES_LIMIT} rules. Remove one to add another.</p> : !enabled ? <p className="settings-hint">Turn diagnostics on to add a command.</p> : <span />}
+          <button type="submit" className="secondary small" disabled={!enabled || full}>Add rule</button>
+        </div>
+      </form>
+    </Group>
   </>;
 }

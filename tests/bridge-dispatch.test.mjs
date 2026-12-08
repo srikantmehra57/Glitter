@@ -55,7 +55,7 @@ export class HarnessHost {
       coded.code = 'RATE_LIMIT';
       throw new Error('friendly wrapper', { cause: coded });
     }
-    return { turnId: 'h-turn', via: 'harness', ...(options.ifBusy ? { ifBusy: options.ifBusy } : {}), ...(options.forcedShape ? { forcedShape: options.forcedShape } : {}), ...(options.skill ? { skill: options.skill } : {}) };
+    return { turnId: 'h-turn', via: 'harness', ...(options.ifBusy ? { ifBusy: options.ifBusy } : {}), ...(options.forcedShape ? { forcedShape: options.forcedShape } : {}), ...(options.skill ? { skill: options.skill } : {}), ...(options.continueTask ? { continueTask: true } : {}) };
   }
   async steerTurn(options) { return { turnId: 'h-steered', text: options.text }; }
   async unqueueTurn(options) { return { turnId: options.turnId, unqueued: true }; }
@@ -514,6 +514,15 @@ test('sendTurn validates the busy disposition', async () => {
     const bad = await bridge.request('sendTurn', { sessionId: 'h-owned', text: 'go', ifBusy: 'later' });
     assert.equal(bad.ok, false);
     assert.equal(bad.error, 'Busy disposition must be queue, steer, or replace.');
+  });
+});
+
+test('sendTurn forwards an explicit task continuation to the host', async () => {
+  await withBridge(async (bridge) => {
+    const continued = await bridge.request('sendTurn', { sessionId: 'h-owned', text: 'Continue', continueTask: true });
+    assert.equal(continued.result.continueTask, true);
+    const ordinary = await bridge.request('sendTurn', { sessionId: 'h-owned', text: 'Continue' });
+    assert.equal(ordinary.result.continueTask, undefined);
   });
 });
 

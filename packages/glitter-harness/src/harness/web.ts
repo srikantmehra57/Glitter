@@ -372,7 +372,7 @@ async function searchJson(name: string, response: Promise<Response>): Promise<Re
   let answer: Response;
   try { answer = await response; } catch (error) { throw new ToolError(`Could not reach ${name}: ${error instanceof Error ? error.message : String(error)}`); }
   if (!answer.ok) {
-    const hint = answer.status === 401 || answer.status === 403 ? " Check the key in Settings → Models & providers." : answer.status === 429 ? " The search provider is rate-limiting this key." : "";
+    const hint = answer.status === 401 || answer.status === 403 ? " Check the key in Settings → Models." : answer.status === 429 ? " The search provider is rate-limiting this key." : "";
     throw new ToolError(`${name} returned ${answer.status}.${hint}`);
   }
   return await answer.json() as Record<string, unknown>;
@@ -430,7 +430,7 @@ export function webExtension(deps: { credentials: () => ProviderCredentials; fet
     validate: (_root, input) => (String(input.query ?? "").trim() ? undefined : "A query is required."),
     run: async (_root, input, signal) => {
       const provider = searchProvider(deps.credentials());
-      if (!provider) throw new ToolError("No web search provider is configured. The user can add a Tavily, Brave or Exa key in Settings → Models & providers.");
+      if (!provider) throw new ToolError("No web search provider is configured. The user can add a Tavily, Brave or Exa key in Settings → Models.");
       const query = String(input.query).trim();
       const count = Math.min(10, Math.max(1, Math.floor(Number(input.count ?? 5)) || 5));
       const results = await search(provider, query, count, deps.fetchImpl(), signal);

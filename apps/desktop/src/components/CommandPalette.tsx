@@ -10,7 +10,7 @@ import { needsAttention, threadMatches } from "../lib/format";
 import { paletteRows, type PaletteItem } from "../lib/palette";
 import { currentThread, currentWorkspace, useAppStore } from "../lib/store";
 import { SETTINGS_TABS, type ThemeMode } from "../lib/types";
-import { SETTINGS_TAB_LABELS } from "../lib/settingsNav";
+import { SETTINGS_TAB_KEYWORDS, SETTINGS_TAB_LABELS } from "../lib/settingsNav";
 
 type Command = PaletteItem & {
   icon: ReactNode;
@@ -100,7 +100,7 @@ export function CommandPalette() {
       { id: "search", label: "Search threads", icon: <SearchGlyph size={14} />, shortcut: shortcutText("search-threads"), defer: true, run: () => { s.setThreadSearchOpen(true); window.setTimeout(() => document.getElementById("thread-search")?.focus(), 0); } },
       { id: "next-thread", label: "Next thread", icon: <ArrowDown size={14} />, shortcut: shortcutText("next-thread"), hidden: !thread, run: () => void s.selectAdjacentThread(1) },
       { id: "previous-thread", label: "Previous thread", icon: <ArrowUp size={14} />, shortcut: shortcutText("previous-thread"), hidden: !thread, run: () => void s.selectAdjacentThread(-1) },
-      { id: "shortcuts", label: "Keyboard shortcuts", icon: <Keyboard size={14} />, shortcut: shortcutText("shortcuts"), run: () => s.setSettingsOpen(true, "Shortcuts") },
+      { id: "shortcuts", label: "Keyboard shortcuts", icon: <Keyboard size={14} />, shortcut: shortcutText("shortcuts"), run: () => s.setSettingsOpen(true, "General", ["shortcuts"]) },
       { id: "composer", label: "Focus composer", icon: <TextCursorInput size={14} />, defer: true, run: () => document.getElementById("prompt")?.focus() },
       { id: "terminal", label: s.terminalOpen ? "Hide terminal" : "Show terminal", icon: <TerminalGlyph size={14} />, shortcut: shortcutText("terminal"), hidden: !workspace, run: () => s.setTerminalOpen(!s.terminalOpen) },
       { id: "inspector", label: s.dockOpen ? "Hide changes" : "Show changes", icon: <PanelGlyph size={14} />, shortcut: shortcutText("toggle-changes"), run: () => s.setDockOpen(!s.dockOpen) },
@@ -145,17 +145,7 @@ export function CommandPalette() {
         label: `Settings · ${SETTINGS_TAB_LABELS[tab]}`,
         section: "Settings" as const,
         icon: <SettingsGlyph size={14} />,
-        keywords: tab === "Extensions"
-          ? "mcp skills plugins"
-          : tab === "Models & providers"
-            ? "add model test provider key custom endpoint pricing"
-            : tab === "Automation"
-              ? "hooks post-tool diagnostics lint typecheck"
-              : tab === "Diagnostics"
-                ? "about version logs privacy health sandbox"
-                : tab === "Permissions"
-                  ? "rules approvals spend cap limits protected"
-                  : undefined,
+        keywords: SETTINGS_TAB_KEYWORDS[tab],
         run: () => s.setSettingsOpen(true, tab),
       })),
     ];

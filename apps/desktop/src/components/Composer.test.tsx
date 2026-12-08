@@ -568,7 +568,8 @@ describe("Orchestrator mode", () => {
     expect(orchestratorSwitch()).toHaveTextContent("Set up");
     fireEvent.click(orchestratorSwitch());
     expect(useAppStore.getState().settingsOpen).toBe(true);
-    expect(useAppStore.getState().settingsTab).toBe("Orchestrator");
+    expect(useAppStore.getState().settingsTab).toBe("Models");
+    expect(useAppStore.getState().settingsStack).toEqual(["orchestrator"]);
     view.unmount();
   });
 

@@ -17,7 +17,7 @@ import { ORCHESTRATOR_GOALS, type Model, type OrchestratorAssignments, type Orch
 import { AgentMark, ModelIcon } from "./AgentPicker";
 import { modelKey } from "./ModelPicker";
 import { SelectMenu, type SelectMenuOption } from "./SelectMenu";
-import { SectionHead, SettingRow } from "./SettingsSection";
+import { Group, Row, SwitchRow } from "./SettingsSection";
 
 const ROLE_HELP: Record<OrchestratorRole, string> = {
   lead: "Diagnoses, plans and reviews. A frontier reasoning model makes the most of the role.",
@@ -33,7 +33,7 @@ const targetKey = (role: OrchestratorRole, model: OrchestratorModel) => `${role}
 const sameModel = (left?: OrchestratorModel, right?: OrchestratorModel) => Boolean(left && right && left.modelId === right.modelId && (left.providerId ?? "") === (right.providerId ?? ""));
 
 /**
- * Settings → Orchestrator: which models take the Lead, Builder, Small-task and
+ * Settings → Models → Orchestrator: which models take the Lead, Builder, Small-task and
  * Router roles for built-in agent threads, the goal that decides how often the
  * Lead is involved, and who receives the user's prompts and code.
  */
@@ -191,70 +191,50 @@ export function OrchestratorPanel({ draft, onChange, customProviders: customs = 
     ? "Off. New threads use the one model chosen in the composer."
     : ready
       ? "On. New built-in agent threads split work between the roles below."
-      : "On, but a Lead and a Builder are needed before a thread can start.";
+      : "Choose a Lead and a Builder to start a thread with Orchestrator.";
+
+  const choose = (role: OrchestratorRole, label: string, inherit?: { label: string; description: string }) =>
+    <Row label={<label htmlFor={`orchestrator-${role}`} className="setting-label">{label}</label>} help={ROLE_HELP[role]}>
+      {roleControl(role, <SelectMenu id={`orchestrator-${role}`} ariaLabel={label} value={roleValue(role)} placeholder={catalog.loading ? "Loading models…" : "Choose a model"} options={roleOptions(role, inherit)} disabled={catalog.loading} onChange={(value) => setRole(role, value)} />)}
+    </Row>;
 
   return <>
-    <div data-setting-section="orch-mode">
-      <SectionHead title="Routing" help="Let a Lead plan and review while a cheaper Builder does the work." />
-      <section className="settings-card" aria-label="Routing">
-        <SettingRow label={<span id="orchestrator-enabled-label" className="setting-label">Use Orchestrator for new threads</span>} help={<span className={enabled && !ready ? "orchestrator-status warn" : "orchestrator-status"}>{status}</span>}>
-          <button type="button" role="switch" aria-labelledby="orchestrator-enabled-label" aria-checked={enabled} className="toggle" onClick={() => onChange({ orchestratorEnabled: !enabled })}><i /></button>
-        </SettingRow>
-        <SettingRow label={<label htmlFor="orchestrator-goal">Goal</label>} help={`${ORCHESTRATOR_GOAL_COPY[goal].summary} It never changes permissions or approvals.`}>
-          <SelectMenu
-            id="orchestrator-goal"
-            ariaLabel="Orchestrator goal"
-            value={goal}
-            placeholder="Balanced"
-            options={ORCHESTRATOR_GOALS.map((value) => ({ value, label: ORCHESTRATOR_GOAL_COPY[value].label, description: ORCHESTRATOR_GOAL_COPY[value].summary }))}
-            onChange={(value) => onChange({ orchestratorGoal: normalizeOrchestratorGoal(value) })}
-          />
-        </SettingRow>
-      </section>
-    </div>
+    <Group label="Orchestrator" dataSection="orch-mode">
+      <SwitchRow label="Use Orchestrator for new threads" help={<span className={enabled && !ready ? "orchestrator-status warn" : "orchestrator-status"}>{status}</span>} checked={enabled} onChange={(orchestratorEnabled) => onChange({ orchestratorEnabled })} />
+      <Row label={<label htmlFor="orchestrator-goal" className="setting-label">Goal</label>} help={`${ORCHESTRATOR_GOAL_COPY[goal].summary} It never changes permissions or approvals.`}>
+        <SelectMenu
+          id="orchestrator-goal"
+          ariaLabel="Orchestrator goal"
+          value={goal}
+          placeholder="Balanced"
+          options={ORCHESTRATOR_GOALS.map((value) => ({ value, label: ORCHESTRATOR_GOAL_COPY[value].label, description: ORCHESTRATOR_GOAL_COPY[value].summary }))}
+          onChange={(value) => onChange({ orchestratorGoal: normalizeOrchestratorGoal(value) })}
+        />
+      </Row>
+    </Group>
 
-    <div data-setting-section="orch-roles">
-      <SectionHead title="Roles" help="Every role can use any provider you connect. Small-task follows the Builder, and Router follows Small-task, until you choose their own models." />
-      <section className="settings-card" aria-label="Roles">
-        <SettingRow label={<label htmlFor="orchestrator-lead">Lead model</label>} help={ROLE_HELP.lead}>
-          {roleControl("lead", <SelectMenu id="orchestrator-lead" ariaLabel="Lead model" value={roleValue("lead")} placeholder={catalog.loading ? "Loading models…" : "Choose a model"} options={roleOptions("lead")} disabled={catalog.loading} onChange={(value) => setRole("lead", value)} />)}
-        </SettingRow>
-        <SettingRow label={<label htmlFor="orchestrator-builder">Builder model</label>} help={ROLE_HELP.builder}>
-          {roleControl("builder", <SelectMenu id="orchestrator-builder" ariaLabel="Builder model" value={roleValue("builder")} placeholder={catalog.loading ? "Loading models…" : "Choose a model"} options={roleOptions("builder")} disabled={catalog.loading} onChange={(value) => setRole("builder", value)} />)}
-        </SettingRow>
-        <SettingRow label={<label htmlFor="orchestrator-small">Small-task model</label>} help={ROLE_HELP.small}>
-          {roleControl("small", <SelectMenu id="orchestrator-small" ariaLabel="Small-task model" value={roleValue("small")} placeholder={catalog.loading ? "Loading models…" : "Choose a model"} options={roleOptions("small", { label: "Same as Builder", description: modelLabel("small") ? `Uses ${modelLabel("small")}` : "Choose a Builder first" })} disabled={catalog.loading} onChange={(value) => setRole("small", value)} />)}
-        </SettingRow>
-      </section>
-      <details className="settings-disclosure orchestrator-advanced" onToggle={(event) => setAdvancedOpen(event.currentTarget.open)}>
-        <summary><ChevronRight size={13} aria-hidden="true" />Advanced</summary>
-        <section className="settings-card" aria-label="Router">
-          <SettingRow label={<label htmlFor="orchestrator-router">Router model</label>} help={ROLE_HELP.router}>
-            {roleControl("router", <SelectMenu id="orchestrator-router" ariaLabel="Router model" value={roleValue("router")} placeholder={catalog.loading ? "Loading models…" : "Choose a model"} options={roleOptions("router", { label: "Same as Small-task", description: modelLabel("router") ? `Uses ${modelLabel("router")}` : "Choose a Small-task model first" })} disabled={catalog.loading} onChange={(value) => setRole("router", value)} />)}
-          </SettingRow>
-        </section>
-      </details>
+    <Group title="Roles" dataSection="orch-roles" footer="Small-task can reuse the Builder’s model.">
+      {choose("lead", "Lead model")}
+      {choose("builder", "Builder model")}
+      {choose("small", "Small-task model", { label: "Same as Builder", description: modelLabel("small") ? `Uses ${modelLabel("small")}` : "Choose a Builder first" })}
+    </Group>
 
-      {catalog.error ? <p className="settings-note" role="alert">{catalog.error} Add a provider key, then reopen this page.</p> : null}
-      {!catalog.loading && !catalog.error && !catalog.models.length ? (
-        <div className="settings-empty">
-          <KeyRound size={18} aria-hidden="true" />
-          <div><strong>No providers connected</strong><span>The built-in agent’s roles need a provider key before they can run.</span></div>
-          <button type="button" className="secondary small" onClick={onManageProviders}>Add a provider</button>
-        </div>
-      ) : null}
-      {enabled && !ready ? <p className="settings-note" role="status">Choose a Lead and a Builder. Until both are set, Orchestrator cannot start a new thread.</p> : null}
-    </div>
+    {catalog.error ? <p className="settings-error" role="alert">{catalog.error} Add a provider key, then reopen this page.</p> : null}
+    {!catalog.loading && !catalog.error && !catalog.models.length ? <Group label="No providers">
+      <Row icon={<KeyRound size={16} />} label="No providers connected" help="The roles need a provider before they can run.">
+        <button type="button" className="ghost-btn small" onClick={onManageProviders}>Add a provider</button>
+      </Row>
+    </Group> : null}
 
-    <div data-setting-section="orch-disclosure">
-      <SectionHead title="Data disclosure" help="Every role uses the providers you assigned. Nothing here changes permissions or approvals." />
-      <div className="settings-callout">
-        <ShieldCheck size={15} aria-hidden="true" />
-        <div>
-          <strong>{disclosure.length ? `Your prompts and code are sent to: ${disclosure.join(", ")}.` : "Assign role models to see which providers receive your prompts and code."}</strong>
-          <span>Nothing is sent until a built-in agent thread runs, and keys stay in your Mac’s keychain.</span>
-        </div>
-      </div>
-    </div>
+    <details className="settings-disclosure orchestrator-advanced" onToggle={(event) => setAdvancedOpen(event.currentTarget.open)}>
+      <summary><ChevronRight size={13} aria-hidden="true" />Advanced</summary>
+      <Group label="Router">
+        {choose("router", "Router model", { label: "Same as Small-task", description: modelLabel("router") ? `Uses ${modelLabel("router")}` : "Choose a Small-task model first" })}
+      </Group>
+    </details>
+
+    <Group title="Where your code goes" dataSection="orch-disclosure">
+      <Row icon={<ShieldCheck size={16} />} label={disclosure.length ? `Sent to ${disclosure.join(", ")}` : "Assign models to see who receives your prompts and code"} help="Nothing is sent until a thread runs. Keys stay in your Mac’s keychain." />
+    </Group>
   </>;
 }

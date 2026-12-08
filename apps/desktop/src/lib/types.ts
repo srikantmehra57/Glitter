@@ -68,12 +68,12 @@ export const EDITOR_CHOICES = ["default", "vscode", "cursor", "zed", "idea"] as 
 export type EditorChoice = (typeof EDITOR_CHOICES)[number];
 export const EDITOR_LABELS: Record<EditorChoice, string> = { default: "System default", vscode: "VS Code", cursor: "Cursor", zed: "Zed", idea: "IntelliJ IDEA" };
 /** Settings pages, in navigation order. Names and groups are in `lib/settingsNav.ts`. */
-export const SETTINGS_TABS = ["Models & providers", "Orchestrator", "Extensions", "Permissions", "Automation", "Threads", "General", "Theme", "Shortcuts", "Usage", "Diagnostics"] as const;
+export const SETTINGS_TABS = ["General", "Appearance", "Models", "Agent", "Extensions", "Usage", "About"] as const;
 export type SettingsTab = (typeof SETTINGS_TABS)[number];
 
 /**
  * The app's agent: the built-in Harness, which calls model providers with the
- * user's own keys (Settings → Models & providers). The id stays a type so
+ * user's own keys (Settings → Models). The id stays a type so
  * persisted threads and settings keep one spelling for it.
  */
 export type AgentId = "harness";
@@ -805,7 +805,7 @@ export type Settings = {
 };
 
 /**
- * Settings → Permissions' run limits for the built-in agent. The built-in
+ * Settings → Agent' run limits for the built-in agent. The built-in
  * defaults are the historical hard caps; the bounds are enforced by the
  * desktop DTO, the bridge and the renderer alike. They are shared with the CLI
  * through `packages/glitter-harness/src/settings-policy.ts`.

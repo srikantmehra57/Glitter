@@ -237,7 +237,7 @@ function previewCatalogList(): CatalogList {
 function mockBridge(method: string, params: Record<string, unknown>): unknown {
   switch (method) {
     case "detect":
-      return { agents: [{ id: "harness", name: "Harness", protocol: "native", found: true, path: null, version: null, verified: true, signIn: "Add an API key for a model provider in Settings → Models & providers.", authenticated: true }] } satisfies Detection;
+      return { agents: [{ id: "harness", name: "Harness", protocol: "native", found: true, path: null, version: null, verified: true, signIn: "Add an API key for a model provider in Settings → Models.", authenticated: true }] } satisfies Detection;
     case "chatGptStatus":
     case "chatGptCancel":
       return { activeId: null, accounts: [], pending: false, error: null } satisfies ChatGptStatus;

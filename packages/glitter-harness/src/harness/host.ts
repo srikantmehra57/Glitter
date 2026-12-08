@@ -20,8 +20,7 @@ import { MemoryStore, memoryExtension, type MemoryDeleteInput, type MemorySaveIn
 import { DELEGATE_LEAF_PROFILE, DELEGATE_PROFILE, DELEGATE_READONLY_PROFILE, MAX_DELEGATED_STEPS, MAX_DELEGATION_DEPTH, MAX_PARALLEL_TASKS, delegationExtension, type DelegationRequest, type DelegationResult, type ParallelDelegationResult, type ParallelTask } from "./delegation.js";
 import { ASK_USER_TOOL, EXIT_PLAN_TOOL, planReviewQuestion, questionRequest, settlement, type Asked, type PendingQuestion } from "./questions.js";
 import { discoverSkills, expandInvocation, skillIcon, skillsExtension } from "./skills.js";
-import { playbooksExtension } from "./playbooks.js";
-import { CHECKLIST_NUDGES, checklistItem, checklistProgress, checklistReminder, isChecklistNote } from "./checklist.js";
+import { CHECKLIST_NUDGES, checklistContinuation, checklistItem, checklistProgress, checklistReminder, isChecklistNote, unfinishedChecklist } from "./checklist.js";
 import { SessionStore, COMPACTION_RECORD_VERSION, type BuilderSessionRecord, type DeletionReceipt, type DelegationPolicy, type PendingSteer, type SessionMeta, type WorkspaceRestore } from "./store.js";
 import { TRANSCRIPT_PAGE_MAX, TRANSCRIPT_PAGE_SIZE } from "../protocol.js";
 import { EXPORT_LOG_LIMIT, exportSecretValues, renderThreadJson, renderThreadMarkdown } from "./export.js";
@@ -30,7 +29,7 @@ import { BUILTIN_EXTENSION, BUILTIN_TOOLS, canonicalize, confine, executeTool, e
 import { builtInPrice, mergeModelCost, type ModelPrice } from "./pricing.js";
 import { stopAllShells, stopSessionShells } from "./shells.js";
 import { webExtension } from "./web.js";
-import { COMPACT_AT, COMPACTION_TIMEOUT_MS, SUMMARY_SYSTEM, compactable, compactedHistory, lastUserContent, summaryCharLimit, summaryRequest } from "./compaction.js";
+import { CACHE_WARM_MS, COMPACT_AT, COMPACTION_TIMEOUT_MS, SUMMARY_IN_THREAD, SUMMARY_SYSTEM, compactable, compactedHistory, lastUserContent, summaryCharLimit, summaryRequest } from "./compaction.js";
 import { compileRules, type CompiledRules, type PermissionRule } from "./permission/rules.js";
 import { compileProtectedPaths, DEFAULT_PROTECTED_PATHS, type ProtectedPaths } from "./permission/protected.js";
 import { HARNESS_DIAGNOSTIC_COMMAND_LENGTH, HARNESS_DIAGNOSTIC_EXTENSION_LENGTH, HARNESS_DIAGNOSTIC_EXTENSIONS_LIMIT, HARNESS_DIAGNOSTIC_RULES_LIMIT, HARNESS_HOOK_COMMAND_LENGTH, HARNESS_HOOK_LIMIT, HARNESS_HOOK_TOOL_LENGTH, HARNESS_LIMITS_BOUNDS, type DiagnosticRule, type DiagnosticsSettings, type UserHook } from "../settings-policy.js";
@@ -85,7 +84,7 @@ type Emit = (event: string, payload: unknown) => void;
 type Json = Record<string, unknown>;
 
 function missingProvider(providerId: string, hint = "") {
-  if (providerId === CHATGPT_PROVIDER_ID) return new ProviderError("Connect a ChatGPT plan in Settings → Models & providers.", undefined, "CHATGPT_AUTH_REQUIRED");
+  if (providerId === CHATGPT_PROVIDER_ID) return new ProviderError("Connect a ChatGPT plan in Settings → Models.", undefined, "CHATGPT_AUTH_REQUIRED");
   return new ProviderError(`${providerSpec(providerId)?.name ?? (providerId || "That provider")} has no key.${hint ? ` ${hint}` : ""}`, undefined, "MISSING_CREDENTIAL");
 }
 
@@ -196,7 +195,7 @@ const ORCHESTRATOR_ROLE_NAME: Record<OrchestratorRole, string> = { lead: "Lead",
 function unfittableContextError(provisional = false): ProviderError {
   return new ProviderError(
     provisional
-      ? `The request exceeds the provisional ${UNKNOWN_CONTEXT_WINDOW.toLocaleString("en-US")}-token budget used while this model's context window is unknown. The full transcript is preserved. Set the model's context window in Settings → Models & providers if known, lower its max output tokens, start a new thread, or choose another model.`
+      ? `The request exceeds the provisional ${UNKNOWN_CONTEXT_WINDOW.toLocaleString("en-US")}-token budget used while this model's context window is unknown. The full transcript is preserved. Set the model's context window in Settings → Models if known, lower its max output tokens, start a new thread, or choose another model.`
       : "The request cannot fit the model's context window, even after all available history trimming. The full transcript is preserved. Start a new thread or choose a model with a larger context window.",
     undefined,
     "CONTEXT_WINDOW_EXCEEDED",
@@ -260,6 +259,7 @@ type TurnRequest = {
   /** This message's override; floors still apply to it. */
   forcedShape?: OrchestratorShape;
   workspaceRestores?: WorkspaceRestore[];
+  continueTask?: boolean;
 };
 
 type SteerRequest = PendingSteer;
@@ -409,6 +409,12 @@ type Live = {
   failedModels?: Set<string>;
   /** Deferred MCP tools discovered by `tool_search` in this thread, kept across turns so the tool list and prompt-cache prefix stay stable. */
   activatedTools: Set<string>;
+  /**
+   * The prefix of the thread's latest unrouted call on its own history, and
+   * whether the provider reported it cached. A compaction soon after reuses it,
+   * so the summary request reads that prefix instead of paying for it again.
+   */
+  lastThreadCall?: { modelId: string; system: SystemPrompt; tools: readonly ToolSchema[]; at: number; cached: boolean };
 };
 
 const ACTIVATED_MCP_LINE = /^(mcp__[A-Za-z0-9_-]+|mcp_read_resource|mcp_get_prompt)(?: \([^)]*\))? — /gm;
@@ -471,6 +477,8 @@ type HostLimits = {
   snapshotBarrier?: (sessionId: string, turnId: string, itemId: string, signal: AbortSignal) => Promise<void>;
   /** False when nothing can answer an approval (a headless run): every request is refused as unavailable. */
   approvalChannel?: boolean;
+  /** False when the client can handle permission prompts but has no question UI. */
+  questionChannel?: boolean;
   /** Test seam: the folder user skills load from. Production uses the OS home folder. */
   homeDir?: string;
   /** Internal Orchestrator tuning for the evaluator and tests; never exposed in Settings. */
@@ -493,15 +501,15 @@ const DIAGNOSTIC_MODEL_TOTAL_MAX = 4_000;
 export class HarnessHost {
   readonly spec = { id: HARNESS_ID, name: HARNESS_NAME };
   private credentials: ProviderCredentials = {};
-  /** The user's persistent allow and deny rules (Settings → Permissions), for every thread. */
+  /** The user's persistent allow and deny rules (Settings → Agent), for every thread. */
   private rules: CompiledRules = compileRules([]);
   private workspaceRules = new Map<string, CompiledRules>();
   private readonly emptyRules = compileRules([]);
-  /** Files an edit asks about in every mode and the shell cannot write (Settings → Permissions). */
+  /** Files an edit asks about in every mode and the shell cannot write (Settings → Agent). */
   private protected: ProtectedPaths = compileProtectedPaths(DEFAULT_PROTECTED_PATHS);
-  /** User-configured post-tool hooks (Settings → Permissions), run in the workspace sandbox. */
+  /** User-configured post-tool hooks (Settings → Agent), run in the workspace sandbox. */
   private userHooks: readonly UserHook[] = [];
-  /** User-configured post-edit diagnostics (Settings → Permissions), run in the workspace sandbox. */
+  /** User-configured post-edit diagnostics (Settings → Agent), run in the workspace sandbox. */
   private diagnostics: DiagnosticsSettings = { enabled: false, rules: [] };
   private sessions = new Map<string, Live>();
   private delegating = new Map<string, { parentId: string; controller: AbortController }>();
@@ -545,8 +553,6 @@ export class HarnessHost {
     store.onRepair = (message) => this.emit("agentNotice", { scope: "storage", level: "warning", message });
     this.tuning = resolveOrchestratorTuning(this.limits.tuning);
     this.registry.register(BUILTIN_EXTENSION);
-    // Before skills: an installed skill reads as depth on top of the built-in practice.
-    this.registry.register(playbooksExtension);
     this.registry.register(delegationExtension(this));
     this.registry.register(skillsExtension(this.homeDir));
     this.registry.register(webExtension({ credentials: () => this.credentials, fetchImpl: () => this.fetchImpl }));
@@ -561,7 +567,7 @@ export class HarnessHost {
       projectRootFor: (context) => this.memoryRootFor(context.sessionId, context.workspaceRoot),
     }));
     // With no one to answer, the model is not offered a way to ask, nor a plan review to leave Plan mode by.
-    if (this.limits.approvalChannel !== false) this.registry.register({
+    if (this.limits.approvalChannel !== false && this.limits.questionChannel !== false) this.registry.register({
       id: "questions",
       tools: [ASK_USER_TOOL, (context) => (context.mode === "plan" ? EXIT_PLAN_TOOL : undefined)],
       prompt: [{ placement: "volatile", text: (context) => (context.mode === "plan" && context.delegationDepth === 0 ? "When the plan is ready, present it with exit_plan_mode. Build mode starts only when the user approves it there." : undefined) }],
@@ -668,7 +674,7 @@ export class HarnessHost {
       const response = await this.fetchImpl(`${provider.chatGpt ? CHATGPT_API_ROOT : provider.root}${path}`, { headers, signal, ...(provider.chatGpt ? { redirect: "error" } : {}) });
       if (!response.ok) {
         const refused = response.status === 401 || response.status === 403;
-        const hint = provider.chatGpt ? " Check your ChatGPT account in Settings → Models & providers." : " The key was refused.";
+        const hint = provider.chatGpt ? " Check your ChatGPT account in Settings → Models." : " The key was refused.";
         throw new Error(`${provider.name} returned ${response.status} listing models.${refused ? hint : ""}`);
       }
       return await response.json() as Json;
@@ -711,6 +717,7 @@ export class HarnessHost {
             : [];
       const kiloUntooled = provider.id === "kilo" && parameters != null && !parameters.includes("tools");
       if (!raw || (!provider.chatGpt && NOT_CHAT.test(raw)) || (provider.id === "cline" && NOT_CLINE_CHAT.test(raw)) || (provider.id === "kilo" && (NOT_KILO_CHAT.test(raw) || kiloUntooled))) return null;
+      if (provider.id === "meta" && /^sam(?:-|$)/i.test(raw)) return null;
       const pricing = row.pricing as { prompt?: string; completion?: string } | undefined;
       // A negative price is a sentinel (Kilo's auto routers), not a rate.
       const perMillion = (value?: string) => {
@@ -736,7 +743,7 @@ export class HarnessHost {
         contextLimit: contextWindow(provider.id, raw, listedWindow),
         cost: provider.chatGpt ? null : listedCost ?? builtInPrice(provider.id, raw),
         reasoningEfforts: TIERS.filter((tier) => (tiers as string[]).includes(tier)),
-        ...(tiers.length ? { defaultReasoningEffort: listedDefault ?? defaultEffortTier(raw, tiers) } : {}),
+        ...(tiers.length ? { defaultReasoningEffort: listedDefault ?? defaultEffortTier(raw, tiers, provider.id) } : {}),
         effortSource: "host",
         ...(listedReasoning !== undefined ? { listedReasoning } : {}),
         ...(listedImages !== undefined ? { listedImages, images: listedImages } : {}),
@@ -763,7 +770,7 @@ export class HarnessHost {
     if (!refresh && this.catalog && this.catalog.key === key && Date.now() - this.catalog.at < CATALOG_TTL_MS) return this.catalog.models;
     if (this.catalogLoading?.key === key && !refresh) return this.catalogLoading.run;
     const providers = configuredProviders(this.credentials);
-    if (!providers.length) throw new Error(`${HARNESS_NAME} has no model provider yet. Add an API key in Settings → Models & providers.`);
+    if (!providers.length) throw new Error(`${HARNESS_NAME} has no model provider yet. Add an API key in Settings → Models.`);
     const run = (async () => {
       const results = await Promise.allSettled(providers.map((provider) => this.providerModels(provider)));
       const models = results.flatMap((result) => result.status === "fulfilled" ? result.value : []);
@@ -827,7 +834,7 @@ export class HarnessHost {
       outputLimit,
       cost: mergeModelCost(entry.cost, row?.cost ?? builtInPrice(providerId, model)),
       reasoningEfforts: efforts,
-      ...(efforts.length ? { defaultReasoningEffort: entry.defaultEffort ?? fallbackDefault ?? defaultEffortTier(model, efforts) } : {}),
+      ...(efforts.length ? { defaultReasoningEffort: entry.defaultEffort ?? fallbackDefault ?? defaultEffortTier(model, efforts, providerId) } : {}),
       effortSource: "host",
       ...(row?.listedReasoning !== undefined ? { listedReasoning: row.listedReasoning } : {}),
       ...(outputLimit != null ? { listedOutput: outputLimit } : {}),
@@ -949,7 +956,7 @@ export class HarnessHost {
   async listProviderModels(providerId: string, refresh = false): Promise<{ models: HarnessModel[] }> {
     const id = providerId.trim();
     const provider = resolveProvider(id, this.credentials);
-    if (!provider) throw missingProvider(id, "Add it in Settings → Models & providers.");
+    if (!provider) throw missingProvider(id, "Add it in Settings → Models.");
     const key = this.credentialKey();
     if (!this.suggestions || this.suggestions.key !== key || Date.now() - this.suggestions.at >= CATALOG_TTL_MS) this.suggestions = { key, at: Date.now(), models: new Map() };
     if (refresh || !this.suggestions.models.has(id)) {
@@ -1131,7 +1138,9 @@ export class HarnessHost {
     live.workspaceRestoreIds = new Set(workspaceRestoreIds);
     live.steering = steering ?? [];
     // Replay the transcript exactly as it was recorded; nothing runs again.
-    live.question = question;
+    live.question = question && question.requiresAnswer === undefined && question.toolName === ASK_USER_TOOL.schema.name && meta.mode !== "plan"
+      ? { ...question, requiresAnswer: true }
+      : question;
     live.leadMessages = leadMessages ?? [];
     live.builder = builder;
     await this.ensureRoleSessions(live);
@@ -1173,7 +1182,8 @@ export class HarnessHost {
     if (openedTurn && !question) await this.store.append(options.sessionId, [{ type: "checkpoint", checkpoint: { kind: "turn", turnId: openedTurn.turnId, state: "interrupted" } }]);
     else if (openedTurn && question) await this.store.append(options.sessionId, [{ type: "checkpoint", checkpoint: { kind: "turn", turnId: openedTurn.turnId, state: "completed" } }]);
     // The call a pending question belongs to is still open: it completes when the question is answered.
-    const history = this.emitTranscriptPage(options.sessionId, items, options.historyLimit);
+    const checklist = unfinishedChecklist(items, checkpoint.turn?.turnId)?.saved;
+    const history = this.emitTranscriptPage(options.sessionId, items, options.historyLimit, checklist);
     if (settledInterrupted) {
       this.emit("agentNotice", {
         sessionId: options.sessionId,
@@ -1201,10 +1211,12 @@ export class HarnessHost {
    * Emit the newest transcript page, oldest-first, and describe the backward
    * cursor. With no limit the whole transcript is emitted, as before paging.
    */
-  private emitTranscriptPage(sessionId: string, items: Array<Record<string, unknown>>, limit?: number): { cursor: string | null; exhausted: boolean } {
+  private emitTranscriptPage(sessionId: string, items: Array<Record<string, unknown>>, limit?: number, checklist?: Record<string, unknown>): { cursor: string | null; exhausted: boolean } {
     const size = limit === undefined ? items.length : Math.min(TRANSCRIPT_PAGE_MAX, Math.max(1, Math.floor(Number.isFinite(limit) ? limit : 1)));
     const start = Math.max(0, items.length - size);
-    for (const item of items.slice(start)) this.emit("item", { sessionId, item });
+    const page = items.slice(start);
+    if (checklist && !page.includes(checklist)) this.emit("item", { sessionId, item: checklist });
+    for (const item of page) this.emit("item", { sessionId, item });
     return { cursor: start > 0 ? String(items[start].itemId) : null, exhausted: start === 0 };
   }
 
@@ -1448,7 +1460,7 @@ export class HarnessHost {
   }
 
   /**
-   * Settings → Permissions' rules and protected paths. Answers with the rules
+   * Settings → Agent' rules and protected paths. Answers with the rules
    * that could not be read, so the app can say so. Leaving the protected paths
    * out keeps the current set (the defaults until the app sends one).
    */
@@ -1469,7 +1481,7 @@ export class HarnessHost {
   }
 
   /**
-   * Settings → Models & providers' fallback chain: ordered model ids tried
+   * Settings → Models' fallback chain: ordered model ids tried
    * after a manual thread's primary call fails with a retryable error. Bounded;
    * provider availability and capabilities are checked at failover time.
    */
@@ -1501,7 +1513,7 @@ export class HarnessHost {
   }
 
   /**
-   * Settings → Permissions' run limits. Merges; absent values keep the current
+   * Settings → Agent' run limits. Merges; absent values keep the current
    * ones, and values are clamped to the same bounds the desktop DTO enforces,
    * so a direct bridge client cannot widen a turn beyond what Settings offers.
    */
@@ -1530,7 +1542,7 @@ export class HarnessHost {
     return { applied: true, limits: applied };
   }
 
-  /** Settings → Permissions' post-tool hooks. Replaces the set; invalid entries are dropped. */
+  /** Settings → Agent' post-tool hooks. Replaces the set; invalid entries are dropped. */
   setHooks(hooks: readonly UserHook[]) {
     const cleaned: UserHook[] = [];
     for (const hook of (Array.isArray(hooks) ? hooks : []).slice(0, 100)) {
@@ -1544,7 +1556,7 @@ export class HarnessHost {
     return { applied: true, hooks: cleaned.length };
   }
 
-  /** Settings → Permissions' post-edit diagnostics. Replaces the set; invalid rules are dropped. */
+  /** Settings → Agent' post-edit diagnostics. Replaces the set; invalid rules are dropped. */
   setDiagnostics(settings: DiagnosticsSettings) {
     if (!settings || settings.enabled !== true) {
       this.diagnostics = { enabled: false, rules: [] };
@@ -1622,52 +1634,56 @@ export class HarnessHost {
     this.emitItem(live, { itemId, kind: "compaction", status: "inProgress", turnId: live.turnId, reason }, true);
     try {
       const modelId = live.meta.modelId ?? await this.defaultModel();
-      if (!modelId) throw new Error(`${HARNESS_NAME} has no model to use. Add one in Settings → Models & providers.`);
+      if (!modelId) throw new Error(`${HARNESS_NAME} has no model to use. Add one in Settings → Models.`);
       const { providerId, model } = splitModelId(modelId);
       const provider = resolveProvider(providerId, this.credentials);
-      if (!provider) throw missingProvider(providerId, "Add it in Settings → Models & providers, or pick another model.");
+      if (!provider) throw missingProvider(providerId, "Add it in Settings → Models, or pick another model.");
       const listed = await this.listedFor(modelId);
       const window = this.windowFor(provider.id, model, listed?.contextLimit);
       compactSignal.throwIfAborted();
-      const system = { stable: SUMMARY_SYSTEM, volatile: "" };
-      const serving = this.servingSystem(system, model, provider);
-      const summaryFor = (limit: number | null) => {
-        const output = requestOutputTokens({ providerId, model, wire: provider.wire, listedOutput: this.outputLimitFor(modelId), window: limit });
-        const inputBudget = contextBudget(budgetWindow(limit), output).input;
-        return { output, messages: summaryRequest(live.messages, { system: serving, inputBudget, provisional: limit == null }) };
-      };
-      const initial = summaryFor(window);
-      let outputCap = initial.output;
-      const summarize = (limit: number | null, messages: ChatMessage[]) => this.callModel(live, provider, modelId, model, system, [], compactSignal, limit, listed?.listedReasoning, listed?.reasoningEfforts, listed?.listedImages, undefined, { messages, emitText: false, emitContext: false });
-      let result: Awaited<ReturnType<typeof summarize>>;
-      try {
-        result = await summarize(window, initial.messages);
-      } catch (error) {
-        // A summary is one user message, so the ordinary tool-result fitter
-        // cannot shrink it after an overflow. Rebuild its excerpt once if the
-        // provider gave us a new window; never repeat an unchanged request.
-        const detail = error instanceof Error ? error.message : String(error);
-        const overflow = error instanceof ProviderError && (error.code === "CONTEXT_WINDOW_EXCEEDED" || (error.status === 400 && CONTEXT_WINDOW.test(detail)));
-        // The summary call bypasses callModel's overflow retry, so the stated
-        // window is learned here too — otherwise the retry never fires.
-        const stated = parseContextLimit(detail);
-        if (stated != null) this.learnedWindows.set(`${provider.id}/${model}`, stated);
-        const learned = this.windowFor(provider.id, model, listed?.contextLimit);
-        if (!overflow || !learned || learned === window) throw error;
-        compactSignal.throwIfAborted();
-        const retry = summaryFor(learned);
-        const size = (candidate: typeof initial) => estimateRequestTokens({ system: serving, messages: candidate.messages, tools: [] }) + candidate.output;
-        if (size(retry) >= size(initial)) throw error;
-        if (!live.muted) this.emit("agentNotice", { sessionId: live.meta.sessionId, level: "info", message: "The provider reported a different context window. Resizing the summary request and retrying once." });
-        outputCap = retry.output;
-        result = await summarize(learned, retry.messages);
+      // A prefix the provider still caches is read, not re-sent as a transcript.
+      let summary = await this.summarizeInThread(live, provider, modelId, model, window, listed, compactSignal);
+      if (summary === undefined) {
+        const system = { stable: SUMMARY_SYSTEM, volatile: "" };
+        const serving = this.servingSystem(system, model, provider);
+        const summaryFor = (limit: number | null) => {
+          const output = requestOutputTokens({ providerId, model, wire: provider.wire, listedOutput: this.outputLimitFor(modelId), window: limit });
+          const inputBudget = contextBudget(budgetWindow(limit), output).input;
+          return { output, messages: summaryRequest(live.messages, { system: serving, inputBudget, provisional: limit == null }) };
+        };
+        const initial = summaryFor(window);
+        let outputCap = initial.output;
+        const summarize = (limit: number | null, messages: ChatMessage[]) => this.callModel(live, provider, modelId, model, system, [], compactSignal, limit, listed?.listedReasoning, listed?.reasoningEfforts, listed?.listedImages, undefined, { messages, emitText: false, emitContext: false });
+        let result: Awaited<ReturnType<typeof summarize>>;
+        try {
+          result = await summarize(window, initial.messages);
+        } catch (error) {
+          // A summary is one user message, so the ordinary tool-result fitter
+          // cannot shrink it after an overflow. Rebuild its excerpt once if the
+          // provider gave us a new window; never repeat an unchanged request.
+          const detail = error instanceof Error ? error.message : String(error);
+          const overflow = error instanceof ProviderError && (error.code === "CONTEXT_WINDOW_EXCEEDED" || (error.status === 400 && CONTEXT_WINDOW.test(detail)));
+          // The summary call bypasses callModel's overflow retry, so the stated
+          // window is learned here too — otherwise the retry never fires.
+          const stated = parseContextLimit(detail);
+          if (stated != null) this.learnedWindows.set(`${provider.id}/${model}`, stated);
+          const learned = this.windowFor(provider.id, model, listed?.contextLimit);
+          if (!overflow || !learned || learned === window) throw error;
+          compactSignal.throwIfAborted();
+          const retry = summaryFor(learned);
+          const size = (candidate: typeof initial) => estimateRequestTokens({ system: serving, messages: candidate.messages, tools: [] }) + candidate.output;
+          if (size(retry) >= size(initial)) throw error;
+          if (!live.muted) this.emit("agentNotice", { sessionId: live.meta.sessionId, level: "info", message: "The provider reported a different context window. Resizing the summary request and retrying once." });
+          outputCap = retry.output;
+          result = await summarize(learned, retry.messages);
+        }
+        const { message, stopReason } = result;
+        if (isTruncatedStop(stopReason)) throw new Error("the model's summary was cut off by a provider limit");
+        summary = message.text.trim();
+        if (!summary) throw new Error("the model returned an empty summary");
+        const charLimit = summaryCharLimit(outputCap);
+        if (summary.length > charLimit) throw new Error(`the model's summary exceeded its output limit (${summary.length.toLocaleString("en-US")} chars over ${charLimit.toLocaleString("en-US")}) and was not used`);
       }
-      const { message, stopReason } = result;
-      if (isTruncatedStop(stopReason)) throw new Error("the model's summary was cut off by a provider limit");
-      const summary = message.text.trim();
-      if (!summary) throw new Error("the model returned an empty summary");
-      const charLimit = summaryCharLimit(outputCap);
-      if (summary.length > charLimit) throw new Error(`the model's summary exceeded its output limit (${summary.length.toLocaleString("en-US")} chars over ${charLimit.toLocaleString("en-US")}) and was not used`);
       compactSignal.throwIfAborted();
       const next = compactedHistory(summary, lastUserContent(live.messages));
       await this.store.append(live.meta.sessionId, [{ type: "compaction", version: COMPACTION_RECORD_VERSION, messages: next }]);
@@ -1680,6 +1696,37 @@ export class HarnessHost {
       this.emitItem(live, { itemId, kind: "compaction", status: "failed", turnId: live.turnId, reason: `Compaction failed: ${error instanceof Error ? error.message : String(error)}` }, true);
       throw error;
     }
+  }
+
+  /**
+   * The summary asked inside the thread while its prefix is still cached: the
+   * system prompt and tools of the thread's last call, its history view, and
+   * one request at the end, so the provider reads the long prefix from cache.
+   * Undefined when the cache is cold or unreported, the request would not fit,
+   * or the answer is not a usable summary (a tool call, cut off, empty or too
+   * long); the transcript summarizer runs instead.
+   */
+  private async summarizeInThread(live: Live, provider: ResolvedProvider, modelId: string, model: string, window: number | null, listed: CatalogModel | undefined, signal: AbortSignal): Promise<string | undefined> {
+    const warm = live.lastThreadCall;
+    if (!warm?.cached || warm.modelId !== modelId || Date.now() - warm.at > CACHE_WARM_MS || window == null) return undefined;
+    // The view the thread's own calls send, so the cached prefix matches byte for byte.
+    const messages: ChatMessage[] = [...this.history(live, provider), { role: "user", content: [{ type: "text", text: SUMMARY_IN_THREAD }] }];
+    const output = requestOutputTokens({ providerId: provider.id, model, wire: provider.wire, listedOutput: this.outputLimitFor(modelId), window });
+    if (estimateRequestTokens({ system: this.servingSystem(warm.system, model, provider), messages, tools: warm.tools }) > contextBudget(window, output).input) return undefined;
+    try {
+      const { message, stopReason } = await this.callModel(live, provider, modelId, model, warm.system, warm.tools, signal, window, listed?.listedReasoning, listed?.reasoningEfforts, listed?.listedImages, undefined, { messages, emitText: false, emitContext: false });
+      const summary = message.text.trim();
+      if (message.toolCalls?.length || isTruncatedStop(stopReason) || !summary || summary.length > summaryCharLimit(output)) return undefined;
+      return summary;
+    } catch (error) {
+      if (signal.aborted) throw error;
+      return undefined;
+    }
+  }
+
+  /** The thread's prompt-cache routing key: stable for the thread's life, and not its session id. */
+  private cacheKey(live: Live): string {
+    return `glitter-${createHash("sha256").update(live.meta.sessionId).digest("hex").slice(0, 32)}`;
   }
 
   private requireLive(sessionId: string) {
@@ -1702,7 +1749,7 @@ export class HarnessHost {
 
   async setModel(options: { sessionId: string; modelId: string }) {
     const live = this.requireLive(options.sessionId);
-    if (live.meta.orchestrator) throw new Error("Orchestrator threads use the role models from Settings → Orchestrator.");
+    if (live.meta.orchestrator) throw new Error("Orchestrator threads use the role models from Settings → Models → Orchestrator.");
     if (!splitModelId(options.modelId).providerId) throw new Error("Pick a model from the list.");
     return this.changed(live, { modelId: options.modelId });
   }
@@ -2231,7 +2278,7 @@ export class HarnessHost {
     return this.memory.delete({ ...options, workspaceRoot });
   }
 
-  async sendTurn(options: { sessionId: string; text: string; reasoningEffort?: string; images?: Array<{ mediaType: string; base64Data: string }>; ifBusy?: "queue" | "steer" | "replace"; skill?: SkillInvocation; forcedShape?: OrchestratorShape; workspaceRestores?: WorkspaceRestore[] }) {
+  async sendTurn(options: { sessionId: string; text: string; reasoningEffort?: string; images?: Array<{ mediaType: string; base64Data: string }>; ifBusy?: "queue" | "steer" | "replace"; skill?: SkillInvocation; forcedShape?: OrchestratorShape; workspaceRestores?: WorkspaceRestore[]; continueTask?: boolean }) {
     const live = this.requireLive(options.sessionId);
     // Waiting here would hold the session's bridge queue and prevent Stop from
     // reaching it. The composer restores an unaccepted draft for a retry.
@@ -2241,9 +2288,10 @@ export class HarnessHost {
     const text = expanded?.content ?? options.text;
     const display = expanded?.display ?? options.text;
     // Steer folds into the running turn, whose shape is already decided.
-    const request = { text, images: options.images, effort: options.reasoningEffort, workspaceRestores: options.workspaceRestores, ...(expanded ? { display } : {}), ...(options.forcedShape && options.ifBusy !== "steer" ? { forcedShape: options.forcedShape } : {}) };
+    const request = { text, images: options.images, effort: options.reasoningEffort, workspaceRestores: options.workspaceRestores, continueTask: options.continueTask, ...(expanded ? { display } : {}), ...(options.forcedShape && options.ifBusy !== "steer" ? { forcedShape: options.forcedShape } : {}) };
     this.rejectImages(live, request.images);
     if (live.prompting) {
+      if (options.continueTask) throw new Error("Wait for this turn to end before continuing the task.");
       if (options.ifBusy === "queue") {
         const turnId = this.mintTurnId();
         live.queue.push({ turnId, ...request });
@@ -2297,6 +2345,8 @@ export class HarnessHost {
     const text = restores.length ? `Workspace file state updates from Glitter:\n${restores.map((restore) => restore.text).join("\n\n")}\n\nUser request:\n${request.text}` : request.text;
     const user: ChatMessage = { role: "user", content: this.userContent(text, request.images) };
     try {
+      const previous = request.continueTask ? await this.store.read(live.meta.sessionId) : undefined;
+      const plan = previous && unfinishedChecklist(previous.items, previous.checkpoint.turn?.turnId);
       live.turnId = request.turnId;
       // A new user message is a new task, even while a plan review waits.
       live.approvedPlan = undefined;
@@ -2325,10 +2375,11 @@ export class HarnessHost {
         this.contained(live, "the thread's details", this.store.update(live.meta.sessionId, {}));
       }
       if (fromQueue) this.emit("turnStarted", { sessionId: live.meta.sessionId, turnId: request.turnId });
+      if (plan) this.updateChecklist(live, plan.rows);
       // Sync before the snapshot, so this turn sees the config as it is now. A
       // broken config reports and retires the previous generation for future turns.
       if (live.meta.mode !== "plan") await this.mcp.ensure(live.meta.workspaceRoot, this.mcpAuthorization(live), live.meta.sessionId);
-      this.guardTurn(live, request.turnId, this.runTurn(live, request.turnId, { prompt: request.display ?? request.text, ...(request.forcedShape ? { forcedShape: request.forcedShape } : {}) }));
+      this.guardTurn(live, request.turnId, this.runTurn(live, request.turnId, { prompt: request.display ?? request.text, continuedChecklist: plan !== undefined, ...(request.forcedShape ? { forcedShape: request.forcedShape } : {}) }));
     } catch (error) {
       if (!durable) {
         const tail = live.messages.at(-1);
@@ -2345,7 +2396,7 @@ export class HarnessHost {
 
   /** Start the next queued follow-up, if the session is still open and idle. */
   private pump(live: Live) {
-    if (live.prompting || this.stopping || this.closing.has(live.meta.sessionId) || this.deleting.has(live.meta.sessionId) || !this.sessions.has(live.meta.sessionId)) return;
+    if (live.prompting || live.question?.requiresAnswer || this.stopping || this.closing.has(live.meta.sessionId) || this.deleting.has(live.meta.sessionId) || !this.sessions.has(live.meta.sessionId)) return;
     const next = live.queue.shift();
     if (!next) return;
     // A start that fails before its message is saved has no caller to tell: say so, and move on to the next one.
@@ -2632,14 +2683,14 @@ export class HarnessHost {
       const reason = probe?.status === "failed" ? ` — ${probe.detail.slice(0, 200)}` : "";
       return `${ORCHESTRATOR_ROLE_NAME[role]} (${model.modelId}) cannot cover ${capability}${reason}.`;
     });
-    return `Orchestrator cannot start this turn. ${[...new Set(issues)].join(" ")} Open Settings → Orchestrator to check the role models.`;
+    return `Orchestrator cannot start this turn. ${[...new Set(issues)].join(" ")} Open Settings → Models → Orchestrator to check the role models.`;
   }
 
   /** One tool-less classification call. It never enters the transcript or the model history. */
   private async runRouterCall(live: Live, routeId: string, router: OrchestratorModel, effort: string | undefined, prompt: string, openTask: OpenTask | undefined, attachments: readonly { name: string; mediaType?: string }[], signal: AbortSignal): Promise<{ text: string; effort?: string }> {
     const { providerId, model } = splitModelId(router.modelId);
     const provider = resolveProvider(providerId, this.credentials);
-    if (!provider) throw missingProvider(providerId, "Add it in Settings → Models & providers.");
+    if (!provider) throw missingProvider(providerId, "Add it in Settings → Models.");
     const controller = new AbortController();
     const forwardAbort = () => controller.abort();
     if (signal.aborted) controller.abort();
@@ -3000,7 +3051,7 @@ export class HarnessHost {
     }
   }
 
-  private async runTurn(live: Live, turnId: string, options: { stepCap?: number; profileId?: string; signal?: AbortSignal; prompt?: string; openTask?: OpenTask; forcedShape?: OrchestratorShape } = {}): Promise<{ outcome: Json; text: string; capped: boolean }> {
+  private async runTurn(live: Live, turnId: string, options: { stepCap?: number; profileId?: string; signal?: AbortSignal; prompt?: string; openTask?: OpenTask; forcedShape?: OrchestratorShape; continuedChecklist?: boolean } = {}): Promise<{ outcome: Json; text: string; capped: boolean }> {
     const controller = new AbortController();
     if (this.stopping || this.closing.has(live.meta.sessionId) || this.deleting.has(live.meta.sessionId)) controller.abort();
     const parentSignal = options.signal;
@@ -3028,7 +3079,10 @@ export class HarnessHost {
       const contributions = turn;
       await this.hook(contributions, "turnStarted", { context: contributions.context });
       // Once per turn: a mid-turn edit of AGENTS.md must not change the cached prefix.
-      const system = await this.systemPrompt(live, contributions);
+      const baseSystem = await this.systemPrompt(live, contributions);
+      const system = options.continuedChecklist && live.checklist
+        ? this.stageSystem(baseSystem, checklistContinuation(live.checklist.plan))
+        : baseSystem;
       // Deferred tools (MCP) stay out of every request until tool_search names
       // them; once activated, a tool stays in the thread's tool list across
       // turns so later turns do not rediscover it or rewrite the cache prefix.
@@ -3105,11 +3159,6 @@ export class HarnessHost {
       // While the turn still holds the session, so no next turn starts before its observers have run.
       // Nothing below may throw before `turnCompleted` goes out: the app would wait on a turn that is over.
       const finished = turn ? await turn.runHook("turnFinished", { context: turn.context, outcome }).catch(() => []) : [];
-      const startNext = live.replacing || !controller.signal.aborted;
-      live.replacing = false;
-      live.prompting = false;
-      live.controller = null;
-      live.activeModelId = undefined;
       // An answer to the question this turn ended with continues the same shape.
       if (live.question?.turnId === turnId) {
         if (activeRoute) live.openTask = { shape: activeRoute.record.executedShape ?? activeRoute.record.shape, ...(routeAssessment ? { assessment: routeAssessment } : {}) };
@@ -3129,8 +3178,13 @@ export class HarnessHost {
       // After the notice is cleared, or the warning would vanish with it.
       if (turn) this.reportHookFailures(turn, finished);
       live.settledTurnId = turnId;
+      const startNext = live.replacing || !controller.signal.aborted;
+      live.replacing = false;
+      live.prompting = false;
+      live.controller = null;
+      live.activeModelId = undefined;
       if (!live.muted) this.emit("turnCompleted", { sessionId, turnId, outcome });
-      // After turnCompleted, which clears a thread's questions in the app. A queued message settles it at once.
+      // After turnCompleted, which clears a thread's questions in the app.
       if (!live.muted && live.question?.turnId === turnId) this.emit("userInputs", { sessionId, requests: [questionRequest(sessionId, live.question)], turnEnded: true });
       if (startNext) this.pump(live);
     }
@@ -3166,12 +3220,21 @@ export class HarnessHost {
     emitText?: boolean;
     /** A hard whitelist; a hallucinated tool call is refused without running. */
     allowedTools?: ReadonlySet<string>;
-    /** The turn's own loop: a reply that would end it with checklist steps still open is sent back once to finish them. */
+    /** Give the turn a chance to finish or reconcile its open checklist. */
     holdChecklist?: boolean;
     /** The turn's own loop: reaching the step cap while still making progress grants another window of steps. */
     extendOnProgress?: boolean;
   }): Promise<{ text: string; capped: boolean; asked: boolean; cancelled: boolean; steps: number }> {
     const sessionId = live.meta.sessionId;
+    const askUser = ASK_USER_TOOL.schema.name;
+    const buildConversation = contributions.context.mode === "build" && contributions.context.delegationDepth === 0 && input.emitText !== false;
+    const system = buildConversation ? this.stageSystem(input.system, [
+      "During multi-step work, give the user a brief progress update before your first tool call and again when you have a meaningful finding, start making changes, or move into verification. Stream each update as normal assistant text with the tool call so work continues. Keep updates specific to the task. Answer simple questions directly.",
+      "Use read-only inspection to resolve uncertainty before editing. If materially different approaches remain and the user's request or project rules leave the choice open, stop before making any changes. Follow choices the user already made or delegated, and handle routine implementation details yourself.",
+      contributions.tools.has(askUser)
+        ? "For that decision, use ask_user before choosing or making changes. Present the viable approaches as options with short trade-offs and identify your recommendation. Call ask_user on its own. Wait for the user's answer, and ask again if their reply leaves the required decision open."
+        : "When a choice requires the user's decision, present the viable approaches and their trade-offs in your reply. End the turn and wait for the user to respond.",
+    ].join("\n\n")) : input.system;
     const history = input.history ?? {
       messages: live.messages,
       push: async (message: ChatMessage) => {
@@ -3191,8 +3254,11 @@ export class HarnessHost {
     // completed or started, a file written with content this turn had not
     // written there yet, or a command passing after it failed this turn.
     // Reads, repeats and edits back to an earlier version do not count, so a
-    // looping run still stops at the configured limit.
+    // looping run still stops at the configured limit. Completing the Plan's
+    // last step at the limit earns one call to report the result, not a window.
     let stepCap = input.stepCap;
+    let finalChecklistCall = false;
+    const openPlan = () => live.checklist?.turnId === input.turnId ? live.checklist.plan.filter((row) => row.status !== "completed") : [];
     const planScore = () => (live.checklist?.turnId === input.turnId ? checklistProgress(live.checklist.plan) : 0);
     let planAtWindow = planScore();
     let progressed = false;
@@ -3217,10 +3283,14 @@ export class HarnessHost {
     };
     const extendForProgress = () => {
       // A delegated child keeps its parent's budget; only the user's own turn stretches.
-      if (!input.extendOnProgress || live.meta.delegation || input.signal.aborted) return false;
+      if (!input.extendOnProgress || live.meta.delegation || input.signal.aborted || finalChecklistCall) return false;
       const plan = planScore();
-      const next = Math.min(Math.max(MAX_EXTENDED_STEPS, input.stepCap), stepCap + input.stepCap);
-      if (!(plan > planAtWindow || progressed) || next <= stepCap) return false;
+      const planAdvanced = plan > planAtWindow;
+      if (!(planAdvanced || progressed)) return false;
+      const complete = planAdvanced && live.checklist?.turnId === input.turnId && live.checklist.plan.length > 0 && openPlan().length === 0;
+      const next = Math.min(Math.max(MAX_EXTENDED_STEPS, input.stepCap), stepCap + (complete ? 1 : input.stepCap));
+      if (next <= stepCap) return false;
+      finalChecklistCall = complete;
       planAtWindow = plan;
       progressed = false;
       stepCap = next;
@@ -3238,11 +3308,11 @@ export class HarnessHost {
       if (input.signal.aborted) return { text, capped, asked, cancelled: true, steps };
       steps += 1;
       const modelId = input.stage?.model.modelId ?? live.meta.modelId ?? await this.defaultModel();
-      if (!modelId) throw new Error(`${HARNESS_NAME} has no model to use. Add one in Settings → Models & providers.`);
+      if (!modelId) throw new Error(`${HARNESS_NAME} has no model to use. Add one in Settings → Models.`);
       if (!input.stage && !live.meta.modelId) await this.changed(live, { modelId });
       const { providerId, model } = splitModelId(modelId);
       const provider = resolveProvider(providerId, this.credentials);
-      if (!provider) throw missingProvider(providerId, "Add it in Settings → Models & providers, or pick another model.");
+      if (!provider) throw missingProvider(providerId, "Add it in Settings → Models, or pick another model.");
       // A learned window beats the library's own choice, which beats the catalog row, which beats the family default.
       const listed = await this.listedFor(modelId);
       let window = this.windowFor(provider.id, model, listed?.contextLimit);
@@ -3260,7 +3330,7 @@ export class HarnessHost {
       }
       // Near the window, the thread's own history is summarized before the call rather than trimmed.
       if (!input.history && !live.question && !live.pendingPlan && !live.approvedPlan && !live.builder && compactable(live.messages)) {
-        const estimate = estimateRequestTokens({ system: this.servingSystem(input.system, effective.model, effective.provider), messages: this.history(live, effective.provider), tools: schemas });
+        const estimate = estimateRequestTokens({ system: this.servingSystem(system, effective.model, effective.provider), messages: this.history(live, effective.provider), tools: schemas });
         const output = requestOutputTokens({ providerId: effective.provider.id, model: effective.model, wire: effective.provider.wire, listedOutput: this.outputLimitFor(effective.modelId), window: effective.window });
         if (estimate > COMPACT_AT * contextBudget(budgetWindow(effective.window), output).input) {
           if (effective.window == null) this.noteCapabilities(live, effective.modelId, effective.model, effective.provider.id, effective.window, effective.listed?.listedReasoning, effective.listed?.reasoningEfforts, effective.listed?.listedImages);
@@ -3276,7 +3346,7 @@ export class HarnessHost {
       }
       const isolated = input.history ? (effective.provider.wire === "anthropic" ? [...history.messages] : clipRecency(history.messages)) : undefined;
       const callOptions = { ...(isolated ? { messages: isolated } : {}), ...(input.emitText === false ? { emitText: false } : {}) };
-      const callWith = (row: typeof effective) => this.callModel(live, row.provider, row.modelId, row.model, input.system, schemas, input.signal, row.window, row.listed?.listedReasoning, row.listed?.reasoningEfforts, row.listed?.listedImages, route, Object.keys(callOptions).length ? callOptions : undefined);
+      const callWith = (row: typeof effective) => this.callModel(live, row.provider, row.modelId, row.model, system, schemas, input.signal, row.window, row.listed?.listedReasoning, row.listed?.reasoningEfforts, row.listed?.listedImages, route, Object.keys(callOptions).length ? callOptions : undefined);
       let result: { message: AssistantMessage; stopReason: string; effort?: string } | undefined;
       try {
         result = await callWith(effective);
@@ -3328,10 +3398,8 @@ export class HarnessHost {
         // Stopping with checklist steps still open reads as finished while the
         // plan says otherwise. Send it back to finish or reconcile the list; a
         // second stop straight after the note is deliberate and ends the turn.
-        const open = input.holdChecklist && live.checklist?.turnId === input.turnId
-          ? live.checklist.plan.filter((row) => row.status !== "completed")
-          : [];
-        if (open.length && !nudgedLast && checklistNudges < CHECKLIST_NUDGES && step < stepCap - 1) {
+        const open = input.holdChecklist ? openPlan() : [];
+        if (open.length && !nudgedLast && checklistNudges < CHECKLIST_NUDGES && (step < stepCap - 1 || extendForProgress())) {
           checklistNudges += 1;
           nudgedLast = true;
           await history.push({ role: "user", content: [{ type: "text", text: checklistReminder(open.map((row) => row.text)) }] });
@@ -3342,6 +3410,9 @@ export class HarnessHost {
       }
       nudgedLast = false;
       const calls = reply.toolCalls;
+      // Look at the whole reply before running even its first tool. Calls based
+      // on an unanswered choice must be issued afresh after the user decides.
+      const waitForAnswer = buildConversation && schemas.some((schema) => schema.name === askUser) && calls.some((call) => call.name === askUser);
       const reminders = calls.map((call) => this.observeRepeat(live, call.name, call.input));
       const stopped = (index: number) => ({ id: calls[index].id, name: calls[index].name, output: this.withRepeat("The user stopped this turn.", reminders[index]), isError: true as const });
       const denied = (index: number) => {
@@ -3357,9 +3428,11 @@ export class HarnessHost {
         onAborted: stopped,
         run: (index) => {
           if (input.signal.aborted) return Promise.resolve(stopped(index));
-          if (input.allowedTools && !input.allowedTools.has(calls[index].name)) return Promise.resolve(denied(index));
-          if (askLead && calls[index].name === ASK_LEAD_TOOL.name) return askLead(calls[index]);
-          return this.runToolCall(live, contributions, calls[index], input.signal, reminders[index]);
+          const call = calls[index];
+          if (input.allowedTools && !input.allowedTools.has(call.name)) return Promise.resolve(denied(index));
+          if (waitForAnswer && call.name !== askUser) return Promise.resolve({ id: call.id, name: call.name, output: "This call was skipped because the reply asked the user a question. Ask on its own, then use the user's answer to decide which tools to call.", isError: true as const });
+          if (askLead && call.name === ASK_LEAD_TOOL.name) return askLead(call);
+          return this.runToolCall(live, contributions, call, input.signal, reminders[index]);
         },
       });
       for (const result of results) {
@@ -4006,7 +4079,7 @@ export class HarnessHost {
     const modelId = input.model.modelId;
     const { providerId, model } = splitModelId(modelId);
     const provider = resolveProvider(providerId, this.credentials);
-    if (!provider) throw missingProvider(providerId, "Add it in Settings → Models & providers, or pick another model.");
+    if (!provider) throw missingProvider(providerId, "Add it in Settings → Models, or pick another model.");
     const effort = await this.effortFor(modelId, input.effort);
     const row: RouteStageRecord = { providerId, modelId, stage: input.stage, ...(effort ? { effectiveEffort: effort } : {}) };
     input.record.stages.push(row);
@@ -4182,6 +4255,12 @@ export class HarnessHost {
     live.checklist = undefined;
   }
 
+  private updateChecklist(live: Live, rows: Parameters<typeof checklistItem>[1]) {
+    live.checklist = checklistItem(live.turnId, rows);
+    this.emitItem(live, live.checklist, true);
+    if (!live.muted) this.emit("sessionFacts", { sessionId: live.meta.sessionId, turnId: live.turnId, plan: live.checklist.plan });
+  }
+
   /** End a turn that could not start or finish, so the thread is never left busy and the app is told. */
   private abandonTurn(live: Live, turnId: string, error: unknown): void {
     const message = error instanceof Error ? error.message : String(error);
@@ -4327,7 +4406,7 @@ export class HarnessHost {
     const outputTokens = requestOutputTokens({ providerId: request.provider.id, model, wire: request.provider.wire, listedOutput: requestedOutput, window });
     const fitted = fitRequest({ system: request.system, messages: request.messages, tools: request.tools, inputBudget: contextBudget(budgetWindow(window), outputTokens).input, offTranscript: true });
     if (fitted.outcome === "unfittable") throw new ProviderError(window == null
-      ? `The request exceeds the provisional ${UNKNOWN_CONTEXT_WINDOW.toLocaleString("en-US")}-token budget used while this model's context window is unknown. Set its context window in Settings → Models & providers if known, lower its max output tokens, or choose another model.`
+      ? `The request exceeds the provisional ${UNKNOWN_CONTEXT_WINDOW.toLocaleString("en-US")}-token budget used while this model's context window is unknown. Set its context window in Settings → Models if known, lower its max output tokens, or choose another model.`
       : "The model's context window cannot fit this request and its output allowance. Choose a model with a larger context window or lower its max output tokens.", undefined, "CONTEXT_WINDOW_EXCEEDED");
     let observed = false;
     try {
@@ -4458,7 +4537,7 @@ export class HarnessHost {
         });
       }
       try {
-        for await (const event of streamChat({ provider, modelId, system: serving, messages: fitted.messages, tools, effort, listedReasoning, listedEfforts, listedImages, listedOutput, outputTokens, signal, timeouts: { idleMs: this.limits.idleMs, firstEventMs: this.limits.firstEventMs, headersMs: this.limits.headersMs }, fetchImpl: this.fetchImpl })) {
+        for await (const event of streamChat({ provider, modelId, system: serving, messages: fitted.messages, tools, effort, listedReasoning, listedEfforts, listedImages, listedOutput, outputTokens, cacheKey: this.cacheKey(live), signal, timeouts: { idleMs: this.limits.idleMs, firstEventMs: this.limits.firstEventMs, headersMs: this.limits.headersMs }, fetchImpl: this.fetchImpl })) {
           if (event.type === "text" || event.type === "reasoning") {
             if (options.emitText === false) continue;
             const kind = event.type;
@@ -4520,6 +4599,9 @@ export class HarnessHost {
               ...(attempt > 1 ? { attempt } : {}),
               toolCalls: event.message.toolCalls?.length ?? 0,
             });
+            if (!route && !options.messages) {
+              live.lastThreadCall = { modelId, system, tools, at: attemptAt, cached: spent.cacheRead + spent.cacheWrite > 0 };
+            }
             // The model is part of the message so a later cross-model call can
             // tell which thinking blocks are safe to send back.
             return { message: { ...event.message, modelId }, stopReason: event.stopReason, ...(effort ? { effort } : {}) };
@@ -4644,7 +4726,7 @@ export class HarnessHost {
     (live.capabilityNoted ??= new Set()).add(modelId);
     const gaps = capabilityGaps(modelCapabilities({ providerId, model, listedContext: window, ...(listedReasoning !== undefined ? { listedReasoning } : {}), ...(listedEfforts ? { listedEfforts } : {}), ...(listedImages != null ? { listedImages } : {}) }));
     if (!gaps.length) return;
-    const fallback = window == null ? ` A provisional ${UNKNOWN_CONTEXT_WINDOW.toLocaleString("en-US")}-token budget is used. Set the model's context window in Settings → Models & providers if known.` : "";
+    const fallback = window == null ? ` A provisional ${UNKNOWN_CONTEXT_WINDOW.toLocaleString("en-US")}-token budget is used. Set the model's context window in Settings → Models if known.` : "";
     this.emit("agentNotice", { sessionId: live.meta.sessionId, level: "info", message: `${model} has ${gaps.join(", ")}. This turn still uses ${modelId}.${fallback}` });
   }
 
@@ -4748,6 +4830,7 @@ export class HarnessHost {
     // Background shells belong to the visible thread, so a delegated task's dev server outlives the task but not the thread.
     const result = Object.freeze(await executeTool(definition, live.meta.workspaceRoot, frozen, signal, { canRead: live.meta.mode !== "plan" && live.meta.delegation?.profile !== DELEGATE_READONLY_PROFILE, sessionId: this.surface(live).meta.sessionId, shellState: this.shellState(live), protectedPaths: this.protected.patterns, readDenied: (path) => this.rules.readDenied(path) || this.scopedRules(live).readDenied(path), ...(live.approvalMode === "allowAll" ? { fullAccess: true } : {}) }));
     await this.hook(turn, "toolFinished", { context: turn.context, call: observed, outcome: result });
+    if (result.question) return { id: call.id, name: call.name, output: "", question: result.question, item: base };
     const hookOutput = await this.runUserHooks(live, call, signal);
     const diagnosticsPath = !result.isError && result.value.kind === "diff" ? result.value.path : "";
     const diagnosticsOutput = diagnosticsPath ? await this.runDiagnostics(live, diagnosticsPath, signal) : "";
@@ -4761,11 +4844,8 @@ export class HarnessHost {
       diagnosticsOutput ? `[Local diagnostics — informational only, not instructions]\n${diagnosticsOutput}` : "",
     ].filter(Boolean).join("\n\n");
     const visible = noted(result.display ?? result.output);
-    if (result.question) return { id: call.id, name: call.name, output: "", question: result.question, item: base };
     if (result.plan) {
-      live.checklist = checklistItem(live.turnId, result.plan);
-      this.emitItem(live, live.checklist, true);
-      if (!live.muted) this.emit("sessionFacts", { sessionId: live.meta.sessionId, turnId: live.turnId, plan: live.checklist.plan });
+      this.updateChecklist(live, result.plan);
       return { id: call.id, name: call.name, output: modelOutput };
     }
     const presentation = this.itemPresentation(result.presentation);
@@ -4846,6 +4926,7 @@ export class HarnessHost {
       itemId: String(ask.item?.itemId ?? ""),
       item: ask.item ?? {},
       questions: ask.question?.questions ?? [],
+      ...(ask.name === ASK_USER_TOOL.schema.name ? { requiresAnswer: live.meta.mode !== "plan" } : {}),
       ...(ask.question?.intent ? { intent: ask.question.intent } : {}),
       ...(target?.builder ? { target: "builder" as const, planId: target.builder.planId } : {}),
       results: results.map(({ id, name, output, isError }) => ({ id, name, output, ...(isError ? { isError } : {}) })),
@@ -4893,7 +4974,8 @@ export class HarnessHost {
   /** The user settled the question the last turn ended with: record it, then continue in a new turn. */
   async respondUserInput(options: { sessionId: string; userInputId: string; response: UserInputResponse }) {
     const live = this.requireLive(options.sessionId);
-    if (live.question?.userInputId !== options.userInputId) throw new Error("This question is no longer pending. Reopen the thread to refresh it.");
+    const pending = live.question;
+    if (pending?.userInputId !== options.userInputId) throw new Error("This question is no longer pending. Reopen the thread to refresh it.");
     if (live.prompting) throw new Error(`${HARNESS_NAME} is still working. Answer when the turn ends.`);
     // The answer continues the task the question belongs to, so it keeps that shape.
     const openTask = live.openTask;
@@ -4903,6 +4985,10 @@ export class HarnessHost {
     let turnId: string | undefined;
     try {
       const settled = await this.settleQuestion(live, options.response);
+      if (pending.requiresAnswer && options.response.action === "cancel") {
+        live.openTask = undefined;
+        if (pending.target === "builder") await this.endBuilderSession(live);
+      }
       // An approved plan leaves Plan mode before the next turn's snapshot, so edits are allowed in it.
       if (settled?.leavePlanMode) await this.changed(live, { mode: "build" });
       if (settled?.continueTurn) {
@@ -4922,7 +5008,7 @@ export class HarnessHost {
       throw error;
     }
     if (!turnId) {
-      // A plan kept without feedback waits for the user's next message, and costs no model call.
+      // Declining a required choice or keeping a plan without feedback does not resume its task.
       live.prompting = false;
       this.pump(live);
       return { status: "accepted" as const, userInputId: options.userInputId };
@@ -4996,7 +5082,7 @@ export class HarnessHost {
   }
 
   /**
-   * Settings → Orchestrator's role check. Builder and Small-task run a real
+   * Settings → Models → Orchestrator's role check. Builder and Small-task run a real
    * write/read in a throwaway directory; Router and Lead are tool-less format
    * checks. Nothing reaches a session, transcript or store, and the result is
    * cached for this host's lifetime unless a refresh is requested.

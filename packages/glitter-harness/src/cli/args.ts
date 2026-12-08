@@ -186,10 +186,10 @@ Options
   -h, --help                  Show this help.
   -v, --version               Show the version.
 
-Provider keys come from Glitter's Settings → Models & providers (the macOS Keychain).
+Provider keys come from Glitter's Settings → Models (the macOS Keychain).
 Environment variables override them: ANTHROPIC_API_KEY, OPENAI_API_KEY,
 GEMINI_API_KEY, OPENROUTER_API_KEY, XAI_API_KEY, DEEPSEEK_API_KEY, GROQ_API_KEY,
-MISTRAL_API_KEY, NVIDIA_API_KEY, CLINE_API_KEY and KILO_API_KEY.
+MISTRAL_API_KEY, NVIDIA_API_KEY, CLINE_API_KEY, KILO_API_KEY and META_API_KEY.
 
 Threads are saved with the app's, so a thread started here opens in Glitter.
 In a headless run, a step that needs approval is denied unless

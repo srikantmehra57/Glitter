@@ -4725,7 +4725,7 @@ async fn terminal_open(app: AppHandle, grant_id: String, cols: u16, rows: u16) -
     blocking(move || {
         let state = app.state::<AppState>();
         if terminal_is_disabled(&store_document_path(&app)?)? {
-            return Err("The Terminal pane is disabled in Settings → Permissions.".into());
+            return Err("The Terminal pane is turned off in Settings → General.".into());
         }
         let root = grant_root(&state, &grant_id)?;
         let handle = app.clone();

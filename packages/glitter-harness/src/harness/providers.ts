@@ -36,6 +36,7 @@ export const PROVIDERS: ProviderSpec[] = [
   { id: "openrouter", name: "OpenRouter", wire: "openai", baseUrl: "https://openrouter.ai/api/v1" },
   { id: "cline", name: "Cline API", wire: "openai", baseUrl: "https://api.cline.bot/api/v1" },
   { id: "kilo", name: "Kilo API", wire: "openai", baseUrl: "https://ai-gateway.kilo.ai/api/v1" },
+  { id: "meta", name: "Meta Model API", wire: "openai", baseUrl: "https://api.meta.ai/v1" },
   { id: "xai", name: "xAI", wire: "openai", baseUrl: "https://api.x.ai/v1" },
   { id: "deepseek", name: "DeepSeek", wire: "openai", baseUrl: "https://api.deepseek.com/v1" },
   { id: "groq", name: "Groq", wire: "openai", baseUrl: "https://api.groq.com/openai/v1" },
@@ -143,6 +144,10 @@ const KIMI_THREE_EFFORT = /(?:^|\/)kimi-k(?:3(?:[.-]|$)|2\.8(?:[.-]|$))/;
  */
 const NIM_THINKING_SWITCH = /nemotron-(nano-9b-v2|[3-9])|qwen3|deepseek-v3\.[1-9]|deepseek-v[4-9]|glm-(4\.[5-9]|[5-9])|kimi-k2\.[5-9]/;
 
+/** The Muse chat families served by Meta Model API. */
+export const META_CHAT_MODEL = /^muse-(?:wonder|spark|ember)-\d/i;
+const META_MAX_EFFORT = /^muse-(?:wonder-1\.0|spark-1\.3|ember-1\.[01])$/i;
+
 /** Providers whose wire carries an explicit "none" (thinking off). The rest treat None as their default. */
 export const SENDS_NONE = new Set(["nvidia", "cline", "openrouter", "kilo"]);
 
@@ -205,6 +210,11 @@ export function effortTiers(providerId: string, model: string, wire: "anthropic"
     return thinking.mode === "budget" ? ["none", "low", "medium", "high", "xhigh", "max"] : thinking.tiers;
   }
   if (providerId === "openai") return /^(o\d|gpt-5|codex)/.test(id) ? ["minimal", "low", "medium", "high"] : [];
+  if (providerId === "meta" && META_CHAT_MODEL.test(id)) {
+    const tiers: Tier[] = ["minimal", "low", "medium", "high", "xhigh"];
+    if (META_MAX_EFFORT.test(id)) tiers.push("max");
+    return tiers;
+  }
   if (providerId === CHATGPT_PROVIDER_ID) return listedReasoning === true ? ["low", "medium", "high"] : [];
   if (providerId === "xai") return /grok-3-mini/.test(id) ? ["low", "high"] : [];
   if (providerId === "google") return /gemini-(2\.5|[3-9])/.test(id) ? ["none", "low", "medium", "high"] : [];
@@ -226,8 +236,12 @@ export function effortTiers(providerId: string, model: string, wire: "anthropic"
 }
 
 /** The level a catalog marks when the model does not name one. Moonshot's default for Kimi K3 is max. */
-export function defaultEffortTier(model: string, tiers: readonly Tier[]): Tier | undefined {
+export function defaultEffortTier(model: string, tiers: readonly Tier[], providerId?: string): Tier | undefined {
   if (!tiers.length) return undefined;
+  if (providerId === "meta" && META_CHAT_MODEL.test(model)) {
+    const published = /^muse-spark-/i.test(model) ? "high" : "max";
+    if (tiers.includes(published)) return published;
+  }
   if (KIMI_THREE_EFFORT.test(model.toLowerCase()) && tiers.includes("max")) return "max";
   if (tiers.includes("medium")) return "medium";
   return tiers[Math.floor(tiers.length / 2)];

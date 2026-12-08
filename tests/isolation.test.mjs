@@ -13,7 +13,7 @@ const outfile = join(temporary, 'isolation.mjs');
 await build({ entryPoints: [resolve('packages/glitter-harness/src/isolation.ts')], bundle: true, platform: 'node', format: 'esm', outfile, logLevel: 'silent' });
 const {
   filterChildEnv, confinedCwd, approvalAlive, approvalExpiry, approvalExpiryMono, describeIsolation, HOST_QUEUE_LIMIT,
-  buildSeatbeltProfile, wrapSandboxedCommand, sandboxBackend, spawnIsolated, terminateTree, credentialRoots, sessionLogRoots, packageCacheRules, linkedWorktreeGitDirs,
+  buildSeatbeltProfile, wrapSandboxedCommand, sandboxBackend, seatbeltUsable, spawnIsolated, terminateTree, credentialRoots, sessionLogRoots, packageCacheRules, linkedWorktreeGitDirs,
 } = await import(pathToFileURL(outfile).href);
 
 test('an offline profile keeps outbound traffic on this Mac, and the default stays online', () => {
@@ -534,4 +534,20 @@ setInterval(() => {}, 1000);
     try { process.kill(-group, 'SIGKILL'); } catch { /* already gone */ }
     agent.kill('SIGKILL');
   }
+});
+
+// A Mac can carry /usr/bin/sandbox-exec yet refuse to apply it (sandbox_apply:
+// Operation not permitted — hardened-runtime/entitlement mismatch). The binary
+// existing is not proof the backend works; every sandboxed command would exit
+// 71 before running, silently breaking the shell, hooks and MCP servers.
+test('sandboxBackend reports seatbelt only when sandbox-exec can actually apply a profile', () => {
+  if (process.platform !== 'darwin') {
+    assert.equal(seatbeltUsable(), false, 'no seatbelt off macOS');
+    assert.equal(sandboxBackend(), 'none');
+    return;
+  }
+  const probe = spawnSync('/usr/bin/sandbox-exec', ['-p', '(version 1)(allow default)', '/usr/bin/true'], { encoding: 'utf8', timeout: 8000 });
+  const applies = probe.status === 0;
+  assert.equal(seatbeltUsable(), applies, 'usability must match a real sandbox-exec apply');
+  assert.equal(sandboxBackend(), applies ? 'seatbelt' : 'none');
 });

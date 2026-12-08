@@ -43,14 +43,14 @@ are no Windows or Linux versions. No signed build has been published yet; see [K
   control. It is separate from your normal browser profile, streams only while
   visible, and closes with its workspace grant. Browser control asks per web
   origin in Ask and Auto; inspection stays available in Plan mode.
-- **Providers, endpoints and models.** Thirteen providers are built in —
-  Anthropic, OpenAI, Google Gemini, OpenRouter, Cline API, Kilo API, xAI,
+- **Providers, endpoints and models.** Fourteen providers are built in —
+  Anthropic, OpenAI, Google Gemini, OpenRouter, Cline API, Kilo API, Meta Model API, xAI,
   DeepSeek, Groq, Mistral, NVIDIA NIM, and Ollama and LM Studio on this Mac —
   and you can add any number of custom endpoints, each named and typed
   (OpenAI-compatible or Anthropic) and keyed in the keychain. Settings → Models
   is a model library: switch models or whole providers in and out of the picker,
   and **Test** a model to see how long it answers in, or why it fails.
-- **Sign in with ChatGPT.** In **Settings → Models & providers**, choose
+- **Sign in with ChatGPT.** In **Settings → Models**, choose
   **Continue with ChatGPT**. After granting permission in your browser, open
   the **ChatGPT plan** catalog and add a model to your library. When you select
   that model for a thread, eligible requests use your ChatGPT plan. Manage your
@@ -73,7 +73,7 @@ are no Windows or Linux versions. No signed build has been published yet; see [K
   every agent and model, decided by the app. File edits run without asking in
   Ask and Auto. Protected files (agent
   instructions such as `AGENTS.md`, `.glitter/`, `.env` files and key files,
-  set in Settings → Permissions) ask before every change in every mode, Full
+  set in Settings → Agent) ask before every change in every mode, Full
   access included, and the agent's shell cannot write them; nothing inside
   `.git` can be edited by the agent at all. An edit that asks shows a diff
   preview, each choice explains its scope,
@@ -101,7 +101,7 @@ are no Windows or Linux versions. No signed build has been published yet; see [K
   model's window and summarizes long histories as they approach the input limit.
   It reserves the output limit it requests, with a bounded fallback when the
   model does not provide one. An unknown window uses a provisional 32,768-token
-  budget; set the model's window in Settings → Models & providers if you know it.
+  budget; set the model's window in Settings → Models if you know it.
   The estimates are not provider token counts.
   You can also use `/compact` or **Compact now** in the context card. The latest
   request, including its images, stays in context and the full transcript stays
@@ -175,7 +175,7 @@ docs/                      Architecture, development, agent guide, decisions, de
 - Rust stable
 - Git
 - For the built-in agent: an API key for one model provider, added under
-  **Settings → Providers**, or a local server such as Ollama. No key is needed to
+  **Settings → Models**, or a local server such as Ollama. No key is needed to
   open the app and try the UI.
 **Install and run:**
 
@@ -304,7 +304,7 @@ Coding agents should start with [AGENTS.md](AGENTS.md).
 
 ## Unattended runs
 
-Settings → Permissions has **Run limits**: how many steps one turn and one
+Settings → Agent → **Run limits** sets how many steps one turn and one
 delegated task may take, how long an approval card waits before refusing its
 call, and how long a failing provider may be retried before the run gives up.
 The defaults (80 steps, 24 per delegated run, 10 minutes, 120 seconds) suit
@@ -365,7 +365,6 @@ one Glitter on the Mac.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): processes, trust boundary, data flow, module map
 - [docs/REMEDIATION_PLAN.md](docs/REMEDIATION_PLAN.md): the single source of truth — audit fixes and the delivery roadmap (includes context budgeting and production readiness)
 - [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md): setup, commands, testing, debugging, conventions
-- [docs/AGENT_GUIDE.md](docs/AGENT_GUIDE.md): rules and workflow for AI agents and new contributors
 - [docs/DECISIONS.md](docs/DECISIONS.md): architectural decision log
 - [docs/DESIGN_SYSTEM.md](docs/DESIGN_SYSTEM.md): tokens, typography, copy, component behavior
 - [docs/RELEASING.md](docs/RELEASING.md): versioning, signing, packaging, rollback

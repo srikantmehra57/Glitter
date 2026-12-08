@@ -11,7 +11,7 @@ files have been removed; their unfinished, still-relevant work is folded in
 below (see [Consolidation record](#consolidation-record)). It remains the source
 of truth until every item is implemented or explicitly rejected. Durable
 knowledge stays in [DECISIONS.md](DECISIONS.md), [ARCHITECTURE.md](ARCHITECTURE.md),
-[AGENT_GUIDE.md](AGENT_GUIDE.md), [DESIGN_SYSTEM.md](DESIGN_SYSTEM.md),
+[DESIGN_SYSTEM.md](DESIGN_SYSTEM.md),
 [DEVELOPMENT.md](DEVELOPMENT.md) and [RELEASING.md](RELEASING.md).
 
 **Status: in progress.** Phases F0 (the trust boundary) and F1 (corruption,
@@ -90,26 +90,11 @@ in the **trusted, unsandboxed app process** (its own `git`) reading and executin
 what the sandboxed agent is allowed to write (`.git/`). Fixes must follow that
 direction, not only harden the shell.
 
-## Rules for every phase
+## Evidence for closing a phase
 
-- The renderer stays untrusted; new bridge verbs need an allowlist entry, a
-  strict native DTO, session/grant authorization and a preview mock. OS access
-  stays behind grant-bound native commands.
-- One permission pipeline, one session store, one sandbox implementation
-  (`isolation.ts`), one design-token set. Extend; do not add parallel ones.
-- Start each fix with a failing regression test that reproduces the defect. Pin
-  the invariant in `tests/` (or `tests/regressions.test.mjs` for source-text
-  invariants). Do not claim a live/sandbox/desktop check that ran only on a stub.
-- Keep diffs focused; no unrelated redesign. Update `CHANGELOG.md` under
-  `[Unreleased]` for user-visible changes and `DECISIONS.md` for new decisions.
-- Validate with the narrowest checks, then `npm run verify` before handoff.
-  Never run `node --test` and `cargo test` concurrently.
-- A phase is `done` only when its exit gate and `npm run verify` pass on the
-  exact change set; record live/manual checks separately. Paid, interactive or
-  unavailable checks are marked **blocked** with a named owner, never assumed
-  green.
-- Measure before tuning. A feature landing is not evidence of improved task
-  success; quality claims require the D1 baseline.
+Record the exact change set, its passing exit gate, and any live or manual
+coverage separately. Include an owner for a blocked live check. Use the D1
+baseline before making a claim about model task success.
 
 ## Findings register
 

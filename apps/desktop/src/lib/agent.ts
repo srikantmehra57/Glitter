@@ -409,6 +409,17 @@ function clip(text: string, max: number) {
   return flat.length > max ? `${flat.slice(0, max - 1).trimEnd()}…` : flat;
 }
 
+/** Show the latest completed update from this turn while its tools run. */
+export function describeProgress(items: TranscriptItem[], turnId: string): string | undefined {
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const item = items[index];
+    if (item.turnId !== turnId || item.kind !== "agentMessage" || item.status !== "completed") continue;
+    const line = item.text?.replace(/[#*_`>]/g, "").split("\n").find((part) => part.trim());
+    if (line) return clip(line, 96);
+  }
+  return undefined;
+}
+
 /** The buckets the activity summary bar draws, in draw order. */
 export type ActivityBucket = "thinking" | "files" | "commands" | "other";
 

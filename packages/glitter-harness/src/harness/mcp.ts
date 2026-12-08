@@ -1339,7 +1339,13 @@ export function mcpInputSchemaProblem(schema: unknown): string | undefined {
   try { encoded = JSON.stringify(schema); } catch { return "argument schema is not JSON"; }
   if (encoded.length > MAX_SCHEMA_CHARS) return `argument schema is longer than ${MAX_SCHEMA_CHARS} characters`;
   let nodes = 0;
-  const walk = (value: unknown, depth: number, path: string): string | undefined => {
+  // A value is read as one of three things: a schema, whose keys are keywords;
+  // a map of names to schemas (properties, $defs and the like), whose keys are
+  // the server's own names and may be "type" or "required"; or plain data
+  // (enum, const, default, examples), checked only for size. Treating a
+  // parameter called "type" as the type keyword rejected real tools.
+  type Kind = "schema" | "map" | "data";
+  const walk = (value: unknown, depth: number, path: string, kind: Kind): string | undefined => {
     if (++nodes > MAX_SCHEMA_NODES) return `argument schema has more than ${MAX_SCHEMA_NODES} nodes`;
     if (depth > MAX_SCHEMA_DEPTH) return `argument schema is nested deeper than ${MAX_SCHEMA_DEPTH} levels`;
     if (value === null || typeof value === "boolean" || typeof value === "number") return undefined;
@@ -1347,7 +1353,7 @@ export function mcpInputSchemaProblem(schema: unknown): string | undefined {
     if (Array.isArray(value)) {
       if (value.length > MAX_SCHEMA_ITEMS) return `argument schema has an array longer than ${MAX_SCHEMA_ITEMS} entries`;
       for (let index = 0; index < value.length; index += 1) {
-        const problem = walk(value[index], depth + 1, `${path}/${index}`);
+        const problem = walk(value[index], depth + 1, `${path}/${index}`, kind === "map" ? "data" : kind);
         if (problem) return problem;
       }
       return undefined;
@@ -1357,12 +1363,19 @@ export function mcpInputSchemaProblem(schema: unknown): string | undefined {
     if (keys.length > MAX_SCHEMA_KEYS) return `argument schema has more than ${MAX_SCHEMA_KEYS} keys at ${path}`;
     for (const key of keys) {
       const entry = value[key];
+      let child: Kind = "data";
+      // Some resolvers follow a reference wherever it appears, so these hold in
+      // every position, not only where a schema is expected.
       if (key === "$ref") {
         // A provider that resolves an absolute reference can fetch a URL chosen
         // by the server. Only pointers into this schema are safe.
         if (typeof entry !== "string" || !entry.startsWith("#/") || /[\\\r\n]|\.\./.test(entry)) return "argument schema uses a remote or invalid $ref";
       } else if (key === "$id" || key === "$dynamicRef" || key === "$recursiveRef" || key === "$dynamicAnchor" || key === "$recursiveAnchor") {
         return `argument schema uses the unsupported ${key} keyword`;
+      } else if (kind === "map") {
+        child = "schema";
+      } else if (kind === "data") {
+        child = "data";
       } else if (key === "type") {
         const types = Array.isArray(entry) ? entry : [entry];
         if (types.length > JSON_TYPES.size || types.some((item) => typeof item !== "string" || !JSON_TYPES.has(item))) return "argument schema has an invalid type";
@@ -1370,19 +1383,25 @@ export function mcpInputSchemaProblem(schema: unknown): string | undefined {
         if (!Array.isArray(entry) || entry.some((item) => typeof item !== "string")) return "argument schema has an invalid required list";
       } else if (key === "properties" || key === "patternProperties" || key === "$defs" || key === "definitions" || key === "dependentSchemas") {
         if (!isRecord(entry)) return `argument schema has an invalid ${key}`;
+        child = "map";
       } else if (key === "additionalProperties") {
         if (typeof entry !== "boolean" && !isRecord(entry)) return "argument schema has invalid additionalProperties";
-      } else if (key === "items" || key === "contains" || key === "propertyNames" || key === "not" || key === "if" || key === "then" || key === "else") {
-        if (!isRecord(entry) && !Array.isArray(entry)) return `argument schema has an invalid ${key}`;
-      } else if (key === "enum" || key === "anyOf" || key === "oneOf" || key === "allOf" || key === "prefixItems") {
+        child = "schema";
+      } else if (key === "items" || key === "contains" || key === "propertyNames" || key === "not" || key === "if" || key === "then" || key === "else" || key === "additionalItems" || key === "unevaluatedItems" || key === "unevaluatedProperties") {
+        if (typeof entry !== "boolean" && !isRecord(entry) && !Array.isArray(entry)) return `argument schema has an invalid ${key}`;
+        child = "schema";
+      } else if (key === "anyOf" || key === "oneOf" || key === "allOf" || key === "prefixItems") {
         if (!Array.isArray(entry)) return `argument schema has an invalid ${key}`;
+        child = "schema";
+      } else if (key === "enum") {
+        if (!Array.isArray(entry)) return "argument schema has an invalid enum";
       }
-      const problem = walk(entry, depth + 1, `${path}/${key}`);
+      const problem = walk(entry, depth + 1, `${path}/${key}`, child);
       if (problem) return problem;
     }
     return undefined;
   };
-  return walk(schema, 0, "#");
+  return walk(schema, 0, "#", "schema");
 }
 
 function parseTool(row: unknown, onSkipped?: (name: string, reason: string) => void): McpTool | undefined {
@@ -1824,7 +1843,7 @@ export class McpManager {
   private readonly oauth = new McpOAuthManager();
   private oauthCredentials: McpOAuthCredentials = {};
 
-  /** Settings → Permissions' protected paths, which a stdio server's sandbox cannot write. Servers started later use the new set. */
+  /** Settings → Agent' protected paths, which a stdio server's sandbox cannot write. Servers started later use the new set. */
   protectedPaths?: readonly string[];
 
   constructor(private readonly homeDir: string, private readonly emit: Emit, private readonly tuning: { restartBaseMs?: number; maxRestarts?: number } = {}) {}

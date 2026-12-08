@@ -143,7 +143,7 @@ function updateChatGptStatus(status: ChatGptStatus, firstPlanUse = false) {
   }
   if (firstPlanUse) void state.confirm({
     title: "You’re using your ChatGPT plan",
-    body: "Choose a ChatGPT plan model in Settings → Models & providers. Eligible requests for that model use your plan. You can review your limits in ChatGPT settings.",
+    body: "Choose a ChatGPT plan model in Settings → Models. Eligible requests for that model use your plan. You can review your limits in ChatGPT settings.",
     info: true,
     confirmLabel: "Got it",
   });
@@ -452,6 +452,8 @@ type AppStore = Settings & {
   settingsOpen: boolean;
   /** Last visited Settings tab, also used by explicit navigation links. */
   settingsTab: SettingsTab;
+  /** The Settings sub-pages open on top of the tab, outermost first (see `lib/settingsNav.ts`). */
+  settingsStack: string[];
   /** When set, Usage filters its trajectory to this thread and offers an all-threads reset. */
   trajectoryThreadId: string | null;
   openThreadTrajectory: (sessionId: string) => void;
@@ -637,7 +639,7 @@ type AppStore = Settings & {
   selectNextAttentionThread: () => Promise<void>;
   refreshTurnSnapshots: (sessionId: string) => Promise<void>;
   restoreSnapshot: (sessionId: string, turnId: string, options?: { confirmed?: boolean }) => Promise<boolean>;
-  sendPrompt: (options?: { sessionId?: string; resetTaskState?: boolean; disposition?: "queue" | "steer" | "replace"; shape?: OrchestratorShape }) => Promise<boolean>;
+  sendPrompt: (options?: { sessionId?: string; resetTaskState?: boolean; disposition?: "queue" | "steer" | "replace"; shape?: OrchestratorShape; continueTask?: boolean }) => Promise<boolean>;
   stopTurn: () => Promise<void>;
   unqueueTurn: (turnId: string) => Promise<void>;
   decide: (approvalId: string, choiceId: string, feedback?: string) => Promise<void>;
@@ -694,7 +696,9 @@ type AppStore = Settings & {
   openViewer: (images: ComposerImage[], index?: number) => void;
   closeViewer: () => void;
   stepViewer: (delta: number) => void;
-  setSettingsOpen: (open: boolean, tab?: SettingsTab) => void;
+  /** Opens or closes Settings; a tab resets the sub-pages to `stack` (none by default). */
+  setSettingsOpen: (open: boolean, tab?: SettingsTab, stack?: string[]) => void;
+  setSettingsStack: (stack: string[]) => void;
   setDockOpen: (open: boolean) => void;
   setDockTab: (tab: DockTab) => void;
   setDockWidth: (width: number) => void;
@@ -870,7 +874,7 @@ function stopForSpendCap(sessionId: string) {
   if (!thread || thread.status !== "running" || thread.cancelRequested) return;
   const spend = threadSpendUsd(state, thread);
   if (spend == null || !state.spendCapUsd || spend < state.spendCapUsd) return;
-  const message = `Stopped at this thread's estimated spend cap (${formatCost(spend)}). Raise the cap in Settings → Permissions to continue.`;
+  const message = `Stopped at this thread's estimated spend cap (${formatCost(spend)}). Raise the cap in Settings → Agent to continue.`;
   useAppStore.setState((current) => ({ threads: current.threads.map((item) => item.sessionId === sessionId ? { ...item, cancelRequested: true, notice: { level: "warning" as const, message, key: "spendCap" } } : item) }));
   const queued = thread.queuedTurns ?? [];
   if (queued.length) {
@@ -1136,7 +1140,7 @@ async function listWorkspaceThreads(
     await detectionSettled();
     ready = readyAgents(get());
     if (!ready.length) {
-      fail("The agent is not ready yet. Add a model provider key in Settings → Models & providers.");
+      fail("The agent is not ready yet. Add a model provider key in Settings → Models.");
       return;
     }
     // The listing is 200 rows × 10 pages with the time filter, across every
@@ -1378,7 +1382,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
   libraryError: null,
   libraryUpdates: [],
   settingsOpen: false,
-  settingsTab: "Models & providers",
+  settingsTab: "General",
+  settingsStack: [],
   trajectoryThreadId: null,
   composerFocus: 0,
   titleEditRequest: 0,
@@ -3232,7 +3237,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     if (active && initial.spendCapUsd) {
       const spend = threadSpendUsd(initial, active);
       if (spend != null && spend >= initial.spendCapUsd) {
-        set({ error: `This thread has reached its estimated spend cap (${formatCost(spend)}). Raise the cap in Settings → Permissions or start a new thread.` });
+        set({ error: `This thread has reached its estimated spend cap (${formatCost(spend)}). Raise the cap in Settings → Agent or start a new thread.` });
         return false;
       }
     }
@@ -3321,7 +3326,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
             tick();
           }, 1400));
         } else {
-          const result = await bridge<{ turnId: string; deduped?: boolean }>("sendTurn", { agentId: "harness", sessionId, text: skillPart ? composePrompt("", refs) : payload, reasoningEffort: thread?.config?.effort, images: images.map(({ mediaType, base64Data }) => ({ mediaType, base64Data })), ...(skillPart ? { skill: skillPart } : {}), ...(options?.shape ? { forcedShape: options.shape } : {}) });
+          const result = await bridge<{ turnId: string; deduped?: boolean }>("sendTurn", { agentId: "harness", sessionId, text: skillPart ? composePrompt("", refs) : payload, reasoningEffort: thread?.config?.effort, images: images.map(({ mediaType, base64Data }) => ({ mediaType, base64Data })), ...(skillPart ? { skill: skillPart } : {}), ...(options?.shape ? { forcedShape: options.shape } : {}), ...(options?.continueTask ? { continueTask: true } : {}) });
           const latest = get().threads.find((item) => item.sessionId === sessionId);
           if (latest?.status === "running" && latest.lastTurnId !== result.turnId) {
             set({ threads: get().threads.map((item) => item.sessionId === sessionId ? { ...item, activeTurnId: result.turnId, pendingTurnKey: null, notice: result.deduped ? { level: "info", message: "Resumed the pending turn instead of sending a duplicate." } : item.notice } : item) });
@@ -3865,9 +3870,14 @@ export const useAppStore = create<AppStore>((set, get) => ({
   },
   continueThread: async () => {
     const thread = currentThread(get());
-    if (!thread || thread.status === "running" || get().submitting || thread.recoveryDismissed) return;
+    if (!thread || thread.status === "running" || thread.opening || get().submitting || thread.recoveryDismissed) return;
+    if (!thread.opened && !get().preview) {
+      await get().selectThread(thread.sessionId);
+      const reopened = currentThread(get());
+      if (!reopened?.opened || reopened.sessionId !== thread.sessionId || reopened.status === "running" || get().submitting) return;
+    }
     set({ composer: continuationPrompt(thread.agentId, thread.lastOutcome), images: [], contextRefs: [] });
-    await get().sendPrompt();
+    await get().sendPrompt({ sessionId: thread.sessionId, continueTask: true });
   },
   stopRecovery: () => {
     const thread = currentThread(get());
@@ -3890,14 +3900,15 @@ export const useAppStore = create<AppStore>((set, get) => ({
   stepViewer: (delta) => set((state) => state.viewer ? { viewer: { images: state.viewer.images, index: (state.viewer.index + delta + state.viewer.images.length) % state.viewer.images.length } } : {}),
   openThreadTrajectory: (sessionId) => {
     if (!get().threads.some((thread) => thread.sessionId === sessionId)) return;
-    set({ settingsOpen: true, settingsTab: "Usage", trajectoryThreadId: sessionId });
+    set({ settingsOpen: true, settingsTab: "Usage", settingsStack: [], trajectoryThreadId: sessionId });
     scheduleMemory(get);
   },
   clearThreadTrajectory: () => set({ trajectoryThreadId: null }),
-  setSettingsOpen: (open, tab) => {
-    set({ settingsOpen: open, trajectoryThreadId: null, ...(tab ? { settingsTab: tab } : {}) });
+  setSettingsOpen: (open, tab, stack) => {
+    set({ settingsOpen: open, trajectoryThreadId: null, ...(tab ? { settingsTab: tab, settingsStack: stack ?? [] } : {}) });
     if (tab) scheduleMemory(get);
   },
+  setSettingsStack: (stack) => set({ settingsStack: stack }),
   setDockOpen: (open) => { set({ dockOpen: open, ...(open ? { terminalOpen: false, browserOpen: false } : { dockExpanded: false }) }); scheduleMemory(get); },
   setDockTab: (tab) => set({ dockTab: tab, inspectorTab: tab }),
   setDockWidth: (width) => { set({ dockWidth: normalizeDockWidth(width) }); scheduleMemory(get); },
@@ -4291,7 +4302,7 @@ const PREVIEW_REPLY = `This is the **browser preview**, so the reply is simulate
 
 ## What happens next
 
-Open the desktop app and add a provider key in **Settings → Models & providers**. Then:
+Open the desktop app and add a provider key in **Settings → Models**. Then:
 
 1. Pick a workspace folder.
 2. Describe the change you want, in your own words.

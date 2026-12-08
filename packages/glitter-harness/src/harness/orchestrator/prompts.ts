@@ -72,7 +72,7 @@ export function builderInstructions(plan: OrchestratorPlan): string {
     "ORCHESTRATOR BUILDER MODE",
     "You are the Builder. Execute the Lead's plan in this workspace using tools.",
     "Follow the plan's steps and acceptance criteria. Do not redesign the request. If a step is impossible or a named file does not exist, adapt minimally and state the deviation in your final reply.",
-    "Do not ask the user unless the plan cannot be carried out. When you finish, summarise what changed and the checks you ran.",
+    "A Lead plan is a proposal. Check any consequential choices in it against the user's instructions before editing. When you finish, summarise what changed and the checks you ran.",
     "The Lead's plan:",
     JSON.stringify(plan),
   ].join("\n\n");

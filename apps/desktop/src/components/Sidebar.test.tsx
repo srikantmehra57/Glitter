@@ -193,7 +193,8 @@ describe("Sidebar", () => {
     expect(screen.queryByText("Alpha")).toBeNull();
     await user.click(screen.getByRole("button", { name: "Archived threads (1)" }));
     expect(useAppStore.getState().settingsOpen).toBe(true);
-    expect(useAppStore.getState().settingsTab).toBe("Threads");
+    expect(useAppStore.getState().settingsTab).toBe("General");
+    expect(useAppStore.getState().settingsStack).toEqual(["archived"]);
   });
 
   it("runs the screenshot's support actions from a Harness thread menu", async () => {
@@ -308,7 +309,7 @@ describe("Sidebar", () => {
     expect(screen.getByText("No threads yet")).toBeInTheDocument();
     await userEvent.setup().click(screen.getByRole("button", { name: "Add a provider key" }));
     expect(useAppStore.getState().settingsOpen).toBe(true);
-    expect(useAppStore.getState().settingsTab).toBe("Models & providers");
+    expect(useAppStore.getState().settingsTab).toBe("Models");
   });
 
   it("opens Usage straight from the footer beside the profile and Settings controls", async () => {
@@ -336,17 +337,18 @@ describe("Sidebar", () => {
     await user.click(screen.getByRole("button", { name: "Profile menu, Profile" }));
     const menu = screen.getByRole("menu", { name: "Profile" });
     expect(within(menu).getByRole("menuitem", { name: "Usage stats" })).toBeInTheDocument();
-    expect(within(menu).getByRole("menuitem", { name: "Commands & shortcuts" })).toBeInTheDocument();
+    expect(within(menu).getByRole("menuitem", { name: "Keyboard shortcuts" })).toBeInTheDocument();
     expect(within(menu).getByRole("menuitem", { name: /^Settings/ })).toBeInTheDocument();
 
     await user.click(within(menu).getByRole("menuitem", { name: "App theme" }));
-    expect(useAppStore.getState().settingsTab).toBe("Theme");
+    expect(useAppStore.getState().settingsTab).toBe("Appearance");
     await user.click(screen.getByRole("button", { name: "Profile menu, Profile" }));
     await user.click(screen.getByRole("menuitem", { name: "Usage stats" }));
     expect(useAppStore.getState().settingsTab).toBe("Usage");
     await user.click(screen.getByRole("button", { name: "Profile menu, Profile" }));
-    await user.click(screen.getByRole("menuitem", { name: "Commands & shortcuts" }));
-    expect(useAppStore.getState().settingsTab).toBe("Shortcuts");
+    await user.click(screen.getByRole("menuitem", { name: "Keyboard shortcuts" }));
+    expect(useAppStore.getState().settingsTab).toBe("General");
+    expect(useAppStore.getState().settingsStack).toEqual(["shortcuts"]);
   });
 
   it("supports keyboard navigation in the profile menu and returns focus on Escape", async () => {

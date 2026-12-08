@@ -39,6 +39,7 @@ All commands run from the repository root.
 | `npm run build` | Unsigned release bundle in `apps/desktop/src-tauri/target/release/bundle/`. Stages the Node sidecar, which may download Node from nodejs.org (SHA-256 verified). |
 
 The macOS DMG target shells out to `create-dmg` (`brew install create-dmg`). Without it the `.app` still builds and `scripts/verify-macos-package.mjs` still passes, but the DMG step fails with `Not enough arguments`.
+| `npm run build:install` | Build, replace the installed macOS app through Trash, and launch `/Applications/Glitter.app`. |
 | `npm run build:bridge` / `build:ui` / `build:website` | Build one part |
 | `./node_modules/.bin/glitter --help` | Run the source-build Harness CLI after `build:bridge`; `--cwd` selects a workspace and `-p` runs a single prompt |
 | `npm run install:cli` | Install the `glitter` launcher in `~/.local/bin`; it runs the CLI shipped in `/Applications/Glitter.app` with the app's bundled Node (`--uninstall` removes it) |
@@ -52,10 +53,6 @@ The macOS DMG target shells out to `create-dmg` (`brew install create-dmg`). Wit
 | `npm run eval:harness -- --validate` / `--dry` / `--probes` | Validate fixtures, exercise them offline, or run scripted protocol probes. None of these call a provider. See [Harness evaluation](../evals/harness/README.md) for bounded live runs. |
 | `npm run clean` | Remove the three `dist/` folders (`cargo clean` for Rust output) |
 | `npm run icons` | Regenerate app icons from `apps/desktop/public/spark.svg` |
-
-Run heavy gates **one at a time**. `node --test` and `cargo test` each saturate
-the machine, and running them together starves timers and causes spurious
-timeouts. `npm run verify` already runs them in sequence.
 
 The native tests need the web bundle, because `tauri::generate_context!` embeds
 `frontendDist` at compile time, and tauri-build requires the `externalBin`
@@ -147,19 +144,9 @@ and interpreter startup hooks remain excluded from inherited child environments.
 
 ### Adding a feature
 
-1. Find the existing surface. UI lives in `apps/desktop/src/components/`, state
-   and actions in `lib/store.ts`, IPC in `lib/bridge.ts`.
-2. Put pure logic in a `lib/*.ts` module with no React or Tauri imports, so
-   `tests/` can bundle and test it directly.
-3. If the feature needs a new agent capability, add the bridge verb in
-   `packages/glitter-harness/src/index.ts` and the Harness host. Then add it to
-   `BRIDGE_METHODS` and a typed DTO in `dto.rs`, add a `bridge.ts` wrapper, and
-   add the mock answer in `bridge.ts` / `mock.ts` so `dev:ui` keeps working.
-4. If it needs OS access (files, git, processes, dialogs), add a dedicated
-   `#[tauri::command]` in `lib.rs`. Authorize it with a workspace grant. Never
-   take a raw path from the renderer.
-5. Add tests at the lowest level that can prove the behavior.
-6. Add user-visible changes to `CHANGELOG.md` under `[Unreleased]`.
+Trace authority from the workspace grant for native operations. Add a test at
+the lowest level that exercises the behavior. Record user-visible changes in
+`CHANGELOG.md` under `[Unreleased]`.
 
 ### Adding a dependency
 
@@ -181,7 +168,7 @@ the app also needs a row in `THIRD_PARTY_NOTICES.md`. Rust crates go in
 
 ### Changing the version
 
-Bump all six manifests together. See [RELEASING.md](RELEASING.md).
+See [RELEASING.md](RELEASING.md).
 
 ## Conventions
 

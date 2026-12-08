@@ -164,7 +164,7 @@ export type ToolContext = {
   sessionId?: string;
   /** The session's shell state: its working directory and toolchain environment across calls. */
   shellState?: ShellState;
-  /** Settings → Permissions' protected paths, which the shell's sandbox cannot write. The defaults when absent. */
+  /** Settings → Agent' protected paths, which the shell's sandbox cannot write. The defaults when absent. */
   protectedPaths?: readonly string[];
   /** A workspace-relative file the user's `Read(…)` rules deny: search skips it. */
   readDenied?: (path: string) => boolean;

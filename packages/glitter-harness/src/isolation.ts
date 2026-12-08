@@ -337,7 +337,7 @@ function linkedGitControlRules(gitDirs: string[]): string {
 
 /**
  * Writes are allowed only under the extra roots (the workspace) and temp/cache
- * folders and package caches, except the workspace's protected paths (Settings → Permissions;
+ * folders and package caches, except the workspace's protected paths (Settings → Agent;
  * the defaults when none are given) and its git control files. Seatbelt
  * applies the last matching rule, so each deny comes after the allow it
  * narrows, and the git rules come last so nothing gives them back.

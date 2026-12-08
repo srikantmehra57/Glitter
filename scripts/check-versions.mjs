@@ -12,6 +12,7 @@ import path from "node:path";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
+const packageLock = "package-lock.json";
 const SOURCES = [
   ["package.json", (text) => JSON.parse(text).version],
   ["apps/desktop/package.json", (text) => JSON.parse(text).version],
@@ -19,13 +20,18 @@ const SOURCES = [
   ["packages/glitter-harness/package.json", (text) => JSON.parse(text).version],
   ["apps/desktop/src-tauri/Cargo.toml", (text) => /^\s*version\s*=\s*"([^"]+)"/m.exec(text)?.[1]],
   ["apps/desktop/src-tauri/tauri.conf.json", (text) => JSON.parse(text).version],
+  [packageLock, (text) => JSON.parse(text).version],
+  ...["", "apps/desktop", "apps/website", "packages/glitter-harness"].map((name) => (
+    [`${packageLock} (${name || "root package"})`, (text) => JSON.parse(text).packages?.[name]?.version, packageLock]
+  )),
+  ["apps/desktop/src-tauri/Cargo.lock", (text) => /^name = "glitter"\nversion = "([^"]+)"$/m.exec(text)?.[1]],
 ];
 
 const found = [];
-for (const [relative, extract] of SOURCES) {
+for (const [relative, extract, source = relative] of SOURCES) {
   let version;
   try {
-    version = extract(await readFile(path.join(ROOT, relative), "utf8"));
+    version = extract(await readFile(path.join(ROOT, source), "utf8"));
   } catch (error) {
     console.error(`✗ ${relative}: could not be read (${error.message})`);
     process.exit(1);
@@ -45,14 +51,14 @@ for (const [relative, version] of found) {
 
 if (versions.size === 1) {
   const [version] = versions.keys();
-  console.log(`✓ ${found.length} manifests agree on ${version}`);
+  console.log(`✓ ${found.length} manifest and lockfile entries agree on ${version}`);
   process.exit(0);
 }
 
-console.error(`✗ version drift across ${found.length} manifests:`);
+console.error(`✗ version drift across ${found.length} release entries:`);
 for (const [version, files] of versions) {
   console.error(`  ${version}:`);
   for (const file of files) console.error(`    ${file}`);
 }
-console.error("\nBump every manifest together (see docs/RELEASING.md).");
+console.error("\nUpdate the manifests and lockfiles together (see docs/RELEASING.md).");
 process.exit(1);

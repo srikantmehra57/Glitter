@@ -36,6 +36,7 @@ export const PROVIDERS: ProviderEntry[] = [
   { id: "openrouter", name: "OpenRouter", detail: "Hundreds of models from many labs behind one key.", placeholder: "sk-or-…", keyUrl: "https://openrouter.ai/settings/keys", defaultUrl: "https://openrouter.ai/api/v1" },
   { id: "cline", name: "Cline API", detail: "Anthropic, OpenAI, Google and more behind one Cline key.", placeholder: "sk-…", keyUrl: "https://app.cline.bot/dashboard/account", defaultUrl: "https://api.cline.bot/api/v1" },
   { id: "kilo", name: "Kilo API", detail: "Anthropic, OpenAI, Google and more behind one Kilo key.", placeholder: "eyJ…", keyUrl: "https://app.kilo.ai/profile", defaultUrl: "https://ai-gateway.kilo.ai/api/v1" },
+  { id: "meta", name: "Meta Model API", detail: "Muse Wonder, Spark and Ember models from Meta.", placeholder: "LLM_…", keyUrl: "https://dev.meta.ai/docs/authentication#get-an-api-key", defaultUrl: "https://api.meta.ai/v1" },
   { id: "xai", name: "xAI", detail: "Grok models through the xAI API.", placeholder: "xai-…", keyUrl: "https://console.x.ai/", defaultUrl: "https://api.x.ai/v1" },
   { id: "deepseek", name: "DeepSeek", detail: "DeepSeek chat and reasoner models.", placeholder: "sk-…", keyUrl: "https://platform.deepseek.com/api_keys", defaultUrl: "https://api.deepseek.com/v1" },
   { id: "groq", name: "Groq", detail: "Open models on fast inference hardware.", placeholder: "gsk_…", keyUrl: "https://console.groq.com/keys", defaultUrl: "https://api.groq.com/openai/v1" },
@@ -115,7 +116,7 @@ export function customProviders(status: ReadonlyArray<Pick<ProviderStatus, "id" 
 }
 
 /** Labs a catalog names that are not providers in the list above. */
-const LAB_NAMES: Record<string, string> = { opencode: "OpenCode Zen", meta: "Meta", grok: "xAI", "x-ai": "xAI", "z-ai": "Z.ai", moonshotai: "Moonshot AI", mistralai: "Mistral", "meta-llama": "Meta", "deepseek-ai": "DeepSeek", qwen: "Qwen", "cline-free": "Cline" };
+const LAB_NAMES: Record<string, string> = { opencode: "OpenCode Zen", grok: "xAI", "x-ai": "xAI", "z-ai": "Z.ai", moonshotai: "Moonshot AI", mistralai: "Mistral", "meta-llama": "Meta", "deepseek-ai": "DeepSeek", qwen: "Qwen", "cline-free": "Cline" };
 
 /** A provider's or lab's display name; a custom endpoint takes the name the user gave it. */
 export function providerName(id?: string, customs: ReadonlyArray<{ id: string; name: string }> = []): string {

@@ -92,7 +92,7 @@ describe("MemoryCard", () => {
     });
 
     render(<MemoryCard />);
-    expect(screen.getByText(/untrusted, so only global memories load/i)).toBeInTheDocument();
+    expect(screen.getByText(/isn’t trusted, so only global memories load/i)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Add memory" }));
     expect(screen.getByRole("alert")).toHaveTextContent(/short title/i);
