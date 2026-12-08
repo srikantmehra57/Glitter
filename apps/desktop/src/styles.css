@@ -165,15 +165,22 @@
   --series-5: #C9779A;
   --series-other: #6E6A64;
 }
-/* Apple-style continuous corners where the engine draws them (Chromium today;
-   macOS WebKit does not yet, and keeps the circular arcs above). Circles opt
-   back out, or they would turn into rounded squares. */
-@supports (corner-shape: squircle) {
+/* Apple-style continuous corners everywhere. Chromium draws them natively with
+   `corner-shape`; macOS WebKit, the engine Glitter ships in, gets the same
+   curve from the build-time clip in squircle.mjs. Circles opt back out of both,
+   or they would turn into rounded squares. The opt-out also closes the clip
+   gate (`--sq-clip: none`): the shape() raster WebKit pays for on every paint
+   is skipped wherever the winning corner is round, not squircle. */
+@supports (corner-shape: squircle) or (clip-path: shape(from 0 0, line to 0 0)) {
   :root { --r-sm: 8px; --r-md: 11px; --r-lg: 16px; --r-xl: 22px; --r-pill: 11px; }
   *, *::before, *::after { corner-shape: squircle; }
   .thread-status, .sidebar-alert i, .sidebar-rail .update-dot::after, .branch .dirty, .boot-progress, .dl-comment, .overview-live, .agent-avatar, .agent-avatar::after,
   .toggle, .toggle i, .settings-connection i, .permission-radio, .permission-radio i, .choice-check, .settings-dialog .agent-state::before,
-  .usage-dot, .context-dot, .send, .boot-seam, .live-pill i, .thread-mark::before, .welcome-meta > span + span::before, .approval-icon, .plan-mark, .profile-avatar, .msg-state-dot, .typing-dots i, .msg.agent.writing .prose *::after, .jump-latest-dot, .receipt-icon, .system-note-icon, .orchestrator-icon { corner-shape: round; }
+  .usage-dot, .context-dot, .send, .boot-seam, .live-pill i, .thread-mark::before, .welcome-meta > span + span::before, .approval-icon, .plan-mark, .profile-avatar, .msg-state-dot, .typing-dots i, .msg.agent.writing .prose *::after, .jump-latest-dot, .receipt-icon, .system-note-icon, .orchestrator-icon {
+    corner-shape: round;
+    --sq-k: 1 !important; --sq-tl: 0px !important; --sq-tr: 0px !important; --sq-br: 0px !important; --sq-bl: 0px !important;
+    --sq-clip: none !important;
+  }
 }
 
 /* Dark intensities: the same Obsidian ladder lifted (Basalt) or rooted at true
@@ -2224,12 +2231,15 @@ html[data-motion="reduce"] .msg-foot { transform: none; transition: opacity var(
 .msg.agent .msg-speed { margin: 0; }
 /* Writing. The reply is revealed at a steady reading pace, whole words at a
    time (lib/streamText.ts), and each new word arrives from the left: it slides
-   a third of an em, sharpens from a light blur and fades up, so a line fills
-   left to right like a pen moving rather than appearing in bursts. Settled
-   words drop the class and return to plain inline text. */
-.prose .fresh-word { display: inline-block; animation: word-in 520ms var(--ease-out) both; will-change: opacity, transform, filter; }
+   a third of an em and fades up, so a line fills left to right like a pen
+   moving rather than appearing in bursts. Settled words drop the class and
+   return to plain inline text. The old 3px blur-to-sharp `filter` is gone:
+   a filter animation forces a re-blur of every fresh word each frame, which
+   is the single most expensive thing a streaming reply can do at 60fps; the
+   slide + fade carries the same motion on the compositor alone. */
+.prose .fresh-word { display: inline-block; animation: word-in 520ms var(--ease-out) both; will-change: opacity, transform; }
 .prose code.fresh-word { display: inline; animation-name: word-fade; }
-@keyframes word-in { from { opacity: 0; filter: blur(3px); transform: translateX(-0.34em); } to { opacity: 1; filter: blur(0); transform: none; } }
+@keyframes word-in { from { opacity: 0; transform: translateX(-0.34em); } to { opacity: 1; transform: none; } }
 @keyframes word-fade { from { opacity: 0; } }
 /* The pen: a breathing seam point after the last word while the reply is still
    being written. */
@@ -3582,7 +3592,9 @@ html[data-theme="light"] .overlay { background: rgba(230, 230, 232, 0.45); }
 dialog.modal, dialog.hero { color: var(--ink); margin: auto; max-height: calc(100dvh - 32px); overflow: auto; animation: dialog-in var(--dur-3) var(--ease-out); }
 /* A dialog wears the seam along its top edge, as a question card does. */
 dialog.modal::before { content: ""; position: absolute; top: 0; left: 24px; right: 24px; height: 1px; background: var(--seam-line); pointer-events: none; }
-dialog::backdrop { background: rgba(0, 0, 0, 0.5); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); animation: fade-in var(--dur-3) var(--ease); }
+/* No backdrop blur: it covers the whole window, so WebKit re-blurs the
+   entire app behind every dialog on every frame — the dim alone is enough. */
+dialog::backdrop { background: rgba(0, 0, 0, 0.5); animation: fade-in var(--dur-3) var(--ease); }
 html[data-theme="light"] dialog::backdrop { background: rgba(230, 230, 232, 0.45); }
 /* A dialog that has just closed stays drawn for one exit (see useModalDialog).
    It is no longer modal: it holds its place, takes no input, and a spread

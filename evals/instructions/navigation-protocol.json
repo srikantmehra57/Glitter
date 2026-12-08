@@ -1,0 +1,11 @@
+{
+  "registered": "2026-12-08",
+  "relation": "Separate sensitivity replay after the original nine runs returned empty diffs. Preserve all original trial results. This replay measures the same instruction sets after supplying the same initial source location to every condition.",
+  "initialAction": {
+    "path": "apps/desktop/src/components/AgentTimeline.tsx",
+    "start": 1040,
+    "end": 1081
+  },
+  "promptSuffix": "\n\nHere is the initial renderer entry point from this checkout. Continue from this code rather than searching the whole sentence of the issue. The companion UI test is apps/desktop/src/components/ThreadView.test.tsx, around lines 42–67. Use replace_lines when replacing a known range.",
+  "rubric": "Use the original task, 3 fresh runs per condition, same models, hidden rubric and +2 point median rule. Report both replays. The original benchmark remains evidence about unassisted navigation; the sensitivity replay measures contribution with a shared entry point. An empty diff supplies zero evidence for the three patch criteria in either replay."
+}

@@ -439,8 +439,9 @@ not literal milliseconds:
   characters a second), easing out of any backlog on a 420ms time constant, and
   once the stream ends it drains what is left at 320 characters a second or
   faster. It reveals whole words: a word still arriving is held back. Each new
-  word comes in from the left over 520ms (`word-in`: slides 0.34em, sharpens
-  from a 3px blur and fades up, `--ease-out`), so lines fill left to right like
+  word comes in from the left over 520ms (`word-in`: slides 0.34em and fades
+  up, `--ease-out` — compositor-only; a per-word blur filter re-rasters every
+  fresh word each frame and breaks 60fps while streaming), so lines fill left to right like
   a pen moving. Inline code fades as one word; code blocks appear whole. Words
   past the fade return to plain inline text. Before the first word is ready the
   reply shows three seam points in a slow wave (`typing-dots`); while it is

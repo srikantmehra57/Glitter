@@ -523,6 +523,10 @@ function ProviderCard({
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const [catalogFilter, setCatalogFilter] = useState("");
   const [addingId, setAddingId] = useState<string | null>(null);
+  // Keep the first paint small: a provider with a long library renders its
+  // first window of rows immediately and reveals the rest on demand. Search
+  // still scans the full library, so no model becomes unfindable.
+  const [visibleModelLimit, setVisibleModelLimit] = useState(24);
 
   const loadCatalog = async (refresh = false) => {
     setCatalogLoading(true);
@@ -569,11 +573,21 @@ function ProviderCard({
   const needle = modelQuery.trim().toLowerCase();
   // A query that names the provider keeps all of its models.
   const providerMatches = Boolean(needle) && provider.name.toLowerCase().includes(needle);
-  const matches = rows.filter(({ entry, model }) => !needle || providerMatches || `${model.modelId} ${entry.model} ${model.displayLabel ?? ""} ${humanizeModelLabel(model.modelId, model.displayLabel)}`.toLowerCase().includes(needle));
-  const anyTesting = rows.some(({ model }) => tests[modelKey(model)]?.state === "running");
+  const matches = useMemo(
+    () => rows.filter(({ entry, model }) => !needle || providerMatches || `${model.modelId} ${entry.model} ${model.displayLabel ?? ""} ${humanizeModelLabel(model.modelId, model.displayLabel)}`.toLowerCase().includes(needle)),
+    [rows, needle, providerMatches, provider.name],
+  );
+  const visibleMatches = needle ? matches : matches.slice(0, visibleModelLimit);
+  const anyTesting = useMemo(
+    () => rows.some(({ model }) => tests[modelKey(model)]?.state === "running"),
+    [rows, tests],
+  );
   const addedKeys = useMemo(() => new Set(rows.map((row) => row.model.modelId)), [rows]);
   const catNeedle = catalogFilter.trim().toLowerCase();
-  const catalogMatches = (catalogRows ?? []).filter((row) => !catNeedle || row.modelId.toLowerCase().includes(catNeedle) || (row.displayLabel ?? "").toLowerCase().includes(catNeedle));
+  const catalogMatches = useMemo(
+    () => (catalogRows ?? []).filter((row) => !catNeedle || row.modelId.toLowerCase().includes(catNeedle) || (row.displayLabel ?? "").toLowerCase().includes(catNeedle)),
+    [catalogRows, catNeedle],
+  );
 
   if (needle && rows.length && !matches.length) return null;
 
@@ -717,7 +731,7 @@ function ProviderCard({
         <p className="mp-card-no-match">No {provider.name} models match “{modelQuery}”.</p>
       ) : (
         <ul className="mp-model-list">
-          {matches.map(({ entry, model }) => {
+          {visibleMatches.map(({ entry, model }) => {
             const key = modelKey(model);
             const name = humanizeModelLabel(model.modelId, model.displayLabel);
             const isUserDefault = Boolean(defaultModelId && defaultModelId === model.modelId);
@@ -772,6 +786,17 @@ function ProviderCard({
               </li>
             );
           })}
+          {!needle && matches.length > visibleModelLimit ? (
+            <li className="mp-model-more">
+              <button
+                type="button"
+                className="ghost-btn small"
+                onClick={() => setVisibleModelLimit((limit) => limit + 48)}
+              >
+                Show {Math.min(48, matches.length - visibleModelLimit)} more of {matches.length} models
+              </button>
+            </li>
+          ) : null}
         </ul>
       )}
     </section>

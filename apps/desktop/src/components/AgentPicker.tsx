@@ -7,7 +7,7 @@ function Mark({ brand, size }: { brand: BrandMark; size: number }) {
   if ("slug" in brand) {
     return (
       <span className={`agent-mark img ${brand.tone}`} style={{ width: size, height: size }} aria-hidden="true">
-        <img src={brandSrc(brand.slug)} alt="" width={size} height={size} />
+        <img src={brandSrc(brand.slug)} alt="" width={size} height={size} decoding="async" loading="lazy" />
       </span>
     );
   }

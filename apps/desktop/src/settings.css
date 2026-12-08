@@ -606,6 +606,7 @@ button.setting-row.setting-switch:focus-visible { outline-offset: -2px; }
 .mp-model-row .library-test .test-chip { margin-right: 6px; }
 .mp-model-row .icon-btn { color: var(--tertiary); }
 .mp-model-row .icon-btn:hover:not(:disabled) { color: var(--ink); }
+.mp-model-more { display: flex; padding: 10px 14px 12px 64px; border-top: 1px solid var(--border); }
 
 .mp-card-empty { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 18px 16px 64px; border-top: 1px solid var(--border); }
 .mp-card-empty-copy { display: flex; flex-direction: column; gap: 2px; }

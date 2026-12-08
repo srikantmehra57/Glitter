@@ -547,7 +547,7 @@ pub(crate) fn read_config(file: &Path) -> Result<Value, String> {
 
 fn server_names(file: &Path) -> Result<Vec<String>, String> {
     let document = read_config(file)?;
-    let object = document.as_object().expect("read_config returns an object");
+    let object = document.as_object().ok_or_else(|| format!("{} must contain a JSON object.", file.display()))?;
     // The bridge accepts a bare server map as the legacy shape; count those too.
     let servers = object.get("mcpServers").unwrap_or(&document);
     let servers = servers.as_object().ok_or_else(|| format!("{}: mcpServers must be an object.", file.display()))?;
@@ -557,7 +557,7 @@ fn server_names(file: &Path) -> Result<Vec<String>, String> {
 /// The `mcpServers` map, wrapping a legacy bare server map so the bridge keeps
 /// seeing every server after the store adds one.
 pub(crate) fn document_servers_mut<'a>(document: &'a mut Value, file: &Path) -> Result<&'a mut Map<String, Value>, String> {
-    let object = document.as_object_mut().expect("read_config returns an object");
+    let object = document.as_object_mut().ok_or_else(|| format!("{} must contain a JSON object.", file.display()))?;
     if !object.contains_key("mcpServers") {
         let legacy = std::mem::take(object);
         object.insert("mcpServers".into(), Value::Object(legacy));

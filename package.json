@@ -13,6 +13,7 @@
     "dev:ui": "npm run dev -w @glitter/desktop",
     "dev:website": "npm run dev -w @glitter/website",
     "build": "npm run notices && npm run build:bridge && npm run tauri -w @glitter/desktop -- build",
+    "build:install": "npm run build && bash scripts/install-desktop-build.sh",
     "build:bridge": "npm run build -w @glitter/harness",
     "build:ui": "npm run build -w @glitter/desktop",
     "build:website": "npm run build -w @glitter/website",

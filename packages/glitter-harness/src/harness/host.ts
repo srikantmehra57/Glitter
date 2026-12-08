@@ -1571,7 +1571,10 @@ export class HarnessHost {
     const live = this.requireLive(options.sessionId);
     if (live.prompting || live.compacting) throw new Error("The thread is busy. Wait for the turn to finish, or stop it, then compact.");
     if (live.question || live.pendingPlan || live.approvedPlan || live.builder) throw new Error("Finish the pending question or plan before compacting this thread.");
-    if (!compactable(live.messages)) return { status: "noop", reason: "no_compactable_history" };
+    // A summary-shaped history (one user message) must not be re-compacted, but a
+    // short history that no longer fits its window at all must be summable: trimming
+    // can only shrink tool output, and a few huge user messages may be all there is.
+    if (!compactable(live.messages) && !(await this.overBudget(live))) return { status: "noop", reason: "no_compactable_history" };
     const controller = new AbortController();
     live.compactionController = controller;
     live.compacting = this.compactLive(live, "manual", controller.signal).catch((error) => {
@@ -1581,11 +1584,35 @@ export class HarnessHost {
   }
 
   /**
+   * Whether the live history, after ordinary trimming, still exceeds the model's window.
+   * Measured with the same system prompt and offered tools a real turn would send,
+   * so the answer matches what the next turn would face.
+   */
+  private async overBudget(live: Live): Promise<boolean> {
+    const modelId = live.meta.modelId;
+    if (!modelId) return false;
+    const { providerId, model } = splitModelId(modelId);
+    const provider = resolveProvider(providerId, this.credentials);
+    if (!provider) return false;
+    const listed = await this.listedFor(modelId);
+    const window = this.windowFor(provider.id, model, listed?.contextLimit);
+    const turn = this.registry.snapshot({ sessionId: live.meta.sessionId, turnId: live.turnId ?? "", workspaceRoot: live.meta.workspaceRoot, mode: live.meta.mode === "plan" ? "plan" : "build", delegationDepth: live.meta.delegation?.depth ?? 0, workspaceTrusted: this.workspaceTrusted(live) }, live.meta.delegation?.profile);
+    const system = await this.systemPrompt(live, turn);
+    const active = live.activatedTools;
+    const schemas = turn.schemas.filter((schema) => !turn.tools.get(schema.name)?.deferred || active.has(schema.name));
+    const output = requestOutputTokens({ providerId, model, wire: provider.wire, listedOutput: this.outputLimitFor(modelId), window });
+    const inputBudget = contextBudget(budgetWindow(window), output).input;
+    const fitted = fitRequest({ system: this.servingSystem(system, model, provider), messages: this.history(live, provider), tools: schemas, inputBudget });
+    return fitted.outcome === "unfittable";
+  }
+
+  /**
    * Replace the model history with a summary written by the thread's own
    * model. The summary call is off the history and off the transcript; the
    * compaction item says what happened, and the session log records the new
    * history so a resumed thread starts from the same place.
    */
+
   private async compactLive(live: Live, trigger: "auto" | "manual", signal?: AbortSignal, provisional = false): Promise<void> {
     const compactSignal = AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(COMPACTION_TIMEOUT_MS)]);
     const count = live.messages.length;
@@ -1621,6 +1648,10 @@ export class HarnessHost {
         // provider gave us a new window; never repeat an unchanged request.
         const detail = error instanceof Error ? error.message : String(error);
         const overflow = error instanceof ProviderError && (error.code === "CONTEXT_WINDOW_EXCEEDED" || (error.status === 400 && CONTEXT_WINDOW.test(detail)));
+        // The summary call bypasses callModel's overflow retry, so the stated
+        // window is learned here too — otherwise the retry never fires.
+        const stated = parseContextLimit(detail);
+        if (stated != null) this.learnedWindows.set(`${provider.id}/${model}`, stated);
         const learned = this.windowFor(provider.id, model, listed?.contextLimit);
         if (!overflow || !learned || learned === window) throw error;
         compactSignal.throwIfAborted();

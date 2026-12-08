@@ -8,7 +8,7 @@
  */
 
 import { DEFAULT_PROTECTED_PATHS, protectedSeatbeltRules } from "./harness/permission/protected.js";
-import { execFile, spawn, type ChildProcess, type ChildProcessWithoutNullStreams, type SpawnOptions } from "node:child_process";
+import { execFile, spawn, spawnSync, type ChildProcess, type ChildProcessWithoutNullStreams, type SpawnOptions } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
@@ -62,11 +62,25 @@ export type SandboxBackend = "seatbelt" | "none";
 
 let cachedBackend: SandboxBackend | undefined;
 
+/**
+ * Whether this Mac can actually apply a seatbelt profile. The binary existing
+ * is not proof: under a hardened-runtime/entitlement mismatch `sandbox-exec`
+ * refuses with `sandbox_apply: Operation not permitted` (exit 71) before the
+ * command ever runs, which would silently kill every sandboxed child.
+ */
+export function seatbeltUsable(): boolean {
+  if (process.platform !== "darwin" || !existsSync("/usr/bin/sandbox-exec")) return false;
+  try {
+    return spawnSync("/usr/bin/sandbox-exec", ["-p", "(version 1)(allow default)", "/usr/bin/true"], { timeout: 5_000 }).status === 0;
+  } catch {
+    return false;
+  }
+}
+
 /** Which write-confinement wrapper this host can actually apply. */
 export function sandboxBackend(): SandboxBackend {
   if (cachedBackend) return cachedBackend;
-  if (process.platform === "darwin" && existsSync("/usr/bin/sandbox-exec")) cachedBackend = "seatbelt";
-  else cachedBackend = "none";
+  cachedBackend = seatbeltUsable() ? "seatbelt" : "none";
   return cachedBackend;
 }
 
@@ -454,8 +468,43 @@ async function signalGroup(pid: number, signal: NodeJS.Signals): Promise<boolean
  */
 export function descendantsOf(pid: number): Promise<number[]> {
   return new Promise((resolve) => {
-    execFile("/bin/ps", ["-axo", "pid=,ppid="], { timeout: 2_000, maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => {
-      if (error) { resolve([]); return; }
+    let settled = false;
+    const done = (found: number[]) => { if (!settled) { settled = true; resolve(found); } };
+    // Fallback when ps cannot be spawned at all (EPERM on locked-down hosts):
+    // breadth-first over `pgrep -P`, one spawn per level. Still best-effort —
+    // if neither tool runs, terminateTree relies on the process-group signal.
+    const viaPgrep = () => {
+      const found: number[] = [];
+      const queue = [pid];
+      const step = () => {
+        const next = queue.shift();
+        if (next === undefined || found.length >= 4096) { done(found); return; }
+        let listing: ReturnType<typeof execFile>;
+        try {
+          listing = execFile("/usr/bin/pgrep", ["-P", String(next)], { timeout: 2_000, maxBuffer: 1024 * 1024 }, (error, stdout) => {
+            // pgrep exits 1 when a parent has no children; that is not a failure.
+            if (!error || (error as NodeJS.ErrnoException).code === undefined) {
+              for (const line of stdout.split("\n")) {
+                const child = Number(line.trim());
+                if (!Number.isInteger(child) || child <= 0 || child === process.pid || found.includes(child)) continue;
+                found.push(child);
+                queue.push(child);
+              }
+            }
+            step();
+          });
+        } catch {
+          done(found);
+          return;
+        }
+        listing.on("error", () => { step(); });
+      };
+      step();
+    };
+    let listing: ReturnType<typeof execFile>;
+    try {
+      listing = execFile("/bin/ps", ["-axo", "pid=,ppid="], { timeout: 2_000, maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => {
+      if (error) { viaPgrep(); return; }
       const children = new Map<number, number[]>();
       for (const line of stdout.split("\n")) {
         const [child, parent] = line.trim().split(/\s+/).map(Number);
@@ -471,8 +520,13 @@ export function descendantsOf(pid: number): Promise<number[]> {
           queue.push(child);
         }
       }
-      resolve(found);
-    });
+      done(found);
+      });
+    } catch {
+      viaPgrep();
+      return;
+    }
+    listing.on("error", () => { if (!settled) viaPgrep(); });
   });
 }
 

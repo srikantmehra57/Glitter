@@ -188,6 +188,65 @@ test("cache controls stay on the wire that supports them, and Retry-After is a b
   assert.equal(parseRetryAfter("not-a-date"), undefined);
 });
 
+test("the last Anthropic tool carries a breakpoint, and the request never exceeds four", async () => {
+  let body;
+  const tools = ["read_file", "grep", "bash"].map((name) => ({ name, description: `${name} fixture`, parameters: { type: "object" } }));
+  const messages = [];
+  for (let index = 0; index < 4; index += 1) {
+    messages.push({ role: "user", content: [{ type: "text", text: `ask ${index}` }] });
+    messages.push({ role: "assistant", text: `answer ${index}` });
+  }
+  messages.push({ role: "user", content: [{ type: "text", text: "latest" }] });
+  await collect(anthropic, "claude-sonnet-4.6", async (_url, init) => {
+    body = JSON.parse(init.body);
+    return sse([{ type: "message_start", message: { usage: { input_tokens: 1 } } }, { type: "message_delta", delta: { stop_reason: "end_turn" } }, { type: "message_stop" }]);
+  }, { tools, messages });
+  assert.deepEqual(body.tools.map((tool) => tool.cache_control?.type ?? null), [null, null, "ephemeral"], "only the last tool is marked");
+  assert.equal(body.tools[2].input_schema.type, "object");
+  const marks = JSON.stringify(body).match(/"cache_control"/g) ?? [];
+  assert.equal(marks.length, 4, "tools, system and two history breakpoints: the provider's limit");
+});
+
+test("Responses routes its prompt cache by the thread key, and an endpoint that refuses the key is asked without it", async () => {
+  const openai = { id: "openai", name: "OpenAI", wire: "openai", baseUrl: "https://api.openai.com/v1", apiKey: "fixture-key", root: "https://api.openai.com/v1" };
+  const gateway = { ...openai, root: "https://responses-gateway.example/v1" };
+  const done = () => sse([{ type: "response.output_text.delta", delta: "ok" }, { type: "response.completed", response: { usage: { input_tokens: 10, output_tokens: 1, input_tokens_details: { cached_tokens: 8 } } } }]);
+  const bodies = [];
+  await collect(openai, "gpt-5", async (_url, init) => { bodies.push(JSON.parse(init.body)); return done(); }, { cacheKey: "glitter-thread-a" });
+  assert.equal(bodies[0].prompt_cache_key, "glitter-thread-a");
+  await collect(openai, "gpt-5", async (_url, init) => { bodies.push(JSON.parse(init.body)); return done(); });
+  assert.equal("prompt_cache_key" in bodies[1], false, "no key without a thread");
+  const refused = [];
+  const strict = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    refused.push(body);
+    if ("prompt_cache_key" in body) return Response.json({ error: { message: "Unrecognized request argument supplied: prompt_cache_key" } }, { status: 400 });
+    return done();
+  };
+  const events = await collect(gateway, "gpt-5", strict, { cacheKey: "glitter-thread-b" });
+  assert.equal(events.at(-1).message.text, "ok", "the turn goes on without the key");
+  assert.deepEqual(refused.map((body) => "prompt_cache_key" in body), [true, false]);
+  await collect(gateway, "gpt-5", strict, { cacheKey: "glitter-thread-b" });
+  assert.deepEqual(refused.map((body) => "prompt_cache_key" in body), [true, false, false], "the refusal is remembered for that endpoint");
+  await collect(openai, "gpt-5", async (_url, init) => { bodies.push(JSON.parse(init.body)); return done(); }, { cacheKey: "glitter-thread-a" });
+  assert.equal(bodies.at(-1).prompt_cache_key, "glitter-thread-a", "another endpoint still gets its key");
+  const failing = async () => Response.json({ error: { message: "Invalid value for temperature" } }, { status: 400 });
+  await assert.rejects(collect(openai, "gpt-5", failing, { cacheKey: "glitter-thread-a" }), /temperature/, "an unrelated 400 is not retried");
+});
+
+test("cache reads are counted in the usage shapes DeepSeek and Moonshot send", async () => {
+  for (const usage of [
+    { prompt_tokens: 100, completion_tokens: 2, prompt_cache_hit_tokens: 70, prompt_cache_miss_tokens: 30 },
+    { prompt_tokens: 100, completion_tokens: 2, cached_tokens: 70 },
+    { prompt_tokens: 100, completion_tokens: 2, prompt_tokens_details: { cached_tokens: 70 }, prompt_cache_hit_tokens: 70 },
+  ]) {
+    const events = await collect(groq, "llama-fixture", async () => sse([{ choices: [{ index: 0, delta: { content: "ok" }, finish_reason: "stop" }] }, { choices: [], usage }, "[DONE]"]));
+    const reported = events.find((event) => event.type === "usage");
+    assert.equal(reported.cacheReadTokens, 70);
+    assert.equal(reported.inputTokens, 30, "the uncached counter stays disjoint");
+  }
+});
+
 test("a stated context limit is parsed out of overflow prose, and prompt sizes are not", () => {
   // OpenAI and vLLM phrasing: the limit comes first, the prompt size is the distractor.
   assert.equal(parseContextLimit("This model's maximum context length is 131072 tokens. However, your messages resulted in 150000 tokens. Please reduce the length of the messages."), 131_072);

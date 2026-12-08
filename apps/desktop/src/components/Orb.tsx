@@ -36,11 +36,19 @@ export function Orb({ className, ...props }: ThinkingOrbProps) {
     let checked = 0;
     let parsed = { key: "", rgb: [227, 227, 227] as [number, number, number] };
     let source: HTMLCanvasElement | null = null;
+    // The tint loop re-reads and rewrites every pixel each frame — on the
+    // main thread with WebKit canvas, that is real frame budget. Pause it
+    // while the orb is covered by Settings (`data-settings="open"` on html,
+    // the same signal that fades the app away) and throttle it when it is
+    // merely offscreen: a hidden orb has no pixels to spend on.
+    let covered = document.documentElement.dataset.settings === "open";
+    let visible = true;
     const draw = (now: number) => {
       if (!motionReduced() && !props.paused) frame = requestAnimationFrame(draw);
-      // Nothing to repaint for a hidden window, and the source canvas is looked up
-      // once rather than queried from the DOM on every frame.
-      if (document.hidden) return;
+      // Nothing to repaint for a hidden window, a covered orb, or one
+      // scrolled out of view — the source canvas is looked up once rather
+      // than queried from the DOM on every frame.
+      if (document.hidden || covered || !visible) return;
       if (!source || !source.isConnected) source = host.querySelector<HTMLCanvasElement>("canvas:not(.orb-tint)");
       if (!source || !source.width || !source.height) return;
       // Accent and theme can change at any time; re-read the token a couple of times a second.
@@ -74,12 +82,27 @@ export function Orb({ className, ...props }: ThinkingOrbProps) {
       frame = requestAnimationFrame(draw);
     };
     const theme = new MutationObserver(refresh);
-    theme.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-accent", "data-motion", "class"] });
+    theme.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-accent", "data-settings", "data-motion", "class"] });
     motion?.addEventListener("change", refresh);
     document.addEventListener("visibilitychange", refresh);
+    // Offscreen orbs throttle instead of stopping (their animation state
+    // must stay warm for the moment they scroll back), and a covered orb
+    // stops repainting entirely until Settings closes.
+    covered = document.documentElement.dataset.settings === "open";
+    const io = typeof IntersectionObserver === "function"
+      ? new IntersectionObserver((entries) => { visible = entries[0]?.isIntersecting ?? true; }, { threshold: 0 })
+      : null;
+    io?.observe(host);
+    const rootObserver = new MutationObserver(() => {
+      covered = document.documentElement.dataset.settings === "open";
+      if (!covered) refresh();
+    });
+    rootObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-settings"] });
     refresh();
     return () => {
       cancelAnimationFrame(frame);
+      io?.disconnect();
+      rootObserver.disconnect();
       theme.disconnect();
       motion?.removeEventListener("change", refresh);
       document.removeEventListener("visibilitychange", refresh);

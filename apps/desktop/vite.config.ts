@@ -1,11 +1,15 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
+import squircle from "./squircle.mjs";
 
 const host = process.env.TAURI_DEV_HOST;
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  // Continuous (squircle) corners in WebKit, which lacks `corner-shape`.
+  // See squircle.mjs and "Radius" in docs/DESIGN_SYSTEM.md.
+  css: { postcss: { plugins: [squircle()] } },
   // Relative asset URLs so the packaged custom protocol can load JS/CSS.
   base: "./",
   clearScreen: false,
