@@ -929,6 +929,45 @@ test('a turn still completing Plan steps at the step limit gets another window; 
   assert.match(notices.at(-1) ?? '', /stopped after 4 steps/, 'the limit notice outlives the end-of-turn clear');
 });
 
+test('a turn writing new work at the step limit gets another window without a Plan; rewriting the same content does not count', async () => {
+  const root = await workspace();
+  const { calls, fetchImpl } = anthropicStub([
+    () => toolReply('w1', 'write_file', { path: 'a.txt', content: 'one' }),
+    () => toolReply('w2', 'write_file', { path: 'b.txt', content: 'two' }),
+    () => toolReply('w3', 'write_file', { path: 'a.txt', content: 'one' }),
+    () => toolReply('r1', 'read_file', { path: 'b.txt' }),
+    () => textReply('never reached'),
+  ]);
+  const { instance, events } = host(fetchImpl, new SessionStore(await seededStore()), { homeDir: await mkdtemp(join(temporary, 'home-')) });
+  instance.setLimits({ maxSteps: 2 });
+  const { sessionId } = await instance.startSession({ workspaceRoot: root, modelId: 'anthropic/claude-sonnet-9', approvalMode: 'allowAll' });
+  await instance.sendTurn({ sessionId, text: 'Do the task' });
+  const doneAt = events.indexOf(await until(events, ({ event }) => event === 'turnCompleted'));
+  assert.equal(calls.length, 4, 'new files earn a second window; the same content again earns no third');
+  assert.equal(await readFile(join(root, 'b.txt'), 'utf8'), 'two');
+  const notices = events.slice(0, doneAt).filter(({ event }) => event === 'agentNotice').map(({ payload }) => payload.message);
+  assert.match(notices.at(-1) ?? '', /stopped after 4 steps/);
+});
+
+test('a command passing after it failed this turn counts as progress at the step limit', async () => {
+  const root = await workspace();
+  const { calls, fetchImpl } = anthropicStub([
+    () => toolReply('c1', 'bash', { command: 'test -f flag.txt' }),
+    () => toolReply('c2', 'bash', { command: 'touch flag.txt' }),
+    () => toolReply('c3', 'bash', { command: 'test -f flag.txt' }),
+    () => toolReply('c4', 'bash', { command: 'test -f flag.txt' }),
+    () => textReply('done'),
+  ]);
+  const { instance, events } = host(fetchImpl, new SessionStore(await seededStore()), { homeDir: await mkdtemp(join(temporary, 'home-')) });
+  instance.setLimits({ maxSteps: 3 });
+  const { sessionId } = await instance.startSession({ workspaceRoot: root, modelId: 'anthropic/claude-sonnet-9', approvalMode: 'allowAll' });
+  await instance.sendTurn({ sessionId, text: 'Make the check pass' });
+  const done = await until(events, ({ event }) => event === 'turnCompleted');
+  assert.equal(done.payload.outcome.params.terminal, 'completed');
+  assert.equal(calls.length, 5, 'the fixed check earns another window, where the turn finishes');
+  assert.ok(!events.some(({ event, payload }) => event === 'agentNotice' && /stopped after/.test(payload.message ?? '')), 'a finished turn shows no limit notice');
+});
+
 test('older logs recover only confirmed checklist writes and retain their place on fork', async () => {
   const store = new SessionStore(await seededStore());
   const { instance } = host(anthropicStub([]).fetchImpl, store);

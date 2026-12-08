@@ -21,7 +21,7 @@ import { DELEGATE_LEAF_PROFILE, DELEGATE_PROFILE, DELEGATE_READONLY_PROFILE, MAX
 import { ASK_USER_TOOL, EXIT_PLAN_TOOL, planReviewQuestion, questionRequest, settlement, type Asked, type PendingQuestion } from "./questions.js";
 import { discoverSkills, expandInvocation, skillIcon, skillsExtension } from "./skills.js";
 import { playbooksExtension } from "./playbooks.js";
-import { CHECKLIST_NUDGES, checklistItem, checklistReminder, isChecklistNote } from "./checklist.js";
+import { CHECKLIST_NUDGES, checklistItem, checklistProgress, checklistReminder, isChecklistNote } from "./checklist.js";
 import { SessionStore, COMPACTION_RECORD_VERSION, type BuilderSessionRecord, type DeletionReceipt, type DelegationPolicy, type PendingSteer, type SessionMeta, type WorkspaceRestore } from "./store.js";
 import { TRANSCRIPT_PAGE_MAX, TRANSCRIPT_PAGE_SIZE } from "../protocol.js";
 import { EXPORT_LOG_LIMIT, exportSecretValues, renderThreadJson, renderThreadMarkdown } from "./export.js";
@@ -51,7 +51,7 @@ import { builderInstructions, LEAD_PLAN_INSTRUCTIONS, LEAD_PLAN_READ_INSTRUCTION
 import { ROUTER_SYSTEM, routerEnvelope, type RouterRecentTurn } from "./orchestrator/router.js";
 import { SCOUT_INSTRUCTIONS, scoutPackSummary, scoutPrompt, scoutRetryPrompt } from "./orchestrator/scout.js";
 import { normalizeOrchestratorSettings } from "./orchestrator/settings.js";
-import { createStuckState, observeStuck, planChecksSignal, rearmStuck, stepLimitSignal, type StuckObservation, type StuckSignal } from "./orchestrator/stuck.js";
+import { contentKey, createStuckState, observeStuck, planChecksSignal, rearmStuck, stepLimitSignal, type StuckObservation, type StuckSignal } from "./orchestrator/stuck.js";
 import { READ_ONLY_TOOL_NAMES } from "./orchestrator/read.js";
 import { neutralEntries, threadBrief } from "./orchestrator/transcript.js";
 import { resolveOrchestratorTuning } from "./orchestrator/tuning.js";
@@ -121,6 +121,12 @@ const MODES = [
 const APPROVAL_MODES = new Set<ApprovalMode>(["denyUnmatched", "promptUnmatched", "onRequest", "guarded", "allowAll"]);
 
 const MAX_STEPS = 80;
+/**
+ * How far a turn that keeps making progress may run past Steps per turn. Each
+ * extra window of Steps per turn needs fresh evidence of progress, so a stuck
+ * run still stops at the configured limit.
+ */
+const MAX_EXTENDED_STEPS = 1_000;
 const RETRIES = 3;
 /** Retries stop once this much time has passed since the first attempt, even if attempts remain. */
 const RETRY_ELAPSED_MS = 120_000;
@@ -3039,6 +3045,7 @@ export class HarnessHost {
           active,
           offered,
           holdChecklist: true,
+          extendOnProgress: true,
           ...(activeRoute && last
             ? { stage: { routeId: activeRoute.record.routeId, record: last, role: activeRoute.role, stage: activeRoute.stage, model: { providerId: activeRoute.providerId, modelId: activeRoute.modelId }, ...(activeRoute.effort ? { effort: activeRoute.effort } : {}) } }
             : {}),
@@ -3130,6 +3137,8 @@ export class HarnessHost {
     allowedTools?: ReadonlySet<string>;
     /** The turn's own loop: a reply that would end it with checklist steps still open is sent back once to finish them. */
     holdChecklist?: boolean;
+    /** The turn's own loop: reaching the step cap while still making progress grants another window of steps. */
+    extendOnProgress?: boolean;
   }): Promise<{ text: string; capped: boolean; asked: boolean; cancelled: boolean; steps: number }> {
     const sessionId = live.meta.sessionId;
     const history = input.history ?? {
@@ -3145,25 +3154,49 @@ export class HarnessHost {
     let steps = 0;
     let checklistNudges = 0;
     let nudgedLast = false;
-    // The step limit guards against a run that goes nowhere. A turn still
-    // completing its Plan's steps when it reaches the limit gets another
-    // window, up to the hard ceiling; one that made no Plan progress stops.
+    // The step limit guards against a run that goes nowhere, not one doing
+    // long work. A turn that made progress in its last window of steps gets
+    // another window, up to MAX_EXTENDED_STEPS. Progress is a Plan step
+    // completed or started, a file written with content this turn had not
+    // written there yet, or a command passing after it failed this turn.
+    // Reads, repeats and edits back to an earlier version do not count, so a
+    // looping run still stops at the configured limit.
     let stepCap = input.stepCap;
-    const planDone = () => (live.checklist?.turnId === input.turnId ? live.checklist.plan.filter((row) => row.status === "completed").length : 0);
-    const planOpen = () => (live.checklist?.turnId === input.turnId ? live.checklist.plan.some((row) => row.status !== "completed") : false);
-    let doneAtWindow = planDone();
-    const extendForPlan = () => {
+    const planScore = () => (live.checklist?.turnId === input.turnId ? checklistProgress(live.checklist.plan) : 0);
+    let planAtWindow = planScore();
+    let progressed = false;
+    const written = new Map<string, Set<string>>();
+    const failedCommands = new Set<string>();
+    const noteProgress = (results: readonly CallResult[]) => {
+      for (const result of results) {
+        const observation = result.observation;
+        if (!observation) continue;
+        if (observation.command && observation.exitCode !== undefined) {
+          const command = observation.command.trim();
+          if (observation.exitCode !== 0) failedCommands.add(command);
+          else if (failedCommands.delete(command)) progressed = true;
+        }
+        if (result.isError || !observation.path || observation.newText === undefined) continue;
+        const key = contentKey(observation.newText);
+        const seen = written.get(observation.path) ?? new Set<string>();
+        if (!seen.has(key)) progressed = true;
+        seen.add(key);
+        written.set(observation.path, seen);
+      }
+    };
+    const extendForProgress = () => {
       // A delegated child keeps its parent's budget; only the user's own turn stretches.
-      if (!input.holdChecklist || live.meta.delegation || !planOpen() || input.signal.aborted) return false;
-      const done = planDone();
-      const next = Math.min(HARNESS_LIMITS_BOUNDS.maxSteps.max, stepCap + input.stepCap);
-      if (done <= doneAtWindow || next <= stepCap) return false;
-      doneAtWindow = done;
+      if (!input.extendOnProgress || live.meta.delegation || input.signal.aborted) return false;
+      const plan = planScore();
+      const next = Math.min(Math.max(MAX_EXTENDED_STEPS, input.stepCap), stepCap + input.stepCap);
+      if (!(plan > planAtWindow || progressed) || next <= stepCap) return false;
+      planAtWindow = plan;
+      progressed = false;
       stepCap = next;
       return true;
     };
     const reachCap = () => {
-      if (extendForPlan()) return;
+      if (extendForProgress()) return;
       capped = true;
       this.stageCapNotice(live, stepCap === input.stepCap ? input.noticeCap : stepCap);
     };
@@ -3310,6 +3343,7 @@ export class HarnessHost {
       }
       const message: ChatMessage = { role: "tool", results };
       await history.push(message);
+      noteProgress(results);
       if (input.afterTools) await input.afterTools(results, { step, stepsLeft: stepCap - step - 1, calls });
       if (step === stepCap - 1) reachCap();
     }

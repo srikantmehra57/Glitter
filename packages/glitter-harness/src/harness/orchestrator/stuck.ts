@@ -65,7 +65,7 @@ export type StuckState = {
 const EDIT_TOOLS = /^(edit_file|write_file|apply_patch)$/;
 
 /** A bounded key for full-file content; the tracker never keeps the text itself. */
-function contentKey(text: string): string {
+export function contentKey(text: string): string {
   let hash = 2166136261;
   for (let index = 0; index < text.length; index += 1) {
     hash ^= text.charCodeAt(index);

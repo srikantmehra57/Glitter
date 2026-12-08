@@ -308,7 +308,10 @@ Settings → Permissions has **Run limits**: how many steps one turn and one
 delegated task may take, how long an approval card waits before refusing its
 call, and how long a failing provider may be retried before the run gives up.
 The defaults (80 steps, 24 per delegated run, 10 minutes, 120 seconds) suit
-interactive use.
+interactive use. A turn that reaches its step limit while still making
+progress — starting or completing Plan steps, writing new file content, or
+getting a failing command to pass — gets the same number of steps again, up
+to 1,000; a turn that stalled stops.
 
 Longer limits let an unattended run keep going, but a stuck or looping run
 also runs longer — and costs more — before it stops. Shorter limits stop sooner

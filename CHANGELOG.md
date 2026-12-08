@@ -472,6 +472,12 @@ superseded, including the retired Muse and ACP integrations.
   at most three times a turn; a stop straight after that note, such as a
   question for you, still ends the turn. A turn that ends with steps open says
   **Ended early · N steps left** with Continue instead of Done.
+- **Tasks still making progress no longer stop at the step limit.** Reaching
+  Steps per turn only stops a turn that stalled in its last window of steps. A
+  turn that started or completed a Plan step, wrote new file content, or got a
+  failing command to pass gets another window, up to 1,000 steps, with or
+  without a Plan. Reads, repeated calls and edits back to earlier content do
+  not count, so a looping run still stops at the limit.
 - **Long plans no longer stop at the step limit mid-plan.** A turn that reaches
   its Steps per turn limit while still completing Plan steps gets the same
   number of steps again, up to 400; a turn that made no Plan progress still

@@ -43,3 +43,8 @@ export function checklistReminder(open: string[]): string {
     "Continue with the next step now. If a step is already done, mark it completed with todo_write. If a step should not be done, remove it with todo_write and say why. If you cannot go on without the user, say what you need in one short reply without tool calls and the turn will end.",
   ].join("\n");
 }
+
+/** Plan progress as one number: a started step counts 1, a completed one 2, so either move raises it. */
+export function checklistProgress(plan: ReadonlyArray<{ status: string }>): number {
+  return plan.reduce((sum, row) => sum + (row.status === "completed" ? 2 : row.status === "inProgress" ? 1 : 0), 0);
+}
