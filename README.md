@@ -73,7 +73,7 @@ are no Windows or Linux versions. No signed build has been published yet; see [K
   every agent and model, decided by the app. File edits run without asking in
   Ask and Auto. Protected files (agent
   instructions such as `AGENTS.md`, `.glitter/`, `.env` files and key files,
-  set in Settings → Agent) ask before every change in every mode, Full
+  set in Settings → Permissions) ask before every change in every mode, Full
   access included, and the agent's shell cannot write them; nothing inside
   `.git` can be edited by the agent at all. An edit that asks shows a diff
   preview, each choice explains its scope,

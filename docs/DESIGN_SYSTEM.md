@@ -983,34 +983,54 @@ focuses the page itself, so no control greets it with a ring, and the app view
 steps back through `html[data-settings]` while Settings is open.
 
 - **Rail.** The title-bar strip (window controls, drags the window), then a
-  30px search field in `--nav-fill`, then the seven pages as 32px rows: a 22px
-  icon column and the name. Pages sit in three unlabelled clusters split by
-  space. The open page uses `--nav-active`.
+  30px search field in `--nav-fill` (**Search settings**; ⌘F focuses it while
+  Settings is open), then the eight pages as 32px rows: a 22px icon column and
+  the name. Pages sit in three unlabelled clusters split by space. The open
+  page uses `--nav-active`.
+- **Places.** The open page unfolds its places under its name (the row says
+  `aria-expanded`), so what a page holds can be read without opening anything:
+  26px text-only rows in `--text-sm` `--tertiary`, aligned with the page name,
+  each either a group on the page (scrolls to it, smoothly unless motion is
+  reduced) or a sub-page (opens it; a 12px chevron shows on hover). The lit
+  place is in `--ink` weight 500 with no fill of its own: on the page, the
+  group in view, tracked as the page scrolls (a place chosen in the rail stays
+  lit while the page glides to it); on a sub-page, the place it belongs to
+  (a provider's page and Add a provider light **Providers**). Only one page is
+  unfolded; changing page folds one and unfolds the other with the shared
+  `Collapse` reveal. Pages short enough to take in at once (Extensions, Usage,
+  About) list none. Below 720px, where the rail is a row of pages, places stay
+  on the page.
 - **Top bar** of the page, `--titlebar-height` tall and draggable, is a
-  three-column grid: **‹ Parent** (only on a sub-page, naming where it goes
-  back to) leading; the current title in the centre, which fades in once the
-  page scrolls past its own heading, with a 14px fade under the bar; and
-  **Done** trailing, a quiet capsule in `--nav-fill` (Esc does the same).
+  three-column grid. On a page, the current title sits in the centre and fades
+  in once the page scrolls past its own heading, with a 14px fade under the
+  bar. On a sub-page a **breadcrumb** takes the leading side instead: every
+  level above is a quiet button in `--secondary` (the one directly above is
+  named **Back to …** for assistive technology), split by 12px chevrons, and
+  the current page ends it in `--ink` weight 600. **Done** is trailing, a
+  quiet capsule in `--nav-fill` (Esc does the same).
 - **Reading column**: centred, 660px wide (820px for Usage and Extensions),
   with `4px 40px 96px` padding and a stable scrollbar gutter.
 
 **Information architecture.** `lib/settingsNav.ts` names every page,
-sub-page and searchable setting once; the rail, search, the command palette
-and the sidebar menu all read it.
+sub-page, rail place (`SETTINGS_OUTLINE`) and searchable setting
+(`SETTINGS_INDEX`) once; the rail, search, the breadcrumb, the command palette
+and the sidebar menu all read it. Permissions and Agent are separate pages so
+that what the agent may do and how a run behaves each have a name to look for.
 
 | Cluster | Page | Holds | One level down |
 |---|---|---|---|
 | 1 | General | Open files in, Notifications, Terminal; Show threads from; Starter suggestions and their model | Archived threads · Slash commands · Keyboard shortcuts |
 | 1 | Appearance | Theme, Accent color, Dark style, Font; Interface zoom, Reduce motion; sidebar Density, Translucency, Tint; Thinking animation | — |
 | 2 | Models | Providers; Default model and Reasoning effort for new threads | A provider's page · Add a provider · Connect · Fallback models · Orchestrator · Web search |
-| 2 | Agent | Approvals for new threads; Trust this workspace; Spend cap per thread | Protected files · Allow & deny rules · Run limits · Memory · Hooks · Diagnostics |
+| 2 | Permissions | Approvals for new threads; Trust this workspace | Protected files · Allow & deny rules |
+| 2 | Agent | Spend cap per thread | Run limits · Memory · Hooks · Diagnostics |
 | 2 | Extensions | Discover, Installed, Sources | (the extension's own detail) |
 | 3 | Usage | Tokens and estimated spend on this Mac | — |
 | 3 | About | Version, status, help and privacy | — |
 
 A page from an earlier build that a saved preference still names opens the
 page that now holds its settings (`Models & providers`, `Providers`,
-`Orchestrator` → Models; `Permissions`, `Automation` → Agent; `Threads`,
+`Orchestrator` → Models; `Automation` → Agent; `Threads`,
 `Shortcuts` → General; `Theme` → Appearance; `Diagnostics` → About).
 Sub-pages live in `settingsStack` in the store; `setSettingsOpen(true, tab,
 stack)` opens Settings anywhere in that tree (the composer opens
@@ -1062,13 +1082,22 @@ when the gesture ends. Switches are the app's shared 36×22 switch. Theme
 choices are three small window previews; accent choices are swatches; the
 thinking animation is a gallery of live orbs, five across.
 
-**Search.** Typing in the rail's search replaces the page list with up to 12
-matching settings (a listbox): each shows its page icon, its name and where it
-lives (**Agent › Run limits**). Names that start with the query come first.
-↑/↓ move, Enter opens, Escape clears. A result on a sub-page opens that
-sub-page; a result for a row scrolls to it, lights it once in `--accent-soft`
-over 1.6s and puts focus on its control. No match shows the query and three
-examples to try.
+**Search.** Search reaches every setting, not just pages: each row on a page
+or a sub-page (Run limits' four fields, the Orchestrator's roles, each web
+search key, each rebindable shortcut, the new-command, new-memory and new-hook
+forms) has an entry, and each page has one of its own. Typing replaces the
+page list with up to 12 matches (a listbox): each shows its page icon, its
+name with the matching words in `--ink` weight 500 (the rest in
+`--secondary`; no fill), and where it lives (**Agent › Run limits**), or, for
+a page, its one-line description. Names that start with the query come first,
+then names that contain it, then names holding every word; a page found only
+by its words follows the settings found that way. ↑/↓ move, Enter opens,
+Escape clears. A result opens its page and sub-page, then lands on the setting
+itself: it scrolls to the row (or the form's card), opens a disclosure folded
+over it (the Orchestrator's Advanced), lights it once in `--accent-soft` over
+1.6s and puts focus on its control. A row that only shows while another
+setting is on lands on that setting instead. No match shows the query and
+four examples to try.
 
 **Motion.** The rail highlight moves at once; the page renders a beat later
 through `useDeferredValue`, so a heavy page never holds up the click. A
@@ -1084,7 +1113,7 @@ diagnostics, saving a connection and similar confirmations use the same toast.
 **Pages.**
 
 - **General**: **Workspace** — Open files in, Notifications, Terminal (turning
-  it off hides the pane; the agent's commands follow the Agent page either
+  it off hides the pane; the agent's commands follow the Permissions page either
   way). **Threads** — Show threads from, and Archived threads ›, where each
   archived thread can be restored or deleted, and all of them deleted at once
   after a confirmation that says saved and delegated conversations go too.
@@ -1170,19 +1199,20 @@ diagnostics, saving a connection and similar confirmations use the same toast.
   editing metadata cannot silently create a second entry. The footer provides
   **Reset form**, the provider summary, **Cancel**, **Save & add another**
   (in add mode), and **Add model** / **Save changes**.
-- **Agent**: **Approvals** — the default for new threads as a choice list,
-  each mode with its tile, name, a **Recommended** or **Strict** badge where it
-  applies, and one sentence; Full access is chosen per thread from the composer.
-  **Safety** — Trust this workspace (when one is open; turning it off
+- **Permissions**: **Approvals** — the default for new threads as a choice
+  list, each mode with its tile, name, a **Recommended** or **Strict** badge
+  where it applies, and one sentence; Full access is chosen per thread from the
+  composer. **Safety** — Trust this workspace (when one is open; turning it off
   confirms), Protected files › (removable chips and an add field) and Allow &
   deny rules › (a scope picker for all workspaces or one, **Always allow** and
   **Never allow** chip lists that refuse invalid patterns, and **How to write a
-  rule**). **Limits** — Spend cap per thread inline, and Run limits › (steps
+  rule**).
+- **Agent**: **Limits** — Spend cap per thread inline, and Run limits › (steps
   per turn and per delegated run, approval expiry, the retry budget).
   **Memory and automation** — Memory › (saved memories by scope, a form to add
   one, and clearing a scope after a confirmation), Hooks › and Diagnostics ›.
   A sub-page whose settings failed to load or apply shows **Needs attention**
-  on its row.
+  on its row, on either page.
 - **Extensions**: a bar of three tabs — **Discover**, **Installed** and
   **Sources**, each with a count — and **Add from GitHub** (primary) at its
   right; the bar sticks to the top of the page while it scrolls, and a tab

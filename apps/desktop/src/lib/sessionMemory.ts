@@ -189,7 +189,6 @@ const RETIRED_SETTINGS_TABS: Record<string, SettingsTab> = {
   Providers: "Models",
   "Models & providers": "Models",
   Orchestrator: "Models",
-  Permissions: "Agent",
   Automation: "Agent",
   Threads: "General",
   Shortcuts: "General",

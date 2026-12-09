@@ -34,15 +34,15 @@ function GeneralRoot({ draft, edit, push }: Pick<SettingsPageProps, "draft" | "e
   const commands = draft.customCommands?.length ?? 0;
   const remapped = Object.keys(draft.shortcutOverrides ?? {}).length;
   return <>
-    <Group label="Workspace">
+    <Group label="Workspace" dataSection="workspace">
       <Row setting="editor" icon={<CodeXml size={16} />} label={<label htmlFor="editor-choice">Open files in</label>} help="Used by Open file in Changes, Files and the task monitor.">
         <SelectMenu id="editor-choice" ariaLabel="Open files in" value={draft.editor ?? "default"} placeholder="System default" options={EDITOR_CHOICES.map((id) => ({ value: id, label: EDITOR_LABELS[id] }))} onChange={(value) => edit({ editor: value as EditorChoice })} />
       </Row>
       <SwitchRow setting="notifications" icon={<Bell size={16} />} label="Notifications" help="When a turn finishes or needs you while you’re elsewhere." checked={draft.notifications !== false} onChange={(on) => edit({ notifications: on })} />
-      <SwitchRow setting="terminal" icon={<TerminalGlyph size={16} />} label="Terminal" help="The integrated terminal beside the thread. The agent’s own commands follow your Agent settings either way." checked={draft.disableTerminal !== true} onChange={(on) => edit({ disableTerminal: !on })} />
+      <SwitchRow setting="terminal" icon={<TerminalGlyph size={16} />} label="Terminal" help="The integrated terminal beside the thread. The agent’s own commands follow your Permissions settings either way." checked={draft.disableTerminal !== true} onChange={(on) => edit({ disableTerminal: !on })} />
     </Group>
 
-    <Group title="Threads">
+    <Group title="Threads" dataSection="threads">
       <Row setting="list-since" icon={<Clock size={16} />} label={<label htmlFor="list-since">Show threads from</label>} help="A shorter window keeps very long histories quick to load.">
         <SelectMenu id="list-since" ariaLabel="Show threads from" value={s.listSince ?? "all"} placeholder="All time"
           options={[{ value: "all", label: "All time" }, { value: "month", label: "Last month" }, { value: "week", label: "Last week" }, { value: "day", label: "Last day" }]}
@@ -55,7 +55,7 @@ function GeneralRoot({ draft, edit, push }: Pick<SettingsPageProps, "draft" | "e
       <NavRow setting="archived" icon={<Archive size={16} />} label="Archived threads" value={s.archivedCount ? String(s.archivedCount) : "None"} onClick={() => push("archived")} />
     </Group>
 
-    <Group title="Composer">
+    <Group title="Composer" dataSection="composer">
       <SwitchRow setting="suggestions" icon={<ListStart size={16} />} label="Starter suggestions" help="Suggests prompts from file names, the branch and thread titles. Uses your provider, at most once a minute per workspace." checked={draft.suggestionsEnabled === true} onChange={(on) => edit({ suggestionsEnabled: on })} />
       {draft.suggestionsEnabled ? <SuggestionModelRow modelId={draft.suggestionsModelId} onChange={(suggestionsModelId) => edit({ suggestionsModelId })} /> : null}
       <NavRow setting="commands" icon={<Slash size={16} />} label="Slash commands" value={commands ? String(commands) : "None"} onClick={() => push("commands")} />
@@ -92,7 +92,7 @@ function SuggestionModelRow({ modelId, onChange }: { modelId?: string; onChange:
     options.push({ value, label: humanizeModelLabel(modelId ?? value), description: selected ? "Not in your model library" : "Saved selection · not in the current catalog" });
   }
   const byKey = new Map(models.map((model) => [modelKey(model), model]));
-  return <Row className="is-nested" label={<label htmlFor="suggestions-model">Suggestion model</label>} help={catalog.error ?? undefined}>
+  return <Row setting="suggestions-model" className="is-nested" label={<label htmlFor="suggestions-model">Suggestion model</label>} help={catalog.error ?? undefined}>
     <SelectMenu id="suggestions-model" ariaLabel="Suggestion model" icon={modelId && selected ? <ModelIcon modelId={selected.modelId} providerId={selected.providerId} size={15} fallback={<AgentMark size={15} />} /> : undefined} value={value} placeholder={catalog.loading ? "Loading models…" : "Cheapest available"} options={options} disabled={catalog.loading}
       onChange={(picked) => { const model = byKey.get(picked); if (model) onChange(model.modelId); else if (!picked) onChange(undefined); }} />
   </Row>;
@@ -145,7 +145,7 @@ function CustomCommands({ commands, onChange }: { commands: CustomCommand[]; onC
         <button type="button" className="ghost-btn small" aria-label={`Remove /${command.name}`} onClick={() => onChange(commands.filter((entry) => entry.name !== command.name))}>Remove</button>
       </Row>)}
     </Group> : null}
-    <Group title="New command" className="settings-form-card">
+    <Group title="New command" className="settings-form-card" dataSection="new-command">
       <form className="settings-form" aria-label="Custom commands" onSubmit={(event) => { event.preventDefault(); add(); }}>
         <div className="settings-form-grid">
           <div className="field"><label htmlFor="custom-command-name">Name</label><input id="custom-command-name" value={form.name} placeholder="standup" maxLength={33} spellCheck={false} onChange={(event) => setForm({ ...form, name: event.target.value })} /></div>
@@ -209,7 +209,7 @@ function ShortcutsList({ overrides, onChange }: { overrides: ShortcutOverrides; 
       {Object.keys(overrides).length ? <button type="button" className="ghost-btn small" onClick={() => { onChange({}); setProblem(null); setCapturing(null); }}>Reset all</button> : null}
     </div>
     {groups.map(({ group, remappable, fixed }) => <Group key={group} title={group} label={`${group} shortcuts`}>
-      {remappable.map((id) => <Row key={id} className="shortcut-row" label={REMAPPABLE[id].label} help={problem?.id === id ? <span className="settings-error" role="alert">{problem.text}</span> : undefined}>
+      {remappable.map((id) => <Row key={id} setting={`shortcut-${id}`} className="shortcut-row" label={REMAPPABLE[id].label} help={problem?.id === id ? <span className="settings-error" role="alert">{problem.text}</span> : undefined}>
         {capturing === id
           ? <button type="button" className="shortcut-capture" autoFocus aria-label={`Press the new shortcut for ${REMAPPABLE[id].label}`} onBlur={() => setCapturing(null)} onKeyDown={(event) => {
               event.preventDefault();

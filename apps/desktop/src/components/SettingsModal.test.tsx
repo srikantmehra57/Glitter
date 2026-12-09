@@ -31,13 +31,56 @@ describe("Settings: the shell", () => {
     seedStore({ settingsOpen: true, preview: true, theme: "light" });
   });
 
-  it("lists seven places in three clusters, each with a decorative icon", () => {
+  it("lists eight places in three clusters, each with a decorative icon", () => {
     render(<SettingsModal />);
-    const places = within(nav()).getAllByRole("button").map((button) => button.textContent);
-    expect(places).toEqual(["General", "Appearance", "Models", "Agent", "Extensions", "Usage", "About"]);
+    const places = [...nav().querySelectorAll(".settings-nav-page > button")].map((button) => button.textContent);
+    expect(places).toEqual(["General", "Appearance", "Models", "Permissions", "Agent", "Extensions", "Usage", "About"]);
     expect(nav().querySelectorAll(".settings-nav-group")).toHaveLength(3);
-    expect(nav().querySelectorAll('.settings-nav-group button > svg[aria-hidden="true"]')).toHaveLength(7);
+    expect(nav().querySelectorAll('.settings-nav-page > button > svg[aria-hidden="true"]')).toHaveLength(8);
     expect(within(nav()).getByRole("button", { name: "General" })).toHaveAttribute("aria-current", "page");
+  });
+
+  it("unfolds only the open page's places under its name in the rail", () => {
+    seedStore({ settingsTab: "Models" });
+    render(<SettingsModal />);
+    const outline = within(nav()).getByRole("list", { name: "Models sections" });
+    expect(within(outline).getAllByRole("button").map((button) => button.textContent)).toEqual(["Providers", "New threads", "Fallback models", "Orchestrator", "Web search"]);
+    expect(within(nav()).getByRole("button", { name: "Models" })).toHaveAttribute("aria-expanded", "true");
+    expect(within(nav()).getByRole("button", { name: "General" })).toHaveAttribute("aria-expanded", "false");
+    expect(within(nav()).queryByRole("list", { name: "General sections" })).toBeNull();
+    // Pages short enough to take in at once list no places.
+    expect(within(nav()).getByRole("button", { name: "Usage" })).not.toHaveAttribute("aria-expanded");
+  });
+
+  it("opens a sub-page from its place in the rail and keeps that place lit", () => {
+    seedStore({ settingsTab: "Models" });
+    render(<SettingsModal />);
+    const outline = within(nav()).getByRole("list", { name: "Models sections" });
+    fireEvent.click(within(outline).getByRole("button", { name: "Orchestrator" }));
+    expect(useAppStore.getState().settingsStack).toEqual(["orchestrator"]);
+    expect(within(outline).getByRole("button", { name: "Orchestrator" })).toHaveAttribute("aria-current", "page");
+    act(() => useAppStore.getState().setSettingsStack(["add-provider"]));
+    expect(within(outline).getByRole("button", { name: "Providers" })).toHaveAttribute("aria-current", "page");
+  });
+
+  it("scrolls to a group from its place in the rail, leaving a sub-page for it", () => {
+    seedStore({ settingsTab: "Models", settingsStack: ["fallbacks"] });
+    render(<SettingsModal />);
+    const scrolled = vi.mocked(Element.prototype.scrollIntoView);
+    scrolled.mockClear();
+    fireEvent.click(within(within(nav()).getByRole("list", { name: "Models sections" })).getByRole("button", { name: "New threads" }));
+    expect(useAppStore.getState().settingsStack).toEqual([]);
+    expect(scrolled.mock.contexts.some((element) => (element as HTMLElement).dataset.settingSection === "defaults")).toBe(true);
+  });
+
+  it("shows where a sub-page sits as a breadcrumb, each level above a way back", () => {
+    seedStore({ settingsTab: "Models", settingsStack: ["add-provider", "connect:anthropic"] });
+    render(<SettingsModal />);
+    const crumbs = screen.getByRole("navigation", { name: "Breadcrumb" });
+    expect(within(crumbs).getAllByRole("listitem").map((item) => item.textContent)).toEqual(["Models", "Add a provider", "Anthropic"]);
+    fireEvent.click(within(crumbs).getByRole("button", { name: "Go to Models" }));
+    expect(useAppStore.getState().settingsStack).toEqual([]);
+    expect(screen.queryByRole("navigation", { name: "Breadcrumb" })).toBeNull();
   });
 
   it("heads each page with its name and one line on what it holds", () => {
@@ -75,7 +118,7 @@ describe("Settings: the shell", () => {
   it("goes down a level from a row and back with the back button", () => {
     seedStore({ settingsTab: "Agent" });
     render(<SettingsModal />);
-    fireEvent.click(screen.getByRole("button", { name: /Run limits/ }));
+    fireEvent.click(within(screen.getByRole("region", { name: "Agent" })).getByRole("button", { name: /Run limits/ }));
     expect(useAppStore.getState().settingsStack).toEqual(["limits"]);
     expect(screen.getByRole("heading", { level: 2, name: "Run limits" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Back to Agent" }));
@@ -104,6 +147,40 @@ describe("Settings: the shell", () => {
     expect(useAppStore.getState().settingsStack).toEqual(["fallbacks"]);
     expect(screen.getByRole("heading", { level: 2, name: "Fallback models" })).toBeInTheDocument();
     expect(search()).toHaveValue("");
+  });
+
+  it("lands on a setting inside a sub-page from search", () => {
+    render(<SettingsModal />);
+    fireEvent.change(search(), { target: { value: "auto-deny" } });
+    const option = within(screen.getByRole("listbox", { name: "Matching settings" })).getByRole("option", { name: /Auto-deny approvals after/ });
+    expect(option).toHaveTextContent("Agent › Run limits");
+    expect(option.querySelector("mark")).toHaveTextContent("Auto-deny");
+    fireEvent.click(option);
+    expect(useAppStore.getState().settingsTab).toBe("Agent");
+    expect(useAppStore.getState().settingsStack).toEqual(["limits"]);
+    const input = screen.getByRole("textbox", { name: "Auto-deny approvals after" });
+    expect(input).toHaveFocus();
+    expect(input.closest("[data-setting]")).toHaveClass("is-flash");
+  });
+
+  it("opens a folded disclosure to land on the setting inside it", () => {
+    render(<SettingsModal />);
+    fireEvent.change(search(), { target: { value: "router model" } });
+    fireEvent.keyDown(search(), { key: "Enter" });
+    expect(useAppStore.getState().settingsStack).toEqual(["orchestrator"]);
+    const row = document.querySelector<HTMLElement>('[data-setting="orch-router"]');
+    expect(row?.closest("details")).toHaveProperty("open", true);
+    expect(row).toHaveClass("is-flash");
+  });
+
+  it("finds a page by its name before the settings that mention it", () => {
+    render(<SettingsModal />);
+    fireEvent.change(search(), { target: { value: "permissions" } });
+    const options = within(screen.getByRole("listbox", { name: "Matching settings" })).getAllByRole("option");
+    expect(options[0]).toHaveTextContent("Permissions");
+    fireEvent.keyDown(search(), { key: "Enter" });
+    expect(useAppStore.getState().settingsTab).toBe("Permissions");
+    expect(screen.getByRole("heading", { level: 2, name: "Permissions" })).toBeInTheDocument();
   });
 
   it("lands on a row from search: the row flashes and its control takes focus", () => {
@@ -641,7 +718,7 @@ describe("Settings: Models → Orchestrator", () => {
   });
 });
 
-describe("Settings: Agent", () => {
+describe("Settings: Permissions and Agent", () => {
   beforeEach(() => {
     resetStore();
     Element.prototype.scrollTo = vi.fn();
@@ -649,7 +726,7 @@ describe("Settings: Agent", () => {
   });
 
   it("chooses the default approvals for new threads from one list", async () => {
-    seedStore({ defaultApprovalMode: "onRequest" });
+    seedStore({ defaultApprovalMode: "onRequest", settingsTab: "Permissions" });
     render(<SettingsModal />);
     const approvals = screen.getByRole("radiogroup", { name: "Default permissions for new threads" });
     expect(within(approvals).queryByRole("radio", { name: /Full access/ })).toBeNull();
@@ -670,7 +747,7 @@ describe("Settings: Agent", () => {
   });
 
   it("adds and removes an allow or deny rule", async () => {
-    seedStore({ settingsStack: ["rules"], harnessRules: [] });
+    seedStore({ settingsTab: "Permissions", settingsStack: ["rules"], harnessRules: [] });
     render(<SettingsModal />);
     fireEvent.change(screen.getByRole("textbox", { name: "Add a rule to Never allow" }), { target: { value: "Edit(.env)" } });
     fireEvent.click(screen.getByRole("button", { name: "Add rule to Never allow" }));
@@ -693,7 +770,7 @@ describe("Settings: Agent", () => {
   });
 
   it("shows the protected files, saves a change, and restores the defaults", async () => {
-    seedStore({ settingsStack: ["protected"], protectedPaths: undefined });
+    seedStore({ settingsTab: "Permissions", settingsStack: ["protected"], protectedPaths: undefined });
     render(<SettingsModal />);
     const card = screen.getByRole("region", { name: "Protected" });
     expect(card).toHaveTextContent("AGENTS.md");
@@ -713,11 +790,12 @@ describe("Settings: Agent", () => {
 
   it("keeps hooks and post-edit diagnostics one level down, each on its own page", () => {
     render(<SettingsModal />);
-    fireEvent.click(screen.getByRole("button", { name: /Hooks/ }));
+    const page = () => within(screen.getByRole("region", { name: /Agent|Hooks|Diagnostics/ }));
+    fireEvent.click(page().getByRole("button", { name: /Hooks/ }));
     expect(screen.getByRole("heading", { level: 2, name: "Hooks" })).toBeInTheDocument();
     expect(screen.getByRole("textbox", { name: "Command to run after the tool" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Back to Agent" }));
-    fireEvent.click(screen.getByRole("button", { name: /Diagnostics/ }));
+    fireEvent.click(page().getByRole("button", { name: /Diagnostics/ }));
     expect(screen.getByRole("heading", { level: 2, name: "Diagnostics" })).toBeInTheDocument();
     expect(screen.getByRole("switch", { name: "Run diagnostics after edits" })).toBeInTheDocument();
   });

@@ -138,7 +138,7 @@ export function MemoryCard() {
           </div>
         )}
       </Group>
-      <Group title="New memory" label="Add a memory">
+      <Group title="New memory" label="Add a memory" dataSection="new-memory">
         <form className="settings-form" onSubmit={(event) => { event.preventDefault(); void handleSave(); }}>
           <div className="settings-form-grid">
             <div className="field">

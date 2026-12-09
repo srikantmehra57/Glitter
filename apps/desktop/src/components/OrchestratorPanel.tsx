@@ -194,14 +194,14 @@ export function OrchestratorPanel({ draft, onChange, customProviders: customs = 
       : "Choose a Lead and a Builder to start a thread with Orchestrator.";
 
   const choose = (role: OrchestratorRole, label: string, inherit?: { label: string; description: string }) =>
-    <Row label={<label htmlFor={`orchestrator-${role}`} className="setting-label">{label}</label>} help={ROLE_HELP[role]}>
+    <Row setting={`orch-${role}`} label={<label htmlFor={`orchestrator-${role}`} className="setting-label">{label}</label>} help={ROLE_HELP[role]}>
       {roleControl(role, <SelectMenu id={`orchestrator-${role}`} ariaLabel={label} value={roleValue(role)} placeholder={catalog.loading ? "Loading models…" : "Choose a model"} options={roleOptions(role, inherit)} disabled={catalog.loading} onChange={(value) => setRole(role, value)} />)}
     </Row>;
 
   return <>
     <Group label="Orchestrator" dataSection="orch-mode">
-      <SwitchRow label="Use Orchestrator for new threads" help={<span className={enabled && !ready ? "orchestrator-status warn" : "orchestrator-status"}>{status}</span>} checked={enabled} onChange={(orchestratorEnabled) => onChange({ orchestratorEnabled })} />
-      <Row label={<label htmlFor="orchestrator-goal" className="setting-label">Goal</label>} help={`${ORCHESTRATOR_GOAL_COPY[goal].summary} It never changes permissions or approvals.`}>
+      <SwitchRow setting="orch-enabled" label="Use Orchestrator for new threads" help={<span className={enabled && !ready ? "orchestrator-status warn" : "orchestrator-status"}>{status}</span>} checked={enabled} onChange={(orchestratorEnabled) => onChange({ orchestratorEnabled })} />
+      <Row setting="orch-goal" label={<label htmlFor="orchestrator-goal" className="setting-label">Goal</label>} help={`${ORCHESTRATOR_GOAL_COPY[goal].summary} It never changes permissions or approvals.`}>
         <SelectMenu
           id="orchestrator-goal"
           ariaLabel="Orchestrator goal"

@@ -39,7 +39,7 @@ export function HooksCard({ hooks, onChange, syncError, onRetry }: {
         <button type="button" className="ghost-btn small" aria-label={`Remove hook after ${hook.tool}`} onClick={() => onChange(hooks.filter((_, kept) => kept !== index))}>Remove</button>
       </Row>)}
     </Group> : null}
-    <Group title="New hook" label="Post-tool hooks" footer="Hooks run in the workspace sandbox with no network. Their output is shown as a notice and passed back to the agent, and a failing hook never fails the turn.">
+    <Group title="New hook" label="Post-tool hooks" dataSection="new-hook" footer="Hooks run in the workspace sandbox with no network. Their output is shown as a notice and passed back to the agent, and a failing hook never fails the turn.">
       <form className="settings-form" onSubmit={(event) => { event.preventDefault(); add(); }}>
         <div className="settings-form-grid">
           <div className="field"><label htmlFor="hook-tool">After the tool</label><input id="hook-tool" aria-label="Tool to run a hook after" value={tool} placeholder="edit_file, or * for any" maxLength={HARNESS_HOOK_TOOL_LENGTH} spellCheck={false} disabled={full} onChange={(event) => { setTool(event.target.value); setProblem(null); }} /></div>

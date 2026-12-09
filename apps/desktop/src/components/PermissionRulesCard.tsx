@@ -8,7 +8,7 @@ import { SelectMenu } from "./SelectMenu";
 const EXAMPLES = "Bash(npm test) · Bash(npm run *) · Read(.env) · WebFetch(docs.example.com) · WebSearch · Mcp(github) · Network";
 
 /**
- * Settings → Agent: the user's own allow and deny lists for the built-in
+ * Settings → Permissions: the user's own allow and deny lists for the built-in
  * agent. The harness reads the syntax and answers with the rules it could not
  * parse; those are shown here and ignored there, never widened into a grant.
  */
@@ -29,7 +29,7 @@ export function PermissionRulesCard({ rules, onChange, workspaces, workspaceRule
   const current = scope ? workspaceRules[scope] ?? [] : rules;
   const change = (next: PermissionRule[]) => scope ? onWorkspaceChange(scope, next) : onChange(next);
   return <>
-    <Group label="Rule scope">
+    <Group label="Rule scope" dataSection="rule-scope">
       <SettingRow label={<label htmlFor={id}>Rules for</label>} help={workspace ? `${workspace.path}, including its worktree threads. Rules for all workspaces still apply.` : "Every thread follows these. Choose a workspace to add rules only there."}>
         <SelectMenu id={id} ariaLabel="Rules for" value={scope} placeholder="All workspaces" options={[
           { value: "", label: "All workspaces", description: "Global rules" },
@@ -95,7 +95,7 @@ function RuleList({ effect, title, help, placeholder, rules, onChange }: {
 }
 
 /**
- * Settings → Agent: files the built-in agent must ask about before each
+ * Settings → Permissions: files the built-in agent must ask about before each
  * change, in every mode, and that its shell cannot write. `undefined` means
  * the defaults, so a later default reaches everyone who never changed the list.
  */

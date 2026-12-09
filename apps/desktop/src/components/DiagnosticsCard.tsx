@@ -44,7 +44,7 @@ export function DiagnosticsCard({ diagnostics, onChange, syncError, onRetry }: {
       {onRetry ? <button type="button" className="text-btn" onClick={onRetry}>Retry applying diagnostics</button> : null}
     </div> : null}
     <Group label="Post-edit diagnostics">
-      <SwitchRow label="Run diagnostics after edits" help="Runs the commands below when a file the agent edited matches their extension." checked={enabled} onChange={(on) => onChange({ ...diagnostics, enabled: on })} />
+      <SwitchRow setting="diagnostics-enabled" label="Run diagnostics after edits" help="Runs the commands below when a file the agent edited matches their extension." checked={enabled} onChange={(on) => onChange({ ...diagnostics, enabled: on })} />
     </Group>
     {rules.length ? <Group title="Commands" label="Diagnostics rules">
       {rules.map((rule, index) => <Row key={`${rule.extensions.join(",")}:${rule.command}:${index}`} label={<span className="setting-label rule-text">{rule.command}</span>} help={`After editing ${rule.extensions.join(", ")}`}>

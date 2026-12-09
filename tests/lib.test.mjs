@@ -1098,6 +1098,14 @@ test('settings search ranks names first, says where each result lives, and every
   assert.equal(settingsSearch('run')[0].id, 'limits');
   assert.equal(settingsEntryPath(settingsSearch('run limits')[0]), 'Agent');
   assert.equal(settingsEntryPath(settingsSearch('chatgpt')[0]), 'Models');
+  // Settings on a sub-page are found by name and land on their row.
+  const steps = settingsSearch('steps per turn')[0];
+  assert.equal(steps.id, 'limit-steps');
+  assert.equal(settingsEntryPath(steps), 'Agent › Run limits');
+  assert.deepEqual(steps.stack, ['limits']);
+  assert.equal(settingsSearch('router')[0].target, 'orch-router');
+  // A page's own name finds the page first.
+  assert.equal(settingsSearch('permissions')[0].id, 'page-permissions');
   assert.deepEqual(settingsSearch('   '), []);
   assert.equal(new Set(SETTINGS_INDEX.map((entry) => entry.id)).size, SETTINGS_INDEX.length, 'ids are unique, so a row can be flashed');
   for (const entry of SETTINGS_INDEX) {
@@ -1109,10 +1117,11 @@ test('settings search ranks names first, says where each result lives, and every
 });
 
 test('a remembered page from the old Settings opens the page that now holds its settings', () => {
-  for (const [old, now] of [['Account', 'Models'], ['Agents', 'Models'], ['Providers', 'Models'], ['Models & providers', 'Models'], ['Orchestrator', 'Models'], ['Permissions', 'Agent'], ['Threads', 'General'], ['Shortcuts', 'General'], ['Theme', 'Appearance']]) {
+  for (const [old, now] of [['Account', 'Models'], ['Agents', 'Models'], ['Providers', 'Models'], ['Models & providers', 'Models'], ['Orchestrator', 'Models'], ['Automation', 'Agent'], ['Threads', 'General'], ['Shortcuts', 'General'], ['Theme', 'Appearance']]) {
     assert.equal(normalizeMemory({ settingsTab: old }).settingsTab, now, old);
   }
   assert.equal(normalizeMemory({ settingsTab: 'Appearance' }).settingsTab, 'Appearance');
+  assert.equal(normalizeMemory({ settingsTab: 'Permissions' }).settingsTab, 'Permissions', 'Permissions is a page again');
   assert.equal(normalizeMemory({ settingsTab: 'Gone' }).settingsTab, 'General');
 });
 
@@ -1151,9 +1160,9 @@ test('permission rules normalize to what the native side accepts and stay findab
   assert.deepEqual(settingsFields(DEFAULT_SETTINGS).harnessRules, []);
   assert.deepEqual(settingsFields({ ...DEFAULT_SETTINGS, workspaceHarnessRules: { '/repo': rules, relative: rules, '/other': [] } }).workspaceHarnessRules, { '/repo': normalized });
   assert.deepEqual(settingsFields({ ...DEFAULT_SETTINGS, workspaceHarnessRules: null }).workspaceHarnessRules, {});
-  assert.ok(settingsTabsMatching('workspace rules').includes('Agent'));
-  assert.ok(settingsTabsMatching('project rules').includes('Agent'));
-  for (const query of ['rules', 'denylist', 'always allow', 'permission rules']) assert.ok(settingsTabsMatching(query).includes('Agent'), query);
+  assert.ok(settingsTabsMatching('workspace rules').includes('Permissions'));
+  assert.ok(settingsTabsMatching('project rules').includes('Permissions'));
+  for (const query of ['rules', 'denylist', 'always allow', 'permission rules']) assert.ok(settingsTabsMatching(query).includes('Permissions'), query);
 
   // Run limits (L8): clamped to the shared bounds on load, garbage falls back to defaults.
   const limits = { maxSteps: 40, maxSubagentSteps: 5, approvalTtlMs: 45_000, retryElapsedMs: 60_000 };

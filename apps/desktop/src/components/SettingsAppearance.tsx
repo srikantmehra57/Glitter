@@ -55,7 +55,7 @@ export function AppearancePage({ draft, edit }: SettingsPageProps) {
   const densities = [...SIDEBAR_DENSITIES].sort((a, b) => ["compact", "standard", "comfortable"].indexOf(a) - ["compact", "standard", "comfortable"].indexOf(b));
 
   return <>
-    <section className="settings-group" aria-label="Theme" data-setting="theme">
+    <section className="settings-group" aria-label="Theme" data-setting="theme" data-setting-section="theme">
       <div className="theme-choices" role="radiogroup" aria-label="Theme">
         {THEMES.map(({ id, label }) => <label key={id} className={`theme-choice${draft.theme === id ? " selected" : ""}`}>
           <input type="radio" name="settings-theme" value={id} checked={draft.theme === id} onChange={() => edit({ theme: id })} />
@@ -68,7 +68,7 @@ export function AppearancePage({ draft, edit }: SettingsPageProps) {
       </div>
     </section>
 
-    <Group label="Color and type">
+    <Group label="Color and type" dataSection="color">
       <Row setting="accent" label="Accent color" help={accent.label}>
         <div className="accent-choices" role="radiogroup" aria-label="Accent color">
           {ACCENTS.map((item) => <label key={item.id} className={`accent-choice${draft.accentColor === item.id ? " selected" : ""}`} style={{ "--swatch": item.hex } as CSSProperties} data-tooltip={item.label}>
@@ -88,7 +88,7 @@ export function AppearancePage({ draft, edit }: SettingsPageProps) {
       </Row>
     </Group>
 
-    <Group title="Display">
+    <Group title="Display" dataSection="display">
       <Row setting="zoom" label="Interface zoom" help="The View menu and its shortcuts change it too.">
         <div className="stepper" role="group" aria-label="Interface zoom">
           <button type="button" aria-label="Zoom out" disabled={zoom <= ZOOM_LEVELS[0]} onClick={() => zoomBy(-1)}><Minus size={13} aria-hidden="true" /></button>
@@ -100,7 +100,7 @@ export function AppearancePage({ draft, edit }: SettingsPageProps) {
       <SwitchRow setting="motion" label="Reduce motion" help="Limit animation throughout Glitter. Your Mac’s own setting is always honored." checked={draft.reduceMotion} onChange={(reduceMotion) => edit({ reduceMotion })} />
     </Group>
 
-    <Group title="Sidebar">
+    <Group title="Sidebar" dataSection="sidebar">
       <Row setting="density" label="Density" help="How much room each workspace and thread takes.">
         <Segmented ariaLabel="Sidebar density" value={draft.sidebarDensity} options={densities.map((value) => ({ value, label: DENSITY_NAMES[value] }))} onChange={(sidebarDensity) => edit({ sidebarDensity })} />
       </Row>
@@ -110,7 +110,7 @@ export function AppearancePage({ draft, edit }: SettingsPageProps) {
       <SwitchRow setting="tint" label="Tint with accent color" help="A soft wash of your accent behind the sidebar." checked={draft.accentSidebar} onChange={(accentSidebar) => edit({ accentSidebar })} />
     </Group>
 
-    <Group title="Thinking animation" footer="Shown while the agent works, in your accent color. Automatic uses Working, and Solving at the highest effort.">
+    <Group title="Thinking animation" dataSection="orb" footer="Shown while the agent works, in your accent color. Automatic uses Working, and Solving at the highest effort.">
       <OrbGallery value={draft.thinkingOrb ?? "auto"} onChange={(thinkingOrb) => edit({ thinkingOrb })} />
     </Group>
   </>;

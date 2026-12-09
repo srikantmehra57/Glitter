@@ -711,10 +711,10 @@ async function settingsComponent() {
       .flatMap((match) => match[1].split(',').map((part) => part.trim()).filter((part) => part && !part.startsWith('type ')).map((part) => part.split(/\s+as\s+/)[0]))));
   const pages = {};
   const page = (name) => { const component = () => null; component.displayName = name; pages[name] = component; return component; };
-  globalThis.settingsPages = { General: page('GeneralPage'), Appearance: page('AppearancePage'), Agent: page('AgentPage'), About: page('AboutPage'), Models: page('ModelsPage') };
+  globalThis.settingsPages = { General: page('GeneralPage'), Appearance: page('AppearancePage'), Permissions: page('PermissionsPage'), Agent: page('AgentPage'), About: page('AboutPage'), Models: page('ModelsPage') };
   const { SettingsModal } = await bundle('apps/desktop/src/components/SettingsModal.tsx', {
     'react/jsx-runtime': 'export const jsx=(type,props,key)=>({type,props,key});export const jsxs=jsx;export const Fragment=Symbol.for("react.fragment");',
-    react: 'export const useState=(...args)=>globalThis.componentHooks.useState(...args); export const useRef=(...args)=>globalThis.componentHooks.useRef(...args); export const useEffect=(...args)=>globalThis.componentHooks.useEffect(...args); export const useLayoutEffect=useEffect; export const useId=(()=>{let n=0;return()=>`id-${++n}`})(); export const useDeferredValue=(value)=>value; export const lazy=(load)=>{const component=()=>null;component.load=load;return component;}; export const Suspense=(props)=>props.children ?? null;',
+    react: 'export const Fragment=Symbol.for("react.fragment"); export const useState=(...args)=>globalThis.componentHooks.useState(...args); export const useRef=(...args)=>globalThis.componentHooks.useRef(...args); export const useEffect=(...args)=>globalThis.componentHooks.useEffect(...args); export const useLayoutEffect=useEffect; export const useId=(()=>{let n=0;return()=>`id-${++n}`})(); export const useDeferredValue=(value)=>value; export const lazy=(load)=>{const component=()=>null;component.load=load;return component;}; export const Suspense=(props)=>props.children ?? null;',
     'zustand/react/shallow': 'export const useShallow=(selector)=>selector;',
     '../lib/store': 'export const useAppStore=()=>globalThis.componentState;useAppStore.getState=()=>globalThis.componentState;',
     '../lib/dialogFocus': 'export const useModalDialog=()=>{};',
@@ -722,6 +722,7 @@ async function settingsComponent() {
     './SettingsSection': 'export const Tile=()=>null;',
     './SettingsGeneral': 'export const GeneralPage=globalThis.settingsPages.General;',
     './SettingsAppearance': 'export const AppearancePage=globalThis.settingsPages.Appearance;',
+    './SettingsPermissions': 'export const PermissionsPage=globalThis.settingsPages.Permissions;',
     './SettingsAgent': 'export const AgentPage=globalThis.settingsPages.Agent;',
     './SettingsAbout': 'export const AboutPage=globalThis.settingsPages.About;',
     './ModelsProviders': 'export const ModelsPage=globalThis.settingsPages.Models;',
@@ -738,7 +739,7 @@ test('Settings saves every preference as it changes, drills into a sub-page and 
   const { state, commits, render } = await settingsComponent();
   let tree = nodes(render());
   assert.ok(!tree.some(node => node.type === 'button' && node.props.children === 'Cancel'), 'nothing waits for a restart, so there is nothing to cancel');
-  assert.ok(!navButton(tree, 'Agents') && !navButton(tree, 'Permissions'), 'the old pages are gone');
+  assert.ok(!navButton(tree, 'Agents') && !navButton(tree, 'Automation'), 'the old pages are gone');
   openPage(tree).props.edit({ defaultApprovalMode: 'denyUnmatched' });
   await new Promise(setImmediate);
   assert.deepEqual(commits, [{ defaultApprovalMode: 'denyUnmatched' }]);

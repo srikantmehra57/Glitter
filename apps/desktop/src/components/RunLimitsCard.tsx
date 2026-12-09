@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { DEFAULT_HARNESS_LIMITS, type HarnessLimits } from "../lib/types";
 import { normalizeHarnessLimits } from "../lib/harnessLimits";
-import { Group, SettingRow } from "./SettingsSection";
+import { Group, Row } from "./SettingsSection";
 
 /**
  * One numeric field in the card's own units. Text is authoritative while it
@@ -46,18 +46,18 @@ export function RunLimitsCard({ limits, onChange, syncError, onRetry }: { limits
   const current = normalizeHarnessLimits(limits ?? DEFAULT_HARNESS_LIMITS);
   return <>
     <Group label="Run limits" footer="Safe defaults. Raise them for long or unattended work; lower them to stop a stuck run sooner.">
-      <SettingRow label={<label htmlFor="limit-max-steps" className="setting-label">Steps per turn</label>} help="Model round-trips one message may take. Default 80; a run still making progress (Plan steps, new file changes, a fixed check) gets this many again, up to 1,000.">
+      <Row setting="limit-steps" label={<label htmlFor="limit-max-steps" className="setting-label">Steps per turn</label>} help="Model round-trips one message may take. Default 80; a run still making progress (Plan steps, new file changes, a fixed check) gets this many again, up to 1,000.">
         <LimitInput id="limit-max-steps" value={current.maxSteps} min={1} max={400} suffix="steps" onCommit={(steps) => onChange({ ...current, maxSteps: steps })} />
-      </SettingRow>
-      <SettingRow label={<label htmlFor="limit-max-subagent-steps" className="setting-label">Steps per delegated run</label>} help="Model round-trips one delegated task may take. Default 24.">
+      </Row>
+      <Row setting="limit-subagent" label={<label htmlFor="limit-max-subagent-steps" className="setting-label">Steps per delegated run</label>} help="Model round-trips one delegated task may take. Default 24.">
         <LimitInput id="limit-max-subagent-steps" value={current.maxSubagentSteps} min={1} max={100} suffix="steps" onCommit={(steps) => onChange({ ...current, maxSubagentSteps: steps })} />
-      </SettingRow>
-      <SettingRow label={<label htmlFor="limit-approval-ttl" className="setting-label">Auto-deny approvals after</label>} help="An unanswered approval refuses its call after this long. Default 600 seconds.">
+      </Row>
+      <Row setting="limit-approval" label={<label htmlFor="limit-approval-ttl" className="setting-label">Auto-deny approvals after</label>} help="An unanswered approval refuses its call after this long. Default 600 seconds.">
         <LimitInput id="limit-approval-ttl" value={Math.round(current.approvalTtlMs / 1000)} min={30} max={3600} suffix="sec" onCommit={(seconds) => onChange({ ...current, approvalTtlMs: seconds * 1000 })} />
-      </SettingRow>
-      <SettingRow label={<label htmlFor="limit-retry-elapsed" className="setting-label">Retry a failing provider for</label>} help="Time spent retrying brief provider errors. 0 turns those retries off. Default 120 seconds.">
+      </Row>
+      <Row setting="limit-retry" label={<label htmlFor="limit-retry-elapsed" className="setting-label">Retry a failing provider for</label>} help="Time spent retrying brief provider errors. 0 turns those retries off. Default 120 seconds.">
         <LimitInput id="limit-retry-elapsed" value={Math.round(current.retryElapsedMs / 1000)} min={0} max={600} suffix="sec" onCommit={(seconds) => onChange({ ...current, retryElapsedMs: seconds * 1000 })} />
-      </SettingRow>
+      </Row>
     </Group>
     {syncError ? <p className="settings-error" role="alert">{syncError} <button type="button" className="text-btn" onClick={onRetry}>Retry</button></p> : null}
   </>;

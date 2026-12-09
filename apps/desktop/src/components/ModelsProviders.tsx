@@ -156,7 +156,7 @@ function DefaultsGroup({ draft, edit }: { draft: Settings; edit: (patch: Partial
     void s.refreshModelLibrary().finally(() => setRefreshing(false));
   };
   const busy = s.modelsLoading || refreshing;
-  return <Group title="New threads" footer="The composer can change both for any thread."
+  return <Group title="New threads" dataSection="defaults" footer="The composer can change both for any thread."
     action={<button type="button" className="icon-btn small" aria-label="Refresh model details" data-tooltip={busy ? "Refreshing…" : "Refresh model details"} data-tooltip-align="end" disabled={busy} onClick={refresh}><RefreshCw size={13} className={busy ? "spin" : ""} aria-hidden="true" /></button>}>
     <Row setting="default-model" label={<label htmlFor="default-model">Model</label>}
       help={draft.defaultModel && !selected && !s.modelsLoading && !s.modelsError ? "This saved model isn’t in your library. Choose a current one."
@@ -534,7 +534,7 @@ function SearchKeyRow({ provider, status, isActive, onSave }: { provider: Provid
     }
   };
   return <div className="row-stack">
-    <Row icon={<Globe size={16} />} label={<span className="setting-label">{provider.name}{configured ? <em className={`row-badge${isActive ? " is-active" : ""}`}>{isActive ? "Active" : "Saved"}</em> : null}</span>} help={configured && status?.keyHint ? `Key ${status.keyHint}` : provider.detail}>
+    <Row setting={`search-${provider.id}`} icon={<Globe size={16} />} label={<span className="setting-label">{provider.name}{configured ? <em className={`row-badge${isActive ? " is-active" : ""}`}>{isActive ? "Active" : "Saved"}</em> : null}</span>} help={configured && status?.keyHint ? `Key ${status.keyHint}` : provider.detail}>
       {configured ? <button type="button" className="ghost-btn small danger-text" disabled={busy} onClick={() => void run({ clear: true })}>Remove</button> : null}
       <button type="button" className="ghost-btn small" aria-expanded={open} onClick={() => { setOpen((value) => !value); setError(null); }}>{open ? "Cancel" : configured ? "Replace key" : "Add key"}</button>
     </Row>

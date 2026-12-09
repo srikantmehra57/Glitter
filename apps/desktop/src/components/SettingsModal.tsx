@@ -1,17 +1,20 @@
-import { lazy, Suspense, useDeferredValue, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, lazy, Suspense, useDeferredValue, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { ChevronLeft, Contrast, Info, Layers3, LayoutGrid, ShieldCheck, X } from "lucide-react";
+import { Bot, ChevronRight, Contrast, Info, Layers3, LayoutGrid, ShieldCheck, X } from "lucide-react";
 import { useModalDialog } from "../lib/dialogFocus";
 import { describeError } from "../lib/errors";
 import { settingsFields } from "../lib/settingsPersistence";
-import { SETTINGS_NAV_GROUPS, SETTINGS_SUBPAGES, SETTINGS_TAB_COPY, SETTINGS_TAB_LABELS, settingsEntryPath, settingsSearch, type SettingsSearchEntry } from "../lib/settingsNav";
+import { SETTINGS_NAV_GROUPS, SETTINGS_OUTLINE, SETTINGS_SUBPAGES, SETTINGS_TAB_COPY, SETTINGS_TAB_LABELS, matchRanges, settingsEntryPath, settingsPlaceFor, settingsSearch, type SettingsPlace, type SettingsSearchEntry } from "../lib/settingsNav";
 import { CHATGPT_PROVIDER, customProviders, providerName } from "../lib/providers";
+import { motionReduced } from "../lib/presence";
 import { useAppStore } from "../lib/store";
 import type { Settings, SettingsTab } from "../lib/types";
 import { MeasureGlyph, SearchGlyph, SettingsGlyph } from "./Glyph";
 import { GeneralPage } from "./SettingsGeneral";
 import { AppearancePage } from "./SettingsAppearance";
 import { AgentPage } from "./SettingsAgent";
+import { PermissionsPage } from "./SettingsPermissions";
+import { Collapse } from "./Presence";
 import { AboutPage } from "./SettingsAbout";
 import { ModelsPage } from "./ModelsProviders";
 const ExtensionsView = lazy(() => import("./ExtensionsView").then((module) => ({ default: module.ExtensionsView })));
@@ -35,7 +38,8 @@ const PAGE_ICONS = {
   General: SettingsGlyph,
   Appearance: Contrast,
   Models: Layers3,
-  Agent: ShieldCheck,
+  Permissions: ShieldCheck,
+  Agent: Bot,
   Extensions: LayoutGrid,
   Usage: MeasureGlyph,
   About: Info,
@@ -66,6 +70,25 @@ export function providerPage(view: string | null) {
 
 type PageMotion = "tab" | "push" | "pop";
 
+/**
+ * Where the page goes once it has rendered: a row (`data-setting`) or a group
+ * (`data-setting-section`), tried in order. A search result lights it and
+ * focuses its control; a place in the rail only scrolls to it.
+ */
+type Landing = { targets: string[]; flash: boolean };
+
+function findLanding(root: HTMLElement | null, id: string): HTMLElement | null {
+  if (!root) return null;
+  const escaped = CSS.escape(id);
+  return root.querySelector<HTMLElement>(`[data-setting="${escaped}"]`) ?? root.querySelector<HTMLElement>(`[data-setting-section="${escaped}"]`);
+}
+
+/** A result's name, its matching words in the ink tone. */
+function Highlighted({ text, query }: { text: string; query: string }) {
+  // Unmatched parts stay bare text, so the spaces around a mark stay in the option's name.
+  return <>{matchRanges(text, query).map((part, index) => part.match ? <mark key={index}>{part.text}</mark> : <Fragment key={index}>{part.text}</Fragment>)}</>;
+}
+
 export function SettingsModal() {
   const s = useAppStore(useShallow((state) => ({
     settingsOpen: state.settingsOpen,
@@ -83,7 +106,7 @@ export function SettingsModal() {
   const [notice, setNotice] = useState("");
   const [search, setSearch] = useState("");
   const [activeResult, setActiveResult] = useState(0);
-  const [flash, setFlash] = useState<string | null>(null);
+  const [landing, setLanding] = useState<Landing | null>(null);
   // `scrolled` only styles the topbar's hairline. It is a ref + DOM class, not
   // state: a state flip re-renders the whole dialog (page included) on every
   // scroll crossing, which is exactly the frame the user is trying to keep.
@@ -95,6 +118,9 @@ export function SettingsModal() {
     topbarRef.current?.classList.toggle("is-scrolled", scrolled);
   };
   const [usageActionsHost, setUsageActionsHost] = useState<HTMLDivElement | null>(null);
+  // The open page's places are already there when Settings opens; after that they unfold.
+  const railSettled = useRef(false);
+  useEffect(() => { railSettled.current = s.settingsOpen; }, [s.settingsOpen]);
 
   const tab = s.settingsTab;
   const stack = s.settingsStack;
@@ -129,7 +155,16 @@ export function SettingsModal() {
   const openResult = (entry: SettingsSearchEntry) => {
     setSearch("");
     s.setSettingsOpen(true, entry.tab, entry.stack ?? []);
-    if (!entry.stack?.length) setFlash(entry.id);
+    const target = entry.page ? undefined : entry.target ?? (entry.stack?.length ? undefined : entry.id);
+    setLanding(target ? { targets: [target, ...(entry.fallback ? [entry.fallback] : [])], flash: true } : null);
+  };
+  // A place in the rail: a sub-page opens, a group on the page scrolls into view.
+  const openPlace = (place: SettingsPlace) => {
+    if (place.page) { setLanding(null); s.setSettingsStack([place.page]); return; }
+    if (place.section) {
+      if (stack.length) s.setSettingsStack([]);
+      setLanding({ targets: [place.section], flash: false });
+    }
   };
 
   const customs = customProviders(s.providerStatus ?? []);
@@ -164,17 +199,29 @@ export function SettingsModal() {
     syncScrolled(false);
   }, [pageKey, s.settingsOpen]);
 
-  // A search result that names a row scrolls to it, lights it briefly and puts focus on its control.
+  // Once the page it names has rendered, a landing scrolls to its row or group.
+  // A search result also lights it briefly and puts focus on its control.
   useLayoutEffect(() => {
-    if (!flash || pageView !== view || pageTab !== tab) return;
-    const row = bodyRef.current?.querySelector<HTMLElement>(`[data-setting="${flash}"]`);
-    if (!row) { setFlash(null); return; }
+    if (!landing || pageView !== view || pageTab !== tab) return;
+    let found: HTMLElement | null = null;
+    for (const id of landing.targets) { found = findLanding(bodyRef.current, id); if (found) break; }
+    if (!found) { setLanding(null); return; }
+    const row = found;
+    // A row folded away under a disclosure (the Orchestrator's Advanced) opens first.
+    const fold = row.closest("details");
+    if (fold && !fold.open) fold.open = true;
+    if (!landing.flash) {
+      row.scrollIntoView?.({ block: "start", behavior: motionReduced() ? "auto" : "smooth" });
+      setLanding(null);
+      return;
+    }
     row.scrollIntoView?.({ block: "center" });
-    row.classList.add("is-flash");
+    const lit = row.matches("[data-setting]") ? row : row.querySelector<HTMLElement>(".settings-card") ?? row;
+    lit.classList.add("is-flash");
     (row.matches("button") ? row : row.querySelector<HTMLElement>("button, input, textarea, [tabindex='0']"))?.focus({ preventScroll: true });
-    const timer = window.setTimeout(() => { row.classList.remove("is-flash"); setFlash(null); }, 1600);
-    return () => { window.clearTimeout(timer); row.classList.remove("is-flash"); };
-  }, [flash, pageKey, pageView, pageTab, view, tab]);
+    const timer = window.setTimeout(() => { lit.classList.remove("is-flash"); setLanding(null); }, 1600);
+    return () => { window.clearTimeout(timer); lit.classList.remove("is-flash"); };
+  }, [landing, pageKey, pageView, pageTab, view, tab]);
 
   useEffect(() => {
     if (!notice) return;
@@ -198,7 +245,7 @@ export function SettingsModal() {
       <h1 id="settings-title" className="visually-hidden">Settings</h1>
       <div className="search-field settings-search">
         <SearchGlyph size={13} />
-        <input ref={searchRef} spellCheck={false} autoComplete="off" aria-label="Search settings" placeholder="Search" value={search}
+        <input ref={searchRef} spellCheck={false} autoComplete="off" aria-label="Search settings" placeholder="Search settings" value={search}
           role="combobox" aria-expanded={searching} aria-controls="settings-results" aria-autocomplete="list"
           aria-activedescendant={searching && results[activeResult] ? `settings-result-${results[activeResult].id}` : undefined}
           onChange={(event) => { setSearch(event.target.value); setActiveResult(0); }}
@@ -221,24 +268,40 @@ export function SettingsModal() {
           results.length ? <ul id="settings-results" className="settings-results" role="listbox" aria-label="Matching settings">
             {results.map((entry, index) => <li key={entry.id} id={`settings-result-${entry.id}`} role="option" aria-selected={index === activeResult} className={index === activeResult ? "active" : ""} onMouseMove={() => { if (index !== activeResult) setActiveResult(index); }} onClick={() => openResult(entry)}>
               <PageIcon tab={entry.tab} />
-              <span className="settings-result-copy"><span>{entry.title}</span><small>{settingsEntryPath(entry)}</small></span>
+              <span className="settings-result-copy"><span><Highlighted text={entry.title} query={search} /></span><small>{entry.page ? SETTINGS_TAB_COPY[entry.tab] : settingsEntryPath(entry)}</small></span>
             </li>)}
           </ul> : <div className="settings-search-empty" role="status">
             <strong>No results for “{search.trim()}”</strong>
-            <span>Try “dark”, “key” or “shortcut”.</span>
+            <span>Try “dark”, “api key”, “steps” or “new thread”.</span>
           </div>
         ) : SETTINGS_NAV_GROUPS.map((group, index) => <div className="settings-nav-group" key={index}>
-          {group.map((item) => <button key={item} type="button" aria-current={tab === item ? "page" : undefined} className={tab === item ? "active" : ""} onClick={() => s.setSettingsOpen(true, item)}>
-            <PageIcon tab={item} />
-            <span>{SETTINGS_TAB_LABELS[item]}</span>
-          </button>)}
+          {group.map((item) => <div key={item} className="settings-nav-page">
+            <button type="button" aria-current={tab === item ? "page" : undefined} aria-expanded={SETTINGS_OUTLINE[item] ? tab === item : undefined} className={tab === item ? "active" : ""} onClick={() => s.setSettingsOpen(true, item)}>
+              <PageIcon tab={item} />
+              <span>{SETTINGS_TAB_LABELS[item]}</span>
+            </button>
+            {SETTINGS_OUTLINE[item] ? <Collapse open={tab === item} animate={railSettled.current}>
+              {() => <RailOutline tab={item} places={SETTINGS_OUTLINE[item] ?? []} stack={item === tab ? stack : []} body={bodyRef} pageKey={pageKey} onOpen={openPlace} />}
+            </Collapse> : null}
+          </div>)}
         </div>)}
       </div>
     </nav>
     <div className="settings-main">
       <div ref={topbarRef} className="settings-topbar" data-tauri-drag-region>
-        {stack.length ? <button type="button" className="settings-back" aria-label={`Back to ${parentTitle}`} onClick={pop}><ChevronLeft size={16} aria-hidden="true" /><span>{parentTitle}</span></button> : null}
-        <span className="settings-topbar-title" aria-hidden="true">{title}</span>
+        {stack.length ? <nav className="settings-crumbs" aria-label="Breadcrumb">
+          <ol>
+            {[null, ...stack.slice(0, -1)].map((page, depth) => {
+              const name = titleOf(page, tab);
+              const parent = depth === stack.length - 1;
+              return <li key={`${depth}:${page ?? ""}`}>
+                <button type="button" aria-label={parent ? `Back to ${parentTitle}` : `Go to ${name}`} onClick={parent ? pop : () => s.setSettingsStack(stack.slice(0, depth))}>{name}</button>
+                <ChevronRight size={12} aria-hidden="true" />
+              </li>;
+            })}
+            <li aria-current="page"><span>{title}</span></li>
+          </ol>
+        </nav> : <span className="settings-topbar-title" aria-hidden="true">{title}</span>}
         <button type="button" className="settings-done" aria-label="Close settings" data-tooltip="Close  Esc" data-tooltip-align="end" onClick={close}>Done</button>
       </div>
       <div ref={bodyRef} className={`settings-body settings-page-${pageTab.toLowerCase()}${pageView ? " is-sub" : ""}`} role="region" aria-labelledby="settings-page-title" tabIndex={-1} onScroll={(event) => syncScrolled(event.currentTarget.scrollTop > 40)}>
@@ -247,6 +310,7 @@ export function SettingsModal() {
           {pageTab === "General" ? <GeneralPage {...page} /> : null}
           {pageTab === "Appearance" ? <AppearancePage {...page} /> : null}
           {pageTab === "Models" ? <ModelsPage {...page} /> : null}
+          {pageTab === "Permissions" ? <PermissionsPage {...page} /> : null}
           {pageTab === "Agent" ? <AgentPage {...page} /> : null}
           {pageTab === "Extensions" ? <Suspense fallback={<p className="settings-loading">Loading extensions…</p>}><ExtensionsView embedded /></Suspense> : null}
           {pageTab === "Usage" ? <Suspense fallback={<p className="settings-loading">Loading usage…</p>}><UsageView embedded actionsHost={usageActionsHost} /></Suspense> : null}
@@ -256,4 +320,81 @@ export function SettingsModal() {
       {notice ? <p className="settings-notice" role="status">{notice}</p> : null}
     </div>
   </dialog>;
+}
+
+/**
+ * The open page's places, under its name in the rail: its groups and its
+ * sub-pages, in page order. A sub-page's place stays lit while it (or a page
+ * below it) is open; on the page itself, the group in view is lit as it
+ * scrolls. A group chosen here stays lit while the page glides to it.
+ */
+function RailOutline({ tab, places, stack, body, pageKey, onOpen }: {
+  tab: SettingsTab;
+  places: readonly SettingsPlace[];
+  stack: string[];
+  body: RefObject<HTMLDivElement | null>;
+  pageKey: string;
+  onOpen: (place: SettingsPlace) => void;
+}) {
+  const [inView, setInView] = useState<string | null>(null);
+  const chosen = useRef<string | null>(null);
+  const sub = stack.length ? settingsPlaceFor(tab, stack) : null;
+  const onPage = !stack.length;
+
+  useEffect(() => {
+    const root = body.current;
+    if (!root || !onPage) return;
+    const sections = places.filter((place) => place.section);
+    let frame = 0;
+    const measure = () => {
+      frame = 0;
+      if (chosen.current) { setInView(chosen.current); return; }
+      const top = root.getBoundingClientRect().top + 72;
+      let current: string | null = null;
+      for (const place of sections) {
+        const element = root.querySelector<HTMLElement>(`[data-setting-section="${place.section}"]`);
+        if (!element) continue;
+        if (!current || element.getBoundingClientRect().top <= top) current = place.id;
+      }
+      // At the very end of the page the last group is the one in view, however short.
+      if (root.scrollHeight - root.scrollTop - root.clientHeight < 2 && root.scrollTop > 0) {
+        const last = [...sections].reverse().find((place) => root.querySelector(`[data-setting-section="${place.section}"]`));
+        if (last) current = last.id;
+      }
+      setInView(current);
+    };
+    const schedule = () => { if (!frame) frame = window.requestAnimationFrame(measure); };
+    // The user taking the scroll back ends a glide the rail started.
+    const release = () => { chosen.current = null; };
+    schedule();
+    // The page renders a beat after the rail (useDeferredValue); measure again once it has.
+    const settle = window.setTimeout(schedule, 120);
+    root.addEventListener("scroll", schedule, { passive: true });
+    root.addEventListener("wheel", release, { passive: true });
+    root.addEventListener("pointerdown", release);
+    root.addEventListener("keydown", release);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      window.clearTimeout(settle);
+      root.removeEventListener("scroll", schedule);
+      root.removeEventListener("wheel", release);
+      root.removeEventListener("pointerdown", release);
+      root.removeEventListener("keydown", release);
+    };
+  }, [body, places, onPage, pageKey]);
+
+  const lit = onPage ? inView : sub;
+  return <ul className="settings-outline" aria-label={`${SETTINGS_TAB_LABELS[tab]} sections`}>
+    {places.map((place) => <li key={place.id}>
+      <button type="button" className={lit === place.id ? "active" : ""} aria-current={lit === place.id ? (onPage ? "location" : "page") : undefined}
+        onClick={() => {
+          chosen.current = place.section ? place.id : null;
+          if (place.section) setInView(place.id);
+          onOpen(place);
+        }}>
+        <span>{place.title}</span>
+        {place.page ? <ChevronRight size={12} aria-hidden="true" /> : null}
+      </button>
+    </li>)}
+  </ul>;
 }

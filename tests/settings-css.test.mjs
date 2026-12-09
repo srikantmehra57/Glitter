@@ -46,7 +46,7 @@ describe("Settings visual contracts", () => {
     contains(declarations(".settings-page.is-tab"), "animation: settings-rise var(--dur-3) var(--ease-out)");
     contains(declarations(".settings-page.is-push"), "animation: settings-push var(--dur-3) var(--ease-out)");
     contains(declarations(".settings-page.is-pop"), "animation: settings-pop var(--dur-3) var(--ease-out)");
-    contains(declarations("[data-setting].is-flash"), "animation: settings-flash");
+    contains(declarations("[data-setting].is-flash, .settings-card.is-flash"), "animation: settings-flash");
   });
 
   it("draws groups as engraved headings over borderless cards with inset hairlines between rows", () => {
@@ -73,9 +73,11 @@ describe("Settings visual contracts", () => {
 
   it("pins row, rail and search geometry", () => {
     contains(declarations(".setting-row"), "min-height: 52px", "padding: 10px var(--row-x)", "gap: var(--row-icon-gap)");
-    contains(declarations(".settings-nav-group button"), "min-height: 32px");
+    contains(declarations(".settings-nav-page > button"), "min-height: 32px");
+    contains(declarations(".settings-outline button"), "min-height: 26px", "color: var(--tertiary)", "font-size: var(--text-sm)");
+    assert.ok(!declarations(".settings-outline button.active").includes("background"), "the lit place has no fill of its own");
     contains(declarations(".settings-dialog .settings-search"), "height: 30px", "background: var(--nav-fill)");
-    contains(declarations(".settings-nav-group button > svg, .settings-results li > svg"), "width: 22px", "color: var(--tertiary)");
+    contains(declarations(".settings-nav-page > button > svg, .settings-results li > svg"), "width: 22px", "color: var(--tertiary)");
     contains(declarations(".row-icon"), "width: var(--row-icon)", "color: var(--secondary)");
     contains(declarations(".settings-page-mark"), "width: 40px", "height: 52px", "color: var(--secondary)");
   });

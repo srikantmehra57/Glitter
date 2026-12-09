@@ -45,6 +45,13 @@ const SAFE_BEHIND_MODAL: ReadonlySet<ShortcutId> = new Set(["zoom-in", "zoom-out
 /** Run a rebindable shortcut's action. The key handler and the native menu both end here. */
 function runShortcut(id: ShortcutId) {
   const state = useAppStore.getState();
+  // In Settings, Find means its own search, which reaches every setting.
+  if ((id === "find" || id === "search-threads") && state.settingsOpen) {
+    const field = document.querySelector<HTMLInputElement>(".settings-dialog .settings-search input");
+    field?.focus();
+    field?.select();
+    return;
+  }
   // A modal makes the rest of the app inert. The guard lives here, not in the
   // keydown path, because native menu events reach this function directly.
   if (!SAFE_BEHIND_MODAL.has(id) && modalOpen()) return;

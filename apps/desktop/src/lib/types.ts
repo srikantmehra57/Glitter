@@ -68,7 +68,7 @@ export const EDITOR_CHOICES = ["default", "vscode", "cursor", "zed", "idea"] as 
 export type EditorChoice = (typeof EDITOR_CHOICES)[number];
 export const EDITOR_LABELS: Record<EditorChoice, string> = { default: "System default", vscode: "VS Code", cursor: "Cursor", zed: "Zed", idea: "IntelliJ IDEA" };
 /** Settings pages, in navigation order. Names and groups are in `lib/settingsNav.ts`. */
-export const SETTINGS_TABS = ["General", "Appearance", "Models", "Agent", "Extensions", "Usage", "About"] as const;
+export const SETTINGS_TABS = ["General", "Appearance", "Models", "Permissions", "Agent", "Extensions", "Usage", "About"] as const;
 export type SettingsTab = (typeof SETTINGS_TABS)[number];
 
 /**
