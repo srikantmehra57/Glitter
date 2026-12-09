@@ -737,8 +737,12 @@ checklist. Finishing or stopping restores the card to the position of its first
 update in that turn. Revising or reordering steps keeps it there. Reopening a
 thread restores those cards, and a history fork keeps them up to its cut.
 **Continue** docks the previous turn's unfinished checklist in the new turn
-with its recorded progress. A regular follow-up docks a checklist when it
-writes one.
+with its recorded progress, and so does answering a question: a question ends
+its turn, and while it waits that turn's open checklist stays docked rather
+than dropping into the transcript, so the checklist never moves between the
+dock and the transcript as a task pauses and resumes. A turn paused on a
+question shows no receipt (no **Ended early** or Continue); the question card
+speaks for it. A regular follow-up docks a checklist when it writes one.
 
 A turn that completes with plan steps still pending or in progress never reads
 as Done: its receipt says **Ended early** with a `--warning`-tinted dashed-circle
@@ -757,6 +761,15 @@ custom-caret `Full arguments`, borderless option cards for questions, or
 scrollable Markdown for a proposed plan), optional feedback textarea with `⌘↵`
 submission, and a clean footer keeping decline/deny actions on the left and
 allow/approve actions grouped on the right.
+
+A request with several questions asks them **one at a time**: the card shows
+the current question with a **Question N of M** header pill, the primary action
+reads **Next** until the last question and then **Send answers** (**Send
+answer** for a single question), and **Back** replaces **Let me explain** after
+the first question. Next checks the current answer before moving on, answers
+are kept when stepping back, Enter on a choice (or `⌘↵` in a written answer)
+advances, and focus moves to the new question's first control. The question
+slides in 10px from the side the reader moved toward over `--dur-2`.
 
 ### Composer
 
@@ -1583,7 +1596,9 @@ mark turns into the caret under the pointer. A closed folder flags its work on
 its row — the attention dot, else a running spinner. On hover a folder row
 offers New thread and a ⋯ menu: Show in Finder (Open folder elsewhere), Open in
 the editor chosen in Settings, Copy path, Trust workspace… while untrusted, and
-**Remove from sidebar** — never a bare remove button on the row. A folder that
+**Remove from sidebar** — never a bare remove button on the row. A folder or
+thread row whose ⋯ menu is open is lifted (`z-index: 2`) above the rows after
+it: WebKit otherwise paints the following rows' titles over the menu. A folder that
 lost its access grant says so under its row and offers to choose it again.
 Lists never reshuffle as threads start and stop; the order is the one the
 thread shortcuts walk. A list longer than ten folds after eight behind **Show N

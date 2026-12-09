@@ -623,9 +623,19 @@ export function openPlanSteps(run: AgentRun): number {
 }
 
 export function dockedChecklist(thread: Thread | undefined) {
-  if (thread?.status !== "running" || !thread.activeTurnId) return undefined;
-  const item = thread.items.find((entry) => entry.kind === "taskChecklist" && entry.turnId === thread.activeTurnId);
-  return item?.status === "inProgress" && item.plan?.some((row) => row.status === "pending" || row.status === "inProgress") ? item : undefined;
+  if (!thread) return undefined;
+  const running = thread.status === "running" && Boolean(thread.activeTurnId);
+  // A question can end its turn; answering continues the same task in a new
+  // turn that carries the checklist over. While it waits, the open checklist of
+  // the turn that asked stays docked, so it does not drop into the transcript
+  // and jump back above the composer once the answer is sent.
+  const asking = running ? undefined : thread.userInputs?.[0]?.turnId;
+  const turnId = running ? thread.activeTurnId : asking;
+  if (!turnId) return undefined;
+  const item = thread.items.find((entry) => entry.kind === "taskChecklist" && entry.turnId === turnId);
+  const open = item?.plan?.some((row) => row.status === "pending" || row.status === "inProgress");
+  if (!item || !open) return undefined;
+  return running ? (item.status === "inProgress" ? item : undefined) : item;
 }
 
 /** Continuing a stopped task starts a new turn with a fresh checklist, so the

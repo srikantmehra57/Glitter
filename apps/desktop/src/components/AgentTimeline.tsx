@@ -552,7 +552,10 @@ function Completion({ run, isLast }: { run: AgentRun; isLast: boolean }) {
     const stats = completedTurnStats(thread, run, isLast);
     return Boolean(snapshot?.files.length || stats);
   });
-  if (run.status === "running" || run.status === "waiting") return null;
+  // A turn that ended on a question is paused, not finished: the question card
+  // speaks for it, so it does not also read as Ended early with a Continue.
+  const asking = useAppStore((state) => Boolean(run.turnId && currentThread(state)?.userInputs?.some((request) => request.turnId === run.turnId)));
+  if (run.status === "running" || run.status === "waiting" || asking) return null;
   const hasAnswer = Boolean(settledAnswerId(run.steps));
   if (run.status === "completed" ? !hasDetails && !runSummary(run).changed.length && !hasAnswer : !isLast) return null;
   return <Receipt run={run} isLast={isLast} />;
@@ -1048,6 +1051,9 @@ export function AgentTimeline({ thread, scrollContainerRef, dockedChecklistId }:
   // Last render's runs, so a stream frame hands every settled run back as the same
   // object and only the run being written re-renders (see `stabilizeRuns`).
   const previousRuns = useRef<AgentRun[]>([]);
+  // Only the run that owns the docked checklist hides its inline copy; the
+  // others keep their memoized render.
+  const dockedTurnId = useMemo(() => dockedChecklistId ? thread.items.find((item) => item.itemId === dockedChecklistId)?.turnId : undefined, [thread.items, dockedChecklistId]);
   const loadEarlierHistory = useAppStore((state) => state.loadEarlierHistory);
   // Prepend preserves the reader's place: remember the height, then add the
   // growth to scrollTop once the older page has rendered above the viewport.
@@ -1215,7 +1221,7 @@ export function AgentTimeline({ thread, scrollContainerRef, dockedChecklistId }:
             tokenSpeed={index === runs.length - 1 ? liveTokenSpeed : undefined}
             header={index === runs.length - 1 ? header : undefined}
             dateLabel={dateLabels.get(run.id)}
-            dockedChecklistId={run.turnId === thread.activeTurnId ? dockedChecklistId : undefined}
+            dockedChecklistId={run.turnId === dockedTurnId ? dockedChecklistId : undefined}
             onHeightChange={onHeightChange}
           />
         );

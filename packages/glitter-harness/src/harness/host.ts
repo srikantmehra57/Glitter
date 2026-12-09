@@ -21,7 +21,7 @@ import { DELEGATE_LEAF_PROFILE, DELEGATE_PROFILE, DELEGATE_READONLY_PROFILE, MAX
 import { ASK_USER_TOOL, EXIT_PLAN_TOOL, planReviewQuestion, questionRequest, settlement, type Asked, type PendingQuestion } from "./questions.js";
 import { discoverSkills, expandInvocation, skillIcon, skillsExtension } from "./skills.js";
 import { playbooksExtension } from "./playbooks.js";
-import { CHECKLIST_NUDGES, checklistContinuation, checklistItem, checklistProgress, checklistReminder, isChecklistNote, unfinishedChecklist } from "./checklist.js";
+import { CHECKLIST_NUDGES, checklistContinuation, checklistItem, checklistProgress, checklistReminder, checklistRows, isChecklistNote, unfinishedChecklist } from "./checklist.js";
 import { SessionStore, COMPACTION_RECORD_VERSION, type BuilderSessionRecord, type DeletionReceipt, type DelegationPolicy, type PendingSteer, type SessionMeta, type WorkspaceRestore } from "./store.js";
 import { TRANSCRIPT_PAGE_MAX, TRANSCRIPT_PAGE_SIZE } from "../protocol.js";
 import { EXPORT_LOG_LIMIT, exportSecretValues, renderThreadJson, renderThreadMarkdown } from "./export.js";
@@ -5028,6 +5028,7 @@ export class HarnessHost {
     // Claimed before the first await, so a message sent meanwhile queues behind this turn.
     live.prompting = true;
     let turnId: string | undefined;
+    let carried: ReturnType<typeof checklistRows> | undefined;
     try {
       const settled = await this.settleQuestion(live, options.response);
       if (pending.requiresAnswer && options.response.action === "cancel") {
@@ -5037,6 +5038,10 @@ export class HarnessHost {
       // An approved plan leaves Plan mode before the next turn's snapshot, so edits are allowed in it.
       if (settled?.leavePlanMode) await this.changed(live, { mode: "build" });
       if (settled?.continueTurn) {
+        // The answer continues the task the question paused: its open checklist
+        // moves into the new turn, as Continue does, so the app keeps it docked.
+        const previous = await this.store.read(live.meta.sessionId);
+        carried = unfinishedChecklist(previous.items, previous.checkpoint.turn?.turnId)?.rows;
         turnId = this.mintTurnId();
         live.turnId = turnId;
         // Plan feedback is the user's own message: it goes in as one, and the transcript shows it.
@@ -5066,6 +5071,7 @@ export class HarnessHost {
       throw error;
     }
     this.emit("turnStarted", { sessionId: live.meta.sessionId, turnId, cause: "userInput" });
+    if (carried?.length) this.updateChecklist(live, carried);
     this.guardTurn(live, turnId, this.runTurn(live, turnId, { prompt, ...(openTask ? { openTask } : {}) }));
     return { status: "accepted" as const, userInputId: options.userInputId, turnId };
   }

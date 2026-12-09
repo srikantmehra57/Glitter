@@ -59,7 +59,7 @@ describe("UserInputCards", () => {
     invoker.focus();
     mount(request());
     fireEvent.click(screen.getByRole("radio", { name: /A/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Send answers" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
     expect(respondUserInput).toHaveBeenCalledWith("s1", "ui1", { action: "answer", answers: [{ questionId: "q1", selectedLabel: "A" }] });
     // The settlement removes the request: the card leaves and the invoker is re-focused.
     act(() => useAppStore.setState({ threads: [thread()] }));

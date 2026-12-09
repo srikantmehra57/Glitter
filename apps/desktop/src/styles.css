@@ -782,6 +782,10 @@ html[data-sidebar-accent="true"] .sidebar .thread.active { background: color-mix
   transition: background var(--dur-1) var(--ease);
 }
 .workspace-row:hover, .workspace-row.menu-open { background: var(--nav-hover); }
+/* A row with its ⋯ menu open is lifted over its neighbours. WebKit paints the
+   rows after it (their contained titles, the running spinner) above a menu
+   that only carries its own z-index, so the text showed through the menu. */
+.workspace-row.menu-open, .thread-wrap.menu-open { z-index: 2; }
 /* The folder mark sits in the icon column and turns into the caret under the
    pointer; the button reaches from the row's edge to the name. */
 .workspace-toggle {
@@ -2949,6 +2953,12 @@ button.attachment:hover { background: var(--surface-3); color: var(--ink); }
 .user-input > h3 { margin: 0 0 4px; }
 .question { border: 0; padding: 0; margin: 12px 0; min-width: 0; }
 .question:first-child { margin-top: 2px; }
+/* Stepping between questions: the next one slides in from the side the reader moved toward. */
+.question.step-next { animation: question-next var(--dur-2) var(--ease-out); }
+.question.step-back { animation: question-back var(--dur-2) var(--ease-out); }
+@keyframes question-next { from { opacity: 0; transform: translateX(10px); } }
+@keyframes question-back { from { opacity: 0; transform: translateX(-10px); } }
+.question-step { color: var(--secondary); }
 .question legend { font-size: var(--text-md); font-weight: 600; color: var(--ink); margin-bottom: 8px; line-height: 1.45; }
 .question-options { display: grid; gap: 6px; }
 .question-option { display: flex; align-items: flex-start; gap: 10px; margin: 0; padding: 10px 12px; border-radius: var(--r-md); border: 0; background: var(--chat-fill-strong); cursor: pointer; transition: background-color var(--dur-1) var(--ease); }

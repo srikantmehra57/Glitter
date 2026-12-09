@@ -781,22 +781,31 @@ async function questionComponent(request) {
   });
   return { sent, render: () => runtime.render(UserInputCard, { request, disabled: false }) };
 }
-test('question form validates all questions and emits single, multiple and free-text answers', async () => {
+test('question form asks one question at a time, validates each step and sends every answer', async () => {
   const request = question();
   request.questions.push({ id: 'multi', header: 'Pick two', question: 'Which two?', options: [{ label: 'C' }, { label: 'D' }], selection: { mode: 'multiple', minSelections: 2, maxSelections: 2 } });
   request.questions.push({ id: 'text', header: 'Explain', question: 'Why?', options: [], selection: { mode: 'single' } });
   const { sent, render } = await questionComponent(request);
-  let tree = nodes(render());
-  const submit = () => nodes(render()).find(node => node.type === 'button' && node.props.children === 'Send answers').props.onClick();
-  submit(); assert.equal(sent.length, 0);
-  tree.find(node => node.type === 'input' && node.props.type === 'radio').props.onChange({ target: { checked: true } });
-  tree = nodes(render());
-  tree.find(node => node.type === 'input' && node.props.type === 'checkbox').props.onChange({ target: { checked: true } });
-  submit(); assert.equal(sent.length, 0);
-  tree = nodes(render());
-  tree.filter(node => node.type === 'input' && node.props.type === 'checkbox')[1].props.onChange({ target: { checked: true } });
-  tree.find(node => node.type === 'textarea').props.onChange({ target: { value: 'Because it works' } });
-  submit();
+  const button = (label) => nodes(render()).find(node => node.type === 'button' && node.props.children === label);
+  const legend = () => nodes(render()).filter(node => node.type === 'legend').map(node => node.props.children.join(''));
+  // Only the current question is on the card.
+  assert.deepEqual(legend(), ['Choose: Which?']);
+  button('Next').props.onClick(); assert.deepEqual(legend(), ['Choose: Which?']);
+  nodes(render()).find(node => node.type === 'input' && node.props.type === 'radio').props.onChange({ target: { checked: true } });
+  button('Next').props.onClick();
+  assert.deepEqual(legend(), ['Pick two: Which two?']);
+  nodes(render()).find(node => node.type === 'input' && node.props.type === 'checkbox').props.onChange({ target: { checked: true } });
+  button('Next').props.onClick(); assert.deepEqual(legend(), ['Pick two: Which two?']);
+  // Back returns to the earlier answer, kept as it was.
+  button('Back').props.onClick();
+  assert.equal(nodes(render()).find(node => node.type === 'input' && node.props.type === 'radio').props.checked, true);
+  button('Next').props.onClick();
+  nodes(render()).filter(node => node.type === 'input' && node.props.type === 'checkbox')[1].props.onChange({ target: { checked: true } });
+  button('Next').props.onClick();
+  assert.deepEqual(legend(), ['Explain: Why?']);
+  button('Send answers').props.onClick(); assert.equal(sent.length, 0);
+  nodes(render()).find(node => node.type === 'textarea').props.onChange({ target: { value: 'Because it works' } });
+  button('Send answers').props.onClick();
   assert.deepEqual(sent, [['s', 'q', { action: 'answer', answers: [
     { questionId: 'choice', selectedLabel: 'A' },
     { questionId: 'multi', selectedLabels: ['C', 'D'] },

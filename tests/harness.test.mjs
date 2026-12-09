@@ -6935,6 +6935,29 @@ test('ask_user ends the turn with a question, and the answer continues in a new 
   await assert.rejects(instance.respondUserInput({ sessionId, userInputId, response: { action: 'cancel' } }), /no longer pending/);
 });
 
+test('answering a question carries the paused task\'s open checklist into the new turn', async () => {
+  const root = await workspace();
+  const { fetchImpl } = anthropicStub([
+    () => toolReply('p1', 'todo_write', { todos: [{ content: 'Read', status: 'completed' }, { content: 'Pick a database', status: 'in_progress' }, { content: 'Wire it up', status: 'pending' }] }),
+    () => toolReply('a1', 'ask_user', databaseQuestion),
+    () => toolReply('p2', 'todo_write', { todos: [{ content: 'Read', status: 'completed' }, { content: 'Pick a database', status: 'completed' }, { content: 'Wire it up', status: 'completed' }] }),
+    () => textReply('Using Postgres.'),
+  ]);
+  const { instance, events } = host(fetchImpl, new SessionStore(await seededStore()));
+  const { sessionId } = await instance.startSession({ workspaceRoot: root });
+  await instance.sendTurn({ sessionId, text: 'set up the data layer' });
+  await settled(events, 1);
+  const { userInputId } = events.filter(({ event, payload }) => event === 'userInputs' && payload.requests.length).at(-1).payload.requests[0];
+  await instance.respondUserInput({ sessionId, userInputId, response: { action: 'answer', answers: [{ questionId: 'q1', selectedLabel: 'Postgres' }] } });
+  const { turnId } = events.find(({ event }) => event === 'turnStarted').payload;
+  const started = indexOf(events, ({ event }) => event === 'turnStarted');
+  const carried = events.find(({ event, payload }, index) => index > started && event === 'item' && payload.item.kind === 'taskChecklist' && payload.item.turnId === turnId);
+  assert.ok(carried, 'the new turn owns the checklist, so the app keeps it docked');
+  assert.equal(carried.payload.item.status, 'inProgress');
+  assert.deepEqual(carried.payload.item.plan.map((row) => [row.text, row.status]), [['Read', 'completed'], ['Pick a database', 'inProgress'], ['Wire it up', 'pending']]);
+  await settled(events, 2);
+});
+
 test('Build streams progress and waits for an approach decision before tools or queued work', async () => {
   const root = await workspace();
   const replyReady = Promise.withResolvers();

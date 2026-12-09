@@ -26,6 +26,14 @@ test('only an unfinished checklist belonging to the active turn docks', () => {
   assert.equal(dockedChecklist({ ...thread, items: [{ ...checklist, plan: [] }] }), undefined);
 });
 
+test('a question that ended its turn keeps that turn\'s open checklist docked until the answer continues it', () => {
+  const checklist = { itemId: 't1:checklist', kind: 'taskChecklist', turnId: 't1', status: 'completed', plan: [{ id: 'p', text: 'Inspect', status: 'pending' }] };
+  const waiting = { status: 'idle', activeTurnId: null, items: [checklist], userInputs: [{ turnId: 't1', userInputId: 'q' }] };
+  assert.equal(dockedChecklist(waiting), checklist);
+  assert.equal(dockedChecklist({ ...waiting, userInputs: [] }), undefined);
+  assert.equal(dockedChecklist({ ...waiting, items: [{ ...checklist, plan: [{ id: 'p', text: 'Inspect', status: 'completed' }] }] }), undefined);
+});
+
 test('a continued task replaces its stale unfinished checklist but finished plans stay', () => {
   const plan = (status) => [{ id: 'p', text: 'Inspect', status }];
   const stale = { itemId: 't1:checklist', kind: 'taskChecklist', turnId: 't1', status: 'completed', plan: plan('pending') };
