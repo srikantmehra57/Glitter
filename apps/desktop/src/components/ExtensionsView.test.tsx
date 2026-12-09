@@ -77,6 +77,24 @@ describe("ExtensionsView skills", () => {
     expect(screen.getByText(/No skills yet\..*SKILL\.md/)).toBeInTheDocument();
   });
 
+  it("switches a skill off and on, and a switched-off skill shows Off with no Use", async () => {
+    const setSkillDisabled = vi.fn(async () => {});
+    mount(
+      { agentId: "harness", skills: [{ selector: "review", description: "Reviews a diff for bugs.", source: "project" }] },
+      { setSkillDisabled },
+    );
+    fireEvent.click(screen.getByRole("switch", { name: /Turn off \/review/ }));
+    await waitFor(() => expect(setSkillDisabled).toHaveBeenCalledWith("s1", "review", true));
+
+    seedStore({
+      threads: [thread({ agentId: "harness", skills: [{ selector: "review", description: "Reviews a diff for bugs.", source: "project", disabled: true }] })],
+    });
+    expect(await screen.findByText("Off")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Use" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("switch", { name: /Turn on \/review/, checked: false }));
+    await waitFor(() => expect(setSkillDisabled).toHaveBeenCalledWith("s1", "review", false));
+  });
+
 });
 
 describe("ExtensionsView MCP servers", () => {
@@ -113,6 +131,30 @@ describe("ExtensionsView MCP servers", () => {
     expect(within(section).getByText(/broken.command is required/)).toBeInTheDocument();
     expect(within(section).queryByText(/DOCS_TOKEN/)).toBeNull();
     expect(within(section).queryByText(/Authorization/)).toBeNull();
+  });
+
+  it("switches a server off and on; a switched-off server shows Off and no tool count", async () => {
+    const setHarnessMcpServerDisabled = vi.fn(async () => {});
+    const offConfig: HarnessMcpConfig = {
+      servers: [
+        { name: "docs", source: "workspace", transport: "stdio", command: "npx", args: 2, envKeys: [], headerKeys: [], disabled: true },
+      ],
+      error: null,
+    };
+    mount({ agentId: "harness" }, {
+      harnessMcpConfig: config,
+      harnessMcp: { servers: [{ name: "docs", transport: "stdio", tools: 3 }], error: null },
+      setHarnessMcpServerDisabled,
+    });
+    fireEvent.click(screen.getByRole("switch", { name: /Turn off docs/ }));
+    await waitFor(() => expect(setHarnessMcpServerDisabled).toHaveBeenCalledWith("s1", "workspace", "docs", true));
+
+    seedStore({ harnessMcpConfig: offConfig, harnessMcp: { servers: [], error: null } });
+    const section = screen.getByRole("region", { name: "MCP servers" });
+    expect(await within(section).findByText("Off")).toBeInTheDocument();
+    expect(within(section).queryByText(/tools$/)).toBeNull();
+    fireEvent.click(within(section).getByRole("switch", { name: /Turn on docs/, checked: false }));
+    await waitFor(() => expect(setHarnessMcpServerDisabled).toHaveBeenCalledWith("s1", "workspace", "docs", false));
   });
 
   it("does not enable approval before the redacted configuration is readable", async () => {

@@ -396,6 +396,8 @@ type AppStore = Settings & {
   openLastThread: () => Promise<void>;
   /** Refresh the session skill catalog (`skill/list`). */
   refreshSkills: (sessionId?: string) => Promise<void>;
+  /** Switch a skill on or off (marker file), then refresh the rows. */
+  setSkillDisabled: (sessionId: string, name: string, disabled: boolean) => Promise<void>;
   /** The Harness's own MCP generation for the thread's workspace; null until loaded. */
   harnessMcp: HarnessMcpStatus | null;
   harnessMcpLoading: string | null;
@@ -410,6 +412,8 @@ type AppStore = Settings & {
   addHarnessMcpServer: (sessionId: string, scope: HarnessMcpScope, server: HarnessMcpServerInput) => Promise<void>;
   /** Remove a server from the file that defines it, then reconnect the generation. */
   removeHarnessMcpServer: (sessionId: string, scope: HarnessMcpScope, name: string) => Promise<void>;
+  /** Flip a server's `disabled` flag in its config file, then reconnect the generation. */
+  setHarnessMcpServerDisabled: (sessionId: string, scope: HarnessMcpScope, name: string, disabled: boolean) => Promise<void>;
   /** Non-secret OAuth connection state per canonical HTTP MCP server URL. */
   mcpOAuthStatus: HarnessMcpOAuthStatus[];
   refreshMcpOAuthStatus: () => Promise<void>;
@@ -2643,6 +2647,12 @@ export const useAppStore = create<AppStore>((set, get) => ({
     }
   },
 
+  setSkillDisabled: async (sessionId, name, disabled) => {
+    const thread = get().threads.find((item) => item.sessionId === sessionId);
+    const catalog = await bridge<{ skills?: SkillRow[] }>("setSkillDisabled", { sessionId, agentId: thread?.agentId ?? "harness", name, disabled });
+    set({ threads: get().threads.map((item) => item.sessionId === sessionId ? { ...item, skills: catalog.skills ?? item.skills ?? [] } : item) });
+  },
+
   refreshHarnessMcp: async (sessionId, refresh = false) => {
     if (get().harnessMcpLoading === sessionId) return;
     set({ harnessMcpLoading: sessionId, harnessMcp: { servers: [], error: null }, harnessMcpError: null });
@@ -2677,6 +2687,12 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
   removeHarnessMcpServer: async (sessionId, scope, name) => {
     const config = await bridge<HarnessMcpConfig>("harnessMcpRemoveServer", { sessionId, agentId: "harness", scope, name });
+    if (currentThread(get())?.sessionId === sessionId) set({ harnessMcpConfig: { servers: config.servers ?? [], error: config.error ?? null }, harnessMcpConfigError: null });
+    await get().refreshHarnessMcp(sessionId, true);
+  },
+
+  setHarnessMcpServerDisabled: async (sessionId, scope, name, disabled) => {
+    const config = await bridge<HarnessMcpConfig>("harnessMcpSetServerDisabled", { sessionId, agentId: "harness", scope, name, disabled });
     if (currentThread(get())?.sessionId === sessionId) set({ harnessMcpConfig: { servers: config.servers ?? [], error: config.error ?? null }, harnessMcpConfigError: null });
     await get().refreshHarnessMcp(sessionId, true);
   },

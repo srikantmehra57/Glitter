@@ -1436,6 +1436,7 @@ html[data-theme="light"] .ext-thumb { background: linear-gradient(150deg, color-
 .plugins-card-main:focus-visible { outline: 2px solid var(--focus); outline-offset: 0; }
 .plugins-card .extension-actions { align-self: center; flex: none; }
 .plugins-row.off .plugins-card > .ext-thumb, .plugins-row.off .plugins-card-main { opacity: 0.55; transition: opacity var(--dur-2) var(--ease); }
+.extension-card.off > .ext-thumb, .extension-card.off > .extension-copy { opacity: 0.55; transition: opacity var(--dur-2) var(--ease); }
 .plugins-detail { display: grid; gap: 12px; padding: 2px 16px 14px 64px; }
 .plugins-long { margin: 0; color: var(--secondary); font-size: var(--text-sm); line-height: 1.55; }
 .plugins-parts { display: grid; gap: 6px; }

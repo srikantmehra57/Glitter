@@ -9,7 +9,7 @@ import { MOCK_FILES, MOCK_GIT, MOCK_GIT_GRAPH, MOCK_MODELS, MOCK_THREADS, mockAd
 import type { ProviderStatus } from "./providers";
 export type { ProviderStatus } from "./providers";
 import type { DiagnosticsSnapshot, EditorChoice, SupportPaths, ThemeMode, BrowserControlResult, BrowserFrame, BrowserStateEvent, Model, UserModelEntry } from "./types";
-import type { AgentId, AgentSessionConfig, ApprovalRequest, CatalogEntry, CatalogInstallResult, CatalogList, CatalogRemoveResult, DeletionReceipt, GithubPreview, MarketplaceSource, PluginInstallOutcome, PluginLibrary, PluginUpdate, ContextUsage, Detection, DroppedFile, GitBranch, GitGraph, GoalState, HarnessMcpConfig, HarnessMcpConfigServer, HarnessMcpOAuthStatus, HarnessMcpReview, HarnessMcpScope, HarnessMcpServerInput, ModelCall, PlanItem, PullRequest, GitReview, GitReviewRequest, GitSnapshot, SessionConfig, SessionMetadata, SnapshotRestore, ThreadWorktree, TokenUsage, TranscriptItem, TurnSnapshot, UserInputRequest, WorkspaceFile, WorktreeRemoval, OrchestratorProbeResult, OrchestratorRole, OrchestratorRoute } from "./types";
+import type { AgentId, AgentSessionConfig, ApprovalRequest, CatalogEntry, CatalogInstallResult, CatalogList, CatalogRemoveResult, DeletionReceipt, GithubPreview, MarketplaceSource, PluginInstallOutcome, PluginLibrary, PluginUpdate, ContextUsage, Detection, DroppedFile, GitBranch, GitGraph, GoalState, HarnessMcpConfig, HarnessMcpConfigServer, HarnessMcpOAuthStatus, HarnessMcpReview, HarnessMcpScope, HarnessMcpServerInput, ModelCall, PlanItem, PullRequest, GitReview, GitReviewRequest, GitSnapshot, SessionConfig, SessionMetadata, SkillRow, SnapshotRestore, ThreadWorktree, TokenUsage, TranscriptItem, TurnSnapshot, UserInputRequest, WorkspaceFile, WorktreeRemoval, OrchestratorProbeResult, OrchestratorRole, OrchestratorRoute } from "./types";
 
 /**
  * The payload each bridge event carries, declared once here instead of being
@@ -182,6 +182,7 @@ let previewMcpConfig: HarnessMcpConfig = {
 };
 let previewMcpConsent: { trusted: boolean; configurationDigest?: string } = { trusted: false };
 let previewMcpOAuth: HarnessMcpOAuthStatus[] = [];
+let previewSkills: SkillRow[] = [{ selector: "review", displayName: "Review", description: "Review the working tree", source: "user" }];
 let previewMemories: { global: import("./types").MemoryEntry[]; project: import("./types").MemoryEntry[] } = {
   global: [
     {
@@ -334,7 +335,17 @@ function mockBridge(method: string, params: Record<string, unknown>): unknown {
         { title: "Tidy the workspace", prompt: "Look for dead code, stale TODOs, or inconsistencies in this codebase and clean them up." },
       ]) };
     case "listSkills":
-      return { skills: [{ selector: "review", displayName: "Review", description: "Review the working tree", source: "user" }] };
+      return { skills: previewSkills };
+    case "setSkillDisabled":
+      previewSkills = previewSkills.map((row) => row.selector === params.name
+        ? { ...row, ...(params.disabled === true ? { disabled: true } : {}) }
+        : row);
+      if (params.disabled !== true) previewSkills = previewSkills.map((row) => {
+        if (row.selector !== params.name) return row;
+        const { disabled: _off, ...rest } = row;
+        return rest;
+      });
+      return { skills: previewSkills };
     case "harnessMcp":
       return { servers: previewMcpConfig.servers.map(({ name, transport }) => ({ name, transport, tools: 3 })), error: previewMcpConfig.error };
     case "harnessMcpConfig":
@@ -414,6 +425,17 @@ function mockBridge(method: string, params: Record<string, unknown>): unknown {
     }
     case "harnessMcpRemoveServer":
       previewMcpConfig = { ...previewMcpConfig, servers: previewMcpConfig.servers.filter((row) => !(row.name === params.name && row.source === params.scope)) };
+      return previewMcpConfig;
+    case "harnessMcpSetServerDisabled":
+      previewMcpConfig = {
+        ...previewMcpConfig,
+        servers: previewMcpConfig.servers.map((row) => {
+          if (row.name !== params.name || row.source !== params.scope) return row;
+          if (params.disabled === true) return { ...row, disabled: true };
+          const { disabled: _off, ...rest } = row;
+          return rest;
+        }),
+      };
       return previewMcpConfig;
     case "harnessMcpOAuthStart": {
       const server = previewMcpConfig.servers.find((row) => row.name === params.serverName);

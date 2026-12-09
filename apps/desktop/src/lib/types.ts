@@ -130,6 +130,8 @@ export type SkillRow = {
   argumentHint?: string;
   /** A data URL for the skill's own logo (Harness skills that ship one). */
   icon?: string | null;
+  /** Installed but switched off: kept in the catalog listing, never offered to the model. */
+  disabled?: boolean;
 };
 
 /** A server the Harness started from `.glitter/mcp.json`; `tools` is what its last listing returned. */
@@ -148,6 +150,8 @@ export type HarnessMcpConfigServer = {
   envKeys: string[];
   headerKeys: string[];
   oauthConfigured?: boolean;
+  /** Switched off in Settings → Extensions: kept in config, never connected. */
+  disabled?: boolean;
   error?: string;
 };
 export type HarnessMcpConfig = { servers: HarnessMcpConfigServer[]; error: string | null };

@@ -21,16 +21,27 @@ const TABS: Array<{ id: LibraryTab; label: string }> = [
 
 const selectorText = (row: SkillRow) => skillSelectorText(row.selector);
 
-function SkillCard({ row, onUse }: { row: SkillRow; onUse: (row: SkillRow) => void }) {
+function SkillCard({ row, onUse, onToggleDisabled }: { row: SkillRow; onUse: (row: SkillRow) => void; onToggleDisabled: (row: SkillRow) => Promise<void> }) {
+  const enabled = row.disabled !== true;
   return (
-    <li className="extension-card">
+    <li className={`extension-card${enabled ? "" : " off"}`}>
       <ExtensionThumb kind="skill" id={row.selector} name={row.displayName ?? row.selector} size={32} src={row.icon} />
       <span className="extension-copy">
-        <span className="extension-name">{selectorText(row)}{row.displayName && row.displayName !== row.selector ? <span className="picker-tag">{row.displayName}</span> : null}{row.source ? <span className="picker-tag">{row.source}</span> : null}</span>
+        <span className="extension-name">{selectorText(row)}{row.displayName && row.displayName !== row.selector ? <span className="picker-tag">{row.displayName}</span> : null}{row.source ? <span className="picker-tag">{row.source}</span> : null}{!enabled ? <span className="picker-tag">Off</span> : null}</span>
         {row.description ? <span className="extension-meta">{row.description}</span> : null}
         {row.argumentHint ? <span className="extension-meta">Arguments: {row.argumentHint}</span> : null}
       </span>
-      <button type="button" className="ghost-btn small" onClick={() => onUse(row)}>Use</button>
+      <span className="extension-actions">
+        <button
+          type="button"
+          role="switch"
+          aria-checked={enabled}
+          aria-label={`${enabled ? "Turn off" : "Turn on"} ${selectorText(row)}`}
+          className="toggle"
+          onClick={() => void onToggleDisabled(row)}
+        ><i /></button>
+        {enabled ? <button type="button" className="ghost-btn small" onClick={() => onUse(row)}>Use</button> : null}
+      </span>
     </li>
   );
 }
@@ -53,6 +64,8 @@ export function ExtensionsView({ onOpenThreads, embedded = false }: { onOpenThre
     refreshHarnessMcpConfig: state.refreshHarnessMcpConfig,
     addHarnessMcpServer: state.addHarnessMcpServer,
     removeHarnessMcpServer: state.removeHarnessMcpServer,
+    setHarnessMcpServerDisabled: state.setHarnessMcpServerDisabled,
+    setSkillDisabled: state.setSkillDisabled,
     mcpOAuthStatus: state.mcpOAuthStatus,
     refreshMcpOAuthStatus: state.refreshMcpOAuthStatus,
     startMcpOAuth: state.startMcpOAuth,
@@ -267,6 +280,23 @@ export function ExtensionsView({ onOpenThreads, embedded = false }: { onOpenThre
     }
   };
 
+  const setMcpServerDisabled = async (server: HarnessMcpConfigServer) => {
+    if (!harnessThread || mcpConsentBusy) return;
+    setMcpRowBusy(server.name); setMcpError(null);
+    try {
+      await s.setHarnessMcpServerDisabled(harnessThread.sessionId, server.source, server.name, !(server.disabled === true));
+    } catch (error) {
+      setMcpError(describeError("Could not update the server", error));
+    } finally {
+      setMcpRowBusy(null);
+    }
+  };
+
+  const toggleSkillDisabled = async (row: SkillRow) => {
+    if (!thread) return;
+    await s.setSkillDisabled(thread.sessionId, row.selector, !(row.disabled === true));
+  };
+
   const refreshSkills = async () => {
     if (!thread || skillsBusy) return;
     setSkillsBusy(true);
@@ -374,7 +404,7 @@ export function ExtensionsView({ onOpenThreads, embedded = false }: { onOpenThre
           {skillsState === "unloaded" ? <p className="permission-note">The skill catalog has not loaded yet. Refresh to fetch it.</p> : null}
           {skillsState === "empty" ? <p className="permission-note">No skills yet. Install one from Discover, or add a folder with a SKILL.md to one of those places, then refresh.</p> : null}
           {skillsState === "ready" ? <ul className="extension-list">
-            {(skills ?? []).map((row) => <SkillCard key={`${row.source ?? ""}:${row.selector}`} row={row} onUse={useSkill} />)}
+            {(skills ?? []).map((row) => <SkillCard key={`${row.source ?? ""}:${row.selector}`} row={row} onUse={useSkill} onToggleDisabled={toggleSkillDisabled} />)}
           </ul> : null}
         </section>
         <section className="extensions-section" aria-labelledby="extensions-mcp-title">
@@ -480,13 +510,13 @@ export function ExtensionsView({ onOpenThreads, embedded = false }: { onOpenThre
                 const oauthConnected = Boolean(server.url && s.mcpOAuthStatus?.some((row) => row.connected && row.serverUrl === server.url));
                 const authRequired = Boolean(s.harnessMcp?.authRequired?.includes(server.name));
                 const hasAuthHeader = server.headerKeys.some((key) => key.toLowerCase() === "authorization");
-                const canOAuth = server.transport === "http" && Boolean(server.url) && !server.error && (oauthConnected || authRequired || server.oauthConfigured || !hasAuthHeader);
+                const canOAuth = server.disabled !== true && server.transport === "http" && Boolean(server.url) && !server.error && (oauthConnected || authRequired || server.oauthConfigured || !hasAuthHeader);
                 const workspaceNeedsApproval = server.source === "workspace" && Boolean(mcpApproval?.hasWorkspaceConfig && !mcpApproved);
                 return (
-                  <li key={`${server.source}:${server.name}`} className="extension-card">
+                  <li key={`${server.source}:${server.name}`} className={`extension-card${server.disabled === true ? " off" : ""}`}>
                     <ExtensionThumb kind="mcp" id={server.name} size={32} />
                     <span className="extension-copy">
-                      <span className="extension-name">{server.name}<span className="picker-tag">{server.source === "workspace" ? "Workspace" : "Home"}</span><span className="picker-tag">{server.transport}</span>{tools != null ? <span className="picker-tag">{tools} tool{tools === 1 ? "" : "s"}</span> : null}{oauthConnected ? <span className="picker-tag">Signed in</span> : null}{authRequired && !oauthConnected ? <span className="picker-tag warm">Sign in needed</span> : null}{server.error ? <span className="picker-tag warm">Needs attention</span> : null}</span>
+                      <span className="extension-name">{server.name}<span className="picker-tag">{server.source === "workspace" ? "Workspace" : "Home"}</span><span className="picker-tag">{server.transport}</span>{server.disabled === true ? <span className="picker-tag">Off</span> : tools != null ? <span className="picker-tag">{tools} tool{tools === 1 ? "" : "s"}</span> : null}{oauthConnected ? <span className="picker-tag">Signed in</span> : null}{authRequired && !oauthConnected ? <span className="picker-tag warm">Sign in needed</span> : null}{server.error ? <span className="picker-tag warm">Needs attention</span> : null}</span>
                       <span className="extension-meta">{mcpServerSummary(server)}</span>
                       {server.error ? <span className="extension-meta mcp-error">{server.error}</span> : null}
                     </span>
@@ -496,6 +526,15 @@ export function ExtensionsView({ onOpenThreads, embedded = false }: { onOpenThre
                       ) : (
                         <button type="button" className="ghost-btn small" disabled={mcpConsentBusy || mcpRowBusy === server.name || mcpOAuthBusy === server.name || workspaceNeedsApproval} title={workspaceNeedsApproval ? "Approve MCP startup first." : `Sign in to ${server.name}`} onClick={() => void signInMcpOAuth(server)}>{mcpOAuthBusy === server.name ? "Starting…" : "Sign in"}</button>
                       )) : null}
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={server.disabled !== true}
+                        aria-label={`${server.disabled === true ? "Turn on" : "Turn off"} ${server.name}`}
+                        className="toggle"
+                        disabled={mcpConsentBusy || mcpRowBusy === server.name}
+                        onClick={() => void setMcpServerDisabled(server)}
+                      ><i /></button>
                       <button type="button" className="ghost-btn small" disabled={mcpConsentBusy || mcpRowBusy === server.name} title={`Remove ${server.name}`} onClick={() => void removeMcpServer(server)}>{mcpRowBusy === server.name ? "Removing…" : "Remove"}</button>
                     </span>
                   </li>

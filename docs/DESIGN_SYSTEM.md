@@ -1290,7 +1290,10 @@ description, its skills and commands as chips (not-installed ones dimmed),
 its servers, notes, an Author/Source/Commit/License/Folder list, and **View on
 GitHub**, **Fetch latest** and **Remove** (`danger-text`). **Sources** rows use
 the same facts line (plugins · Refreshed …) with Browse and refresh and remove
-icon buttons.
+icon buttons. Installed skill and MCP server rows carry the same switch:
+turning one off leaves it installed, shows an **Off** tag, dims the thumbnail
+and copy to 55%, and hides its **Use** button (skills) or sign-in actions
+(servers) until it is switched back on.
 
 ### Prompt rail
 
