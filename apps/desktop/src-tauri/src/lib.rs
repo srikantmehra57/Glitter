@@ -356,6 +356,13 @@ fn track_pending(state: &AppState, id: &str, method: &str, grant_id: Option<Stri
     Ok(())
 }
 
+/// Verbs whose responses carry session ids that must be bound to the call's
+/// grant. A fork's new id is bound here too: without it the fork could never
+/// be resumed, and edit-and-resend would fail with "Thread is not open".
+fn binds_sessions(method: &str) -> bool {
+    matches!(method, "startSession" | "resumeSession" | "forkSession" | "listSessions")
+}
+
 /// Drop a tracked call that never made it to the bridge, so a retry with the
 /// same renderer id is not refused as a duplicate.
 fn untrack_pending(state: &AppState, id: &str) {
@@ -1296,7 +1303,7 @@ fn bridge_request_impl<R: Runtime>(state: &AppState, app: &AppHandle<R>, id: Str
             require_session(state, session_id)?;
         }
     }
-    let tracked = matches!(method.as_str(), "startSession" | "resumeSession" | "listSessions");
+    let tracked = binds_sessions(&method);
     if tracked {
         track_pending(state, &id, &method, call_grant)?;
     }
@@ -6419,6 +6426,7 @@ mod tests {
         let grant = mint_grant_id();
         state.grants.lock().unwrap().insert(grant.clone(), PathBuf::from("/tmp"));
         state.sessions.lock().unwrap().insert("s-src".into(), grant.clone());
+        assert!(binds_sessions("forkSession"), "a fork's response must be tracked so its id gets bound");
         track_pending(&state, "call-fork", "forkSession", Some(grant.clone())).expect("track");
         snoop_bridge_response(&state, &json!({ "id": "call-fork", "ok": true, "result": { "sessionId": "s-fork" } }));
         assert_eq!(state.sessions.lock().unwrap().get("s-fork"), Some(&grant));

@@ -3277,7 +3277,9 @@ export const useAppStore = create<AppStore>((set, get) => ({
       }
       if (!sessionId) return false;
       const thread = get().threads.find((item) => item.sessionId === sessionId);
-      if (!thread?.opened && !get().preview) throw new Error("Thread is not open. Select it again to reconnect before sending.");
+      // Say why it did not open when the open attempt recorded a reason: the
+      // generic line hid a fork that the native side had refused to bind.
+      if (!thread?.opened && !get().preview) throw new Error(thread?.error || "Thread is not open. Select it again to reconnect before sending.");
       await get().applyHarnessRules();
       await get().applyHarnessLimits();
       await get().applyHarnessHooks();
