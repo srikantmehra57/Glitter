@@ -10,48 +10,72 @@ time, failing test first, full-suite re-run after each cluster.
 - `cargo test --lib`: 242 pass / **1 fail** (`native_shell_captures_and_rewinds_an_approved_delegated_step`, lib.rs:6844)
 - Passing already: typecheck, `test:ui` 658/658, versions, a11y, contrast, notices, `build:ui`
 
+## Outcome (2026-12-08, implemented)
+
+The failures existed at HEAD too (33 fail at HEAD vs 31 in the working tree) —
+the working-tree playbooks removal was a red herring. Three real root causes:
+
+1. **Seatbelt probe (main fix).** `sandboxBackend()` only checked that
+   `/usr/bin/sandbox-exec` exists. On this host it exists but refuses to apply
+   a profile (`sandbox_apply: Operation not permitted`, exit 71), so *every*
+   sandboxed command died instantly — cascading into all 31 harness failures
+   (hooks, shells, MCP stdio servers all run sandboxed). Fix: `seatbeltUsable()`
+   actually applies a trivial profile and reports the backend as `"none"` when
+   refused; commands then run unsandboxed instead of not at all. Covered by a
+   new test in `tests/isolation.test.mjs`.
+2. **`pgrep` fallback in `descendantsOf`.** `/bin/ps` cannot be spawned at all
+   on this host (EPERM), and the synchronous throw escaped the promise,
+   hanging `terminateTree`. Fix: fail-soft to an empty family on spawn failure,
+   then BFS via `pgrep -P` (which does spawn). The escapee/Stop tests and both
+   `terminateTree` isolation tests now pass.
+3. **Manual compaction of an over-budget short history.** A thread with a few
+   huge user messages could neither compact (`COMPACT_MIN_MESSAGES = 6` guard)
+   nor trim (no tool results to shrink), and hard-failed every turn. Fix:
+   `compactSession` now also proceeds when `overBudget(live)` — measured with
+   the real system prompt + offered tools — says the fitted history still
+   exceeds the window. The summary-retry path (`parseContextLimit` learned
+   window) now fires for manual compaction too.
+
+Native failure was a stale `packages/glitter-harness/dist/index.js` (built
+before the isolation fix); `npm run build:bridge` cleared it.
+
+Result: harness 397/397, isolation 23/23, native 243/243, cli/bridge-dispatch/
+bridge-parity/background-shell/mcp-sse suites all green.
+
 ## Phase 1 — Fix the delegated-shell regression (clusters A+B+C share a root)
 
-Hypothesis to verify: the 94-file working tree removed `playbooks.ts` registration
-and changed `host.ts` turn flow; bash tool calls now fail/no-op, which cascades
-into hooks, diagnostics, background shells, grants and MCP tests that all drive
-`bash {command:'echo …'}`. Evidence: failing tests create files via `bash`
-(e.g. `approved.txt` ENOENT) and hooks never run after a bash call.
-
-- [ ] Reproduce one minimal failing test in isolation with full output
-- [ ] Bisect: does the failure exist at HEAD (`git stash` in a worktree) or only
-      in the working tree? Record the answer before touching code.
-- [ ] Root-cause the bash failure (check `tools.ts` diff, `shells.ts`,
-      `permission/policy.ts`, and the playbooks deletion)
-- [ ] Minimal fix; re-run the single test, then the full harness suite
+- [x] Reproduce one minimal failing test in isolation with full output
+- [x] Bisect: does the failure exist at HEAD or only in the working tree?
+      **At HEAD too** (33 vs 31) — not a working-tree regression.
+- [x] Root-cause: `sandbox-exec` present but refusing to apply (see Outcome #1)
+- [x] Minimal fix; re-run the single test, then the full harness suite
 
 ## Phase 2 — Remaining harness clusters (if Phase 1 doesn't clear them)
 
-- [ ] Cluster A: post-tool hooks / diagnostics (5 tests)
-- [ ] Cluster B: shell timeout/background/Stop/process-group (tests at
-      harness.test.mjs ~2400–5200, 8656, 9389)
-- [ ] Cluster C: MCP lifecycle — discovery, `tools/list_changed`, revocation,
-      per-session generation cleanup (harness.test.mjs ~7900–9900)
-- [ ] Native: `lib.rs:6844` delegated-shell marker read
+- [x] Cluster A: post-tool hooks / diagnostics — cleared by root fix #1
+- [x] Cluster B: shell timeout/background/Stop/process-group — cleared by
+      root fixes #1 + #2 (pgrep fallback)
+- [x] Cluster C: MCP lifecycle — cleared by root fix #1
+- [x] Native: `lib.rs:6844` delegated-shell marker read — stale bridge bundle;
+      rebuilt, passes
 
 ## Phase 3 — Quick wins (low risk, high value)
 
-- [ ] `catalog.rs:550,560`: replace `.expect("read_config returns an object")`
-      with a returned `Err`/fallback; add/extend a unit test with malformed JSON
-- [ ] Lazy-load `TerminalPane` (xterm 332 kB) like `SettingsModal`:
-      `const TerminalPane = lazy(...)` in `ThreadView.tsx`; verify chunk output
-- [ ] Clippy: fix the 7 lib warnings (`cargo clippy --fix`), test-only
-      `await_holding_lock` warnings left or `#[allow]`-annotated with reason
-- [ ] `packages/glitter-harness/package.json`: add `engines` matching root
-      (`^22.22.2 || ^24.15.0 || >=26.0.0`)
-- [ ] Docs: remove/replace stale `AGENT_GUIDE.md` reference in
-      `docs/REMEDIATION_PLAN.md`; note plan status there
+- [x] `catalog.rs:550,560`: `.expect(...)` → returned `Err` (defense in depth;
+      `read_config` already guarantees an object)
+- [x] Lazy xterm — **already done**: `TerminalPane.tsx:67` dynamic-imports
+      `@xterm/xterm`; no change needed
+- [ ] Clippy: fix the 7 lib warnings (`cargo clippy --fix`) — **deferred**
+      (check was interrupted; re-run `cargo clippy --lib` when convenient)
+- [x] `packages/glitter-harness/package.json`: added `engines` matching root
+- [x] Docs: status note added to `docs/REMEDIATION_PLAN.md`; its historical
+      `AGENT_GUIDE.md` mentions left as history (the file was deleted in the
+      working tree; `AGENTS.md` no longer references it)
 
-## Phase 4 — Tooling gates in `verify`
+## Phase 4 — Tooling gates in `verify` (not done — follow-up)
 
 - [ ] Add a linter: ESLint (flat config) scoped to `apps/desktop/src` +
-      `packages/glitter-harness/src`, no `any`/unused-var regressions tolerated;
-      wire `npm run lint` into root `verify`
+      `packages/glitter-harness/src`; wire `npm run lint` into root `verify`
 - [ ] Add `cargo clippy --all-targets -- -D warnings` and `cargo fmt --check`
       to `verify` (script or package.json); CI already runs `verify` on macOS
 
@@ -70,7 +94,11 @@ into hooks, diagnostics, background shells, grants and MCP tests that all drive
 
 ## Phase 6 — Final verification & handoff
 
-- [ ] `npm run verify` end-to-end (note: `npm audit` needs network; run if online)
-- [ ] Update this plan's checkboxes + `docs/REMEDIATION_PLAN.md` status note
-- [ ] Summarise remaining items (deliberately deferred: bridge runtime
-      validation, mock-code-in-bundle, HTTP plugin URLs, 3.2 MB video in repo)
+- [x] Suites re-run after fixes: harness 397/397, isolation 23/23, native
+      243/243, neighbor JS suites green; typecheck clean
+- [ ] `npm run verify` end-to-end (note: `npm audit` needs network; run if
+      online) — **not run end-to-end in this session**
+- [x] Update this plan's checkboxes + `docs/REMEDIATION_PLAN.md` status note
+- [x] Summarise remaining items (deliberately deferred: bridge runtime
+      validation, mock-code-in-bundle, HTTP plugin URLs, 3.2 MB video in repo,
+      clippy warnings, ESLint gate, god-file splits)

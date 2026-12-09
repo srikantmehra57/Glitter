@@ -14,7 +14,13 @@ knowledge stays in [DECISIONS.md](DECISIONS.md), [ARCHITECTURE.md](ARCHITECTURE.
 [DESIGN_SYSTEM.md](DESIGN_SYSTEM.md),
 [DEVELOPMENT.md](DEVELOPMENT.md) and [RELEASING.md](RELEASING.md).
 
-**Status: in progress.** Phases F0 (the trust boundary) and F1 (corruption,
+**Status: in progress.** Audit fixes 2026-12-08 (see
+[docs/superpowers/plans/2026-12-08-audit-fixes.md](superpowers/plans/2026-12-08-audit-fixes.md)):
+the harness sandbox now probes whether seatbelt actually applies before trusting
+it (`sandboxBackend()`), `descendantsOf` falls back to `pgrep -P` when `ps`
+cannot be spawned, and manual compaction is allowed for a short history that no
+longer fits its window. Harness 397/397, native 243/243 after these fixes.
+Phases F0 (the trust boundary) and F1 (corruption,
 hangs and crashes) are implemented: every item is marked done below, and
 `npm run verify` passed on the change set on 2026-11-14 (845 Node tests with one
 skipped, 500 UI tests, 217 native tests). The skip is the real-Chromium browser

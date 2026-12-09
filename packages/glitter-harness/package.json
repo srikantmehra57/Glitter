@@ -7,6 +7,9 @@
   "bin": {
     "glitter": "dist/cli.js"
   },
+  "engines": {
+    "node": "^22.22.2 || ^24.15.0 || >=26.0.0"
+  },
   "scripts": {
     "build": "node scripts/build.mjs",
     "build:sidecar": "node scripts/stage-sidecar.mjs",
