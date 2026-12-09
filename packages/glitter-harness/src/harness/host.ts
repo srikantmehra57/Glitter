@@ -55,6 +55,7 @@ import { contentKey, createStuckState, observeStuck, planChecksSignal, rearmStuc
 import { READ_ONLY_TOOL_NAMES } from "./orchestrator/read.js";
 import { neutralEntries, threadBrief } from "./orchestrator/transcript.js";
 import { resolveOrchestratorTuning } from "./orchestrator/tuning.js";
+import { leanLoopPrompt } from "./leanLoop.js";
 import type {
   EffortTarget,
   OrchestratorCapability,
@@ -341,6 +342,8 @@ type RouteResolution = {
 
 type Live = {
   checklist?: ReturnType<typeof checklistItem>;
+  /** Whether this turn's system prompt carried Lean Loop, so its model calls say which style produced them. */
+  leanLoop?: boolean;
   /** The step-limit notice of a turn, re-sent once the turn ends so the reason it stopped stays in view. */
   capNotice?: { turnId: string; message: string };
   meta: SessionMeta;
@@ -546,6 +549,8 @@ export class HarnessHost {
   private userHooks: readonly UserHook[] = [];
   /** User-configured post-edit diagnostics (Settings → Agent), run in the workspace sandbox. */
   private diagnostics: DiagnosticsSettings = { enabled: false, rules: [] };
+  /** Lean Loop, the working style every model is given (Settings → Agent). On unless the user turns it off. */
+  private leanLoop = true;
   private sessions = new Map<string, Live>();
   private delegating = new Map<string, { parentId: string; controller: AbortController }>();
   private opening = new Set<string>();
@@ -1602,6 +1607,12 @@ export class HarnessHost {
     return { applied: true, limits: applied };
   }
 
+  /** Settings → Agent' working style. Takes effect from the next turn of every thread. */
+  setWorkingStyle(style: { leanLoop?: unknown }) {
+    this.leanLoop = style?.leanLoop !== false;
+    return { applied: true, leanLoop: this.leanLoop };
+  }
+
   /** Settings → Agent' post-tool hooks. Replaces the set; invalid entries are dropped. */
   setHooks(hooks: readonly UserHook[]) {
     const cleaned: UserHook[] = [];
@@ -2200,7 +2211,9 @@ export class HarnessHost {
    */
   private emitCall(live: Live, call: Json) {
     if (live.muted) return;
-    this.emit("modelCall", { sessionId: live.meta.sessionId, turnId: live.turnId, call });
+    // Tagged so the app can compare turns with and without Lean Loop on the user's own threads.
+    const tagged = live.leanLoop === undefined || (call && typeof call === "object" && !Array.isArray(call) && "leanLoop" in call) ? call : { ...(call as Record<string, Json>), leanLoop: live.leanLoop };
+    this.emit("modelCall", { sessionId: live.meta.sessionId, turnId: live.turnId, call: tagged });
   }
 
   private mintTurnId() {
@@ -2526,6 +2539,7 @@ export class HarnessHost {
    * Read once per turn so a mid-turn edit of AGENTS.md does not bust the cache on the next step.
    */
   private async systemPrompt(live: Live, turn: TurnContributions): Promise<SystemPrompt> {
+    live.leanLoop = this.leanLoop;
     let rules = "";
     let rulesFile = "AGENTS.md";
     // A repository's own instructions reach the model only once the user has
@@ -2542,6 +2556,8 @@ export class HarnessHost {
       `You are ${HARNESS_NAME}, a coding agent working in the user's local workspace through tools. You are running inside a desktop app; the user sees your tool calls and replies as they happen.`,
       `Workspace root: ${live.meta.workspaceRoot}. Platform: ${platform()}.`,
       ...turn.prompt.stable,
+      // Every model and provider, delegated runs and Orchestrator roles included, gets the same working style.
+      this.leanLoop ? (live.meta.delegation ? leanLoopPrompt(this.limits.maxSubagentSteps ?? MAX_DELEGATED_STEPS) : leanLoopPrompt(this.limits.maxSteps ?? MAX_STEPS, true)) : "",
       "Paths are relative to the workspace root. Tools cannot reach outside it, and the shell cannot write outside it.",
       "The user may refuse a tool call; if so, adjust instead of retrying the same call. Never claim to have run or changed something you did not.",
       "Reply in concise Markdown. When you finish, summarise what changed and anything left to do.",

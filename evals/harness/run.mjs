@@ -18,7 +18,7 @@ import { runProtocolProbes } from "./probes.mjs";
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
 
 function optionsOf(args) {
-  const options = { validate: false, list: false, dry: false, probes: false, help: false, yes: false, model: "", effort: "", tasks: [], unsupported: [], runs: 1, maxCalls: 24, maxTokens: 1_000_000, maxUsd: 1, outputTokens: 2048, timeoutMs: 60_000, totalMs: 600_000, out: "" };
+  const options = { validate: false, list: false, dry: false, probes: false, help: false, yes: false, model: "", effort: "", tasks: [], unsupported: [], leanLoop: true, runs: 1, maxCalls: 24, maxTokens: 1_000_000, maxUsd: 1, outputTokens: 2048, timeoutMs: 60_000, totalMs: 600_000, out: "" };
   const numbers = { "--runs": "runs", "--max-calls": "maxCalls", "--max-tokens": "maxTokens", "--max-usd": "maxUsd", "--output-tokens": "outputTokens", "--timeout-ms": "timeoutMs", "--total-ms": "totalMs" };
   for (const arg of args) {
     if (arg === "-h") { options.help = true; continue; }
@@ -36,6 +36,7 @@ function optionsOf(args) {
     else if (key === "--tasks") options.tasks = value.split(",").filter(Boolean);
     else if (key === "--unsupported") options.unsupported = value.split(",").filter(Boolean);
     else if (key === "--out") options.out = value;
+    else if (key === "--lean-loop" && (value === "on" || value === "off")) options.leanLoop = value === "on";
     else throw new Error("Unknown option.");
   }
   if (options.unsupported.some((id) => !CONFORMANCE_IDS.includes(id))) throw new Error("Unknown conformance capability.");
@@ -134,11 +135,13 @@ async function live(options, tasks) {
   const observer = createObserver();
   const host = new bundle.HarnessHost(observer.emit, new bundle.SessionStore(sessions), budget.fetch, { homeDir: fixtureHome, firstEventMs: 30_000, idleMs: 30_000, retryElapsedMs: 10_000 });
   host.setCredentials({ [provider]: credentials[provider] ?? { key: "" } });
+  // Lean Loop is on by default, as in the app; `--lean-loop=off` runs the same corpus without it for an A/B.
+  host.setWorkingStyle({ leanLoop: options.leanLoop });
   host.registry.register({ id: "evaluation-safety", guards: [evaluationGuard] });
   const report = {
     version: 1, startedAt: new Date().toISOString(), model: options.model, provider, effort: options.effort || "provider-default", runtime: { platform: process.platform, arch: process.arch, node: process.version },
     limits: { maxCalls: options.maxCalls, maxTokens: options.maxTokens, maxUsd: options.maxUsd, outputTokens: options.outputTokens, timeoutMs: options.timeoutMs, totalMs: options.totalMs, price },
-    source: await sourceIdentity(), personalConfiguration: "empty", toolPolicy: "confined-file-tools-only", results: [], conformance: [],
+    source: await sourceIdentity(), personalConfiguration: "empty", toolPolicy: "confined-file-tools-only", workingStyle: { leanLoop: options.leanLoop }, results: [], conformance: [],
   };
   const out = options.out || join(ROOT, "evals/harness/reports", report.startedAt.replaceAll(":", "-").replace(/\.\d+Z$/, "Z"));
   const observed = { listed: false, textDeltas: 0, reasoningDeltas: 0, toolCalls: 0, usageCalls: 0 };
@@ -208,7 +211,7 @@ async function probes(options) {
 async function main() {
   const options = optionsOf(process.argv.slice(2));
   if (options.help) {
-    console.log("Harness evaluation: --validate | --list | --dry | --probes | --yes --model=provider/model\nOptions: --tasks=id,id --runs=N --effort=LEVEL --max-calls=N --max-tokens=N --max-usd=N --output-tokens=N --timeout-ms=N --total-ms=N --unsupported=id,id --out=DIR\n--probes runs scripted protocol checks with no provider. See evals/harness/README.md for credentials, prices and limits.");
+    console.log("Harness evaluation: --validate | --list | --dry | --probes | --yes --model=provider/model\nOptions: --tasks=id,id --runs=N --effort=LEVEL --max-calls=N --max-tokens=N --max-usd=N --output-tokens=N --timeout-ms=N --total-ms=N --unsupported=id,id --lean-loop=on|off --out=DIR\n--probes runs scripted protocol checks with no provider. See evals/harness/README.md for credentials, prices and limits.");
     return;
   }
   if (options.probes) {

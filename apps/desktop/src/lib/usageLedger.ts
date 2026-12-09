@@ -28,6 +28,10 @@ export type UsageTurn = {
   threadId: string;
   workspace: string;
   tools: Record<string, number>;
+  /** Whether the turn ran with Lean Loop; absent for turns from before it was recorded. */
+  leanLoop?: boolean;
+  /** Model calls the turn made, retries left out. */
+  steps?: number;
   /** Transient/legacy input only. V2 moves these calls into UsageLedger.calls. */
   calls?: ModelCall[];
 };
@@ -199,6 +203,8 @@ export function turnEntry(
   if (!inputTokens && !outputTokens && !Object.keys(tools).length) return null;
   const agentId = thread.agentId ?? "harness";
   const modelId = thread.config?.modelId;
+  const tagged = thread.turnCalls?.find((call) => typeof call.leanLoop === "boolean");
+  const steps = thread.turnCalls?.filter((call) => !call.attempt || call.attempt <= 1).length ?? 0;
   const calls = thread.turnCalls?.slice(-MAX_TURN_CALLS).map((call) => {
     const estimatedCost = call.estimatedCost ?? estimateCallCost(call, catalog.find((model) => model.modelId === call.modelId)?.cost);
     return estimatedCost ? { ...call, estimatedCost } : call;
@@ -218,6 +224,8 @@ export function turnEntry(
     threadId: thread.sessionId,
     workspace: thread.worktree?.path ?? thread.workspacePath,
     tools,
+    ...(tagged ? { leanLoop: tagged.leanLoop } : {}),
+    ...(steps ? { steps } : {}),
     ...(calls?.length ? { calls } : {}),
   };
 }
@@ -255,6 +263,7 @@ function asCall(value: unknown): ModelCall | null {
     durationMs: num(value.durationMs),
     ...(num(value.attempt) > 1 ? { attempt: num(value.attempt) } : {}),
     toolCalls: num(value.toolCalls),
+    ...(typeof value.leanLoop === "boolean" ? { leanLoop: value.leanLoop } : {}),
   };
 }
 
@@ -298,6 +307,8 @@ export function asLedger(raw: unknown): UsageLedger {
     threadId: String(turn.threadId ?? ""),
     workspace: String(turn.workspace ?? ""),
     tools: tools(turn.tools),
+    ...(typeof turn.leanLoop === "boolean" ? { leanLoop: turn.leanLoop } : {}),
+    ...(num(turn.steps) >= 1 ? { steps: Math.floor(num(turn.steps)) } : {}),
     calls: asCalls(turn.calls),
   }));
   const days = (Array.isArray(raw.days) ? raw.days : []).filter(isRecord).filter((day) => typeof day.day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(day.day) && typeof day.agentId === "string" && typeof day.providerId === "string").map((day): UsageDay => ({
@@ -459,4 +470,47 @@ export function groupCallUsage(calls: readonly UsageCall[], key: (call: UsageCal
 /** All plan, build, consult, review, repair and router calls for one route. */
 export function routeUsage(ledger: UsageLedger, routeId: string): CallUsageSummary {
   return summarizeCalls(ledgerCalls(ledger).filter((call) => call.routeId === routeId));
+}
+
+/** Turns each side needs before Settings shows a comparison. */
+export const LEAN_LOOP_MIN_TURNS = 5;
+
+export type LeanLoopSide = {
+  turns: number;
+  /** Medians per turn: a few very long turns must not decide the comparison. */
+  steps: number;
+  toolCalls: number;
+  inputTokens: number;
+  outputTokens: number;
+  durationMs: number;
+};
+
+export type LeanLoopImpact = { on: LeanLoopSide | null; off: LeanLoopSide | null; onTurns: number; offTurns: number };
+
+const median = (values: number[]) => {
+  if (!values.length) return 0;
+  const sorted = values.slice().sort((a, b) => a - b);
+  const middle = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+};
+
+/**
+ * Lean Loop's measured effect on the user's own recent built-in agent turns:
+ * the median turn with it on against the median turn with it off. A side is
+ * null until it has `LEAN_LOOP_MIN_TURNS` turns. Turns ask different things,
+ * so this is a guide, not a controlled test; the harness eval is that.
+ */
+export function leanLoopImpact(ledger: UsageLedger): LeanLoopImpact {
+  const measured = ledger.turns.filter((turn) => turn.agentId === "harness" && typeof turn.leanLoop === "boolean" && !turn.estimated);
+  const side = (turns: UsageTurn[]): LeanLoopSide | null => turns.length < LEAN_LOOP_MIN_TURNS ? null : {
+    turns: turns.length,
+    steps: median(turns.map((turn) => turn.steps ?? 0)),
+    toolCalls: median(turns.map((turn) => Object.values(turn.tools).reduce((sum, count) => sum + count, 0))),
+    inputTokens: median(turns.map((turn) => turn.inputTokens)),
+    outputTokens: median(turns.map((turn) => turn.outputTokens)),
+    durationMs: median(turns.map((turn) => turn.durationMs)),
+  };
+  const on = measured.filter((turn) => turn.leanLoop === true);
+  const off = measured.filter((turn) => turn.leanLoop === false);
+  return { on: side(on), off: side(off), onTurns: on.length, offTurns: off.length };
 }

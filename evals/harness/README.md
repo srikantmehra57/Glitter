@@ -80,6 +80,24 @@ errors or credentials. They are stored in the gitignored `reports/` directory
 unless `--out` is supplied. Raw workspace and session files are removed after
 the run.
 
+### Lean Loop A/B
+
+Lean Loop (Settings → Agent) is on in every run unless `--lean-loop=off` is
+given; the report records which in `workingStyle`. Run the same model, tasks,
+runs and limits twice, once each way, then compare the two reports:
+
+```sh
+npm run eval:harness -- --yes --model=anthropic/<model> --runs=3 --out=reports/lean-on
+npm run eval:harness -- --yes --model=anthropic/<model> --runs=3 --lean-loop=off --out=reports/lean-off
+node evals/harness/compare.mjs reports/lean-on/report.json reports/lean-off/report.json
+```
+
+Besides pass counts, the comparison prints each side's working style and,
+when every run reported complete usage, `work`: model calls, tool calls,
+input and output tokens and seconds per run. That is the controlled answer to
+how much Lean Loop changes; the app's own comparison uses whatever turns the
+user happened to run.
+
 ## Conformance and limits
 
 The report names model listing, text and reasoning streaming, tool calls,

@@ -533,6 +533,14 @@ struct HarnessHooksParams {
     hooks: Vec<HookParam>,
 }
 
+/// Settings → Agent's working style: whether every model gets the Lean Loop instructions.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct HarnessWorkingStyleParams {
+    agent_id: AgentId,
+    lean_loop: bool,
+}
+
 /// Settings → Models' ordered fallback chain for manual threads.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1644,6 +1652,10 @@ pub fn validate_params(method: &str, params: &Value) -> Result<Value, String> {
             }
             emit(method, &parsed)
         }
+        "harnessWorkingStyle" => {
+            let parsed: HarnessWorkingStyleParams = parse(method, body)?;
+            emit(method, &parsed)
+        }
         "harnessFallbacks" => {
             let parsed: HarnessFallbacksParams = parse(method, body)?;
             if parsed.models.len() > FALLBACKS_LIMIT {
@@ -1966,6 +1978,8 @@ mod tests {
             ("harnessDiagnostics", json!({ "agentId": "harness", "enabled": true, "rules": [] })),
             ("harnessDiagnostics", json!({ "agentId": "harness", "enabled": false, "rules": [{ "extensions": [".d.ts"], "command": "echo hi\nexit 0" }] })),
             ("harnessFallbacks", json!({ "agentId": "harness", "models": [] })),
+            ("harnessWorkingStyle", json!({ "agentId": "harness", "leanLoop": true })),
+            ("harnessWorkingStyle", json!({ "agentId": "harness", "leanLoop": false })),
             ("harnessFallbacks", json!({ "agentId": "harness", "models": ["anthropic/claude-sonnet-9", "openai/gpt-5.5"] })),
             ("orchestratorProbe", json!({ "agentId": "harness", "role": "builder", "providerId": "anthropic", "modelId": "anthropic/claude-sonnet-5" })),
             ("harnessMcpAddServer", json!({ "sessionId": "h-1", "scope": "workspace", "server": { "name": "docs", "transport": "stdio", "command": "npx", "args": ["-y", "server-filesystem", "."], "env": { "LOG_LEVEL": "warn" } } })),
@@ -2118,6 +2132,9 @@ mod tests {
         assert!(validate_params("harnessDiagnostics", &json!({ "agentId": "harness", "enabled": true, "rules": (0..13).map(|_| json!({ "extensions": [".ts"], "command": "x" })).collect::<Vec<_>>() })).is_err());
         assert!(validate_params("harnessFallbacks", &json!({ "agentId": "harness", "models": (0..6).map(|n| format!("p/m{n}")).collect::<Vec<_>>() })).is_err());
         assert!(validate_params("harnessFallbacks", &json!({ "agentId": "harness", "models": [""] })).is_err());
+        assert!(validate_params("harnessWorkingStyle", &json!({ "agentId": "harness", "leanLoop": "yes" })).is_err());
+        assert!(validate_params("harnessWorkingStyle", &json!({ "agentId": "harness" })).is_err());
+        assert!(validate_params("harnessWorkingStyle", &json!({ "agentId": "harness", "leanLoop": true, "prompt": "x" })).is_err());
         assert!(validate_params("harnessFallbacks", &json!({ "agentId": "harness", "models": ["x".repeat(201)] })).is_err());
         assert!(validate_params("harnessFallbacks", &json!({ "agentId": "harness", "models": ["bad\u{7f}id"] })).is_err());
         assert!(validate_params("harnessFallbacks", &json!({ "agentId": "harness", "models": "anthropic/x" })).is_err());

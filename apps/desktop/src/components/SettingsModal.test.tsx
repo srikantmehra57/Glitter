@@ -788,6 +788,27 @@ describe("Settings: Permissions and Agent", () => {
     await vi.waitFor(() => expect(useAppStore.getState().protectedPaths).toBeUndefined());
   });
 
+  it("turns Lean Loop off and on from the Agent page, and shows its instructions and measured effect one level down", async () => {
+    seedStore({ leanLoop: true });
+    render(<SettingsModal />);
+    const lean = screen.getByRole("switch", { name: "Lean Loop" });
+    expect(lean).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(lean);
+    await vi.waitFor(() => expect(useAppStore.getState().leanLoop).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: /Instructions and effect/ }));
+    expect(screen.getByRole("heading", { level: 2, name: "Lean Loop" })).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "Use Lean Loop" })).toHaveAttribute("aria-checked", "false");
+    const lines = within(screen.getByRole("region", { name: "What every model is told" })).getAllByRole("listitem");
+    expect(lines).toHaveLength(8);
+    expect(lines[1]).toHaveTextContent("check it once against what done means");
+    // The preview measures its demo ledger, which has turns on both sides.
+    const effect = within(screen.getByRole("region", { name: "Effect on your turns" }));
+    expect(effect.getByRole("columnheader", { name: "Change" })).toBeInTheDocument();
+    expect(effect.getByRole("rowheader", { name: "Model steps" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("switch", { name: "Use Lean Loop" }));
+    await vi.waitFor(() => expect(useAppStore.getState().leanLoop).toBe(true));
+  });
+
   it("keeps hooks and post-edit diagnostics one level down, each on its own page", () => {
     render(<SettingsModal />);
     const page = () => within(screen.getByRole("region", { name: /Agent|Hooks|Diagnostics/ }));

@@ -613,6 +613,9 @@ export function mockUsageLedger(at = Date.now()): UsageLedger {
           elapsed += durationMs;
         }
         entry.calls = calls;
+        // Two turns in three ran with Lean Loop, so its comparison has both sides in the preview.
+        entry.leanLoop = n % 3 !== 0;
+        entry.steps = count;
       }
       turns.push(entry);
     }

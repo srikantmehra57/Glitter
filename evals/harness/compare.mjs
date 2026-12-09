@@ -24,6 +24,28 @@ function samples(report) {
   return { tasks, count };
 }
 
+/**
+ * How much work the passing and failing runs took, so an A/B of a prompt
+ * change (Lean Loop on and off) shows its cost as well as its pass count.
+ * Absent when any run lacks complete usage.
+ */
+function work(report) {
+  const runs = report.results;
+  if (!runs.every((result) => result?.usage && result.usage.incomplete === false && Number.isFinite(result.usage.inputTokens) && Number.isFinite(result.usage.outputTokens)
+    && Number.isSafeInteger(result.observed?.usageCalls) && Number.isSafeInteger(result.toolCalls) && Number.isFinite(result.durationMs))) return null;
+  const sum = (pick) => runs.reduce((total, result) => total + pick(result), 0);
+  const per = (value) => Math.round((value / runs.length) * 10) / 10;
+  return {
+    modelCallsPerRun: per(sum((result) => result.observed.usageCalls)),
+    toolCallsPerRun: per(sum((result) => result.toolCalls)),
+    inputTokensPerRun: per(sum((result) => result.usage.inputTokens)),
+    outputTokensPerRun: per(sum((result) => result.usage.outputTokens)),
+    secondsPerRun: per(sum((result) => result.durationMs) / 1000),
+  };
+}
+
+const styleOf = (report) => typeof report.workingStyle?.leanLoop === "boolean" ? { leanLoop: report.workingStyle.leanLoop } : null;
+
 /** Refuse incomplete or unlike runs instead of presenting a misleading ranking. */
 export function compareHarnessReports(left, right) {
   for (const report of [left, right]) {
@@ -56,7 +78,12 @@ export function compareHarnessReports(left, right) {
   });
   const countRuns = (runs) => ({ passed: [...runs.values()].filter((status) => status === "pass").length, total: runs.size });
   const perTask = [...a.tasks.keys()].sort().map((task) => ({ task, left: countRuns(a.tasks.get(task)), right: countRuns(b.tasks.get(task)) }));
-  return { comparable: true, samplesPerTask: a.count, tasks: a.tasks.size, left: totals(a), right: totals(b), perTask };
+  const result = { comparable: true, samplesPerTask: a.count, tasks: a.tasks.size, left: totals(a), right: totals(b), perTask };
+  const [leftWork, rightWork] = [work(left), work(right)];
+  if (leftWork && rightWork) result.work = { left: leftWork, right: rightWork };
+  const [leftStyle, rightStyle] = [styleOf(left), styleOf(right)];
+  if (leftStyle || rightStyle) result.workingStyle = { left: leftStyle, right: rightStyle };
+  return result;
 }
 
 async function readReport(path) {

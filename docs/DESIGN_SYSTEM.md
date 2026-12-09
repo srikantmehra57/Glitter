@@ -1023,7 +1023,7 @@ that what the agent may do and how a run behaves each have a name to look for.
 | 1 | Appearance | Theme, Accent color, Dark style, Font; Interface zoom, Reduce motion; sidebar Density, Translucency, Tint; Thinking animation | — |
 | 2 | Models | Providers; Default model and Reasoning effort for new threads | A provider's page · Add a provider · Connect · Fallback models · Orchestrator · Web search |
 | 2 | Permissions | Approvals for new threads; Trust this workspace | Protected files · Allow & deny rules |
-| 2 | Agent | Spend cap per thread | Run limits · Memory · Hooks · Diagnostics |
+| 2 | Agent | Lean Loop; Spend cap per thread | Lean Loop · Run limits · Memory · Hooks · Diagnostics |
 | 2 | Extensions | Discover, Installed, Sources | (the extension's own detail) |
 | 3 | Usage | Tokens and estimated spend on this Mac | — |
 | 3 | About | Version, status, help and privacy | — |
@@ -1207,7 +1207,16 @@ diagnostics, saving a connection and similar confirmations use the same toast.
   deny rules › (a scope picker for all workspaces or one, **Always allow** and
   **Never allow** chip lists that refuse invalid patterns, and **How to write a
   rule**).
-- **Agent**: **Limits** — Spend cap per thread inline, and Run limits › (steps
+- **Agent**: **Working style** — the Lean Loop switch inline (on by default:
+  the eight instructions every provider and model gets in its cached prompt),
+  and Instructions and effect › (the switch again; **What every model is
+  told**, a numbered list that dims to tertiary while it is off; **Effect on
+  your turns**, a table of the median turn with it on and off — model steps,
+  tool calls, output and input tokens, time, with the change in ink and the
+  turns measured beneath — measured from the user's own recent built-in agent
+  turns. Until each side has five turns it shows how many it has and four
+  bolded lines on what to expect instead of numbers. The footer always says it
+  is a guide, not a controlled test.) **Limits** — Spend cap per thread inline, and Run limits › (steps
   per turn and per delegated run, approval expiry, the retry budget).
   **Memory and automation** — Memory › (saved memories by scope, a form to add
   one, and clearing a scope after a confirmation), Hooks › and Diagnostics ›.

@@ -69,6 +69,7 @@ export class HarnessHost {
   async setApprovalMode(sessionId, mode) { return { mode }; }
   setPermissionRules(rules, protectedPaths, workspaceRoot) { return { rules, protectedPaths, workspaceRoot }; }
   setHooks(hooks) { return { hooks }; }
+  setWorkingStyle(style) { return { applied: true, leanLoop: style.leanLoop !== false }; }
   setDiagnostics(settings) { return { ...settings, rules: settings.rules.filter((rule) => Array.isArray(rule.extensions) && typeof rule.command === 'string') }; }
   async memoryList(options) { return { op: 'list', options }; }
   async memorySave(options) { return { op: 'save', options }; }
@@ -494,6 +495,13 @@ test('post-edit diagnostics keep only rules with extensions and a command', asyn
     ] });
     assert.equal(response.result.enabled, true);
     assert.deepEqual(response.result.rules, [{ extensions: ['.ts'], command: 'npm run typecheck' }]);
+  });
+});
+
+test('working style passes Lean Loop through and keeps it on unless it is explicitly off', async () => {
+  await withBridge(async (bridge) => {
+    assert.deepEqual((await bridge.request('harnessWorkingStyle', { leanLoop: false })).result, { applied: true, leanLoop: false });
+    assert.deepEqual((await bridge.request('harnessWorkingStyle', { leanLoop: 'no' })).result, { applied: true, leanLoop: true });
   });
 });
 

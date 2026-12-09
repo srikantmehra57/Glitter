@@ -233,6 +233,8 @@ export type SettingsPolicy = {
   hooks: UserHook[];
   diagnostics: DiagnosticsSettings;
   fallbacks: string[];
+  /** Lean Loop, the working style every model gets. On unless the settings turn it off. */
+  leanLoop: boolean;
   /** Human-readable reasons an entry was dropped, for a reload notice. */
   skipped: string[];
 };
@@ -261,6 +263,7 @@ export function normalizeSettingsPolicy(raw: unknown): SettingsPolicy {
     hooks,
     diagnostics,
     fallbacks,
+    leanLoop: source.leanLoop !== false,
     skipped: [
       skipped(source.harnessRules, rules.length, "rule"),
       savedScopes > Object.keys(workspaceRules).length ? `${savedScopes - Object.keys(workspaceRules).length} workspace rule scope(s) skipped` : null,

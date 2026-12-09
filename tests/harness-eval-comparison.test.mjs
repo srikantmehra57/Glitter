@@ -55,6 +55,25 @@ test("equal aggregate counts do not hide task-level regressions and output is or
   ]);
 });
 
+test("a Lean Loop A/B reports each side's working style and the work its runs took", () => {
+  const left = report();
+  const right = report();
+  left.workingStyle = { leanLoop: true };
+  right.workingStyle = { leanLoop: false };
+  const run = (calls, tools, input, output, ms) => ({ usage: { inputTokens: input, outputTokens: output, incomplete: false }, observed: { usageCalls: calls }, toolCalls: tools, durationMs: ms });
+  left.results = left.results.map((result) => ({ ...result, ...run(3, 2, 1000, 200, 10_000) }));
+  right.results = right.results.map((result) => ({ ...result, ...run(5, 4, 1600, 500, 20_000) }));
+  const result = compareHarnessReports(left, right);
+  assert.equal(result.comparable, true);
+  assert.deepEqual(result.workingStyle, { left: { leanLoop: true }, right: { leanLoop: false } });
+  assert.deepEqual(result.work, {
+    left: { modelCallsPerRun: 3, toolCallsPerRun: 2, inputTokensPerRun: 1000, outputTokensPerRun: 200, secondsPerRun: 10 },
+    right: { modelCallsPerRun: 5, toolCallsPerRun: 4, inputTokensPerRun: 1600, outputTokensPerRun: 500, secondsPerRun: 20 },
+  });
+  right.results[0].usage.incomplete = true;
+  assert.equal(compareHarnessReports(left, right).work, undefined, "a run without complete usage leaves the work out rather than understating it");
+});
+
 test("comparison refuses different settings and missing identity", () => {
   for (const change of [
     (r) => { r.model = "another/model"; },

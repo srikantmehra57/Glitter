@@ -360,6 +360,8 @@ function mockBridge(method: string, params: Record<string, unknown>): unknown {
       return { applied: true, rules: Array.isArray(params.rules) ? params.rules.length : 0 };
     case "harnessFallbacks":
       return { fallbacks: Array.isArray(params.models) ? params.models : [] };
+    case "harnessWorkingStyle":
+      return { applied: true, leanLoop: params.leanLoop !== false };
     case "deleteSession":
       return { deleted: true };
     case "setSessionMetadata":

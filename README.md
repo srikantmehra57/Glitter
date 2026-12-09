@@ -302,6 +302,24 @@ Coding agents should start with [AGENTS.md](AGENTS.md).
   into that script.
 - **Leftover data.** Uninstalling leaves local data behind (see below).
 
+## Lean Loop
+
+Every provider and model the built-in agent drives gets one working style,
+**Lean Loop**, in its cached system prompt: work from the goal and what done
+means, check finished work once instead of re-checking it, keep reasoning out
+of replies, prefer general tools, delegate only when it pays, plan to the
+turn's real step budget instead of stopping early, and treat IMPORTANT or
+MUST as no reason for extra checks. It follows Anthropic's guidance for
+agent harnesses on Claude Opus 5.5 (*Unhobbling agent harnesses*). A
+project's `AGENTS.md` comes after it and wins where they differ.
+
+It is on by default. Settings → Agent → **Lean Loop** turns it off, and
+**Instructions and effect** lists the lines and compares your own recent
+turns with it on and off (median steps, tool calls, tokens and time) once
+each side has five. For a controlled comparison, run the harness eval both
+ways (`--lean-loop=off`; see `evals/harness/README.md`). The CLI reads
+`"leanLoop": false` from the same settings file.
+
 ## Unattended runs
 
 Settings → Agent → **Run limits** sets how many steps one turn and one

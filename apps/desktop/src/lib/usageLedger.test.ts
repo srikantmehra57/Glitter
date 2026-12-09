@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { asLedger, compact, dayKey, dayStart, EMPTY_LEDGER, groupCallUsage, groupUsage, ledgerCalls, ledgerSlices, MAX_CALL_TURNS, MAX_TURN_CALLS, providerOf, recordTurn, RECENT_DAYS, routeUsage, summarizeCalls, totalsSince, turnEntry, type UsageCall, type UsageLedger, type UsageTurn } from "./usageLedger";
+import { asLedger, compact, dayKey, dayStart, EMPTY_LEDGER, groupCallUsage, groupUsage, LEAN_LOOP_MIN_TURNS, leanLoopImpact, ledgerCalls, ledgerSlices, MAX_CALL_TURNS, MAX_TURN_CALLS, providerOf, recordTurn, RECENT_DAYS, routeUsage, summarizeCalls, totalsSince, turnEntry, type UsageCall, type UsageLedger, type UsageTurn } from "./usageLedger";
 import type { ModelCall, Thread } from "./types";
 
 const DAY = 86_400_000;
@@ -217,5 +217,30 @@ describe("turnEntry", () => {
   it("skips a turn with nothing to count", () => {
     expect(turnEntry(thread({ turnStats: { turnId: "t9", durationMs: 1 } }), NOW)).toBeNull();
     expect(turnEntry(thread({ turnStats: undefined }), NOW)).toBeNull();
+  });
+});
+
+describe("leanLoopImpact", () => {
+  const thread = (calls: ModelCall[]) => ({ sessionId: "s1", agentId: "harness" as const, config: { modelId: "anthropic/claude-sonnet-5" }, turnStats: { turnId: "t1", inputTokens: 1_000, outputTokens: 200, durationMs: 1_000 }, items: [], workspacePath: "/repo", turnCalls: calls }) as unknown as Parameters<typeof turnEntry>[0];
+
+  it("tags a turn with its calls' Lean Loop state and counts steps without retries", () => {
+    const entry = turnEntry(thread([call({ leanLoop: true }), call({ leanLoop: true, attempt: 2 }), call({ leanLoop: true })]), NOW);
+    expect(entry).toMatchObject({ leanLoop: true, steps: 2 });
+    const stored = asLedger({ version: 2, turns: [entry], days: [], calls: [] });
+    expect(stored.turns[0]).toMatchObject({ leanLoop: true, steps: 2 });
+    expect(turnEntry(thread([call()]), NOW)?.leanLoop, "an untagged call leaves the turn out of the comparison").toBeUndefined();
+  });
+
+  it("compares median turns once each side has enough of them", () => {
+    const side = (leanLoop: boolean, count: number, steps: number, output: number) => Array.from({ length: count }, (_, index) => turn({ key: `${leanLoop}:${index}`, leanLoop, steps, outputTokens: output + index, tools: { bash: steps } }));
+    const ledger: UsageLedger = { ...EMPTY_LEDGER, turns: [...side(true, LEAN_LOOP_MIN_TURNS, 3, 100), ...side(false, LEAN_LOOP_MIN_TURNS - 1, 6, 400)] };
+    const early = leanLoopImpact(ledger);
+    expect(early.on?.turns).toBe(LEAN_LOOP_MIN_TURNS);
+    expect(early.off).toBeNull();
+    expect(early.offTurns).toBe(LEAN_LOOP_MIN_TURNS - 1);
+
+    const full = leanLoopImpact({ ...ledger, turns: [...ledger.turns, turn({ key: "off:last", leanLoop: false, steps: 6, outputTokens: 404, tools: { bash: 6 } }), turn({ key: "estimated", leanLoop: false, steps: 90, estimated: true }), turn({ key: "acp", agentId: "opencode", leanLoop: false, steps: 90 })] });
+    expect(full.on).toMatchObject({ steps: 3, toolCalls: 3, outputTokens: 102 });
+    expect(full.off).toMatchObject({ turns: LEAN_LOOP_MIN_TURNS, steps: 6, outputTokens: 402 });
   });
 });

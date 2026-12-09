@@ -10850,6 +10850,30 @@ test('HarnessHost shares project memory across worktrees, preserves stable cache
   await hostB.stop();
 });
 
+test('Lean Loop rides every turn prompt until it is switched off, and tags model calls with its state', async () => {
+  const root = await workspace();
+  await writeFile(join(root, 'AGENTS.md'), 'Project rule: tabs, never spaces.');
+  const { instance, events } = host(anthropicStub([]).fetchImpl, new SessionStore(await seededStore()));
+  const { sessionId } = await instance.startSession({ workspaceRoot: root, modelId: 'anthropic/claude-sonnet-9' });
+  const live = instance.sessions.get(sessionId);
+  const turn = instance.registry.snapshot({ sessionId, turnId: 'lean-loop', workspaceRoot: root, mode: 'build', delegationDepth: 0, workspaceTrusted: true });
+  instance.setLimits({ maxSteps: 120 });
+  const on = await instance.systemPrompt(live, turn);
+  assert.match(on.stable, /Lean Loop \(the user's working style for this agent\): This turn has a budget of 120 model steps, renewed while it keeps making progress\./);
+  assert.match(on.stable, /check it once against what done means/);
+  assert.ok(on.stable.indexOf('Lean Loop') < on.stable.indexOf('Project rule: tabs'), 'project rules come after Lean Loop, so AGENTS.md wins');
+  assert.doesNotMatch(on.volatile, /Lean Loop/, 'the style stays in the cached prefix');
+  instance.emitCall(live, { callId: 'c-on', providerId: 'anthropic', modelId: 'anthropic/claude-sonnet-9' });
+
+  assert.deepEqual(instance.setWorkingStyle({ leanLoop: false }), { applied: true, leanLoop: false });
+  const off = await instance.systemPrompt(live, turn);
+  assert.doesNotMatch(off.stable, /Lean Loop/);
+  instance.emitCall(live, { callId: 'c-off', providerId: 'anthropic', modelId: 'anthropic/claude-sonnet-9' });
+  const tags = events.filter((event) => event.event === 'modelCall').map((event) => [event.payload.call.callId, event.payload.call.leanLoop]);
+  assert.deepEqual(tags, [['c-on', true], ['c-off', false]]);
+  assert.deepEqual(instance.setWorkingStyle({}), { applied: true, leanLoop: true }, 'anything but an explicit false keeps it on');
+});
+
 test('turn prompts carry project guidance only for trusted workspaces', async () => {
   const root = await workspace();
   await writeFile(join(root, 'AGENTS.md'), 'Project rule: tabs, never spaces.');

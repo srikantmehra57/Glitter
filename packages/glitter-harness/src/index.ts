@@ -568,6 +568,8 @@ async function dispatchHarness(method: string, params: Record<string, unknown>) 
           .filter((entry) => typeof entry?.command === "string" && Array.isArray(entry.extensions))
           .map((entry) => ({ extensions: (entry.extensions as unknown[]).filter((extension): extension is string => typeof extension === "string"), command: entry.command as string })) : [],
       });
+    case "harnessWorkingStyle":
+      return harness.setWorkingStyle({ leanLoop: params.leanLoop !== false });
     case "harnessFallbacks":
       return harness.setFallbacks(
         Array.isArray(params.models) ? (params.models as unknown[]).filter((value): value is string => typeof value === "string") : [],

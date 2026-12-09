@@ -101,6 +101,8 @@ let harnessDiagnosticsQueue: Promise<void> = Promise.resolve();
 /** The fallback chain the running bridge was last told. A new process starts with none. */
 let harnessFallbacksApplied: string | null = null;
 let harnessFallbacksQueue: Promise<void> = Promise.resolve();
+let harnessWorkingStyleApplied: string | null = null;
+let harnessWorkingStyleQueue: Promise<void> = Promise.resolve();
 const deletingThreads = new Set<string>();
 /**
  * The newest agent detection still running. The UI no longer waits for it at
@@ -552,6 +554,7 @@ type AppStore = Settings & {
   harnessDiagnosticsError: string | null;
   /** Fallback models the bridge could not apply at the last call. */
   harnessFallbacksError: string | null;
+  harnessWorkingStyleError: string | null;
   /** Tell the harness host the saved limits. Never rejects: a send proceeds with the previous limits. */
   applyHarnessLimits: (force?: boolean) => Promise<void>;
   /** Tell the harness host the saved rules. Rejects so a thread cannot run without them. */
@@ -562,6 +565,8 @@ type AppStore = Settings & {
   applyHarnessDiagnostics: (force?: boolean) => Promise<void>;
   /** Tell the harness host the saved fallback chain. Never rejects: a send proceeds with the previous chain. */
   applyHarnessFallbacks: (force?: boolean) => Promise<void>;
+  /** Send Lean Loop's on/off to the Harness; every model gets it from its next turn. */
+  applyHarnessWorkingStyle: (force?: boolean) => Promise<void>;
   refreshDetection: () => Promise<void>;
   startHost: (restart?: boolean) => Promise<void>;
   chooseProject: () => Promise<void>;
@@ -1377,6 +1382,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   harnessHooksError: null,
   harnessDiagnosticsError: null,
   harnessFallbacksError: null,
+  harnessWorkingStyleError: null,
   catalogEntries: [],
   catalogSkillsRoot: null,
   catalogLoading: false,
@@ -1571,6 +1577,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const hooksUpdate = "harnessHooks" in patch ? get().applyHarnessHooks(true) : null;
     const diagnosticsUpdate = "harnessDiagnostics" in patch ? get().applyHarnessDiagnostics(true) : null;
     const fallbacksUpdate = "harnessFallbacks" in patch ? get().applyHarnessFallbacks(true) : null;
+    const workingStyleUpdate = "leanLoop" in patch ? get().applyHarnessWorkingStyle(true) : null;
     const settings = settingsFields(get());
     applyTheme(settings);
     // A failed write must not reject into a `void` call site (which would leave
@@ -1584,7 +1591,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     if ("shortcutOverrides" in patch) void setMenuShortcuts(menuAccelerators(settings.shortcutOverrides ?? {})).catch((error) => log.warn("shortcuts.menu_failed", { error: message(error) }));
     if (rulesUpdate) await rulesUpdate;
     if (limitsUpdate) await limitsUpdate;
-    await Promise.all([hooksUpdate, diagnosticsUpdate, fallbacksUpdate]);
+    await Promise.all([hooksUpdate, diagnosticsUpdate, fallbacksUpdate, workingStyleUpdate]);
     // Only the workspace draft shows the chips. A toggle from an open thread
     // must not start a suggestion turn in the background.
     if (patch.suggestionsEnabled === true && get().selectedSessionId == null && !get().restoringSession) void get().refreshSuggestions(true);
@@ -1743,6 +1750,33 @@ export const useAppStore = create<AppStore>((set, get) => ({
     };
     const operation = harnessFallbacksQueue.then(apply);
     harnessFallbacksQueue = operation;
+    await operation;
+  },
+
+  applyHarnessWorkingStyle: async (force = false) => {
+    if (get().preview) return;
+    if (force) harnessWorkingStyleApplied = null;
+    const apply = async () => {
+      try {
+        for (;;) {
+          const generation = harnessRulesGeneration;
+          const leanLoop = get().leanLoop !== false;
+          const signature = String(leanLoop);
+          if (harnessWorkingStyleApplied === signature) return;
+          await bridge("harnessWorkingStyle", { agentId: "harness", leanLoop });
+          if (generation !== harnessRulesGeneration) throw new Error("The agent connection restarted while applying the working style.");
+          harnessWorkingStyleApplied = signature;
+          if (String(get().leanLoop !== false) !== signature) continue;
+          set({ harnessWorkingStyleError: null });
+          return;
+        }
+      } catch (error) {
+        harnessWorkingStyleApplied = null;
+        set({ harnessWorkingStyleError: sentenceAfter(describeError("Could not apply Lean Loop", error), "Open threads may still use the previous working style.") });
+      }
+    };
+    const operation = harnessWorkingStyleQueue.then(apply);
+    harnessWorkingStyleQueue = operation;
     await operation;
   },
 
@@ -3024,6 +3058,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       await get().applyHarnessHooks();
       await get().applyHarnessDiagnostics();
       await get().applyHarnessFallbacks();
+      await get().applyHarnessWorkingStyle();
       const opened = await bridge<{ agentConfig?: AgentSessionConfig; alreadyOpen?: boolean; history?: { cursor: string | null; exhausted: boolean } }>("resumeSession", { agentId: "harness", sessionId, historyLimit: TRANSCRIPT_PAGE_SIZE });
       // A reopened thread keeps the app's permission mode.
       const approvalMode = approvalModeForAgent("harness", thread.config?.approvalMode);
@@ -3118,7 +3153,9 @@ export const useAppStore = create<AppStore>((set, get) => ({
         await get().applyHarnessHooks();
         await get().applyHarnessDiagnostics();
         await get().applyHarnessFallbacks();
+        await get().applyHarnessWorkingStyle();
       await get().applyHarnessFallbacks();
+      await get().applyHarnessWorkingStyle();
         let opened: { sessionId: string; agentConfig?: AgentSessionConfig };
         try {
           opened = await bridge<{ sessionId: string; agentConfig?: AgentSessionConfig }>("startSession", { agentId, grantId: worktree?.grantId ?? workspace.grantId ?? undefined, ...(orchestrator ? { orchestrator } : { modelId: ownModel ? config.modelId : undefined, reasoningEffort: config.effort }), ...(mode ? { mode } : {}), ...(approvalMode ? { approvalMode } : {}) });
@@ -3301,6 +3338,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       await get().applyHarnessHooks();
       await get().applyHarnessDiagnostics();
       await get().applyHarnessFallbacks();
+      await get().applyHarnessWorkingStyle();
       // A leading `/selector` invokes a session skill for real: the typed
       // spelling matches the catalog verbatim (unknown stays plain text),
       // and the invocation travels as a structured skill part.
@@ -3487,6 +3525,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       await get().applyHarnessHooks();
       await get().applyHarnessDiagnostics();
       await get().applyHarnessFallbacks();
+      await get().applyHarnessWorkingStyle();
       if (!get().preview) await bridge("respondUserInput", { sessionId, userInputId, response });
       update({ userInputs: get().threads.find((item) => item.sessionId === sessionId)?.userInputs?.filter((request) => request.userInputId !== userInputId) });
     } catch (error) { update({ error: sentenceAfter(describeError("Could not respond", error), "Your answer is retained; retry or cancel the question.") }); }
@@ -4453,6 +4492,7 @@ export function bindBridgeEvents() {
       harnessHooksApplied = null;
       harnessDiagnosticsApplied = null;
       harnessFallbacksApplied = null;
+      harnessWorkingStyleApplied = null;
       // The Harness runs inside the agent process, so its exit ends every
       // session; a stopping notice comes before the exit itself.
       const exited = event === "hostExit" || event === "bridgeExit";

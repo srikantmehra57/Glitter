@@ -187,6 +187,7 @@ const BRIDGE_METHODS: &[&str] = &[
     "harnessHooks",
     "harnessDiagnostics",
     "harnessFallbacks",
+    "harnessWorkingStyle",
     "orchestratorProbe",
     "browserOpen",
     "browserControl",

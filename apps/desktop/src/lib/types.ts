@@ -562,6 +562,8 @@ export type ModelCall = {
   /** Present only on a retry, counting from 1. */
   attempt?: number;
   toolCalls: number;
+  /** Whether the turn's prompt carried Lean Loop. Absent on calls from older builds and other agents. */
+  leanLoop?: boolean;
 };
 export type ThreadOutcome = "completed" | "failed" | "cancelled" | "interrupted";
 
@@ -784,6 +786,8 @@ export type Settings = {
   spendCapUsd?: number;
   /** Ordered models tried after a manual thread's model call fails transiently. */
   harnessFallbacks?: string[];
+  /** Lean Loop: the working style every model the built-in agent drives is given. Absent means on. */
+  leanLoop?: boolean;
   /** Files the built-in agent's edits ask about in every mode and its shell cannot write. Absent means the defaults. */
   protectedPaths?: string[];
   /** Prevent the app's interactive Terminal pane from starting a shell. */
@@ -839,6 +843,7 @@ export const DEFAULT_SETTINGS: Settings = {
   harnessLimits: DEFAULT_HARNESS_LIMITS,
   spendCapUsd: 0,
   harnessFallbacks: [],
+  leanLoop: true,
   disableTerminal: false,
   notifications: true,
   editor: "default",
