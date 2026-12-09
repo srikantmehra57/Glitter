@@ -228,8 +228,8 @@ export function programName(word: string): string {
   return word.slice(word.lastIndexOf("/") + 1);
 }
 
-/** Shells that run their `-c` argument as a script. */
-const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh"]);
+/** Shells that run their `-c` argument as a script. `fish` is an interpreter in danger/grants, so it recurses here too. */
+const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish"]);
 
 /** The script inside `bash -c '…'` (or `-lc`), or undefined when the command is not that shape. */
 export function innerScript(command: SimpleCommand): string | undefined {

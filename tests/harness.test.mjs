@@ -6418,6 +6418,8 @@ test('the danger registry blocks the catastrophic and asks about the risky, thro
   assert.deepEqual(ids('rm -rf /'), ['block:rm-root', 'ask:rm-recursive']);
   assert.ok(ids('sudo rm -rf ~').includes('block:rm-root'), 'sudo is unwrapped');
   assert.ok(ids("bash -c 'rm -rf $HOME'").includes('block:rm-root'), 'a bash -c script is read too');
+  assert.ok(ids("fish -c 'rm -rf /'").includes('block:rm-root'), 'a fish -c script is read too');
+  assert.ok(ids("fish -lc 'rm -rf $HOME'").includes('block:rm-root'), 'a fish -lc script is read too');
   assert.ok(ids('echo $(date) && rm -rf /').includes('block:rm-root'), 'an unparsable script falls back to patterns');
   assert.deepEqual(ids(':(){ :|:& };:'), ['block:fork-bomb']);
   assert.ok(ids('dd if=/dev/zero of=/dev/disk2').includes('block:write-device'));
