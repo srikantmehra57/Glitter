@@ -1,4 +1,4 @@
-import { closeSync, openSync, readSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { closeSync, openSync, readSync, readdirSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
 import type { Extension, TurnContext } from "./registry.js";
 import type { ToolDefinition } from "./tools.js";
@@ -16,7 +16,7 @@ import type { ToolDefinition } from "./tools.js";
  */
 
 export type SkillScope = "project" | "user";
-export type Skill = Readonly<{ name: string; description: string; scope: SkillScope; folder: string; label: string }>;
+export type Skill = Readonly<{ name: string; description: string; scope: SkillScope; folder: string; label: string; disabled?: boolean }>;
 
 /** Nearest first: on a duplicate name the earlier root wins. */
 const ROOTS: Array<{ path: string[]; scope: SkillScope }> = [
@@ -37,6 +37,32 @@ const CONTENT_CHARS = 100_000;
 const ICON_BYTES = 256 * 1024;
 /** Where a skill keeps its own logo when `agents/openai.yaml` names none. */
 const ICON_FILES = ["assets/icon.png", "assets/logo.png", "assets/icon.svg", "assets/logo.svg", "icon.png", "logo.png"];
+
+/**
+ * A disabled skill stays installed but is never offered: a marker file in its
+ * folder, written by the Extensions toggle, so a catalog reinstall (which
+ * rewrites SKILL.md, not our marker) does not silently re-enable it and a
+ * frontmatter edit is never needed to switch it off.
+ */
+export const SKILL_DISABLED_MARKER = ".glitter-disabled";
+
+function isSkillDisabled(folder: string): boolean {
+  try { statSync(join(folder, SKILL_DISABLED_MARKER)); return true; } catch { return false; }
+}
+
+/** Write or remove a skill's disabled marker. `folder` must be a discovered skill's folder. */
+export function setSkillDisabled(folder: string, disabled: boolean): void {
+  const marker = join(folder, SKILL_DISABLED_MARKER);
+  if (disabled) writeFileSync(marker, "");
+  else {
+    try { unlinkSync(marker); } catch { /* already enabled */ }
+  }
+}
+
+/** Enabled skills only: the prompt, the `skill` tool and `/name` all share this. */
+export function enabledSkills(skills: readonly Skill[]): Skill[] {
+  return skills.filter((skill) => !skill.disabled);
+}
 
 class SkillError extends Error {
   constructor(message: string, readonly code?: string) { super(message); }
@@ -207,7 +233,12 @@ function scanRoot(base: string, scope: SkillScope, workspace: string, home: stri
     // An unchanged SKILL.md keeps its parsed skill; only new or edited files
     // are opened and parsed.
     const priorSkill = priorByFolder?.get(folder);
-    if (priorSkill && prior?.fileFingerprints.get(folder) === fileFingerprint) {
+    const disabled = isSkillDisabled(folder);
+    // The marker's mtime/size is not in the SKILL.md fingerprint (toggling a
+    // skill must not re-read its head), so a changed marker forces a reparse:
+    // when the cached flag disagrees with the marker, fall through to parse
+    // and let the fresh entry carry the new state.
+    if (priorSkill && prior?.fileFingerprints.get(folder) === fileFingerprint && (priorSkill.disabled ?? false) === disabled) {
       skills.push(priorSkill);
       continue;
     }
@@ -216,7 +247,7 @@ function scanRoot(base: string, scope: SkillScope, workspace: string, home: stri
     const name = parsed?.fields.name?.trim() || entry;
     const description = parsed?.fields.description?.trim().replace(/\s+/g, " ") ?? "";
     if (!parsed || !NAME.test(name) || !description) continue;
-    skills.push(Object.freeze({ name, description: description.slice(0, DESCRIPTION_CHARS), scope, folder, label: labelFor(folder, workspace, home) }));
+    skills.push(Object.freeze({ name, description: description.slice(0, DESCRIPTION_CHARS), scope, folder, label: labelFor(folder, workspace, home), ...(disabled ? { disabled: true } : {}) }));
   }
   return { fingerprint, skills, fileFingerprints };
 }
@@ -280,8 +311,32 @@ export function skillIcon(folder: string): string | null {
  * names would bust it. Order is the discovery order, so the stable prefix a
  * thread already cached is unchanged for the common small catalog.
  */
+export function searchSkills(skills: readonly Skill[], query: string, limit = 10): Skill[] {
+  const words = query.toLowerCase().split(/[^a-z0-9]+/).filter((word) => word.length > 1);
+  if (!words.length) return [];
+  const ranked = skills
+    .filter((skill) => !skill.disabled)
+    .map((skill) => {
+      const name = skill.name.toLowerCase();
+      const haystack = `${skill.name} ${skill.description}`.toLowerCase();
+      if (!words.every((word) => haystack.includes(word))) return undefined;
+      let score = 0;
+      for (const word of words) {
+        if (name === word) score += 4;
+        if (name.includes(word)) score += 2;
+        if (skill.description.toLowerCase().includes(word)) score += 1;
+      }
+      return { skill, score };
+    })
+    .filter((row): row is { skill: Skill; score: number } => row !== undefined)
+    .sort((a, b) => b.score - a.score || a.skill.name.localeCompare(b.skill.name));
+  return ranked.slice(0, limit).map((row) => row.skill);
+}
+
 export function catalogPrompt(skills: readonly Skill[]): string | undefined {
-  if (!skills.length) return undefined;
+  const enabled = enabledSkills(skills);
+  if (!enabled.length) return undefined;
+  skills = enabled;
   const header = [
     "Skills are instructions for particular kinds of task, kept as files. When a request matches a skill's description, load it with the skill tool before you start, then follow it. A loaded skill may name other files in its folder: read them with the same tool's file argument when you need them.",
     "This is the complete list of skills for this turn. It replaces any list of skills you saw earlier.",
@@ -305,7 +360,7 @@ export function catalogPrompt(skills: readonly Skill[]): string | undefined {
   }
   const hidden = bareNames.length - bareRows.length;
   const lines = [...described, ...bareRows];
-  if (hidden > 0) lines.push(`… and ${hidden} more skill${hidden === 1 ? "" : "s"} (omitted for size; the user can remove unused skills in Settings → Extensions).`);
+  if (hidden > 0) lines.push(`… and ${hidden} more skill${hidden === 1 ? "" : "s"} (omitted for size; search them with skill_search, or remove unused skills in Settings → Extensions).`);
   return [header, lines.join("\n")].join("\n\n");
 }
 
@@ -337,6 +392,34 @@ const attribute = (value: string) => value.replace(/&/g, "&amp;").replace(/"/g, 
 export function renderSkill(skill: Skill, content: string, file?: string): string {
   const where = `name="${attribute(skill.name)}" folder="${attribute(skill.label)}"${file ? ` file="${attribute(file)}"` : ""}`;
   return `<skill_content ${where}>\n${capped(content)}\n</skill_content>`;
+}
+
+/** Search overflow skills by name and description; only offered past the catalog bound. */
+function skillSearchTool(skills: readonly Skill[]): ToolDefinition {
+  return {
+    schema: {
+      name: "skill_search",
+      description: "Search installed skills by keyword when the turn's skill list is truncated or a needed skill is missing. Returns matching names and descriptions; load a result with the skill tool.",
+      parameters: { type: "object", properties: { query: { type: "string", description: "Keywords to match against skill names and descriptions." } }, required: ["query"] },
+    },
+    kind: "read",
+    concurrencySafe: true,
+    replay: "safe",
+    validate: (_root, input) => {
+      const query = typeof input.query === "string" ? input.query.trim() : "";
+      if (!query) return "A search query is required.";
+      if (query.length > 200) return "That search query is too long.";
+      return undefined;
+    },
+    run: (_root, input) => {
+      const query = typeof input.query === "string" ? input.query.trim() : "";
+      const matches = searchSkills(skills, query);
+      const text = matches.length
+        ? matches.map((skill) => `- ${skill.name}: ${skill.description.length > CATALOG_DESCRIPTION_CHARS ? `${skill.description.slice(0, CATALOG_DESCRIPTION_CHARS)}…` : skill.description}`).join("\n")
+        : `No skill matches "${query}". Try different keywords.`;
+      return { value: { kind: "read", path: "skill_search", lines: text, offset: 1 } };
+    },
+  };
 }
 
 /** The `skill` tool for one turn, bound to that turn's catalog. */
@@ -383,8 +466,13 @@ export function skillsExtension(homeDir: string): Extension {
       // A delegated child's profile has no skill tool, so it must not be told a
       // catalog it cannot load.
       if (context.delegationDepth > 0) return undefined;
-      const skills = catalog(context);
-      return skills.length ? skillTool(skills) : undefined;
+      const skills = enabledSkills(catalog(context));
+      if (!skills.length) return undefined;
+      // The search tool exists only when the catalog overflowed: past the
+      // bound, bare names carry no description to match on, so the model
+      // needs a way back to the full list without a bigger per-turn prompt.
+      const overflow = catalogPrompt(skills)?.includes("skill_search") ?? false;
+      return overflow ? [skillTool(skills), skillSearchTool(skills)] : skillTool(skills);
     }],
     prompt: [{ placement: "stable", text: (context) => context.delegationDepth > 0 ? undefined : catalogPrompt(catalog(context)) }],
   };
@@ -396,7 +484,7 @@ export function skillsExtension(homeDir: string): Extension {
  */
 export function expandInvocation(workspaceRoot: string, homeDir: string, workspaceTrusted: boolean, invocation: { selector: string; arguments?: string }, text: string): { display: string; content: string } {
   const wanted = invocation.selector.replace(/^\//, "").trim().toLowerCase();
-  const skill = discoverSkills(workspaceRoot, homeDir, workspaceTrusted).find((candidate) => candidate.name.toLowerCase() === wanted);
+  const skill = enabledSkills(discoverSkills(workspaceRoot, homeDir, workspaceTrusted)).find((candidate) => candidate.name.toLowerCase() === wanted);
   if (!skill) throw new SkillError(`/${invocation.selector.replace(/^\//, "")} is no longer available: the skill list changed. Pick the skill again.`, "skillNotFound");
   const args = (invocation.arguments ?? "").trim();
   const request = [args, text.trim()].filter(Boolean).join("\n\n");

@@ -95,7 +95,13 @@ async function legacyFixture(t, opening = 'ready') {
   }));
   const consent = { workspaceTrusted: true, ...await mcpConfigFingerprints(root, home) };
   return {
-    start: () => manager.ensure(root, consent, turn.sessionId),
+    // ensure queues the server; connectSession runs the (atomic) connect
+    // phase these lifecycle tests exercise — opening deadlines, teardown,
+    // per-call abort listeners on the live stream.
+    start: async () => {
+      await manager.ensure(root, consent, turn.sessionId);
+      await manager.connectSession(turn.sessionId);
+    },
     status: () => manager.status(turn.sessionId),
     tool: () => {
       const definition = manager.acquire(turn)?.byName.get(mcpToolName('legacy', 'lookup'))?.definition;

@@ -609,7 +609,7 @@ export class MemoryStore {
     }
   }
 
-  promptSummary(options: { workspaceRoot?: string; workspaceTrusted: boolean; writable: boolean }): string {
+  promptSummary(options: { workspaceRoot?: string; workspaceTrusted: boolean; writable: boolean; prompt?: string }): string {
     const globalEntries = this.listSync("global");
     const projectEntries = options.workspaceTrusted && options.workspaceRoot?.trim()
       ? this.listSync("project", options.workspaceRoot)
@@ -626,9 +626,25 @@ export class MemoryStore {
       : "Durable memory is read-only here; use `memory_search` to inspect notes.";
 
     const lines: string[] = [header];
+    // Rank against this turn's prompt when one is known: the summary bound is
+    // tight (4,000 chars, 12 entries a scope), so entries the user just asked
+    // about are worth more than the first ones saved. Same cheap keyword
+    // scoring as `memory_search`; no prompt means stored order, as before.
+    const promptTerms = (options.prompt ?? "").toLowerCase().split(/[^a-z0-9]+/).filter((term) => term.length > 1).slice(0, 16);
+    const rankForPrompt = (entries: readonly MemoryEntry[]): MemoryEntry[] => {
+      if (!promptTerms.length) return [...entries];
+      const nowMs = Date.now();
+      return [...entries]
+        .map((entry) => ({ entry, score: scoreEntry(entry, promptTerms, nowMs) }))
+        .sort((a, b) => {
+          if (b.score !== a.score) return b.score - a.score;
+          return Date.parse(b.entry.updatedAt) - Date.parse(a.entry.updatedAt);
+        })
+        .map((row) => row.entry);
+    };
     const appendGroup = (label: string, entries: readonly MemoryEntry[]) => {
       if (!entries.length) return;
-      const selected = entries.slice(0, MAX_PROMPT_ENTRIES_PER_SCOPE);
+      const selected = rankForPrompt(entries).slice(0, MAX_PROMPT_ENTRIES_PER_SCOPE);
       const groupLines = [`${label} (${entries.length} saved):`];
       for (const entry of selected) {
         const tags = entry.tags.length ? ` [${entry.tags.join(", ")}]` : "";
@@ -661,6 +677,8 @@ export class MemoryStore {
 export function memoryExtension(options: {
   store: MemoryStore;
   projectRootFor?: (context: TurnContext) => string;
+  promptFor?: (context: TurnContext) => string | undefined;
+  placementFor?: (context: TurnContext) => "stable" | "volatile";
 }): Extension {
   const { store } = options;
   const projectRoot = (context: TurnContext) => options.projectRootFor?.(context) ?? context.workspaceRoot;
@@ -838,18 +856,24 @@ export function memoryExtension(options: {
     };
   };
 
+  const summaryText = (context: TurnContext) => store.promptSummary({
+    workspaceRoot: projectRoot(context),
+    workspaceTrusted: context.workspaceTrusted,
+    writable: context.mode === "build" && context.delegationDepth === 0,
+    prompt: options.promptFor?.(context),
+  });
+  // Placement is decided per turn: ranked against the user prompt the summary
+  // changes turn to turn, so it rides volatile and leaves the cached stable
+  // prefix alone; unranked it is the old stable block. Two sections, one
+  // always-empty per turn, so `placement` stays a plain literal.
+  const stableText = (context: TurnContext) => (options.placementFor?.(context) ?? "stable") === "stable" ? summaryText(context) : undefined;
+  const volatileText = (context: TurnContext) => (options.placementFor?.(context) ?? "stable") === "volatile" ? summaryText(context) : undefined;
   return {
     id: "memory",
     tools: [searchTool, saveTool, deleteTool],
     prompt: [
-      {
-        placement: "stable",
-        text: (context) => store.promptSummary({
-          workspaceRoot: projectRoot(context),
-          workspaceTrusted: context.workspaceTrusted,
-          writable: context.mode === "build" && context.delegationDepth === 0,
-        }),
-      },
+      { placement: "stable", text: stableText },
+      { placement: "volatile", text: volatileText },
     ],
   };
 }

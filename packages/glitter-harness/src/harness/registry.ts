@@ -60,6 +60,14 @@ export type TurnContributions = Readonly<{
   context: TurnContext;
   tools: ReadonlyMap<string, ToolDefinition>;
   schemas: readonly ToolSchema[];
+  /**
+   * Merge definitions into this turn's live tables — the one sanctioned breach
+   * of the frozen snapshot, for tools that cannot exist at turn start
+   * (lazy-connected MCP servers). Publishing overwrites a same-named entry;
+   * the caller may only publish names it owns. Everything else about the
+   * snapshot stays fixed for the turn.
+   */
+  publishTools: (definitions: readonly ToolDefinition[], beforeName?: string) => void;
   guards: readonly ToolGuard[];
   prompt: Readonly<{ stable: readonly string[]; volatile: readonly string[] }>;
   runHook: <E extends HookName>(hook: E, payload: HookEvents[E]) => Promise<HookFailure[]>;
@@ -161,10 +169,32 @@ export class ExtensionRegistry {
       }
       return failures;
     };
+    // The schema array stays mutable behind the frozen object so publishTools
+    // can append; every other reader treats it as fixed for the turn.
+    const schemas: ToolSchema[] = [...tools.values()].map((definition) => definition.schema);
+    // New names insert as a group before `beforeName` when given — the anchor
+    // is where the publishing factory placed its trailing tool (MCP's
+    // definitions precede `tool_search`), so a turn that connected mid-turn
+    // offers the same prefix the next turn's snapshot will.
+    const publishTools = (definitions: readonly ToolDefinition[], beforeName?: string): void => {
+      const fresh: ToolSchema[] = [];
+      for (const definition of definitions) {
+        const name = definition.schema.name;
+        tools.set(name, Object.freeze({ ...definition }));
+        const index = schemas.findIndex((schema) => schema.name === name);
+        if (index >= 0) schemas[index] = definition.schema;
+        else fresh.push(definition.schema);
+      }
+      if (!fresh.length) return;
+      const at = beforeName ? schemas.findIndex((schema) => schema.name === beforeName) : -1;
+      if (at >= 0) schemas.splice(at, 0, ...fresh);
+      else schemas.push(...fresh);
+    };
     return Object.freeze({
       context: turnContext,
       tools,
-      schemas: Object.freeze([...tools.values()].map((definition) => definition.schema)),
+      schemas,
+      publishTools,
       guards: Object.freeze(extensions.flatMap((extension) => extension.guards ?? [])),
       prompt: Object.freeze({ stable: Object.freeze(stable), volatile: Object.freeze(volatile) }),
       runHook,

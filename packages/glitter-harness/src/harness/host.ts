@@ -14,12 +14,12 @@ import { SENDS_NONE, TIERS, configuredProviders, defaultEffortTier, effortTiers,
 import { entryKey, libraryFile, loadLibrary, MAX_LIBRARY_MODELS, normalizeEntry, saveLibrary, seedFromSessions, type UserModelEntry } from "./library.js";
 import { ExtensionRegistry, type HookEvents, type HookFailure, type HookName, type TurnContext, type TurnContributions } from "./registry.js";
 import type { UserInputResponse } from "../protocol.js";
-import { McpManager, addMcpServer as writeMcpServer, mcpExtension, readMcpConfig, readMcpServers, removeMcpServer as eraseMcpServer, type McpAuthorization, type McpScope, type McpServerInput } from "./mcp.js";
+import { McpManager, addMcpServer as writeMcpServer, mcpExtension, readMcpConfig, readMcpServers, removeMcpServer as eraseMcpServer, setMcpServerDisabled as setMcpServerDisabledInConfig, type McpAuthorization, type McpScope, type McpServerInput } from "./mcp.js";
 import type { McpOAuthCredentials } from "./mcp-oauth.js";
 import { MemoryStore, memoryExtension, type MemoryDeleteInput, type MemorySaveInput } from "./memory.js";
 import { DELEGATE_LEAF_PROFILE, DELEGATE_PROFILE, DELEGATE_READONLY_PROFILE, MAX_DELEGATED_STEPS, MAX_DELEGATION_DEPTH, MAX_PARALLEL_TASKS, delegationExtension, type DelegationRequest, type DelegationResult, type ParallelDelegationResult, type ParallelTask } from "./delegation.js";
 import { ASK_USER_TOOL, EXIT_PLAN_TOOL, planReviewQuestion, questionRequest, settlement, type Asked, type PendingQuestion } from "./questions.js";
-import { discoverSkills, expandInvocation, skillIcon, skillsExtension } from "./skills.js";
+import { discoverSkills, expandInvocation, setSkillDisabled as setSkillDisabledMarker, skillIcon, skillsExtension } from "./skills.js";
 import { playbooksExtension } from "./playbooks.js";
 import { CHECKLIST_NUDGES, checklistContinuation, checklistItem, checklistProgress, checklistReminder, checklistRows, isChecklistNote, unfinishedChecklist } from "./checklist.js";
 import { SessionStore, COMPACTION_RECORD_VERSION, type BuilderSessionRecord, type DeletionReceipt, type DelegationPolicy, type PendingSteer, type SessionMeta, type WorkspaceRestore } from "./store.js";
@@ -603,6 +603,28 @@ export class HarnessHost {
     this.registry.register(memoryExtension({
       store: this.memory,
       projectRootFor: (context) => this.memoryRootFor(context.sessionId, context.workspaceRoot),
+      promptFor: (context) => {
+        const live = this.sessions.get(context.sessionId);
+        if (!live) return undefined;
+        const text = lastUserContent(live.messages)
+          .filter((part): part is Extract<typeof part, { type: "text" }> => part.type === "text")
+          .map((part) => part.text)
+          .join("\n")
+          .trim();
+        return text || undefined;
+      },
+      // Ranked against this turn's prompt, the summary moves in the volatile
+      // half so the cached stable prefix stays byte-identical between turns.
+      placementFor: (context) => {
+        const live = this.sessions.get(context.sessionId);
+        if (!live) return "stable";
+        const text = lastUserContent(live.messages)
+          .filter((part): part is Extract<typeof part, { type: "text" }> => part.type === "text")
+          .map((part) => part.text)
+          .join("\n")
+          .trim();
+        return text ? "volatile" : "stable";
+      },
     }));
     // With no one to answer, the model is not offered a way to ask, nor a plan review to leave Plan mode by.
     if (this.limits.approvalChannel !== false && this.limits.questionChannel !== false) this.registry.register({
@@ -2222,14 +2244,27 @@ export class HarnessHost {
     const live = this.requireLive(options.sessionId);
     return { skills: discoverSkills(live.meta.workspaceRoot, this.homeDir, this.workspaceTrusted(live)).map((skill) => {
       const icon = skillIcon(skill.folder);
-      return { selector: skill.name, description: skill.description, source: skill.scope, ...(icon ? { icon } : {}) };
+      return { selector: skill.name, description: skill.description, source: skill.scope, ...(skill.disabled ? { disabled: true } : {}), ...(icon ? { icon } : {}) };
     }) };
+  }
+
+  /** Switch a skill on or off by writing/removing its marker file, then return the rows. */
+  async setSkillDisabled(options: { sessionId: string; name: string; disabled: boolean }) {
+    const live = this.requireLive(options.sessionId);
+    const skill = discoverSkills(live.meta.workspaceRoot, this.homeDir, this.workspaceTrusted(live)).find((row) => row.name.toLowerCase() === options.name.trim().toLowerCase());
+    if (!skill) throw new Error(`No skill named "${options.name}" is installed.`);
+    setSkillDisabledMarker(skill.folder, options.disabled === true);
+    return this.listSkills(options);
   }
 
   /** The MCP servers this thread's workspace sees. `refresh` re-reads the config files even when the fingerprint matches. */
   async mcpStatus(options: { sessionId: string; refresh?: boolean }) {
     const live = this.requireLive(options.sessionId);
     await this.mcp.ensure(live.meta.workspaceRoot, this.mcpAuthorization(live), options.sessionId, options.refresh === true);
+    // An explicit status read connects what the turn has not needed yet, so
+    // the row the user sees (tools, failures) is the real one. This is the
+    // one place that pays startup eagerly, and only when asked.
+    await this.mcp.connectSession(options.sessionId);
     return this.mcp.status(options.sessionId);
   }
 
@@ -2264,6 +2299,13 @@ export class HarnessHost {
   async removeMcpServer(options: { sessionId: string; scope: McpScope; name: string }) {
     const live = this.requireLive(options.sessionId);
     await eraseMcpServer(live.meta.workspaceRoot, this.homeDir, options.scope, options.name);
+    return this.mcpConfig(options);
+  }
+
+  /** Switch a server on or off in its config file, then return the effective rows. */
+  async setMcpServerDisabled(options: { sessionId: string; scope: McpScope; name: string; disabled: boolean }) {
+    const live = this.requireLive(options.sessionId);
+    await setMcpServerDisabledInConfig(live.meta.workspaceRoot, this.homeDir, options.scope, options.name, options.disabled === true);
     return this.mcpConfig(options);
   }
 
@@ -2416,7 +2458,14 @@ export class HarnessHost {
       if (plan) this.updateChecklist(live, plan.rows);
       // Sync before the snapshot, so this turn sees the config as it is now. A
       // broken config reports and retires the previous generation for future turns.
-      if (live.meta.mode !== "plan") await this.mcp.ensure(live.meta.workspaceRoot, this.mcpAuthorization(live), live.meta.sessionId);
+      if (live.meta.mode !== "plan") {
+        await this.mcp.ensure(live.meta.workspaceRoot, this.mcpAuthorization(live), live.meta.sessionId);
+        // A thread that already activated MCP tools (including a resumed one)
+        // is offered them from its snapshot's first step; a queued generation
+        // has no definitions to offer until the first search, so connect now.
+        // A thread that never searched pays nothing — that is the lazy case.
+        if (live.activatedTools.size) await this.mcp.connectSession(live.meta.sessionId);
+      }
       this.guardTurn(live, request.turnId, this.runTurn(live, request.turnId, { prompt: request.display ?? request.text, continuedChecklist: plan !== undefined, ...(request.forcedShape ? { forcedShape: request.forcedShape } : {}) }));
     } catch (error) {
       if (!durable) {
@@ -4873,7 +4922,7 @@ export class HarnessHost {
     grantOwner.grants.push(...approvedGrants);
     // Frozen before observers see it: a hook cannot rewrite what the model or the card receives.
     // Background shells belong to the visible thread, so a delegated task's dev server outlives the task but not the thread.
-    const result = Object.freeze(await executeTool(definition, live.meta.workspaceRoot, frozen, signal, { canRead: live.meta.mode !== "plan" && live.meta.delegation?.profile !== DELEGATE_READONLY_PROFILE, sessionId: this.surface(live).meta.sessionId, shellState: this.shellState(live), protectedPaths: this.protected.patterns, readDenied: (path) => this.rules.readDenied(path) || this.scopedRules(live).readDenied(path), ...(live.approvalMode === "allowAll" ? { fullAccess: true } : {}) }));
+    const result = Object.freeze(await executeTool(definition, live.meta.workspaceRoot, frozen, signal, { canRead: live.meta.mode !== "plan" && live.meta.delegation?.profile !== DELEGATE_READONLY_PROFILE, sessionId: this.surface(live).meta.sessionId, shellState: this.shellState(live), protectedPaths: this.protected.patterns, readDenied: (path) => this.rules.readDenied(path) || this.scopedRules(live).readDenied(path), publishTools: turn.publishTools, ...(live.approvalMode === "allowAll" ? { fullAccess: true } : {}) }));
     await this.hook(turn, "toolFinished", { context: turn.context, call: observed, outcome: result });
     if (result.question) return { id: call.id, name: call.name, output: "", question: result.question, item: base };
     const hookOutput = await this.runUserHooks(live, call, signal);

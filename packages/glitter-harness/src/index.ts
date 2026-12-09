@@ -492,6 +492,8 @@ async function dispatchHarness(method: string, params: Record<string, unknown>) 
       return harness.unqueueTurn({ sessionId, turnId: String(params.turnId ?? "") });
     case "listSkills":
       return harness.listSkills({ sessionId });
+    case "setSkillDisabled":
+      return harness.setSkillDisabled({ sessionId, name: String(params.name ?? ""), disabled: params.disabled === true });
     case "harnessMcp":
       return harness.mcpStatus({ sessionId, refresh: params.refresh === true });
     case "harnessMcpConfig":
@@ -500,6 +502,8 @@ async function dispatchHarness(method: string, params: Record<string, unknown>) 
       return harness.addMcpServer({ sessionId, scope: mcpScope(params.scope), server: mcpServerInput(params.server) });
     case "harnessMcpRemoveServer":
       return harness.removeMcpServer({ sessionId, scope: mcpScope(params.scope), name: String(params.name ?? "") });
+    case "harnessMcpSetServerDisabled":
+      return harness.setMcpServerDisabled({ sessionId, scope: mcpScope(params.scope), name: String(params.name ?? ""), disabled: params.disabled === true });
     case "harnessMcpOAuthStart":
       return harness.startMcpOAuth({ sessionId, serverName: String(params.serverName ?? "") });
     case "respondUserInput":

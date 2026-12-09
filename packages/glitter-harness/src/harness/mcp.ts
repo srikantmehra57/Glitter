@@ -81,6 +81,8 @@ export type McpServerConfig = Readonly<{
   headers: Readonly<Record<string, string>>;
   oauth?: McpOAuthConfig;
   timeoutMs: number;
+  /** Installed but switched off by the user: kept in config, never connected. */
+  disabled?: boolean;
 }>;
 
 export type McpTool = Readonly<{ name: string; description: string; inputSchema: Record<string, unknown> }>;
@@ -88,7 +90,7 @@ export type McpResource = Readonly<{ uri: string; name: string; description: str
 export type McpPromptArgument = Readonly<{ name: string; description: string; required?: boolean }>;
 export type McpPrompt = Readonly<{ name: string; description: string; arguments: readonly McpPromptArgument[] }>;
 
-export type McpServerInfo = Readonly<{ name: string; transport: McpTransport; tools: number; resources?: number; prompts?: number; skipped?: boolean; reason?: string }>;
+export type McpServerInfo = Readonly<{ name: string; transport: McpTransport; tools: number; resources?: number; prompts?: number; skipped?: boolean; disabled?: boolean; reason?: string }>;
 export type McpStatus = Readonly<{ servers: McpServerInfo[]; error: string | null; authRequired?: string[] }>;
 
 /** Which `.glitter/mcp.json` a server is written to. The workspace file wins a duplicate name. */
@@ -117,6 +119,7 @@ export type McpConfigRow = Readonly<{
   envKeys: readonly string[];
   headerKeys: readonly string[];
   oauthConfigured?: boolean;
+  disabled?: boolean;
   error?: string;
 }>;
 
@@ -176,12 +179,14 @@ function parseServer(file: string, name: string, raw: unknown): McpServerConfig 
   if (timeout < 1_000 || timeout > MAX_CALL_TIMEOUT_MS) throw new Error(`${file}: ${name}.timeoutMs must be between 1000 and ${MAX_CALL_TIMEOUT_MS}.`);
   const env = stringMap(raw.env, `${name}.env`, ENV_KEY);
   if (Object.hasOwn(env, "NODE_OPTIONS")) throw new Error(`${file}: ${name}.env cannot set NODE_OPTIONS.`);
+  if (raw.disabled != null && typeof raw.disabled !== "boolean") throw new Error(`${file}: ${name}.disabled must be a boolean.`);
+  const disabled = raw.disabled === true;
   const headers = stringMap(raw.headers, `${name}.headers`, HEADER_KEY);
   if (transport === "stdio") {
     const command = str(raw.command).trim();
     if (!command) throw new Error(`${file}: stdio server "${name}" needs a command.`);
     if (command.length > 4_096) throw new Error(`${file}: ${name}.command is too long.`);
-    return Object.freeze({ name, transport, command, args: Object.freeze(args as string[]), env: Object.freeze(env), headers: Object.freeze(headers), timeoutMs: timeout });
+    return Object.freeze({ name, transport, command, args: Object.freeze(args as string[]), env: Object.freeze(env), headers: Object.freeze(headers), timeoutMs: timeout, ...(disabled ? { disabled: true } : {}) });
   }
   const url = str(raw.url || raw.endpoint);
   if (url.length > 4_096) throw new Error(`${file}: ${name}.url is too long.`);
@@ -214,7 +219,7 @@ function parseServer(file: string, name: string, raw: unknown): McpServerConfig 
       ...(authorizationServer ? { authorizationServer } : {}),
     });
   }
-  return Object.freeze({ name, transport, args: Object.freeze(args as string[]), env: Object.freeze(env), url: parsed.toString(), headers: Object.freeze(headers), ...(oauth ? { oauth } : {}), timeoutMs: timeout });
+  return Object.freeze({ name, transport, args: Object.freeze(args as string[]), env: Object.freeze(env), url: parsed.toString(), headers: Object.freeze(headers), ...(oauth ? { oauth } : {}), timeoutMs: timeout, ...(disabled ? { disabled: true } : {}) });
 }
 
 /**
@@ -272,6 +277,7 @@ function rowFor(source: McpScope, config: McpServerConfig): McpConfigRow {
     envKeys: Object.keys(config.env).sort(),
     headerKeys: Object.keys(config.headers).sort(),
     ...(config.oauth ? { oauthConfigured: true } : {}),
+    ...(config.disabled ? { disabled: true } : {}),
   };
 }
 
@@ -292,6 +298,7 @@ function lenientRow(source: McpScope, name: string, raw: unknown): McpConfigRow 
     args,
     envKeys,
     headerKeys,
+    ...(record.disabled === true ? { disabled: true } : {}),
   };
 }
 
@@ -422,6 +429,28 @@ export async function removeMcpServer(workspaceRoot: string, homeDir: string, sc
   const block = configBlock(document, file);
   if (!Object.hasOwn(block, name)) throw new Error(`${file} has no server named "${name}".`);
   delete block[name];
+  await writeDocument(file, document);
+}
+
+/**
+ * Switch a server on or off in the file that defines it. The entry stays in
+ * `mcp.json` (env/headers and all) with `disabled` flipped; the sync skips
+ * disabled servers entirely, so an off server spawns nothing and offers no
+ * tools, but nothing about its configuration is lost.
+ */
+export async function setMcpServerDisabled(workspaceRoot: string, homeDir: string, scope: McpScope, name: string, disabled: boolean): Promise<void> {
+  if (!name || name.length > 256) throw new Error("A server name is required.");
+  const file = configFile(scope === "workspace" ? workspaceRoot : homeDir);
+  const document = await readDocument(file);
+  if (!document) throw new Error(`No MCP server named "${name}" is configured in ${scope === "workspace" ? "this workspace" : "your home folder"}.`);
+  const block = configBlock(document, file);
+  if (!Object.hasOwn(block, name)) throw new Error(`${file} has no server named "${name}".`);
+  const entry = block[name];
+  if (!isRecord(entry)) throw new Error(`${file}: server "${name}" must be an object.`);
+  if (disabled) entry.disabled = true;
+  else delete entry.disabled;
+  // The flipped entry must still parse under the sync's rules before writing.
+  parseServer(file, name, entry);
   await writeDocument(file, document);
 }
 
@@ -1510,12 +1539,22 @@ type McpConnection = Readonly<{
 type Generation = {
   fingerprint: string;
   servers: McpConnection[];
-  skipped: Array<{ name: string; transport: McpTransport; tools: 0; skipped: true; reason: string }>;
+  skipped: Array<{ name: string; transport: McpTransport; tools: 0; skipped: true; disabled?: boolean; reason: string }>;
   /** Model-facing name to the server's own tool. */
   byName: Map<string, { server: string; tool: McpTool; definition: ToolDefinition }>;
   definitions: ToolDefinition[];
   refs: number;
   retired: boolean;
+  /** Approved servers not yet started; each connects on its first search hit or tool call. */
+  pendingServers: McpServerConfig[];
+  /** Session this generation belongs to (its MCP tools report to that session). */
+  sessionId: string;
+  /** Workspace the pending servers start in. */
+  workspaceRoot: string;
+  /** In-flight lazy connects, keyed by server name, so concurrent hits share one start. */
+  connecting: Map<string, Promise<McpConnection | undefined>>;
+  // (No per-server failure record: a failed connect is atomic and retires
+  // the generation, so the session sees the error itself, not a row.)
 };
 
 function resourceReadTool(servers: readonly McpConnection[]): ToolDefinition {
@@ -1719,7 +1758,7 @@ function rankNamed<T>(rows: T[], words: readonly string[], text: (row: T) => str
   return scored.map(({ row }) => row);
 }
 
-function searchTool(generation: Generation): ToolDefinition {
+function searchTool(generation: Generation, manager: McpManager): ToolDefinition {
   return {
     schema: {
       name: "tool_search",
@@ -1728,7 +1767,21 @@ function searchTool(generation: Generation): ToolDefinition {
     },
     kind: "read",
     concurrencySafe: true,
-    run: (_root, input) => {
+    run: async (_root, input, _signal, context) => {
+      // A server that has never been needed has never been started; searching
+      // is the first use that names it, so connect now (all of them, in
+      // parallel — a search is cheap to answer from an idle server and the
+      // hit must be real, not a guess from config). Disabled and unapproved
+      // servers are not in this generation's queue at all. Connecting creates
+      // definitions this turn's frozen snapshot cannot have, so publish the
+      // whole set into it: the names the search activates below must resolve
+      // when the model calls them on the next step.
+      if (generation.pendingServers.length) {
+        await manager.connectPending(generation);
+        // Insert where this factory slots them (before `tool_search`) so this
+        // turn's offer matches the next turn's snapshot prefix exactly.
+        context?.publishTools?.(generation.definitions, "tool_search");
+      }
       const query = str(input.query).trim().toLowerCase();
       const server = str(input.server).trim();
       const words = query.split(/\s+/).filter(Boolean);
@@ -1792,7 +1845,7 @@ const MAX_PROMPT_LABEL_CHARS = 120;
 const shortLabel = (value: string) => (value.length > MAX_PROMPT_LABEL_CHARS ? `${value.slice(0, MAX_PROMPT_LABEL_CHARS - 1)}…` : value);
 
 function generationPrompt(generation: Generation): string | undefined {
-  if (!generation.servers.length) return undefined;
+  if (!generation.servers.length && !generation.pendingServers.length) return undefined;
   const header = "MCP servers are connected. Their tools are not loaded into this request: call tool_search with what you need (or a server name) to load a tool's arguments, then call the mcp__server__tool it names. This is the complete list of connected servers for this turn; it replaces any earlier MCP list.";
   const rows: string[] = [];
   let used = header.length;
@@ -1823,6 +1876,12 @@ function generationPrompt(generation: Generation): string | undefined {
     rows.push(chosen);
     used += chosen.length + 2;
   }
+  // Servers not started yet have no listed tools to name; say so plainly so
+  // the model searches them instead of assuming they are absent.
+  for (const config of generation.pendingServers) {
+    const row = `- ${config.name} (not connected yet; call tool_search(server: ${JSON.stringify(config.name)}) to connect it)`;
+    if (used + row.length + 2 <= MAX_GENERATION_PROMPT_CHARS) { rows.push(row); used += row.length + 2; }
+  }
   return [header, rows.join("\n")].join("\n\n");
 }
 
@@ -1844,9 +1903,11 @@ export function mcpExtension(manager: McpManager): Extension {
       if (!generation) return undefined;
       perTurn.set(context, generation);
       // Revoking the last server leaves an empty generation: no tools at all,
-      // rather than a search tool that can never find anything.
-      if (!generation.definitions.length) return undefined;
-      return [...generation.definitions, searchTool(generation)];
+      // rather than a search tool that can never find anything. A generation
+      // whose servers are all still queued is not empty — its search tool is
+      // what starts them.
+      if (!generation.definitions.length && !generation.pendingServers.length) return undefined;
+      return [...generation.definitions, searchTool(generation, manager)];
     }],
     prompt: [{ placement: "stable", text: (context) => {
       if (context.delegationDepth > 0 || context.mode === "plan") return undefined;
@@ -1880,7 +1941,8 @@ export class McpManager {
   private readonly syncing = new Map<string, Promise<void>>();
   private readonly refreshing = new Set<string>();
   /** `tools/list_changed` notices that arrived before the session's generation existed. */
-  private readonly pendingChanges = new Set<string>();
+  // (list_changed notices before a server connects are moot: nothing lists
+  // its tools until the first search connects it and reads them fresh.)
   private readonly errors = new Map<string, string>();
   private readonly authRequired = new Map<string, string[]>();
   private readonly acquired = new WeakMap<TurnContext, Generation | null>();
@@ -1932,6 +1994,85 @@ export class McpManager {
     });
   }
 
+  /**
+   * Start every queued server of a generation, in parallel, and fold them
+   * into its tool table. This is the lazy half of the two-phase sync:
+   * generations queue servers at reconcile time and only connect when a
+   * search (or an explicit status read) first needs them, so startup latency
+   * and process count no longer scale with configured servers a thread never
+   * uses.
+   *
+   * The connect is atomic, exactly as the eager sync was: every start must
+   * succeed before any tool is offered. One failure closes everything that
+   * started, reports through `report()` (redacted, into `status.error`), and
+   * retires the generation, so the session sees either the complete set or
+   * none — never a partial generation. The next `ensure` rebuilds and
+   * retries. A server left out only for a tool-name clash is the one
+   * exception, as before: it alone is excluded and named, the rest keep
+   * their tools. Concurrent calls share one start per server through
+   * `connecting`.
+   */
+  async connectPending(generation: Generation): Promise<void> {
+    if (generation.retired || !generation.pendingServers.length) return;
+    const { sessionId, workspaceRoot } = generation;
+    const skippedTools: Array<{ server: string; name: string; reason: string }> = [];
+    // One start per server: the first caller opens it, later concurrent
+    // searches (parallel tool calls in one step) await the same promise.
+    const starts = generation.pendingServers.map((config) => {
+      const running = generation.connecting.get(config.name);
+      if (running) return running;
+      const started = (async (): Promise<McpConnection> => {
+        try {
+          return await this.startOne(config, workspaceRoot, sessionId, (name, reason) => { skippedTools.push({ server: config.name, name, reason }); });
+        } finally {
+          generation.connecting.delete(config.name);
+        }
+      })();
+      generation.connecting.set(config.name, started);
+      return started;
+    });
+    const settled = await Promise.allSettled(starts);
+    const failure = settled.find((entry): entry is PromiseRejectedResult => entry.status === "rejected");
+    if (failure || generation.retired) {
+      // A start that was still in flight when another failed has no generation
+      // to belong to. Let every start settle, then close all that connected.
+      const connected = settled
+        .filter((entry): entry is PromiseFulfilledResult<McpConnection> => entry.status === "fulfilled")
+        .map((entry) => entry.value);
+      await Promise.allSettled(connected.map((connection) => connection.exchange.close()));
+      if (!generation.retired) {
+        const needsAuth = settled
+          .filter((entry): entry is PromiseRejectedResult => entry.status === "rejected" && entry.reason instanceof McpOAuthRequired)
+          .map((entry) => (entry.reason as McpOAuthRequired).serverName);
+        if (needsAuth.length) this.authRequired.set(sessionId, needsAuth);
+        else this.authRequired.delete(sessionId);
+        this.retire(sessionId);
+        this.report(sessionId, failure ? messageOf(failure.reason) : "MCP generation was superseded while connecting.");
+      }
+      return;
+    }
+    const connected = settled.map((entry) => (entry as PromiseFulfilledResult<McpConnection>).value);
+    for (const server of new Set(skippedTools.map((row) => row.server))) {
+      const rows = skippedTools.filter((row) => row.server === server).map((row) => `${row.name}: ${row.reason}`);
+      this.notice({ sessionId, level: "warning", message: skippedToolNotice(server, rows) }, true);
+    }
+    const connectedNames = new Set(connected.map((connection) => connection.config.name));
+    generation.pendingServers = generation.pendingServers.filter((config) => !connectedNames.has(config.name));
+    const { byName, kept, excluded } = generationTools([...generation.servers, ...connected]);
+    // A server left out for a name clash does not take the others down with it.
+    for (const { connection, reason } of excluded) {
+      generation.skipped.push({ name: connection.config.name, transport: connection.config.transport, tools: 0 as const, skipped: true as const, reason });
+      this.notice({ sessionId, level: "warning", message: `MCP server ${connection.config.name} was left out. ${reason}` }, true);
+    }
+    await Promise.allSettled(excluded.map(({ connection }) => connection.exchange.close()));
+    generation.servers = kept;
+    generation.byName = byName;
+    generation.definitions = [...byName.values()].map((row) => row.definition);
+    this.errors.delete(sessionId);
+    this.authRequired.delete(sessionId);
+    if (connected.length) this.notice({ sessionId, level: "info", message: `MCP is ready: ${kept.length} server${kept.length === 1 ? "" : "s"}, ${generation.definitions.length} tool${generation.definitions.length === 1 ? "" : "s"}.` }, false);
+  }
+
   /** The generation a turn is using, acquired once per turn context. */
   acquire(context: TurnContext): Generation | null {
     if (this.acquired.has(context)) return this.acquired.get(context) ?? null;
@@ -1939,6 +2080,18 @@ export class McpManager {
     if (generation) generation.refs += 1;
     this.acquired.set(context, generation);
     return generation;
+  }
+
+  /**
+   * Connect a session's queued servers now, so an explicit status read sees
+   * real tool counts and failure rows. Turns never call this — a turn's
+   * `tool_search` is what starts its servers; the Settings → Extensions MCP
+   * list (which calls `mcpStatus`) is a user opening a list, not a turn
+   * paying startup latency for servers it may never search.
+   */
+  async connectSession(sessionId: string): Promise<void> {
+    const generation = this.generations.get(sessionId);
+    if (generation && generation.pendingServers.length) await this.connectPending(generation);
   }
 
   release(context: TurnContext) {
@@ -1962,6 +2115,11 @@ export class McpManager {
               tools: tools.length,
               ...(resources.length ? { resources: resources.length } : {}),
               ...(prompts.length ? { prompts: prompts.length } : {}),
+            })),
+            ...generation.pendingServers.map((config) => ({
+              name: config.name,
+              transport: config.transport,
+              tools: 0,
             })),
             ...generation.skipped,
           ]
@@ -1987,7 +2145,6 @@ export class McpManager {
     if (!previous) return;
     this.generations.delete(sessionId);
     const prefix = `${sessionId}\u0000`;
-    for (const key of this.pendingChanges) if (key.startsWith(prefix)) this.pendingChanges.delete(key);
     previous.retired = true;
     this.retired.add(previous);
     if (previous.refs === 0) void this.closeGeneration(previous);
@@ -2004,11 +2161,7 @@ export class McpManager {
     const key = `${sessionId}\u0000${serverName}`;
     if (this.refreshing.has(key)) return;
     const generation = this.generations.get(sessionId);
-    if (!generation) {
-      // The server announced a change while its generation was still starting.
-      this.pendingChanges.add(key);
-      return;
-    }
+    if (!generation) return;
     const connection = generation.servers.find((row) => row.config.name === serverName);
     if (!connection || generation.retired) return;
     this.refreshing.add(key);
@@ -2038,6 +2191,34 @@ export class McpManager {
     }
   }
 
+  /** Start one server and list what it offers; the queued path shares this. */
+  private async startOne(config: McpServerConfig, workspaceRoot: string, sessionId: string, onSkippedTool?: (name: string, reason: string) => void): Promise<McpConnection> {
+    let exchange: Exchange;
+    if (config.transport === "stdio") {
+      const changed = () => { void this.refreshServerTools(sessionId, config.name); };
+      const begin = () => StdioExchange.start(config, workspaceRoot, this.protectedPaths, changed);
+      exchange = new RestartingExchange(await begin(), config.name, begin, { restartBaseMs: this.tuning.restartBaseMs ?? RESTART_BASE_MS, maxRestarts: this.tuning.maxRestarts ?? MAX_RESTARTS });
+    } else {
+      const changed = () => { void this.refreshServerTools(sessionId, config.name); };
+      exchange = await HttpExchange.start(config, changed, {
+        getCredential: (serverUrl) => this.oauthCredentials[serverUrl],
+        onSave: (serverUrl, credential) => this.saveOAuthCredential(serverUrl, credential),
+        onClear: (serverUrl) => this.clearOAuthCredential(serverUrl),
+      });
+    }
+    try {
+      const [tools, resources, prompts] = await Promise.all([
+        exchange.listTools(undefined, onSkippedTool),
+        exchange.listResources(),
+        exchange.listPrompts(),
+      ]);
+      return { config, exchange, tools, resources, prompts };
+    } catch (error) {
+      await exchange.close().catch(() => undefined);
+      throw error;
+    }
+  }
+
   private async reconcile(workspaceRoot: string, authorization: McpAuthorization, sessionId: string, force = false) {
     let servers: McpServerConfig[];
     let skipped: Generation["skipped"] = [];
@@ -2050,7 +2231,14 @@ export class McpManager {
       const workspaceApproved = authorization.workspaceTrusted && fingerprints.configurationDigest === authorization.configurationDigest;
       skipped = read.servers.filter((config) => read.sources[config.name] === "workspace" ? !workspaceApproved : !homeApproved).map((config) => ({ name: config.name, transport: config.transport, tools: 0 as const, skipped: true as const, reason: "Startup configuration has not been trusted and approved." }));
       const denied = new Set(skipped.map((config) => config.name));
-      servers = read.servers.filter((config) => !denied.has(config.name));
+      // A switched-off server is skipped like an unapproved one, but silently:
+      // the user turned it off on purpose, so there is nothing to warn about.
+      for (const config of read.servers) {
+        if (config.disabled && !denied.has(config.name)) {
+          skipped.push({ name: config.name, transport: config.transport, tools: 0 as const, skipped: true as const, disabled: true as const, reason: "Disabled in Settings → Extensions." });
+        }
+      }
+      servers = read.servers.filter((config) => !denied.has(config.name) && !config.disabled);
       if (skipped.length) {
         this.notice({ sessionId, level: "info", message: `${skipped.map((config) => config.name).join(", ")}: MCP startup was skipped because its configuration has not been trusted and approved. Review it in Settings → Extensions.` }, true);
       }
@@ -2074,76 +2262,30 @@ export class McpManager {
     // A running turn can finish its snapshot, but a failed refresh cannot leave
     // that generation available to the next turn.
     this.retire(sessionId);
-    const built: Exchange[] = [];
-    const skippedTools: Array<{ server: string; name: string; reason: string }> = [];
     for (const config of servers) diagnostics.rememberValues([...Object.values(config.env), ...Object.values(config.headers), ...(config.oauth?.clientSecret ? [config.oauth.clientSecret] : [])]);
-    const starts = servers.map(async (config): Promise<McpConnection> => {
-      let exchange: Exchange;
-      if (config.transport === "stdio") {
-        const changed = () => { void this.refreshServerTools(sessionId, config.name); };
-        const begin = () => StdioExchange.start(config, workspaceRoot, this.protectedPaths, changed);
-        exchange = new RestartingExchange(await begin(), config.name, begin, { restartBaseMs: this.tuning.restartBaseMs ?? RESTART_BASE_MS, maxRestarts: this.tuning.maxRestarts ?? MAX_RESTARTS });
-      } else {
-        const changed = () => { void this.refreshServerTools(sessionId, config.name); };
-        exchange = await HttpExchange.start(config, changed, {
-          getCredential: (serverUrl) => this.oauthCredentials[serverUrl],
-          onSave: (serverUrl, credential) => this.saveOAuthCredential(serverUrl, credential),
-          onClear: (serverUrl) => this.clearOAuthCredential(serverUrl),
-        });
-      }
-      built.push(exchange);
-      const [tools, resources, prompts] = await Promise.all([
-        exchange.listTools(undefined, (name, reason) => { skippedTools.push({ server: config.name, name, reason }); }),
-        exchange.listResources(),
-        exchange.listPrompts(),
-      ]);
-      return { config, exchange, tools, resources, prompts };
-    });
-    try {
-      const connections = await Promise.all(starts);
-      for (const server of new Set(skippedTools.map((row) => row.server))) {
-        const rows = skippedTools.filter((row) => row.server === server).map((row) => `${row.name}: ${row.reason}`);
-        this.notice({ sessionId, level: "warning", message: skippedToolNotice(server, rows) }, true);
-      }
-      const { byName, kept, excluded } = generationTools(connections);
-      // A server left out for a name clash does not take the others down with it.
-      for (const { connection, reason } of excluded) {
-        skipped = [...skipped, { name: connection.config.name, transport: connection.config.transport, tools: 0 as const, skipped: true as const, reason }];
-        this.notice({ sessionId, level: "warning", message: `MCP server ${connection.config.name} was left out. ${reason}` }, true);
-      }
-      await Promise.allSettled(excluded.map(({ connection }) => connection.exchange.close()));
-      const generation: Generation = {
-        fingerprint,
-        servers: kept,
-        skipped,
-        byName,
-        definitions: [...byName.values()].map((row) => row.definition),
-        refs: 0,
-        retired: false,
-      };
-      this.generations.set(sessionId, generation);
-      this.errors.delete(sessionId);
-      this.authRequired.delete(sessionId);
-      // A notice that arrived during startup now has a generation to refresh.
-      const prefix = `${sessionId}\u0000`;
-      for (const key of [...this.pendingChanges]) {
-        if (!key.startsWith(prefix)) continue;
-        this.pendingChanges.delete(key);
-        void this.refreshServerTools(sessionId, key.slice(prefix.length));
-      }
-      if (connections.length) this.notice({ sessionId, level: "info", message: `MCP is ready: ${generation.servers.length} server${generation.servers.length === 1 ? "" : "s"}, ${generation.definitions.length} tool${generation.definitions.length === 1 ? "" : "s"}.` }, false);
-    } catch (error) {
-      // A start that was still in flight when another failed has no generation
-      // to belong to. Let every start settle, then close all that connected.
-      const settled = await Promise.allSettled(starts);
-      const needsAuth = settled
-        .filter((entry): entry is PromiseRejectedResult => entry.status === "rejected" && entry.reason instanceof McpOAuthRequired)
-        .map((entry) => (entry.reason as McpOAuthRequired).serverName);
-      if (needsAuth.length) this.authRequired.set(sessionId, needsAuth);
-      else this.authRequired.delete(sessionId);
-      await Promise.allSettled(built.map((exchange) => exchange.close()));
-      this.report(sessionId, messageOf(error));
-    }
+    // Lazy connect: queue the approved servers instead of starting them.
+    // Nothing spawns here, so a turn that never searches starts no processes
+    // and pays no startup latency. The generation is already whole — its
+    // search tool starts every queued server on first use (connectPending)
+    // and folds the results into this table, which is the same two-phase
+    // atomic guarantee, split across the first search instead of the sync.
+    const generation: Generation = {
+      fingerprint,
+      servers: [],
+      skipped,
+      byName: new Map(),
+      definitions: [],
+      refs: 0,
+      retired: false,
+      pendingServers: servers,
+      sessionId,
+      workspaceRoot,
+      connecting: new Map(),
+      // failedServers removed: connect failure is atomic + retired (see connectPending).
+    };
+    this.generations.set(sessionId, generation);
+    this.errors.delete(sessionId);
+    this.authRequired.delete(sessionId);
   }
 
   private report(sessionId: string, message: string) {

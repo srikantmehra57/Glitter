@@ -7800,6 +7800,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   const manager = new McpManager(home, () => {});
   try {
     await manager.ensure(root, await authorization(root, home), 'overflow');
+    await manager.connectSession('overflow'); // ensure queues; the connect phase is what must fail closed
     assert.match(manager.status('overflow').error ?? '', /byte limit/);
     assert.deepEqual(manager.status('overflow').servers, [], 'an oversized generation never becomes available');
     const pid = Number(await readFile(pidPath, 'utf8'));
@@ -7842,6 +7843,7 @@ test('an HTTP MCP server is reached with its configured headers and session', as
     } }));
     const manager = new McpManager(home, () => {});
     await manager.ensure(root, await authorization(root, home), 's-1');
+    await manager.connectSession('s-1');
     assert.deepEqual(manager.status('s-1'), { servers: [{ name: 'remote', transport: 'http', tools: 1 }], error: null });
     const context = { sessionId: 's-1', turnId: 't-1', workspaceRoot: root, mode: 'build' };
     const generation = manager.acquire(context);
@@ -7898,6 +7900,7 @@ test('D4.3: an HTTP MCP server re-initializes after its session expires', async 
     const turn = { sessionId: 'reinit', turnId: 't', workspaceRoot: root, mode: 'build' };
     try {
       await manager.ensure(root, await authorization(root, home), 'reinit');
+      await manager.connectSession('reinit');
       assert.equal(manager.status('reinit').servers[0].tools, 1);
       const definition = manager.acquire(turn).byName.get(mcpToolName('remote', 'lookup')).definition;
       await fetch(`http://127.0.0.1:${port}/expire`); // the server forgets s-1 out of band
@@ -7955,6 +7958,7 @@ test('oversized HTTP MCP JSON and error bodies are rejected at the byte limit', 
       const session = `http-overflow-${path.slice(1)}`;
       try {
         await manager.ensure(root, await authorization(root, home), session);
+        await manager.connectSession(session);
         assert.match(manager.status(session).error ?? '', /byte limit/, path);
         assert.deepEqual(manager.status(session).servers, [], `${path} never produces a partial generation`);
       } finally {
@@ -7993,6 +7997,7 @@ test('oversized MCP SSE traffic is rejected before a later valid reply', async (
       overflow: { type: 'http', url: `http://127.0.0.1:${port}/sse-overflow` },
     } }));
     await manager.ensure(root, await authorization(root, home), 'sse-overflow');
+    await manager.connectSession('sse-overflow');
     assert.match(manager.status('sse-overflow').error ?? '', /byte limit/);
     assert.deepEqual(manager.status('sse-overflow').servers, []);
   } finally {
@@ -8035,6 +8040,7 @@ test('bounded MCP SSE works and cancellation stops an in-flight response body', 
       remote: { type: 'http', url: `http://127.0.0.1:${port}/bounded-sse` },
     } }));
     await manager.ensure(root, await authorization(root, home), 'bounded-sse');
+    await manager.connectSession('bounded-sse');
     const generation = manager.acquire(turn);
     const row = generation?.byName.get(mcpToolName('remote', 'lookup'));
     assert.ok(row);
@@ -8084,6 +8090,7 @@ test('a stdio server that dies is started again on the next call, a bounded numb
   const starts = async () => (await readFile(log, 'utf8')).trim().split('\n').length;
   try {
     await manager.ensure(root, await authorization(root, home), 'flaky');
+    await manager.connectSession('flaky');
     const row = manager.acquire(turn).byName.get(mcpToolName('flaky', 'say'));
     const call = (text) => row.definition.run(root, { text });
     assert.match((await call('one')).value.text, /said: one/);
@@ -8100,6 +8107,7 @@ test('a stdio server that dies is started again on the next call, a bounded numb
     // The refresh the message names builds a fresh generation with a fresh budget.
     manager.release(turn);
     await manager.ensure(root, await authorization(root, home), 'flaky', true);
+    await manager.connectSession('flaky');
     const again = manager.acquire({ ...turn, turnId: 't2' }).byName.get(mcpToolName('flaky', 'say'));
     assert.match((await again.definition.run(root, { text: 'back' })).value.text, /said: back/);
   } finally {
@@ -8124,6 +8132,7 @@ test('a server that lists a tool name twice is left out and the others keep thei
   const turn = { sessionId: 'twice', turnId: 't', workspaceRoot: root, mode: 'build' };
   try {
     await manager.ensure(root, await authorization(root, home), 'twice');
+    await manager.connectSession('twice');
     const status = manager.status('twice');
     assert.equal(status.error, null, 'the generation was swapped in');
     assert.deepEqual(status.servers.filter((server) => !server.skipped), [{ name: 'echo', transport: 'stdio', tools: 1 }]);
@@ -8152,6 +8161,7 @@ test('D4.3: MCP tools with unsafe argument schemas are skipped and reported', as
   const turn = { sessionId: 'unsafe', turnId: 't', workspaceRoot: root, mode: 'build' };
   try {
     await manager.ensure(root, await authorization(root, home), 'unsafe');
+    await manager.connectSession('unsafe');
     assert.equal(manager.status('unsafe').error, null);
     assert.deepEqual(manager.status('unsafe').servers, [{ name: 'unsafe', transport: 'stdio', tools: 1 }]);
     assert.ok(notices.some(({ payload }) => /MCP server unsafe did not load 1 tool.*remote.*remote or invalid \$ref/.test(payload.message ?? '')));
@@ -8190,6 +8200,7 @@ test('D4.3: stopping a stdio MCP call sends notifications/cancelled', async () =
   const turn = { sessionId: 'slow', turnId: 't', workspaceRoot: root, mode: 'build' };
   try {
     await manager.ensure(root, await authorization(root, home), 'slow');
+    await manager.connectSession('slow');
     const generation = manager.acquire(turn);
     const definition = generation.byName.get(mcpToolName('slow', 'slow')).definition;
     const controller = new AbortController();
@@ -8237,6 +8248,7 @@ test('D4.3: stopping an HTTP MCP call sends notifications/cancelled', async () =
     const turn = { sessionId: 'http-cancel', turnId: 't', workspaceRoot: root, mode: 'build' };
     try {
       await manager.ensure(root, await authorization(root, home), 'http-cancel');
+      await manager.connectSession('http-cancel');
       const generation = manager.acquire(turn);
       const definition = generation.byName.get(mcpToolName('remote', 'slow')).definition;
       const controller = new AbortController();
@@ -8270,12 +8282,14 @@ test('a failing MCP refresh retires the old generation and recovers from valid c
   const manager = new McpManager(home, (event, payload) => notices.push({ event, payload }));
   try {
     await manager.ensure(root, await authorization(root, home), 's-1');
+    await manager.connectSession('s-1');
     assert.deepEqual(manager.status('s-1'), { servers: [{ name: 'echo', transport: 'stdio', tools: 1 }], error: null });
     await config({
       echo: { command: process.execPath, args: [scriptPath] },
       broken: { command: '/bin/sh', args: ['-c', 'exit 3'] },
     });
     await manager.ensure(root, await authorization(root, home), 's-1');
+    await manager.connectSession('s-1'); // atomic: the broken server fails the whole connect
     const failed = manager.status('s-1');
     assert.deepEqual(failed.servers, [], 'changed config cannot keep the old authority after a failed replacement');
     assert.match(failed.error, /broken/);
@@ -8284,6 +8298,7 @@ test('a failing MCP refresh retires the old generation and recovers from valid c
     // Removing the broken server builds a fresh, complete generation.
     await config({ echo: { command: process.execPath, args: [scriptPath] } });
     await manager.ensure(root, await authorization(root, home), 's-1');
+    await manager.connectSession('s-1');
     assert.deepEqual(manager.status('s-1'), { servers: [{ name: 'echo', transport: 'stdio', tools: 1 }], error: null });
   } finally {
     await manager.close();
@@ -8304,6 +8319,7 @@ test('MCP startup failures redact configured secrets from notices and status', a
   const manager = new McpManager(home, (event, payload) => notices.push({ event, payload: diagnosticEvent(event, payload) }));
   try {
     await manager.ensure(root, await authorization(root, home), 'secret-session');
+    await manager.connectSession('secret-session');
     const status = manager.status('secret-session');
     assert.doesNotMatch(status.error, /CANARY-MCP-SECRET/);
     assert.match(status.error, /redacted sensitive diagnostic/);
@@ -8459,6 +8475,7 @@ test('revoking MCP during a live turn keeps only its snapshot until release', as
   const turn = { sessionId: 'live-revocation', turnId: 'turn-live', workspaceRoot: root, mode: 'build' };
   try {
     await manager.ensure(root, await authorization(root, home), turn.sessionId);
+    await manager.connectSession(turn.sessionId);
     const old = manager.acquire(turn);
     assert.ok(old);
     assert.equal(old.refs, 1);
@@ -10635,6 +10652,7 @@ test('D4.3: multi-server MCP discovery, bounded stable prompt, tool_search and p
     await writeFile(join(root, '.glitter', 'mcp.json'), JSON.stringify({ mcpServers }));
     const startedAt = performance.now();
     await manager.ensure(root, await authorization(root, home), 'multi-prof');
+    await manager.connectSession('multi-prof'); // ensure queues; discovery happens at connect
     const discoveryMs = performance.now() - startedAt;
     const status = manager.status('multi-prof');
     assert.equal(status.servers.length, SERVER_COUNT);
@@ -10803,10 +10821,15 @@ test('HarnessHost shares project memory across worktrees, preserves stable cache
   assert.equal(callsA[0].body.system[0].text, callsA[1].body.system[0].text, 'mid-turn memory_save preserves stable prefix');
   assert.doesNotMatch(callsA[0].body.system[0].text, /Build gate/);
 
-  // Turn 2 on the same host now sees the saved memory in its stable prompt.
+  // Turn 2 on the same host now sees the saved memory. It is prompt-ranked,
+  // so it rides the volatile block (system[1]) and the cached stable prefix
+  // (system[0]) stays byte-identical; a newer turn ranked by "build gate"
+  // must still surface it in the prompt the model receives.
   await hostA.sendTurn({ sessionId: started.sessionId, text: 'Recall the build gate.' });
   await settled(eventsA, 2);
-  assert.match(callsA[2].body.system[0].text, /Build gate: Always run npm run typecheck before build\./);
+  assert.match(JSON.stringify(callsA[2].body.system), /Build gate: Always run npm run typecheck before build\./);
+  assert.doesNotMatch(callsA[2].body.system[0].text, /Build gate/, 'prompt-ranked memory stays out of the cached stable prefix');
+  assert.equal(callsA[2].body.system[0].text, callsA[0].body.system[0].text, 'stable prefix is unchanged across turns');
   await hostA.stop();
 
   // New host (simulating restart) in a worktree sharing `permissionWorkspaceRoot: repo`: reads + deletes the project memory!
@@ -10821,7 +10844,7 @@ test('HarnessHost shares project memory across worktrees, preserves stable cache
   await hostB.sendTurn({ sessionId: wtSession.sessionId, text: 'Delete the build gate memory.' });
   await settled(eventsB, 1);
 
-  assert.match(callsB[0].body.system[0].text, /Build gate/, 'worktree thread inherits source repository project memory across restart');
+  assert.match(JSON.stringify(callsB[0].body.system), /Build gate/, 'worktree thread inherits source repository project memory across restart');
   const afterDelete = await hostB.memoryList({ sessionId: wtSession.sessionId });
   assert.equal(afterDelete.project.length, 0);
   await hostB.stop();

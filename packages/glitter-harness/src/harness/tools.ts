@@ -170,6 +170,15 @@ export type ToolContext = {
   readDenied?: (path: string) => boolean;
   /** How long a search may run before it is stopped. For tests; the default is 20 seconds. */
   searchTimeoutMs?: number;
+  /**
+   * Merge tool definitions into the running turn's snapshot table. Ours is the
+   * one factory whose tools do not exist when the turn starts — lazy-connected
+   * MCP servers — so after a search connects them, their definitions publish
+   * here and the model can call them on the next step of the same turn.
+   * Publishing overwrites a same-named definition; only the publisher's own
+   * names may be sent.
+   */
+  publishTools?: (definitions: readonly ToolDefinition[], beforeName?: string) => void;
 };
 
 /** A thread's shell continuity. The host owns one per live session. */
@@ -1370,6 +1379,7 @@ export async function executeTool(definition: ToolDefinition, root: string, inpu
       ...(options?.protectedPaths ? { protectedPaths: options.protectedPaths } : {}),
       ...(options?.readDenied ? { readDenied: options.readDenied } : {}),
       ...(options?.searchTimeoutMs ? { searchTimeoutMs: options.searchTimeoutMs } : {}),
+      ...(options?.publishTools ? { publishTools: options.publishTools } : {}),
     });
     if (produced.value.kind === "error") return failure(produced.value.message);
     return await externalize(root, definition.schema.name, input, pack(produced), options?.canRead === true);
