@@ -5,11 +5,10 @@ import { parse } from "postcss";
 
 const stylesheet = readFileSync(new URL("../apps/desktop/src/styles.css", import.meta.url), "utf8");
 
-test("the composer and its docked Plan preserve their 16px clear buffers", () => {
+test("the composer preserves its 16px clear buffer", () => {
   const css = parse(stylesheet);
   for (const [selector, margin] of [
     [".composer-wrap", "16px auto var(--composer-inset)"],
-    [".plan-dock", "0 0 16px"],
   ]) {
     const declarations = [];
     css.walkRules(selector, (rule) => {
@@ -19,4 +18,13 @@ test("the composer and its docked Plan preserve their 16px clear buffers", () =>
     });
     assert.deepEqual(declarations, [["margin", margin]], selector);
   }
+});
+
+test("the ongoing Plan floats over the composer's edge instead of taking a row", () => {
+  const css = parse(stylesheet);
+  const declarations = {};
+  css.walkRules(".plan-float", (rule) => rule.walkDecls((declaration) => { declarations[declaration.prop] = declaration.value; }));
+  assert.equal(declarations.position, "absolute");
+  assert.equal(declarations.bottom, "calc(100% + 8px)");
+  assert.equal(declarations.margin, undefined);
 });

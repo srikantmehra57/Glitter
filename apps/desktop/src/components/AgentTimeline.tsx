@@ -1,6 +1,6 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
 import {
-  Activity, AlignLeft, BellRing, Check, CircleDashed, CircleDot, ChevronRight, CircleAlert, CircleSlash, Copy, Eye, FilePen, FileText, FoldVertical, Globe, Info, Lightbulb, ListChecks,
+  Activity, AlignLeft, BellRing, Check, CircleDashed, CircleDot, ChevronRight, CircleAlert, CircleSlash, ChevronUp, Copy, Eye, FilePen, FileText, FoldVertical, Globe, Info, Lightbulb, ListChecks,
   LoaderCircle, Play, RotateCcw, Search, SquareTerminal, Target, Undo2, Workflow, Wrench, X,
 } from "lucide-react";
 import { Orb } from "./Orb";
@@ -16,6 +16,7 @@ import { approvalPreview } from "../lib/approvalPreview";
 import { EditPreview } from "./EditPreview";
 import { Markdown } from "./Markdown";
 import { Collapse } from "./Presence";
+import { EXIT_FAST_MS, usePresence } from "../lib/presence";
 import { AgentMessage, selectThreadBusy, UserMessage } from "./ThreadMessage";
 import { AgentMark as ProductAgentMark, ModelIcon } from "./AgentPicker";
 import { AgentAvatar, AgentStack, RoleIcon } from "./AgentAvatar";
@@ -179,47 +180,83 @@ function PlanView({ items, live, outcome }: { items: PlanItem[]; live: boolean; 
   );
 }
 
+/** A small ring that fills as steps complete; the pill's at-a-glance progress. */
+function PlanRing({ done, total }: { done: number; total: number }) {
+  const radius = 5.25;
+  const length = 2 * Math.PI * radius;
+  const filled = length * (done / Math.max(1, total));
+  return (
+    <svg className={`plan-ring${done === total ? " complete" : ""}`} width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+      <circle className="plan-ring-track" cx="8" cy="8" r={radius} />
+      <circle className="plan-ring-fill" cx="8" cy="8" r={radius} strokeDasharray={`${filled} ${length}`} transform="rotate(-90 8 8)" />
+    </svg>
+  );
+}
+
 /**
- * The ongoing task's checklist, docked above the composer while a turn works
- * through it. It starts open so the current step is always in sight; the head
- * folds it to one line that still names that step. Finishing or stopping the
- * turn returns the plan to its place in the transcript.
+ * The ongoing task's checklist, floating as one pill on the composer's top-left
+ * edge while a turn works through it. The pill names the current step and the
+ * count; it opens the full list in a popover above it, so the transcript keeps
+ * its room. Escape and outside clicks close the popover. Finishing or stopping
+ * the turn returns the plan to its place in the transcript.
  */
 export function PlanMenu({ items }: { items: PlanItem[] }) {
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useState(false);
+  const panel = usePresence(open, EXIT_FAST_MS);
+  const root = useRef<HTMLElement>(null);
   const listRef = useRef<HTMLOListElement>(null);
   const done = items.filter((item) => item.status === "completed").length;
-  const current = items.find((item) => item.status === "inProgress");
+  const current = items.find((item) => item.status === "inProgress") ?? items.find((item) => item.status === "pending");
   const currentId = current?.id;
+  const currentText = current ? (current.status === "inProgress" && current.activeForm ? current.activeForm : current.text) : "Plan";
+  const panelId = useId();
+  useEffect(() => {
+    if (!open) return;
+    const close = (event: PointerEvent) => { if (root.current && !root.current.contains(event.target as Node)) setOpen(false); };
+    // Capture runs before the app's own Escape (which stops the turn), so an open panel takes the key first.
+    const key = (event: KeyboardEvent) => { if (event.key === "Escape" && !event.defaultPrevented) { event.preventDefault(); setOpen(false); } };
+    document.addEventListener("pointerdown", close);
+    document.addEventListener("keydown", key, true);
+    return () => { document.removeEventListener("pointerdown", close); document.removeEventListener("keydown", key, true); };
+  }, [open]);
   // Keep the step being worked on in view as the list advances.
   useLayoutEffect(() => {
-    if (!open || !currentId) return;
-    const row = listRef.current?.querySelector<HTMLElement>(`[data-plan-id="${CSS.escape(currentId)}"]`);
+    if (!panel.mounted || !currentId) return;
     const list = listRef.current;
+    const row = list?.querySelector<HTMLElement>(`[data-plan-id="${CSS.escape(currentId)}"]`);
     if (!row || !list) return;
     const top = row.offsetTop - list.offsetTop;
     if (top < list.scrollTop || top + row.offsetHeight > list.scrollTop + list.clientHeight) list.scrollTop = Math.max(0, top - row.offsetHeight);
-  }, [open, currentId]);
+  }, [panel.mounted, currentId]);
   return (
-    <section className={`plan-dock${open ? " open" : ""}`} aria-label="Task checklist">
+    <section ref={root} className={`plan-float${open ? " open" : ""}`} aria-label="Task checklist">
+      {panel.mounted ? (
+        <div id={panelId} className={`plan-panel${panel.closing ? " closing" : ""}`} role="dialog" aria-label="Plan">
+          <div className="plan-panel-head">
+            <ListChecks size={14} className="card-glyph" aria-hidden="true" />
+            <span className="plan-panel-title">Plan</span>
+            <PlanProgress done={done} total={items.length} />
+          </div>
+          <ol ref={listRef} className="plan-checklist" role="list">
+            {items.map((item) => <PlanStep key={item.id} item={item} />)}
+          </ol>
+        </div>
+      ) : null}
       <button
         type="button"
-        className="plan-dock-head"
+        className="plan-pill"
         aria-label={`Plan: ${done} of ${items.length} completed`}
+        aria-haspopup="dialog"
         aria-expanded={open}
+        aria-controls={panel.mounted ? panelId : undefined}
+        title={currentText}
         onClick={() => setOpen(!open)}
       >
-        <ListChecks size={14} className="card-glyph" aria-hidden="true" />
-        <span className="plan-dock-title">Plan</span>
-        {!open && current ? <span className="plan-dock-current" title={current.activeForm || current.text}>{current.activeForm || current.text}</span> : null}
-        <PlanProgress done={done} total={items.length} />
-        <ChevronRight size={13} className={`caret ${open ? "open" : ""}`} aria-hidden="true" />
+        <PlanRing done={done} total={items.length} />
+        <span className="plan-pill-step" key={currentId ?? "plan"}>{currentText}</span>
+        <span className="plan-pill-count">{done} of {items.length}</span>
+        <ChevronUp size={13} className="plan-pill-caret" aria-hidden="true" />
       </button>
-      <Collapse open={open}>{() => (
-        <ol ref={listRef} className="plan-checklist" role="list">
-          {items.map((item) => <PlanStep key={item.id} item={item} />)}
-        </ol>
-      )}</Collapse>
     </section>
   );
 }

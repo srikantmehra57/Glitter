@@ -209,6 +209,11 @@ superseded, including the retired Muse and ACP integrations.
 
 ### Changed
 
+- **The running Plan is a floating pill.** The checklist above the composer no
+  longer takes a full card of transcript space: a pill on the composer's edge
+  shows the current step and `N of M`, and clicking it opens the full list in a
+  popover. Escape or an outside click closes it.
+
 - **More of every request is read from the prompt cache.** OpenAI and ChatGPT
   plan calls carry one cache key per thread, so they reach the server that
   already holds the thread's prefix. Anthropic calls also cache the tool list

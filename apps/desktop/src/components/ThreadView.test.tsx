@@ -16,22 +16,26 @@ describe("thread layout", () => {
         { itemId: "t:checklist", turnId: "t", kind: "taskChecklist", status: "inProgress", plan: [{ id: "p", text: "Inspect the code", status: "inProgress" }] }],
     }] });
   });
-  it("docks the ongoing task's checklist above the composer and restores it inline when complete", async () => {
+  it("floats the ongoing task's checklist as a pill above the composer and restores it inline when complete", async () => {
     render(<ThreadView />);
     const trigger = screen.getByRole("button", { name: "Plan: 0 of 1 completed" });
     const dock = screen.getByRole("region", { name: "Task checklist" });
     expect(dock.closest(".composer-wrap")).not.toBeNull();
     expect(dock.closest(".conversation")).toBeNull();
-    expect(trigger).toHaveAttribute("aria-expanded", "true");
-    expect(within(dock).getByText("Inspect the code")).toBeInTheDocument();
+    // Closed, the pill names the step being worked on and the count.
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+    expect(within(trigger).getByText("Inspect the code")).toBeInTheDocument();
+    expect(within(trigger).getByText("0 of 1")).toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Plan" })).toBeNull();
     expect(screen.queryByRole("region", { name: "Plan" })).toBeNull();
 
     fireEvent.click(trigger);
-    expect(trigger).toHaveAttribute("aria-expanded", "false");
-    // Folded, the head still names the step being worked on.
-    expect(within(dock).getByText("Inspect the code")).toBeInTheDocument();
-    fireEvent.click(trigger);
     expect(trigger).toHaveAttribute("aria-expanded", "true");
+    const panel = screen.getByRole("dialog", { name: "Plan" });
+    expect(trigger).toHaveAttribute("aria-controls", panel.id);
+    expect(within(panel).getByText("Inspect the code").closest("li")).toHaveClass("inProgress");
+    fireEvent.click(trigger);
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
 
     act(() => useAppStore.setState((s) => ({ threads: s.threads.map((t) => ({ ...t, status: "idle", items: t.items.map((item) => item.plan ? { ...item, status: "completed", plan: [{ id: "p", text: "Inspect the code", status: "completed" }] } : item) })) })));
     expect(screen.queryByRole("button", { name: /^Plan:/ })).toBeNull();
@@ -93,13 +97,21 @@ describe("thread layout", () => {
     expect(closeSideChat).toHaveBeenCalledWith("s1");
   });
 
-  it("leaves the docked checklist open on Escape and outside clicks", () => {
+  it("closes the checklist panel on Escape and outside clicks without stopping the turn", () => {
     const stopTurn = vi.fn(async () => {});
     seedStore({ stopTurn });
     render(<ThreadView />);
     const trigger = screen.getByRole("button", { name: "Plan: 0 of 1 completed" });
+    fireEvent.click(trigger);
     fireEvent.pointerDown(document.body);
-    expect(trigger).toHaveAttribute("aria-expanded", "true");
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+
+    fireEvent.click(trigger);
+    const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    act(() => { document.body.dispatchEvent(escape); });
+    expect(escape.defaultPrevented).toBe(true);
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+    expect(stopTurn).not.toHaveBeenCalled();
     expect(screen.getByRole("region", { name: "Task checklist" })).toBeInTheDocument();
   });
   it("places Jump to latest above the composer and jumps to the end", () => {

@@ -723,16 +723,23 @@ weight 500 on a `--chat-fill-strong` row, using the step's `activeForm` when it
 has one; `pending` an empty hairline circle; `cancelled` and `skipped` muted
 with a strike. In-progress, failed, stopped and skipped steps carry their state
 in text. Each mark has a text equivalent for assistive technology. The inline
-and docked plan use the same rows and progress count.
+plan and the floating plan's panel use the same rows and progress count.
 
-While a turn has pending or active plan steps, the checklist is **docked above
-the composer** (`PlanMenu`, `.plan-dock`): an in-flow borderless `--chat-fill`
-section the composer's width, 16px above it, so the transcript gives way instead
-of being covered. Its 40px head holds the list glyph, **Plan**, `N of M` and a
-56px progress track in `--success`, then a caret. It opens by default; the head
-folds it to that one line, which then names the current step. The list shows
-about six rows and scrolls itself to keep the current step in view. Escape and
-outside clicks leave it alone (Escape still stops the turn). Each turn owns its
+While a turn has pending or active plan steps, the checklist **floats as a pill
+on the composer's top-left edge** (`PlanMenu`, `.plan-float`), 8px above it like
+**Jump to latest**, so it never takes a row from the transcript. The 30px pill
+(`--chat-fill-strong`, `--shadow`) holds a 16px progress ring in `--success`,
+the current step (its `activeForm`, else the next pending step, ellipsized; it
+rises in when the step changes), `N of M` and a caret. It stops at half the
+composer's width less 84px so it never meets the centred Jump pill. Clicking it
+opens the full list upward in a 420px popover slab (`.plan-panel`, `--pop-bg`,
+`--pop-shadow`, `pop-up` from the bottom-left, `pop-out` on close) headed by the
+list glyph, **Plan**, `N of M` and the 56px progress track; the list shows about
+eight rows and scrolls itself to keep the current step in view. The panel starts
+closed. Escape and outside clicks close it, and while it is open Escape closes
+the panel instead of stopping the turn. When the Changes or Browser pane
+replaces the transcript in a narrow window, the pill takes its own row above the
+composer instead of covering the pane's footer. Each turn owns its
 checklist. Finishing or stopping restores the card to the position of its first
 update in that turn. Revising or reordering steps keeps it there. Reopening a
 thread restores those cards, and a history fork keeps them up to its cut.
