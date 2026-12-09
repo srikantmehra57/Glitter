@@ -209,6 +209,15 @@ superseded, including the retired Muse and ACP integrations.
 
 ### Changed
 
+- **More of every request is read from the prompt cache.** OpenAI and ChatGPT
+  plan calls carry one cache key per thread, so they reach the server that
+  already holds the thread's prefix. Anthropic calls also cache the tool list
+  on its own, so a saved memory or an edited `AGENTS.md` no longer resends it.
+  When a long thread is compacted while its prefix is still cached, the summary
+  is asked inside the thread and that history is read from cache instead of
+  being sent again as a transcript. DeepSeek and Moonshot cache reads now count
+  toward the cached share in Usage.
+
 - **Settings icons.** The rail, search results, page headings and setting
   rows use bare monochrome symbols with Glitter's shared stroke weights.
 

@@ -1807,6 +1807,9 @@ test('OpenAI runs on the Responses API and carries encrypted reasoning across to
   assert.equal(requests[0].body.store, false);
   assert.equal(requests[0].body.max_output_tokens, 32_000, 'Responses receives the same bounded reserve');
   assert.deepEqual(requests[0].body.include, ['reasoning.encrypted_content']);
+  assert.match(requests[0].body.prompt_cache_key, /^glitter-[0-9a-f]{32}$/, 'a thread routes its prompt cache by one key');
+  assert.equal(requests[1].body.prompt_cache_key, requests[0].body.prompt_cache_key, 'every call in the thread sends the same key');
+  assert.ok(!requests[0].body.prompt_cache_key.includes(sessionId.replace(/^h-/, '').slice(0, 8)), 'the key is not the session id');
   assert.ok(requests[0].body.tools.some((tool) => tool.type === 'function' && tool.name === 'list_files'));
   const input = requests[1].body.input;
   assert.deepEqual(input.find((item) => item.type === 'reasoning'), { type: 'reasoning', id: 'rs_1', encrypted_content: 'enc-1', summary: [{ type: 'summary_text', text: 'Look for text files.' }] }, 'the reasoning item goes back verbatim');
@@ -4568,6 +4571,74 @@ test('a thread near the window is summarized before the call instead of failing'
   assert.equal(after.length, 1);
   assert.match(JSON.stringify(after[0]), /AUTO-SUMMARY/);
   assert.match(JSON.stringify(after[0]), /3:w/, 'the latest request is carried verbatim');
+});
+
+/**
+ * Three turns on a provider that does (or does not) report cache reads, then
+ * /compact and one more turn. `inThread` answers the in-thread summary request.
+ */
+async function compactAfterTurns({ cached = true, inThread }) {
+  const root = await workspace();
+  const reply = (text) => textReply(text).map((frame, index) => (index === 0 && cached ? { type: 'message_start', message: { usage: { input_tokens: 200, cache_read_input_tokens: 4_000 } } } : frame));
+  const asksInThread = (body) => /Pause the task/.test(JSON.stringify(body.messages.at(-1)));
+  const replies = ['first', 'second', 'third', 'fourth'];
+  const { calls, fetchImpl } = anthropicStub(Array.from({ length: 8 }, () => (body) => {
+    if (/compacting a coding agent/.test(body.system[0].text)) return textReply('## Goal\nCOLD-SUMMARY');
+    return asksInThread(body) ? inThread() : reply(replies.shift() ?? 'later');
+  }));
+  const windowed = async (url, init) => String(url).endsWith('/models?limit=1000') ? Response.json({ data: [{ id: 'claude-sonnet-9', context_length: 200_000 }] }) : fetchImpl(url, init);
+  const store = new SessionStore(await seededStore());
+  const { instance, events } = host(windowed, store);
+  const { sessionId } = await instance.startSession({ workspaceRoot: root });
+  for (const text of ['one', 'two', 'three']) {
+    events.length = 0;
+    await instance.sendTurn({ sessionId, text });
+    await until(events, ({ event }) => event === 'turnCompleted');
+  }
+  events.length = 0;
+  assert.deepEqual(await instance.compactSession({ sessionId }), { status: 'compacting' });
+  await until(events, ({ event, payload }) => event === 'item' && payload.item.kind === 'compaction' && payload.item.status === 'completed');
+  events.length = 0;
+  await instance.sendTurn({ sessionId, text: 'four' });
+  await until(events, ({ event }) => event === 'turnCompleted');
+  return { calls, store, sessionId, asksInThread, cold: calls.filter((call) => /compacting a coding agent/.test(call.body.system[0].text)) };
+}
+
+const withoutMarks = (value) => JSON.parse(JSON.stringify(value, (key, inner) => (key === 'cache_control' ? undefined : inner)));
+
+test('a compaction while the thread prefix is cached is asked inside the thread', async () => {
+  const { calls, store, sessionId, asksInThread, cold } = await compactAfterTurns({ inThread: () => textReply('## Goal\nIN-THREAD-SUMMARY') });
+  const index = calls.findIndex((call) => asksInThread(call.body));
+  assert.ok(index > 0, 'the summary is asked inside the thread');
+  assert.equal(cold.length, 0, 'no transcript is sent to a fresh summarizer');
+  const [previous, summary] = [calls[index - 1].body, calls[index].body];
+  assert.deepEqual(summary.system, previous.system, 'the same system prompt, so its cached prefix is read');
+  assert.ok(summary.tools.length > 0);
+  assert.deepEqual(summary.tools, previous.tools, 'the same tools, with their breakpoint');
+  assert.deepEqual(withoutMarks(summary.messages.slice(0, previous.messages.length)), withoutMarks(previous.messages), 'the earlier history is sent byte for byte');
+  assert.match(JSON.stringify(summary.messages.at(-2)), /third/, 'the last reply stays ahead of the summary request');
+  const after = calls.at(-1).body.messages;
+  assert.equal(after.length, 1, 'the summary and the new prompt are the whole history');
+  assert.match(JSON.stringify(after[0]), /IN-THREAD-SUMMARY/);
+  assert.match(JSON.stringify(after[0]), /four/);
+  const { messages } = await store.read(sessionId);
+  assert.doesNotMatch(JSON.stringify(messages), /Pause the task/, 'the summary request is never stored in the history');
+});
+
+test('an in-thread summary that calls a tool is not used, and the transcript summarizer runs instead', async () => {
+  const { calls, store, sessionId, asksInThread, cold } = await compactAfterTurns({ inThread: () => toolReply('tu_summary', 'read_file', { path: 'hello.txt' }) });
+  assert.equal(calls.filter((call) => asksInThread(call.body)).length, 1);
+  assert.equal(cold.length, 1, 'the cold summarizer answers instead');
+  assert.match(JSON.stringify(calls.at(-1).body.messages[0]), /COLD-SUMMARY/);
+  const { messages } = await store.read(sessionId);
+  assert.doesNotMatch(JSON.stringify(messages), /tu_summary/, 'the summary call never runs or records a tool');
+});
+
+test('a provider that reports no cache reads is summarized from a transcript', async () => {
+  const { calls, asksInThread, cold } = await compactAfterTurns({ cached: false, inThread: () => textReply('unused') });
+  assert.equal(calls.filter((call) => asksInThread(call.body)).length, 0, 'an unreported cache is treated as cold');
+  assert.equal(cold.length, 1);
+  assert.equal(cold[0].body.tools, undefined, 'the summarizer gets no tools');
 });
 
 test('an unknown window compacts against the provisional budget without inventing a model limit', async (t) => {

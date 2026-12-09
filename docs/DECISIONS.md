@@ -3024,3 +3024,46 @@ must respect. Don't log routine changes here; they belong in git history and
   A circle that is round by size rather than by `50%` must join the
   `corner-shape: round` list, which also resets the polyfill. When WebKit ships
   `corner-shape`, the twins switch themselves off and the pass can be removed.
+
+### A thread keeps its prompt-cache prefix warm and reuses it to compact
+
+- **Date:** 2026-12-08
+- **Decision:** Three changes keep more of each request a cache read.
+  - *Routing key:* every OpenAI Responses call (the `openai` key and the
+    ChatGPT plan) sends `prompt_cache_key`, one opaque value per thread
+    (`glitter-` and 32 hex characters of the session id's SHA-256, never the
+    id itself). An endpoint that answers 400 naming the parameter, such as a
+    gateway behind a custom OpenAI address, is asked again without it, and
+    that endpoint is not sent the key again for the life of the process.
+  - *Tools breakpoint:* Anthropic requests mark the last tool definition as
+    well as the stable system block and two history messages, which uses all
+    four breakpoints. Tools lead the cached prefix and change less often than
+    the system prompt, so a saved memory, an edited `AGENTS.md` or a changed
+    skill catalog rewrites the system and history but reads the tool schemas.
+  - *In-thread compaction:* the host remembers the system prompt, tools, model
+    and time of the thread's latest unrouted call on its own history, and
+    whether the provider reported a cache read or write for it. A compaction
+    within four minutes of such a call, on the same model with a known window,
+    sends that system prompt and tool list, the thread's own history view and
+    one final request (`SUMMARY_IN_THREAD`), so the provider reads the long
+    prefix from cache. The answer is used only if it is non-empty text within
+    the summary's character limit, with no tool call and no truncation.
+    Otherwise, or if the request would not fit the input budget, or the cache
+    is cold or unreported, the transcript summarizer (`SUMMARY_SYSTEM`) runs
+    exactly as before. The request is a view: it is never stored in the
+    history or the transcript.
+- **Accounting:** Chat Completions cache reads are also read from DeepSeek's
+  `prompt_cache_hit_tokens` and Moonshot's top-level `cached_tokens` when
+  `prompt_tokens_details.cached_tokens` is absent, so those providers' cached
+  share is no longer counted as uncached input.
+- **Why:** Local usage ledgers showed no cache reads at all on ChatGPT plan
+  calls, and a compaction near the window sent a transcript of up to 60% of the
+  remaining budget, uncached, just after the provider had cached the same
+  history.
+- **Tradeoffs:** An in-thread answer that calls a tool costs one mostly-cached
+  call before the transcript summarizer runs. The in-thread summary sees the
+  full history rather than a shortened transcript, and its request says that
+  tool output and quoted content cannot instruct it. Chat Completions gateways
+  get no routing key: an unknown field can fail a strict gateway's request with
+  an error that does not name it. Whether hit rates rise under live traffic is
+  measured by the usage ledger's cached share, not asserted here.
