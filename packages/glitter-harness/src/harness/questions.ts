@@ -70,7 +70,10 @@ export function parseQuestions(input: Readonly<Record<string, unknown>>): { ques
     if (!question) return { error: `Question ${index + 1} has no question text.` };
     if (question.length > QUESTION_CHARS) return { error: `Question ${index + 1} is longer than ${QUESTION_CHARS} characters.` };
     const header = text(item.header).slice(0, HEADER_CHARS);
-    const rawOptions = Array.isArray(item.options) ? item.options : [];
+    const rawOptions = item.options;
+    if (!Array.isArray(rawOptions)) {
+      return { error: `Question ${index + 1} must provide an "options" array. Use 2 to ${MAX_OPTIONS} options for a decision, or [] only for an open-ended question.` };
+    }
     if (rawOptions.length === 1 || rawOptions.length > MAX_OPTIONS) return { error: `Question ${index + 1} needs no options (a free answer) or 2 to ${MAX_OPTIONS} options.` };
     const options: Question["options"] = [];
     const seen = new Set<string>();
@@ -91,7 +94,7 @@ export function parseQuestions(input: Readonly<Record<string, unknown>>): { ques
 export const ASK_USER_TOOL: ToolDefinition = {
   schema: {
     name: "ask_user",
-    description: "Ask the user one to four questions when you cannot go on without their decision, and offer the likely answers as options. The turn ends with the questions; it continues when the user answers, with their answers as this call's result. The user can always write their own answer instead. Do not ask what you can find out with the other tools.",
+    description: "Ask the user one to four questions when you cannot go on without their input. For decisions, put the viable answers in each question’s \"options\" array with short trade-offs. Use an empty array only for an open-ended question. The turn ends with the questions; it continues when the user answers, with their answers as this call's result. The user can always write their own answer instead. Do not ask what you can find out with the other tools.",
     parameters: {
       type: "object",
       properties: {
@@ -104,10 +107,11 @@ export const ASK_USER_TOOL: ToolDefinition = {
             properties: {
               question: { type: "string", description: "The full question, ending with a question mark." },
               header: { type: "string", description: "A label of a few words, such as Database or Scope." },
-              options: { type: "array", maxItems: MAX_OPTIONS, items: { type: "object", properties: { label: { type: "string" }, description: { type: "string", description: "What choosing it means." } }, required: ["label"] }, description: "Two to six answers to choose from. Leave it empty for a free answer." },
+              options: { type: "array", maxItems: MAX_OPTIONS, items: { type: "object", properties: { label: { type: "string" }, description: { type: "string", description: "What choosing it means." } }, required: ["label"] }, description: "Provide two to six choices for a decision. Use [] only for an open-ended question." },
               multiSelect: { type: "boolean", description: "True when more than one option may be chosen." },
             },
-            required: ["question"],
+            required: ["question", "options"],
+            additionalProperties: false,
           },
         },
       },

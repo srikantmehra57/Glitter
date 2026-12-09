@@ -30,7 +30,9 @@ const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const MAX_SKILLS = 200;
 const HEAD_BYTES = 16 * 1024;
 const DESCRIPTION_CHARS = 1024;
-const CATALOG_DESCRIPTION_CHARS = 400;
+const CATALOG_DESCRIPTION_CHARS = 220;
+/** Hard bound on one turn's catalog text; past it, later skills degrade to names only. */
+export const CATALOG_MAX_CHARS = 6_000;
 const CONTENT_CHARS = 100_000;
 const ICON_BYTES = 256 * 1024;
 /** Where a skill keeps its own logo when `agents/openai.yaml` names none. */
@@ -105,13 +107,38 @@ function labelFor(folder: string, workspace: string, home: string): string {
 }
 
 /**
+ * One resolved root's skills plus the fingerprint of everything discovery
+ * read to produce them: the root directory's mtime/size, its entry list, and
+ * each candidate `SKILL.md`'s mtime/size. Any install, edit or removal moves
+ * one of those, so a matching fingerprint means the cached list is exact and
+ * no `SKILL.md` needs opening.
+ */
+export type SkillRootCache = {
+  fingerprint: string;
+  skills: readonly Skill[];
+  /** Per-folder `SKILL.md` mtime:size, for reusing a parsed skill across a rescan. */
+  fileFingerprints: ReadonlyMap<string, string>;
+};
+
+/**
  * Every skill the workspace and the home folder provide, by name. A skill
  * without a description, with an invalid name, or whose folder or `SKILL.md`
  * resolves outside its root (a symlink out) is skipped. The workspace's own
  * skills are text a repository supplies to the model, so they are read only
  * once the user has trusted that workspace; the home folder's are the user's.
+ *
+ * Discovery is cached per root: `options.cache` is the caller's map (the
+ * skills extension passes one shared by every turn of the host), and a root
+ * whose fingerprint still matches returns its cached skills without reading
+ * any `SKILL.md`. Callers that pass no cache get a fresh scan, so a `/name`
+ * the user just typed and a composer's skill list always see the truth.
  */
-export function discoverSkills(workspaceRoot: string, homeDir: string, workspaceTrusted: boolean): Skill[] {
+export function discoverSkills(
+  workspaceRoot: string,
+  homeDir: string,
+  workspaceTrusted: boolean,
+  options?: { cache?: Map<string, SkillRootCache> },
+): Skill[] {
   const workspace = realDirectory(workspaceRoot) ?? workspaceRoot;
   const home = realDirectory(homeDir) ?? homeDir;
   const found = new Map<string, Skill>();
@@ -122,27 +149,76 @@ export function discoverSkills(workspaceRoot: string, homeDir: string, workspace
     // A workspace that is the home folder would list the same root twice.
     if (!base || seenRoots.has(base)) continue;
     seenRoots.add(base);
-    let entries: string[];
-    try { entries = readdirSync(base).sort((a, b) => a.localeCompare(b)); } catch { continue; }
-    for (const entry of entries) {
+    const fingerprint = rootFingerprint(base);
+    const cached = options?.cache?.get(base);
+    if (cached && fingerprint && cached.fingerprint === fingerprint) {
+      for (const skill of cached.skills) {
+        if (found.size >= MAX_SKILLS || found.has(skill.name.toLowerCase())) continue;
+        found.set(skill.name.toLowerCase(), skill);
+      }
+      continue;
+    }
+    const scanned = scanRoot(base, root.scope, workspace, home, cached);
+    options?.cache?.set(base, scanned);
+    for (const skill of scanned.skills) {
       if (found.size >= MAX_SKILLS) break;
-      if (entry.startsWith(".")) continue;
-      const folder = realDirectory(join(base, entry));
-      if (!folder || !inside(base, folder)) continue;
-      let file: string;
-      try { file = realpathSync(join(folder, "SKILL.md")); } catch { continue; }
-      if (!inside(folder, file)) continue;
-      let parsed: ReturnType<typeof parseFrontmatter>;
-      try { parsed = parseFrontmatter(head(file)); } catch { continue; }
-      const name = parsed?.fields.name?.trim() || entry;
-      const description = parsed?.fields.description?.trim().replace(/\s+/g, " ") ?? "";
-      if (!parsed || !NAME.test(name) || !description) continue;
-      const key = name.toLowerCase();
-      if (found.has(key)) continue;
-      found.set(key, Object.freeze({ name, description: description.slice(0, DESCRIPTION_CHARS), scope: root.scope, folder, label: labelFor(folder, workspace, home) }));
+      const key = skill.name.toLowerCase();
+      if (!found.has(key)) found.set(key, skill);
     }
   }
   return [...found.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/**
+ * Directory mtime/size plus its entry list plus each candidate SKILL.md's
+ * mtime/size. Cheap (stats only) and moved by any install, edit or removal.
+ */
+function rootFingerprint(base: string): string {
+  let entries: string[];
+  try { entries = readdirSync(base).sort((a, b) => a.localeCompare(b)); } catch { return ""; }
+  let dir = "";
+  try { const stat = statSync(base); dir = `${stat.mtimeMs}:${stat.size}`; } catch { /* readdir proved it exists */ }
+  const files: string[] = [];
+  for (const entry of entries) {
+    if (entry.startsWith(".")) continue;
+    try { const stat = statSync(join(base, entry, "SKILL.md")); files.push(`${entry}=${stat.mtimeMs}:${stat.size}`); } catch { /* not a skill folder */ }
+  }
+  return `${dir}|${entries.join(",")}|${files.join(";")}`;
+}
+
+/** Reads one root's skills, reusing parsed entries whose SKILL.md is unchanged. */
+function scanRoot(base: string, scope: SkillScope, workspace: string, home: string, prior?: SkillRootCache): SkillRootCache {
+  const fingerprint = rootFingerprint(base);
+  const priorByFolder = prior ? new Map(prior.skills.map((skill) => [skill.folder, skill])) : undefined;
+  let entries: string[];
+  try { entries = readdirSync(base).sort((a, b) => a.localeCompare(b)); } catch { entries = []; }
+  const skills: Skill[] = [];
+  const fileFingerprints = new Map<string, string>();
+  for (const entry of entries) {
+    if (entry.startsWith(".")) continue;
+    const folder = realDirectory(join(base, entry));
+    if (!folder || !inside(base, folder)) continue;
+    let file: string;
+    try { file = realpathSync(join(folder, "SKILL.md")); } catch { continue; }
+    if (!inside(folder, file)) continue;
+    let fileFingerprint: string;
+    try { const stat = statSync(file); fileFingerprint = `${stat.mtimeMs}:${stat.size}`; } catch { continue; }
+    fileFingerprints.set(folder, fileFingerprint);
+    // An unchanged SKILL.md keeps its parsed skill; only new or edited files
+    // are opened and parsed.
+    const priorSkill = priorByFolder?.get(folder);
+    if (priorSkill && prior?.fileFingerprints.get(folder) === fileFingerprint) {
+      skills.push(priorSkill);
+      continue;
+    }
+    let parsed: ReturnType<typeof parseFrontmatter>;
+    try { parsed = parseFrontmatter(head(file)); } catch { continue; }
+    const name = parsed?.fields.name?.trim() || entry;
+    const description = parsed?.fields.description?.trim().replace(/\s+/g, " ") ?? "";
+    if (!parsed || !NAME.test(name) || !description) continue;
+    skills.push(Object.freeze({ name, description: description.slice(0, DESCRIPTION_CHARS), scope, folder, label: labelFor(folder, workspace, home) }));
+  }
+  return { fingerprint, skills, fileFingerprints };
 }
 
 /** The `icon_large` and `icon_small` paths under `interface:` in a Codex `agents/openai.yaml`, large first. */
@@ -197,15 +273,40 @@ export function skillIcon(folder: string): string | null {
   return null;
 }
 
-/** The system-prompt section: names and descriptions only. */
+/**
+ * The system-prompt section: names and descriptions only, bounded. Every turn
+ * carries it, so it degrades instead of ballooning: full rows while the
+ * budget lasts, then names (still loadable by name), then a count when even
+ * names would bust it. Order is the discovery order, so the stable prefix a
+ * thread already cached is unchanged for the common small catalog.
+ */
 export function catalogPrompt(skills: readonly Skill[]): string | undefined {
   if (!skills.length) return undefined;
-  const rows = skills.map((skill) => `- ${skill.name}: ${skill.description.length > CATALOG_DESCRIPTION_CHARS ? `${skill.description.slice(0, CATALOG_DESCRIPTION_CHARS)}…` : skill.description}`);
-  return [
+  const header = [
     "Skills are instructions for particular kinds of task, kept as files. When a request matches a skill's description, load it with the skill tool before you start, then follow it. A loaded skill may name other files in its folder: read them with the same tool's file argument when you need them.",
     "This is the complete list of skills for this turn. It replaces any list of skills you saw earlier.",
-    rows.join("\n"),
-  ].join("\n\n");
+  ].join("\n");
+  // Reserve room for the overflow note up front so the total never exceeds
+  // CATALOG_MAX_CHARS; the note is dropped only if the catalog is tiny.
+  const noteReserve = 140;
+  const budget = CATALOG_MAX_CHARS - header.length - 2 - noteReserve;
+  const described: string[] = [];
+  const bareNames: string[] = [];
+  let total = 0;
+  for (const skill of skills) {
+    const full = `- ${skill.name}: ${skill.description.length > CATALOG_DESCRIPTION_CHARS ? `${skill.description.slice(0, CATALOG_DESCRIPTION_CHARS)}…` : skill.description}`;
+    if (total + full.length + 1 <= budget) { described.push(full); total += full.length + 1; }
+    else bareNames.push(skill.name);
+  }
+  const bareRows: string[] = [];
+  for (const name of bareNames) {
+    const row = `- ${name}`;
+    if (total + row.length + 1 <= budget) { bareRows.push(row); total += row.length + 1; }
+  }
+  const hidden = bareNames.length - bareRows.length;
+  const lines = [...described, ...bareRows];
+  if (hidden > 0) lines.push(`… and ${hidden} more skill${hidden === 1 ? "" : "s"} (omitted for size; the user can remove unused skills in Settings → Extensions).`);
+  return [header, lines.join("\n")].join("\n\n");
 }
 
 const capped = (text: string) => (text.length > CONTENT_CHARS ? `${text.slice(0, CONTENT_CHARS)}\n… [cut at ${CONTENT_CHARS} characters]` : text);
@@ -265,12 +366,15 @@ function skillTool(skills: readonly Skill[]): ToolDefinition {
 /**
  * The extension that publishes a turn's catalog and its `skill` tool. Both read
  * one discovery per turn: the snapshot hands the same context object to each.
+ * The root cache is shared across turns, so a warm host stats roots instead
+ * of opening and parsing every `SKILL.md` on every turn.
  */
 export function skillsExtension(homeDir: string): Extension {
   const perTurn = new WeakMap<TurnContext, Skill[]>();
+  const rootCache = new Map<string, SkillRootCache>();
   const catalog = (context: TurnContext) => {
     let skills = perTurn.get(context);
-    if (!skills) perTurn.set(context, (skills = discoverSkills(context.workspaceRoot, homeDir, context.workspaceTrusted)));
+    if (!skills) perTurn.set(context, (skills = discoverSkills(context.workspaceRoot, homeDir, context.workspaceTrusted, { cache: rootCache })));
     return skills;
   };
   return {

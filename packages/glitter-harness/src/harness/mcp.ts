@@ -1684,6 +1684,41 @@ function generationTools(servers: McpConnection[]): { byName: Generation["byName
   return { byName, kept, excluded };
 }
 
+/**
+ * Ranked matches: a word in the tool's name beats a mention in its
+ * description, and tools matching more of the query rank first. Ties keep
+ * registration order (server, then listing), so equal-quality results are
+ * stable. Without this, `slice(0, MAX)` returned whichever server listed
+ * first, and the model spent extra searches hunting past irrelevant tools.
+ */
+function rankTools<T extends { name: string; tool: { name: string; description: string } }>(rows: T[], words: readonly string[]): T[] {
+  if (!words.length) return rows;
+  const scored = rows.map((row, index) => {
+    const name = `${row.name} ${row.tool.name}`.toLowerCase();
+    const haystack = `${name} ${(row.tool.description ?? "").toLowerCase()}`;
+    let score = 0;
+    for (const word of words) {
+      if (name.includes(word)) score += 2;
+      else if (haystack.includes(word)) score += 1;
+    }
+    return { row, index, score };
+  });
+  scored.sort((a, b) => b.score - a.score || a.index - b.index);
+  return scored.map(({ row }) => row);
+}
+
+function rankNamed<T>(rows: T[], words: readonly string[], text: (row: T) => string): T[] {
+  if (!words.length) return rows;
+  const scored = rows.map((row, index) => {
+    const haystack = text(row).toLowerCase();
+    let score = 0;
+    for (const word of words) if (haystack.includes(word)) score += 1;
+    return { row, index, score };
+  });
+  scored.sort((a, b) => b.score - a.score || a.index - b.index);
+  return scored.map(({ row }) => row);
+}
+
 function searchTool(generation: Generation): ToolDefinition {
   return {
     schema: {
@@ -1700,15 +1735,26 @@ function searchTool(generation: Generation): ToolDefinition {
       const all = [...generation.byName.entries()]
         .filter(([name]) => name !== "mcp_read_resource" && name !== "mcp_get_prompt")
         .map(([name, row]) => ({ name, ...row }));
-      const matches = all.filter((row) => (!server || row.server === server) && words.every((word) => `${row.name} ${row.tool.name} ${row.tool.description} ${row.server}`.toLowerCase().includes(word)));
-      const resourceMatches = generation.servers
-        .filter((row) => !server || row.config.name === server)
-        .flatMap((row) => row.resources.map((resource) => ({ server: row.config.name, resource })))
-        .filter(({ server: srv, resource }) => words.every((word) => `resource mcp_read_resource ${srv} ${resource.uri} ${resource.name} ${resource.description} ${resource.mimeType ?? ""}`.toLowerCase().includes(word)));
-      const promptMatches = generation.servers
-        .filter((row) => !server || row.config.name === server)
-        .flatMap((row) => row.prompts.map((prompt) => ({ server: row.config.name, prompt })))
-        .filter(({ server: srv, prompt }) => words.every((word) => `prompt mcp_get_prompt ${srv} ${prompt.name} ${prompt.description} ${prompt.arguments.map((arg) => `${arg.name} ${arg.description}`).join(" ")}`.toLowerCase().includes(word)));
+      const matches = rankTools(
+        all.filter((row) => (!server || row.server === server) && words.every((word) => `${row.name} ${row.tool.name} ${row.tool.description} ${row.server}`.toLowerCase().includes(word))),
+        words,
+      );
+      const resourceMatches = rankNamed(
+        generation.servers
+          .filter((row) => !server || row.config.name === server)
+          .flatMap((row) => row.resources.map((resource) => ({ server: row.config.name, resource })))
+          .filter(({ server: srv, resource }) => words.every((word) => `resource mcp_read_resource ${srv} ${resource.uri} ${resource.name} ${resource.description} ${resource.mimeType ?? ""}`.toLowerCase().includes(word))),
+        words,
+        ({ resource }) => `${resource.name} ${resource.uri} ${resource.description}`,
+      );
+      const promptMatches = rankNamed(
+        generation.servers
+          .filter((row) => !server || row.config.name === server)
+          .flatMap((row) => row.prompts.map((prompt) => ({ server: row.config.name, prompt })))
+          .filter(({ server: srv, prompt }) => words.every((word) => `prompt mcp_get_prompt ${srv} ${prompt.name} ${prompt.description} ${prompt.arguments.map((arg) => `${arg.name} ${arg.description}`).join(" ")}`.toLowerCase().includes(word))),
+        words,
+        ({ prompt }) => `${prompt.name} ${prompt.description} ${prompt.arguments.map((arg) => `${arg.name} ${arg.description}`).join(" ")}`,
+      );
 
       const picked = matches.slice(0, MAX_SEARCH_RESULTS);
       const pickedResources = resourceMatches.slice(0, MAX_SEARCH_RESULTS);

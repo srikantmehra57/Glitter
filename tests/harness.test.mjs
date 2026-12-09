@@ -6746,6 +6746,34 @@ test('skills are discovered nearest first, and malformed or escaping skills are 
   assert.equal(catalogPrompt([]), undefined);
 });
 
+test('the skill catalog is bounded: descriptions degrade to names, then to a count', () => {
+  const many = Array.from({ length: 200 }, (_, i) => ({
+    name: `skill-${String(i).padStart(3, '0')}`,
+    description: `Description ${i} ${'x '.repeat(60)}`, scope: 'user', folder: `/skills/skill-${i}`, label: `skill-${i}`,
+  }));
+  const prompt = catalogPrompt(many);
+  assert.ok(prompt.length <= 6_000, `catalog stays bounded (${prompt.length} chars)`);
+  assert.match(prompt, /more skills? \(omitted for size/, 'overflow is named honestly, not silently dropped');
+  assert.equal(catalogPrompt(many.slice(0, 3)).match(/^- skill-/gm)?.length, 3, 'small catalogs keep every description');
+});
+
+test('skill discovery reuses a warm root cache and notices edits and installs', async () => {
+  const root = await workspace();
+  const home = await mkdtemp(join(temporary, 'home-'));
+  await addSkill(root, '.agents/skills', 'review', 'name: review\ndescription: First version.');
+  const cache = new Map();
+  const first = discoverSkills(root, home, true, { cache });
+  assert.deepEqual(first.map((skill) => skill.description), ['First version.']);
+  const second = discoverSkills(root, home, true, { cache });
+  assert.equal(second[0], first[0], 'unchanged roots return the cached skill objects');
+  // An edit moves the file fingerprint; the next scan sees it without a new cache.
+  await addSkill(root, '.agents/skills', 'review', 'name: review\ndescription: Second version.');
+  assert.deepEqual(discoverSkills(root, home, true, { cache }).map((skill) => skill.description), ['Second version.']);
+  // A new skill folder changes the entry list; it appears on the next scan.
+  await addSkill(root, '.agents/skills', 'deploy', 'name: deploy\ndescription: Ships it.');
+  assert.deepEqual(discoverSkills(root, home, true, { cache }).map((skill) => skill.name), ['deploy', 'review']);
+});
+
 test('the harness publishes the catalog each turn and loads a skill only when asked', async () => {
   const root = await workspace();
   const home = await mkdtemp(join(temporary, 'home-'));
@@ -7016,6 +7044,43 @@ test('a pending question survives a restart, and a new message settles one left 
   assert.equal(last.at(-1).text, 'just pick one', 'the result sits ahead of the new message');
   const reopened = await host(fetchImpl, store).instance.resumeSession({ sessionId, workspaceRoot: root });
   assert.deepEqual(reopened.userInputs, [], 'a settled question does not come back');
+});
+
+test('ask_user retries a decision with a malformed options key before showing the card', async () => {
+  const root = await workspace();
+  const decision = databaseQuestion.questions[0];
+  const malformed = { question: decision.question, header: decision.header, 'options perspektywa': decision.options };
+  const { calls, fetchImpl } = anthropicStub([
+    () => toolReply('malformed', 'ask_user', { questions: [malformed] }),
+    () => toolReply('corrected', 'ask_user', {
+      questions: [decision, { question: 'Who should own it?', options: [] }],
+    }),
+    () => textReply('Using Postgres.'),
+  ]);
+  const { instance, events } = host(fetchImpl, new SessionStore(await seededStore()));
+  const { sessionId } = await instance.startSession({ workspaceRoot: root });
+  await instance.sendTurn({ sessionId, text: 'Ask me to choose a database and name its owner.' });
+  await settled(events, 1);
+
+  const requests = events.flatMap(({ event, payload }) => event === 'userInputs' ? payload.requests : []);
+  assert.deepEqual(requests.map(({ toolCallId }) => toolCallId), ['corrected']);
+  const error = calls[1].body.messages.at(-1).content[0];
+  assert.equal(error.is_error, true);
+  assert.match(error.content, /provide an "options" array/i);
+  const [choice, openEnded] = requests[0].questions;
+  assert.deepEqual(choice.options, decision.options);
+  assert.deepEqual(openEnded.options, []);
+
+  await instance.respondUserInput({
+    sessionId,
+    userInputId: requests[0].userInputId,
+    response: { action: 'answer', answers: [
+      { questionId: choice.id, selectedLabel: 'Postgres' },
+      { questionId: openEnded.id, freeText: 'The platform team' },
+    ] },
+  });
+  await settled(events, 2);
+  assert.match(calls[2].body.messages.at(-1).content[0].content, /Postgres[\s\S]*The platform team/);
 });
 
 test('ask_user refuses malformed questions and a second ask in one reply, and is absent with no one to answer', async () => {
@@ -10565,6 +10630,7 @@ test('D4.3: multi-server MCP discovery, bounded stable prompt, tool_search and p
 
     const found = await snap.tools.get('tool_search').run(root, { query: 'op_77', server: 'srv_4' });
     assert.match(found.value.lines, /mcp__srv_4__op_77/);
+    assert.ok(found.activate.length <= 8, 'one search activates at most the result cap');
     manager.release(ctx);
 
     const closeStart = performance.now();
@@ -10573,6 +10639,45 @@ test('D4.3: multi-server MCP discovery, bounded stable prompt, tool_search and p
   } finally {
     await manager.close();
     await Promise.all(httpServers.map((srv) => new Promise((done) => { srv.closeAllConnections(); srv.close(done); })));
+  }
+});
+
+test('tool_search ranks name matches above description mentions', async () => {
+  const root = await workspace();
+  const home = await mkdtemp(join(temporary, 'home-'));
+  await mkdir(join(root, '.glitter'));
+  // Listed first, described with the query words; listed second, named the
+  // query. Ranking must surface the name match first despite listing order.
+  const tools = [
+    { name: 'fetch_a_thing', description: 'Fetches a blossom summary for any slug.', inputSchema: { type: 'object', properties: {} } },
+    { name: 'blossom_fetch', description: 'Generic fetch.', inputSchema: { type: 'object', properties: {} } },
+  ];
+  const srv = createServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    const rpc = JSON.parse(body || '{}');
+    if (rpc.id == null) { res.writeHead(202).end(); return; }
+    let result = {};
+    if (rpc.method === 'initialize') result = { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'rank', version: '1.0.0' } };
+    else if (rpc.method === 'tools/list') result = { tools };
+    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result }));
+  });
+  await new Promise((done) => srv.listen(0, '127.0.0.1', done));
+  const manager = new McpManager(home, () => {});
+  const registry = new ExtensionRegistry();
+  registry.register(mcpExtension(manager));
+  try {
+    await writeFile(join(root, '.glitter', 'mcp.json'), JSON.stringify({ mcpServers: { rank: { type: 'http', url: `http://127.0.0.1:${srv.address().port}/mcp` } } }));
+    await manager.ensure(root, await authorization(root, home), 'rank-prof');
+    const ctx = { sessionId: 'rank-prof', turnId: 't1', workspaceRoot: root, mode: 'build', delegationDepth: 0, workspaceTrusted: true };
+    const snap = registry.snapshot(ctx);
+    const found = await snap.tools.get('tool_search').run(root, { query: 'blossom' });
+    assert.ok(found.value.lines.indexOf('mcp__rank__blossom_fetch') < found.value.lines.indexOf('mcp__rank__fetch_a_thing'), 'a name match outranks a description mention');
+    manager.release(ctx);
+  } finally {
+    await manager.close();
+    srv.closeAllConnections();
+    await new Promise((done) => srv.close(done));
   }
 });
 
@@ -10712,7 +10817,7 @@ test('turn prompts carry project guidance only for trusted workspaces', async ()
     });
     const system = await instance.systemPrompt(live, turn);
     assert.equal(system.stable.includes('Project rule: tabs'), workspaceTrusted);
-    assert.doesNotMatch(system.stable, /Built-in playbooks/);
-    assert.doesNotMatch(system.volatile, /Built-in playbooks/);
+    assert.match(system.stable, /Built-in playbooks/, 'the always-on playbooks ride the stable (cached) prefix');
+    assert.doesNotMatch(system.volatile, /Built-in playbooks/, 'playbooks never enter the volatile half');
   }
 });

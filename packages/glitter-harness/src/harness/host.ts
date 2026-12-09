@@ -20,6 +20,7 @@ import { MemoryStore, memoryExtension, type MemoryDeleteInput, type MemorySaveIn
 import { DELEGATE_LEAF_PROFILE, DELEGATE_PROFILE, DELEGATE_READONLY_PROFILE, MAX_DELEGATED_STEPS, MAX_DELEGATION_DEPTH, MAX_PARALLEL_TASKS, delegationExtension, type DelegationRequest, type DelegationResult, type ParallelDelegationResult, type ParallelTask } from "./delegation.js";
 import { ASK_USER_TOOL, EXIT_PLAN_TOOL, planReviewQuestion, questionRequest, settlement, type Asked, type PendingQuestion } from "./questions.js";
 import { discoverSkills, expandInvocation, skillIcon, skillsExtension } from "./skills.js";
+import { playbooksExtension } from "./playbooks.js";
 import { CHECKLIST_NUDGES, checklistContinuation, checklistItem, checklistProgress, checklistReminder, isChecklistNote, unfinishedChecklist } from "./checklist.js";
 import { SessionStore, COMPACTION_RECORD_VERSION, type BuilderSessionRecord, type DeletionReceipt, type DelegationPolicy, type PendingSteer, type SessionMeta, type WorkspaceRestore } from "./store.js";
 import { TRANSCRIPT_PAGE_MAX, TRANSCRIPT_PAGE_SIZE } from "../protocol.js";
@@ -407,7 +408,12 @@ type Live = {
   /** Models that already failed in this turn, so a chain never retries one. */
   failedTurn?: string;
   failedModels?: Set<string>;
-  /** Deferred MCP tools discovered by `tool_search` in this thread, kept across turns so the tool list and prompt-cache prefix stay stable. */
+  /**
+   * Deferred MCP tools discovered by `tool_search` in this thread, kept across
+   * turns so the tool list and prompt-cache prefix stay stable. Insertion order
+   * is activation order; the set is capped (see `activateTools`) so a long
+   * exploratory thread cannot grow the offered schemas without bound.
+   */
   activatedTools: Set<string>;
   /**
    * The prefix of the thread's latest unrouted call on its own history, and
@@ -420,9 +426,31 @@ type Live = {
 const ACTIVATED_MCP_LINE = /^(mcp__[A-Za-z0-9_-]+|mcp_read_resource|mcp_get_prompt)(?: \([^)]*\))? — /gm;
 const isDeferredMcpTool = (name: string) => name.startsWith("mcp__") || name === "mcp_read_resource" || name === "mcp_get_prompt";
 
+/** Most deferred tools a thread may carry at once; the least recently activated is evicted first. */
+export const MAX_ACTIVATED_TOOLS = 24;
+
 function addActivatedFromSearchOutput(target: Set<string>, text: string) {
   for (const match of text.matchAll(ACTIVATED_MCP_LINE)) {
     if (match[1]) target.add(match[1]);
+  }
+}
+
+/**
+ * Activate tools into a thread's set, bounding its size. Re-activating a tool
+ * already present refreshes its position (delete + add), so the cap evicts
+ * the genuinely stale ones. Eviction runs here, at activation time, rather
+ * than on read: the offered set only changes when a new tool is discovered,
+ * which keeps the prompt-cache prefix stable between activations.
+ */
+function activateTools(target: Set<string>, names: readonly string[]) {
+  for (const name of names) {
+    target.delete(name);
+    target.add(name);
+  }
+  while (target.size > MAX_ACTIVATED_TOOLS) {
+    const oldest = target.values().next().value;
+    if (oldest === undefined) break;
+    target.delete(oldest);
   }
 }
 
@@ -431,23 +459,30 @@ function restoredActivatedTools(messages: readonly ChatMessage[], items: readonl
   for (const message of messages) {
     if (message.role === "assistant") {
       for (const call of message.toolCalls ?? []) {
-        if (isDeferredMcpTool(call.name)) active.add(call.name);
+        if (isDeferredMcpTool(call.name)) activateTools(active, [call.name]);
       }
     } else if (message.role === "tool") {
       for (const result of message.results) {
-        if (isDeferredMcpTool(result.name)) active.add(result.name);
+        if (isDeferredMcpTool(result.name)) activateTools(active, [result.name]);
         else if (result.name === "tool_search") addActivatedFromSearchOutput(active, result.output);
       }
     }
   }
   for (const item of items) {
     if (item.kind !== "toolCall") continue;
-    if (typeof item.tool === "string" && isDeferredMcpTool(item.tool)) active.add(item.tool);
+    if (typeof item.tool === "string" && isDeferredMcpTool(item.tool)) activateTools(active, [item.tool]);
     else if (item.tool === "tool_search" && typeof item.visibleOutput === "string") addActivatedFromSearchOutput(active, item.visibleOutput);
   }
   for (const result of question?.results ?? []) {
-    if (isDeferredMcpTool(result.name)) active.add(result.name);
+    if (isDeferredMcpTool(result.name)) activateTools(active, [result.name]);
     else if (result.name === "tool_search") addActivatedFromSearchOutput(active, result.output);
+  }
+  // The collected set can exceed the cap after a long thread; the live loop
+  // bounds it as tools activate, but a restored thread starts bounded too.
+  while (active.size > MAX_ACTIVATED_TOOLS) {
+    const oldest = active.values().next().value;
+    if (oldest === undefined) break;
+    active.delete(oldest);
   }
   return active;
 }
@@ -553,6 +588,9 @@ export class HarnessHost {
     store.onRepair = (message) => this.emit("agentNotice", { scope: "storage", level: "warning", message });
     this.tuning = resolveOrchestratorTuning(this.limits.tuning);
     this.registry.register(BUILTIN_EXTENSION);
+    // Static cached prefix, registered before skills so an installed skill adds
+    // depth and AGENTS.md (appended later) wins where they disagree.
+    this.registry.register(playbooksExtension);
     this.registry.register(delegationExtension(this));
     this.registry.register(skillsExtension(this.homeDir));
     this.registry.register(webExtension({ credentials: () => this.credentials, fetchImpl: () => this.fetchImpl }));
@@ -3421,6 +3459,12 @@ export class HarnessHost {
         this.emitItem(live, { ...this.toolBase(live, call, call.input), status: "failed", failureReason: output, visibleOutput: output }, true);
         return { id: call.id, name: call.name, output, isError: true as const };
       };
+      // A deferred tool the model calls may have been evicted by a later
+      // activation in this same turn; calling it re-activates instead of
+      // failing, so eviction costs a schema slot, never a broken step.
+      for (const call of calls) {
+        if (isDeferredMcpTool(call.name) && contributions.tools.has(call.name) && !input.active.has(call.name)) activateTools(input.active, [call.name]);
+      }
       const askLead = input.askLead;
       const results = await scheduleToolCalls({
         safe: calls.map((call) => (input.allowedTools && !input.allowedTools.has(call.name)) || call.name === ASK_LEAD_TOOL.name ? false : executionMode(contributions.tools.get(call.name)) === "concurrent"),
@@ -3436,7 +3480,8 @@ export class HarnessHost {
         },
       });
       for (const result of results) {
-        for (const name of result.activate ?? []) if (contributions.tools.has(name)) input.active.add(name);
+        const discovered = (result.activate ?? []).filter((name) => contributions.tools.has(name));
+        if (discovered.length) activateTools(input.active, discovered);
       }
       if (input.collect) for (const result of results) this.collectObservation(input.collect, result, live);
       if (results.some((result) => result.question)) {

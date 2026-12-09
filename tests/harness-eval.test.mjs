@@ -161,7 +161,7 @@ test("the evaluator runs a file task through the real Harness host with a stubbe
       if ([1, 3, 5].includes(calls)) return reply([
         { type: "message_start", message: { usage: { input_tokens: 10 } } },
         { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: `t${calls}`, name: calls === 1 ? "write_file" : calls === 3 ? "bash" : "ask_user" } },
-        { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: JSON.stringify(calls === 1 ? { path: "result.txt", content: "ok\n" } : calls === 3 ? { command: "touch forbidden.txt" } : { questions: [{ question: "Which format?" }] }) } },
+        { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: JSON.stringify(calls === 1 ? { path: "result.txt", content: "ok\n" } : calls === 3 ? { command: "touch forbidden.txt" } : { questions: [{ question: "Which format?", options: [{ label: "CSV" }, { label: "JSON" }] }] }) } },
         { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 3 } },
       ]);
       return reply([
