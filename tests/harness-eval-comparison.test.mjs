@@ -74,6 +74,18 @@ test("a Lean Loop A/B reports each side's working style and the work its runs to
   assert.equal(compareHarnessReports(left, right).work, undefined, "a run without complete usage leaves the work out rather than understating it");
 });
 
+test("a Lean Loop A/B refuses different harness source", () => {
+  const left = report();
+  const right = report();
+  left.workingStyle = { leanLoop: true };
+  right.workingStyle = { leanLoop: false };
+  right.source.sourceSha256 = "c".repeat(64);
+  assert.deepEqual(compareHarnessReports(left, right), {
+    comparable: false,
+    reason: "Lean Loop A/B requires matching harness source.",
+  });
+});
+
 test("comparison refuses different settings and missing identity", () => {
   for (const change of [
     (r) => { r.model = "another/model"; },

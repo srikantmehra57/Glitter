@@ -153,7 +153,7 @@ function DefaultsGroup({ draft, edit }: { draft: Settings; edit: (patch: Partial
   }));
   const refresh = () => {
     setRefreshing(true);
-    void s.refreshModelLibrary().finally(() => setRefreshing(false));
+    void s.refreshModelLibrary(true).finally(() => setRefreshing(false));
   };
   const busy = s.modelsLoading || refreshing;
   return <Group title="New threads" dataSection="defaults" footer="The composer can change both for any thread."

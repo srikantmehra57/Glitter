@@ -83,8 +83,9 @@ the run.
 ### Lean Loop A/B
 
 Lean Loop (Settings → Agent) is on in every run unless `--lean-loop=off` is
-given; the report records which in `workingStyle`. Run the same model, tasks,
-runs and limits twice, once each way, then compare the two reports:
+given; the report records which in `workingStyle`. Use the same checkout, model,
+tasks, runs and limits twice, once each way. The comparison rejects on/off
+reports with different source fingerprints:
 
 ```sh
 npm run eval:harness -- --yes --model=anthropic/<model> --runs=3 --out=reports/lean-on

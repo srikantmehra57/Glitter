@@ -14,7 +14,7 @@ async function bundle(entry) {
   return import(pathToFileURL(outfile).href);
 }
 
-const { dockedChecklist, showTerminalReceipt, groupAgentRuns, hasVisibleReply, estimateTurnTokens, trailingWork, describeLive, stepFromItem: toStep, agentCounts, backgroundAgents, describeAgents, computeVirtualWindow, estimateRunHeight, stabilizeRuns, withoutSupersededChecklists, editedPaths, activitySummary, activityTitle } = await bundle('apps/desktop/src/lib/agent.ts');
+const { dockedChecklist, showTerminalReceipt, groupAgentRuns, hasVisibleReply, estimateTurnTokens, priorWork, trailingWork, describeLive, stepFromItem: toStep, agentCounts, backgroundAgents, describeAgents, computeVirtualWindow, estimateRunHeight, stabilizeRuns, withoutSupersededChecklists, editedPaths, activitySummary, activityTitle } = await bundle('apps/desktop/src/lib/agent.ts');
 const { formatTokens, formatDuration, formatBytes } = await bundle('apps/desktop/src/lib/format.ts');
 
 test('only an unfinished checklist belonging to the active turn docks', () => {
@@ -145,6 +145,21 @@ test('live status holds only the work after the last message, in order', () => {
     { itemId: 'r1', kind: 'reasoning', status: 'inProgress', text: 'hmm' },
   ];
   assert.deepEqual(trailingWork(items).map((step) => step.id), ['t2', 'r1']);
+  assert.deepEqual(priorWork(items).map((step) => step.id), ['t1', 'a1']);
+});
+
+test('priorWork folds earlier routine steps and notes while skipping loose cards and blank messages', () => {
+  const items = [
+    { itemId: 'u1', kind: 'userMessage', status: 'completed', text: 'go' },
+    { itemId: 't1', kind: 'toolCall', status: 'completed', tool: 'read_file' },
+    { itemId: 'sub', kind: 'subagent', status: 'inProgress', objective: 'Audit' },
+    { itemId: 'blank', kind: 'agentMessage', status: 'completed', text: '  \n' },
+    { itemId: 'k1', kind: 'compaction', status: 'completed' },
+    { itemId: 'a1', kind: 'agentMessage', status: 'completed', text: 'Checking tests.' },
+    { itemId: 't2', kind: 'toolCall', status: 'inProgress', tool: 'bash' },
+  ];
+  assert.deepEqual(priorWork(items).map((step) => step.id), ['t1', 'a1']);
+  assert.deepEqual(trailingWork(items).map((step) => step.id), ['t2']);
 });
 
 test('live status says what the agent is doing', () => {

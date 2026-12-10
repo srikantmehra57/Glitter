@@ -29,19 +29,19 @@ test('approval picker exposes the three app modes with a short label and descrip
 test('permission labels are the app modes, the same for every agent', () => {
   assert.deepEqual(types.APPROVAL_LABELS, {
     denyUnmatched: 'Read only',
-    promptUnmatched: 'Ask',
-    onRequest: 'Ask',
+    promptUnmatched: 'Request Review',
+    onRequest: 'Request Review',
     guarded: 'Auto',
-    allowAll: 'Full access',
+    allowAll: 'Turbo',
   });
-  assert.equal(types.APPROVAL_DESCRIPTIONS.onRequest, 'Edits run, commands ask.');
-  assert.equal(types.APPROVAL_DESCRIPTIONS.guarded, 'Commands may read outside the workspace.');
-  assert.equal(types.APPROVAL_DESCRIPTIONS.allowAll, 'Asks only before changing protected files.');
+  assert.equal(types.APPROVAL_DESCRIPTIONS.onRequest, 'Run commands in sandbox; ask before sensitive operations.');
+  assert.equal(types.APPROVAL_DESCRIPTIONS.guarded, 'Automatically decide if commands run.');
+  assert.equal(types.APPROVAL_DESCRIPTIONS.allowAll, 'Run all commands without restrictions.');
   assert.equal(types.approvalModeForAgent('harness', 'guarded'), 'guarded');
   assert.equal(types.approvalModeForAgent('muse', 'guarded'), 'guarded');
   assert.equal(types.approvalModeForAgent('grok', 'guarded'), 'guarded');
   assert.equal(types.approvalModeForAgent('opencode', 'onRequest'), 'onRequest');
-  assert.equal(types.approvalModeForAgent('muse', 'promptUnmatched'), 'onRequest', 'a saved Ask me is Ask');
+  assert.equal(types.approvalModeForAgent('muse', 'promptUnmatched'), 'onRequest', 'a saved Ask me is Request Review');
   assert.equal(types.approvalModeForAgent(undefined, 'allowAll'), 'allowAll');
   assert.equal(types.approvalModeForAgent('harness', 'denyUnmatched'), 'denyUnmatched');
 });
@@ -111,50 +111,50 @@ test('the shell is one surface: the sidebar has no fill or edge of its own', asy
   assert.match(css, /html\[data-translucent="true"\][^{]*#root \{ background: transparent; \}/);
 });
 
-test('the main pane is flush, split from the sidebar by a hairline', async () => {
+test('the right side sits inside one rounded thin frame so the left nav mixes seamlessly with the shell', async () => {
   const css = await readFile(resolve('apps/desktop/src/styles.css'), 'utf8');
-  // No floating card: the pane meets the window edges, and a single hairline
-  // against the sidebar is the only seam.
+  const frame = rules(css, '.workspace-frame');
+  assert.match(frame, /margin:\s*var\(--frame-gap\) var\(--frame-gap\) var\(--frame-gap\) 0;/);
+  assert.match(frame, /background:\s*var\(--surface\);/);
+  assert.match(frame, /border:\s*1px solid var\(--border\);/);
+  assert.match(frame, /border-radius:\s*var\(--frame-radius\);/);
+  assert.match(rules(css, '.app.sidebar-collapsed .workspace-frame'), /margin-left:\s*var\(--frame-gap\);/);
   const main = rules(css, '.main');
-  assert.doesNotMatch(main, /margin|border-radius|box-shadow/);
+  assert.doesNotMatch(main, /border-left/);
   assert.match(main, /background:\s*var\(--surface\);/);
-  assert.match(main, /border-left:\s*1px solid var\(--border\);/);
-  assert.doesNotMatch(css, /--r-panel|--shell-gap/);
 });
 
-test('the title bar is the top of the main pane', async () => {
+test('the title bar is the top band inside the rounded workspace frame', async () => {
   const css = await readFile(resolve('apps/desktop/src/styles.css'), 'utf8');
-  // One row across the window holds the window controls, the sidebar's buttons,
-  // the title and the pane's actions. The pane's content starts below it.
   const app = rules(css, '.app');
-  assert.match(app, /grid-template-rows:\s*var\(--titlebar-height\) minmax\(0, 1fr\);/);
+  const frame = rules(css, '.workspace-frame');
+  assert.match(frame, /grid-template-rows:\s*calc\(var\(--titlebar-height\) - var\(--frame-gap\)\) minmax\(0, 1fr\);/);
   const bar = rules(css, '.topbar');
   assert.match(bar, /grid-row:\s*1;/);
   assert.match(rules(css, '.main'), /grid-row:\s*2;/);
-  // It continues the pane's surface and hairline, so the pane reads as one column.
   assert.match(bar, /background:\s*var\(--surface\);/);
-  assert.match(bar, /border-left:\s*1px solid var\(--border\);/);
-  assert.doesNotMatch(bar, /backdrop-filter/);
-  // The window controls share its centre line. macOS 27 centres them 2pt above the configured inset.
+  assert.doesNotMatch(bar, /border-left|backdrop-filter/);
+  // The window controls share the title bar's centre line. macOS 27 centres them 2pt above the configured inset.
   const conf = JSON.parse(await readFile(resolve('apps/desktop/src-tauri/tauri.conf.json'), 'utf8'));
   const height = Number(app.match(/--titlebar-height:\s*(\d+)px;/)[1]);
   assert.equal(conf.app.windows[0].trafficLightPosition.y - 2, height / 2);
 });
 
-test('the sidebar tint is light, not paint, and its edge catches it without a glow', async () => {
+test('the sidebar tint is light, not paint, and blends seamlessly across the shell without a vertical divider wall', async () => {
   const css = await readFile(resolve('apps/desktop/src/styles.css'), 'utf8');
-  // The hairline between sidebar and panel catches the wash's key light: one
-  // pixel, no glow, and never the seam, which stays reserved for what is chosen.
-  const edge = rules(css, '.app::after');
-  assert.match(edge, /width:\s*1px;/);
-  assert.match(edge, /var\(--wash-light\)/);
-  assert.doesNotMatch(edge, /box-shadow|var\(--seam/);
+  // The wash sits on the shell layer itself so it lights the sidebar and wraps
+  // smoothly into the thin outer frame around the workspace with no glow or edge stripe.
+  const wash = rules(css, '.app::after');
+  assert.match(wash, /inset:\s*0;/);
+  assert.match(wash, /background:\s*var\(--shell-wash\);/);
+  assert.doesNotMatch(wash, /box-shadow|var\(--seam/);
   assert.match(rules(css, 'html[data-sidebar-accent="true"] .app::after'), /opacity:\s*1;/);
   // The shell only warms by a trace; the column is never filled with the accent.
   const shell = rules(css, 'html[data-sidebar-accent="true"]').match(/--shell:\s*color-mix\(in oklab, var\(--accent\) ([\d.]+)%/);
   assert.ok(shell && Number(shell[1]) <= 3, 'the tinted shell keeps at most a 3% trace of the accent');
   // The wash is grain over eased lights, so it never bands or shows a rim.
   assert.match(css, /--sidebar-wash:\s*var\(--wash-grain\),/);
+  assert.match(css, /--shell-wash:\s*var\(--wash-grain\),/);
   assert.doesNotMatch(css, /--shell-glow/);
 });
 
@@ -181,10 +181,10 @@ test('accent-filled controls keep their fill on hover', async () => {
 
 test('corners grow with the surface: rows and controls take the control radius, menu items a smaller one', async () => {
   const css = await readFile(resolve('apps/desktop/src/styles.css'), 'utf8');
-  // Corners grow with the surface: no token rounds past the composer's 16px, and
+  // Corners grow with the surface: no token rounds past the composer's 20px, and
   // a menu item sits inside its popover's corner rather than matching it.
   const root = rules(css, ':root');
-  for (const [token, px] of [['sm', 6], ['md', 8], ['pill', 8], ['lg', 12], ['xl', 16]]) {
+  for (const [token, px] of [['sm', 8], ['md', 12], ['pill', 12], ['lg', 16], ['xl', 20]]) {
     assert.match(root, new RegExp(`--r-${token}:\\s*${px}px;`), `--r-${token}`);
   }
   for (const selector of ['.icon-btn', '.nav-row', '.picker-trigger']) {

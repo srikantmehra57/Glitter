@@ -79,7 +79,6 @@ npm run build
 | Host | Artifact | Verified by |
 |---|---|---|
 | macOS | `.app` / `.dmg` | `node scripts/verify-macos-package.mjs` (CI runs this) |
-| Windows | NSIS / MSI | manual until a Windows agent is wired up |
 
 Run the delegated approval and thread lifecycle smoke check against a macOS bundle:
 
@@ -107,6 +106,10 @@ node scripts/verify-packaged-model-migration.mjs "/Applications/Glitter.app"
 This checks both legacy hide settings and acknowledged migration receipts; it
 does not drive the desktop notice.
 
+The macOS package job runs both fixture scripts against the bundle downloaded
+from CI artifacts. These checks require no provider credentials or signing;
+they do not replace clean-Mac, Gatekeeper, or authenticated checks.
+
 ## 5. Pre-flight manual check
 
 These cannot be automated in CI and must be signed off by a person:
@@ -114,7 +117,7 @@ These cannot be automated in CI and must be signed off by a person:
 - [ ] Folder picker and save dialog actually appear and return a grant.
 - [ ] First-launch Gatekeeper prompt behaves as documented.
 - [ ] Update feed installs a newer build and refuses an unsigned one.
-- [ ] Cold start from Finder / Explorer is within the 5 s budget.
+- [ ] Cold start from Finder is within the 5 s budget.
 - [ ] In Ask mode, a delegated shell request appears in the parent thread,
   names the delegated task, and offers only Allow once and Deny. In a disposable
   workspace, check that the command writes its marker only after allowing it,
@@ -144,6 +147,8 @@ in the updater:
 
 Because rollback is manual and destructive to user state, prefer shipping behind
 a staged rollout once the updater exists.
+
+For recovery and safe diagnostic collection, see [Operating Glitter](OPERATIONS.md).
 
 ## Release SLOs
 

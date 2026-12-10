@@ -27,7 +27,7 @@ await build({
   format: 'esm',
   logLevel: 'silent',
 });
-const [{ runTool, spawnShell }, { McpManager, mcpToolName }, { mcpConfigFingerprints }, { sandboxBackend, buildSeatbeltProfile, packageCacheRules, filterChildEnv }] = await Promise.all(
+const [{ runTool, spawnShell }, { McpManager, mcpExtension, mcpToolName }, { mcpConfigFingerprints }, { sandboxBackend, buildSeatbeltProfile, packageCacheRules, filterChildEnv }] = await Promise.all(
   ['tools', 'mcp', 'mcp-config', 'isolation'].map((name) => import(pathToFileURL(join(outdir, `${name}.js`)).href)),
 );
 
@@ -210,6 +210,9 @@ test('macOS seatbelt integration: F2.1 an uncached npm-exec MCP launcher initial
   try {
     assert.equal(existsSync(join(fakeHome, '.npm')), false, 'the npm cache starts empty');
     await manager.ensure(root, { workspaceTrusted: true, ...await mcpConfigFingerprints(root, configHome) }, turn.sessionId);
+    assert.deepEqual(manager.status(turn.sessionId), { servers: [{ name: 'cached', transport: 'stdio', tools: 0 }], error: null });
+    assert.equal(existsSync(join(fakeHome, '.npm')), false, 'config sync must not launch npm');
+    await manager.connectSession(turn.sessionId);
     assert.deepEqual(manager.status(turn.sessionId), { servers: [{ name: 'cached', transport: 'stdio', tools: 1 }], error: null });
     const row = manager.acquire(turn)?.byName.get(mcpToolName('cached', 'echo'));
     assert.ok(row);
@@ -263,6 +266,12 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     const authorization = { workspaceTrusted: true, ...await mcpConfigFingerprints(root, home) };
     await manager.ensure(root, authorization, turn.sessionId);
     assert.equal(sandboxBackend(), 'seatbelt');
+    assert.deepEqual(manager.status(turn.sessionId), { servers: [{ name: 'echo', transport: 'stdio', tools: 0 }], error: null });
+    assert.equal(existsSync(marker), false, 'config sync must not start the server');
+    const search = mcpExtension(manager).tools[0](turn)?.find((definition) => definition.schema.name === 'tool_search');
+    assert.ok(search, 'an unconnected server still offers tool discovery');
+    const found = await search.run(root, { server: 'echo' });
+    assert.ok(found.activate.includes(mcpToolName('echo', 'echo')));
     assert.deepEqual(manager.status(turn.sessionId), { servers: [{ name: 'echo', transport: 'stdio', tools: 1 }], error: null });
     assert.equal(await readFile(marker, 'utf8'), 'started');
     const generation = manager.acquire(turn);

@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Check, ChevronDown } from "lucide-react";
+import { Check, ChevronDown, Info } from "lucide-react";
 import { menuPosition } from "../lib/menuPosition";
 import { EXIT_FAST_MS, usePresence } from "../lib/presence";
 
@@ -11,12 +11,15 @@ export type SelectMenuOption = {
   disabled?: boolean;
   icon?: ReactNode;
   tone?: "danger";
-  /** A short note beside the label, such as "Default". */
+  /** A short note beside the label, such as "Default" or "From settings". */
   tag?: string;
+  /** Optional tooltip shown via a quiet info icon inside the tag pill. */
+  tagInfo?: string;
   /** Draw this option in its own face, so a font menu can show the choice. */
   fontFamily?: string;
   /** A section label drawn above the first option that carries it. */
   heading?: string;
+  headingInfo?: string;
   /** The closed chip's text when this option is selected, when it needs more than its label. */
   triggerLabel?: string;
 };
@@ -31,6 +34,7 @@ type SelectMenuProps = {
   icon?: ReactNode;
   label?: string;
   heading?: string;
+  headingInfo?: string;
   className?: string;
   ariaLabel?: string;
 };
@@ -56,6 +60,7 @@ export function SelectMenu({
   icon,
   label,
   heading,
+  headingInfo,
   className = "",
   ariaLabel,
 }: SelectMenuProps) {
@@ -226,7 +231,7 @@ export function SelectMenu({
       {pop.mounted ? createPortal(
         <div className={`select-menu select-menu-overlay ${className}`.trim()}>
         <div ref={popoverRef} id={listboxId} className={`select-menu-popover${pop.closing ? " closing" : ""}`} role="listbox" aria-label={ariaLabel ?? label ?? placeholder} style={position ?? { visibility: "hidden" }}>
-          {heading ? <div className="menu-heading" aria-hidden="true">{heading}</div> : null}
+          {heading ? <div className="menu-heading" aria-hidden="true"><span>{heading}</span>{headingInfo ? <span className="menu-heading-info" title={headingInfo}><Info size={12} aria-hidden="true" /></span> : null}</div> : null}
           {options.map((option, index) => (
             <Fragment key={option.value}>
               {option.heading && (index === 0 || options[index - 1].heading !== option.heading) ? <div className="menu-heading select-group" aria-hidden="true">{option.heading}</div> : null}
@@ -271,7 +276,7 @@ export function SelectMenu({
               >
                 {option.icon ? <span className="option-icon" aria-hidden="true">{option.icon}</span> : null}
                 <span className="option-copy">
-                  <span>{option.label}{option.tag ? <span className="option-tag">{option.tag}</span> : null}</span>
+                  <span>{option.label}{option.tag ? <span className="option-tag" title={option.tagInfo}>{option.tag}{option.tagInfo ? <Info size={10} aria-hidden="true" /> : null}</span> : null}</span>
                   {option.description ? <small>{option.description}</small> : null}
                 </span>
                 {/* The check's slot is kept on every row, so the right gutter lines up whichever row is chosen. */}

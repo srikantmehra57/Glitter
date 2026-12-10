@@ -113,9 +113,10 @@ describe("Composer", () => {
       fireEvent.click(screen.getByRole("button", { name: "Permissions" }));
       const menu = screen.getByRole("listbox", { name: "Permissions" });
       expect(within(menu).getAllByRole("option")).toHaveLength(3);
-      expect(within(menu).getByRole("option", { name: /^Ask/ })).toBeInTheDocument();
+      expect(within(menu).getByRole("option", { name: /^Request Review/ })).toBeInTheDocument();
       expect(within(menu).getByRole("option", { name: /^Auto/ })).toBeInTheDocument();
-      expect(within(menu).getByRole("option", { name: /^Full access/ })).toBeInTheDocument();
+      expect(within(menu).getByRole("option", { name: /^Turbo/ })).toBeInTheDocument();
+      expect(within(menu).getByText("From settings")).toBeInTheDocument();
       view.unmount();
     }
   });
@@ -130,7 +131,7 @@ describe("Composer", () => {
     fireEvent.click(trigger);
     const menu = screen.getByRole("listbox", { name: "Permissions" });
     expect(within(menu).getAllByRole("option")).toHaveLength(4);
-    fireEvent.click(within(menu).getByRole("option", { name: /^Full access/ }));
+    fireEvent.click(within(menu).getByRole("option", { name: /^Turbo/ }));
     expect(setSessionConfig).toHaveBeenCalledWith({ approvalMode: "allowAll" });
   });
 

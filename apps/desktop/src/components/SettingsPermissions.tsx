@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { Check, FileLock, FolderCheck, ListChecks, Lock, ShieldAlert, ShieldCheck, TriangleAlert } from "lucide-react";
+import { Check, FileLock, FolderCheck, ListChecks, Lock, Shield, ShieldAlert, TriangleAlert } from "lucide-react";
 import { effectiveProtectedPaths } from "../lib/permissionRules";
 import { currentWorkspace, useAppStore } from "../lib/store";
 import { APPROVAL_DESCRIPTIONS, APPROVAL_LABELS, APPROVAL_ORDER, type ApprovalMode } from "../lib/types";
@@ -9,11 +9,11 @@ import { Group, NavRow, SwitchRow } from "./SettingsSection";
 import type { SettingsPageProps } from "./SettingsModal";
 
 const APPROVAL_LOOK: Record<ApprovalMode, { icon: ReactNode; badge?: string }> = {
-  onRequest: { icon: <ShieldCheck size={16} />, badge: "Recommended" },
-  promptUnmatched: { icon: <ShieldCheck size={16} /> },
-  guarded: { icon: <ShieldAlert size={16} /> },
+  onRequest: { icon: <Lock size={16} />, badge: "Recommended" },
+  promptUnmatched: { icon: <Lock size={16} /> },
+  guarded: { icon: <Shield size={16} /> },
   denyUnmatched: { icon: <Lock size={16} />, badge: "Strict" },
-  allowAll: { icon: <TriangleAlert size={16} /> },
+  allowAll: { icon: <ShieldAlert size={16} /> },
 };
 
 /** Settings → Permissions: what the built-in agent may do without asking, and what it never touches. */
@@ -26,14 +26,13 @@ export function PermissionsPage({ draft, edit, view, push }: SettingsPageProps) 
   if (view === "protected") return <ProtectedPathsCard paths={draft.protectedPaths} onChange={(protectedPaths) => edit({ protectedPaths })} />;
   if (view === "rules") return <PermissionRulesCard rules={draft.harnessRules ?? []} onChange={(harnessRules) => edit({ harnessRules })} workspaces={draft.workspaces} workspaceRules={draft.workspaceHarnessRules ?? {}} onWorkspaceChange={(path, rules) => edit({ workspaceHarnessRules: { ...draft.workspaceHarnessRules, [path]: rules } })} problems={s.ruleProblems} syncError={s.rulesError} onRetry={() => { void useAppStore.getState().applyHarnessRules(true).catch(() => {}); }} />;
 
-  const offered: ApprovalMode[] = draft.defaultApprovalMode === "denyUnmatched" ? ["denyUnmatched", ...APPROVAL_ORDER] : [...APPROVAL_ORDER];
-  const modes = offered.filter((mode) => mode !== "allowAll");
+  const modes: ApprovalMode[] = draft.defaultApprovalMode === "denyUnmatched" ? ["denyUnmatched", ...APPROVAL_ORDER] : [...APPROVAL_ORDER];
   const protectedCount = effectiveProtectedPaths(draft.protectedPaths).length;
   const ruleCount = (draft.harnessRules?.length ?? 0) + Object.values(draft.workspaceHarnessRules ?? {}).reduce((sum, rules) => sum + rules.length, 0);
   const attention = <span className="row-attention"><TriangleAlert size={12} aria-hidden="true" />Needs attention</span>;
 
   return <>
-    <Group title="Approvals" footer="For new threads. Full access is chosen on a thread, from the composer." dataSection="approvals">
+    <Group title="Permission preset" footer="Default for new conversations. You can override this per conversation from the composer." dataSection="approvals">
       <div className="choice-list" role="radiogroup" aria-label="Default permissions for new threads" data-setting="approvals">
         {modes.map((mode) => <label key={mode} className={`setting-row choice-row${draft.defaultApprovalMode === mode ? " selected" : ""}`}>
           <input type="radio" name="settings-approvals" value={mode} checked={draft.defaultApprovalMode === mode} onChange={() => edit({ defaultApprovalMode: mode })} />

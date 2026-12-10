@@ -6,7 +6,7 @@ export type OutputFormat = "text" | "json" | "stream-json";
 export type PermissionName = "read-only" | "ask" | "auto" | "full-access";
 
 export type CliArgs = {
-  command: "chat" | "models" | "sessions" | "fork" | "export" | "delete" | "rename" | "pin" | "archive" | "acp" | "help" | "version";
+  command: "chat" | "models" | "sessions" | "memory-list" | "memory-save" | "memory-delete" | "fork" | "export" | "delete" | "rename" | "pin" | "archive" | "acp" | "help" | "version";
   /** Headless: run one prompt and exit. */
   print: boolean;
   prompt: string;
@@ -26,6 +26,7 @@ export type CliArgs = {
   verbose: boolean;
   /** The thread a `fork` or `export` command names. */
   target?: string;
+  memoryScope?: "global" | "project";
   /** The replacement title for `glitter rename`. */
   title?: string;
   /** `glitter fork --json`: print the new thread id as JSON. */
@@ -104,6 +105,25 @@ export function parseArgs(argv: readonly string[]): CliArgs {
     if (words.length === 1 && (first === "models" || first === "sessions" || first === "acp")) {
       args.command = first;
       words.length = 0;
+    } else if (first === "memory") {
+      if (args.mcp || args.resume || args.continueLast || args.model || args.permission || args.effort || args.mode) throw new UsageError("Memory commands do not accept chat, provider or MCP options.");
+      if (second === "list" && rest.length === 0) {
+        args.command = "memory-list";
+      } else if (second === "save" || second === "delete") {
+        const [scope, value] = rest;
+        if (rest.length !== 2 || (scope !== "global" && scope !== "project") || !value.trim()) {
+          throw new UsageError(second === "save" ? "Use glitter memory save <global|project> <title> with the body on stdin." : "Use glitter memory delete <global|project> <id> --yes.");
+        }
+        if (scope === "project" && !args.trust) throw new UsageError("Project memory requires --trust.");
+        if (second === "delete" && !args.yes) throw new UsageError("Memory deletion requires --yes.");
+        args.memoryScope = scope;
+        args.command = second === "save" ? "memory-save" : "memory-delete";
+        if (second === "save") args.title = value;
+        else args.target = value;
+      } else {
+        throw new UsageError("Use glitter memory list, memory save or memory delete.");
+      }
+      words.length = 0;
     } else if (["fork", "export", "delete", "rename", "pin", "archive"].includes(first)) {
       if (!second) throw new UsageError(`${first} needs a thread id. Run glitter sessions to list this folder's threads.`);
       args.command = first as CliArgs["command"];
@@ -123,7 +143,7 @@ export function parseArgs(argv: readonly string[]): CliArgs {
   if (args.outputFormat !== "text" && !args.print) throw new UsageError("--output-format applies only with -p.");
   if (args.json && args.command !== "fork") throw new UsageError("--json applies only to glitter fork.");
   if ((args.format || args.output || args.force) && args.command !== "export") throw new UsageError("--format, --output and --force apply only to glitter export.");
-  if (args.yes && args.command !== "delete") throw new UsageError("--yes applies only to glitter delete.");
+  if (args.yes && args.command !== "delete" && args.command !== "memory-delete") throw new UsageError("--yes applies only to glitter delete or memory delete.");
   if (args.off && args.command !== "pin" && args.command !== "archive") throw new UsageError("--off applies only to glitter pin or glitter archive.");
   return args;
 }
@@ -155,6 +175,9 @@ Usage
   glitter -p "prompt" [options]     Run one prompt, print the reply and exit.
   glitter models                    List the models your providers offer.
   glitter sessions                  List this folder's threads.
+  glitter memory list [--trust]     List global and optionally project memory titles.
+  glitter memory save <scope> <title>   Save a memory. Read its body from stdin.
+  glitter memory delete <scope> <id> --yes   Delete one memory. Project scope requires --trust.
   glitter fork <id> [--json]        Fork a thread in this folder and print the new id.
   glitter export <id> [options]     Export a thread's saved messages.
   glitter delete <id> [--yes]       Permanently delete a thread and its delegated children.

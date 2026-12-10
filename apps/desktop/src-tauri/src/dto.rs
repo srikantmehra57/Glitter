@@ -235,10 +235,15 @@ struct ResumeSessionParams {
     agent_id: Option<AgentId>,
     session_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    approval_mode: Option<ApprovalMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     cursor: Option<String>,
     /// Newest transcript items to replay; absent replays the whole transcript.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     history_limit: Option<u32>,
+    /// Return the initial transcript page inline in the response instead of emitting per-item events.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    inline_history: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     client_request_id: Option<String>,
 }

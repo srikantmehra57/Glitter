@@ -102,6 +102,12 @@ Record the exact change set, its passing exit gate, and any live or manual
 coverage separately. Include an owner for a blocked live check. Use the D1
 baseline before making a claim about model task success.
 
+**Verification recheck (2026-12-09):** The macOS npm-launch and stdio MCP
+fixtures now assert that configuration sync does not start a server, then verify
+startup and a real fixture tool call through explicit status discovery or
+`tool_search`. Both passed, then `npm run verify` passed on the checkout
+(671 UI tests, 243 native tests). This is not live-provider or release evidence.
+
 ## Findings register
 
 Severity reflects the reconciled audit. Both audits were verified against source.
@@ -957,6 +963,12 @@ Stacklok enterprise harness comparison (2026-09-15).
 comparison, and the Orchestrator exit report. **Blocked on:** provider keys and
 spend; the maintainer with provider access owns model/price selection and runs.
 
+**Offline recheck (2026-12-09):** Harness validated 7 tasks and passed 12/12
+scripted probes on each of the Anthropic and OpenAI-family adapters. Orchestrator
+validated 16 tasks (8 tune and 8 holdout), bundled the host, and passed 23/23
+policy-only pre-route expectations. These checks used no credentials or paid
+calls and do not close the live baseline items.
+
 Add repeatable evidence without a hosted service, committed secrets or an
 always-on paid CI suite. (Former upgrade Phase 1 + Orchestrator baselines/3.5–3.7.)
 
@@ -1663,6 +1675,11 @@ showing a measured improvement over the D1 baseline.
          Acceptance: rotated tokens survive restart, project memory requires trust,
          MCP changes never bypass consent, and manual/routed model selection cannot
          silently diverge.
+         **Partial:** The CLI can list sanitized memory titles and IDs, save a
+         body from stdin and delete one entry with `--yes`, without loading
+         provider credentials. Project memory requires `--trust` for the
+         canonical workspace. CLI/ACP tests and harness typecheck passed on
+         2026-12-09; MCP, OAuth and Orchestrator controls remain open.
    - [ ] **D3.7.8 ACP saved-session and config parity.** Add ACP load/list and
          config-option mapping for model, effort and mode; report approval policy
          without letting an editor escalate beyond the CLI-bound mode, then add
@@ -2176,8 +2193,11 @@ production-readiness backlog/verification.)
        endpoint event only. Advancing it after setup leaves tool calls working
        until teardown; advancing it with either handshake step stalled aborts
        the connection.
-       These checks do not prove multi-hour sessions, repeated reconnects,
-       or global bounds on heap, OS processes, listeners or retained artifacts.
+       A real loopback regression now closes and reopens the same legacy SSE
+       session 24 times. It checks that each generation serves a reply, then
+       leaves no open SSE stream, tool listing or extra abort listener. All five
+       lifecycle tests passed on 2026-12-09. This does not prove multi-hour
+       sessions or global bounds on heap, OS processes or retained artifacts.
        The remaining D5.1 coverage stays open.
 - [ ] **D5.2 Crash/fault and adversarial suites (7.2).** Provider hangs, malformed
       streams, filesystem errors, full quotas, process death, revoked grants,
@@ -2212,7 +2232,12 @@ production-readiness backlog/verification.)
       `npm run verify` passed on 2026-11-21 with 1,094 Node, 560 UI and
       239 native tests passing. The opt-in real Chromium test was skipped.
       npm audit reported zero vulnerabilities.
-      See [RELEASING.md](RELEASING.md#4-package) for the command.
+      On 2026-12-09 the packaged approval/lifecycle and model-migration scripts
+      passed against the already-installed local app (bridge SHA-256
+      `23e2bc7da39fe9f5e1024b80bf0d0e5845fb84066abb676d3950f991dbced4ec`).
+      Its bridge differs from the current checkout build. These runs do not
+      verify current packaged output, native UI, a live provider or a clean Mac.
+      See [RELEASING.md](RELEASING.md#4-package) for the commands.
 - [ ] **D5.4 No-regression baseline comparison (7.4).** Require no correctness or
       safety regression vs the frozen D1 baseline; report task success with run
       counts and variability, unsafe-action rate, recovery rate, token/cost and
@@ -2221,6 +2246,9 @@ production-readiness backlog/verification.)
 - [ ] **D5.5 Operational documentation (7.5).** Live validation, known provider
       limits, recovery semantics, diagnostics, remaining limitations. Durable
       choices → DECISIONS.md; user-visible → CHANGELOG.md.
+      [Operating Glitter](OPERATIONS.md) documents the workflow and current
+      limitations. Keep this item open until the live baseline is recorded and
+      the provider-specific observations can be linked.
 - [ ] **D5.6 Repository and hosting verification.** Secret scanning + push
       protection (needs GitHub Advanced Security or a public repo); private
       vulnerability reporting once public; Dependabot PRs appearing; the
@@ -2228,7 +2256,8 @@ production-readiness backlog/verification.)
       Gatekeeper on a second Mac after signing (`spctl -a -vv` reports `source=
       Notarized Developer ID`); website HTTPS+HSTS, long-lived cache on hashed
       assets, HTTP/2, DNS TTLs once hosted; document disk-encryption recommendation
-      (`fdesetup status`) in the README.
+      (`fdesetup status`) in the README. The README recommendation is now in
+      place; the external hosting, repository and second-Mac checks remain open.
 
 **Exit gate:** the release evidence supports the specific reliability claims made
 for Harness, with no open F0 safety gap and no hidden unrun mandatory check. Any

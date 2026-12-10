@@ -134,24 +134,52 @@ try {
   console.log('PASS: packaged bridge routed delegated shell approvals to the parent; Allow once ran, Deny did not.');
 
   const cli = promisify(execFile);
-  async function runCli(...args) {
+  const runCli = (...args) => runBundledCli(args);
+  async function runBundledCli(args, { input, fixtureProvider = true } = {}) {
     try {
       const running = cli(runtime, [join(resources, 'cli.js'), '--no-keychain', ...args], {
         cwd: workspaceRoot,
         env: {
           ...env,
-          ANTHROPIC_API_KEY: 'local-fixture-key',
-          ANTHROPIC_BASE_URL: providerKeys['custom-1'].baseUrl,
+          ...(fixtureProvider ? {
+            ANTHROPIC_API_KEY: 'local-fixture-key',
+            ANTHROPIC_BASE_URL: providerKeys['custom-1'].baseUrl,
+          } : {}),
         },
         timeout: 10_000,
       });
-      running.child.stdin.end();
+      running.child.stdin.end(input);
       return { code: 0, ...await running };
     } catch (error) {
       if (!Number.isInteger(error.code) || error.killed) throw error;
       return error;
     }
   }
+  const memory = (args, input) => runBundledCli(args, { input, fixtureProvider: false });
+  const memoryTitle = 'Packaged fixture memory';
+  const memoryBody = 'Fixture body must not appear in the CLI listing.';
+  const writeMemory = ['memory', 'save', 'project', memoryTitle];
+  const untrustedMemory = await memory(writeMemory, memoryBody);
+  assert.equal(untrustedMemory.code, 2);
+  assert.match(untrustedMemory.stderr, /Project memory requires --trust/);
+  const savedMemory = await memory(['--trust', ...writeMemory], memoryBody);
+  assert.equal(savedMemory.code, 0, savedMemory.stderr);
+  const memoryId = savedMemory.stdout.match(/m-[a-z0-9]{4,32}/)?.[0];
+  assert.ok(memoryId, 'The bundled CLI should return the saved ID.');
+  const scopedMemory = { workspaceRoot, harnessMcpTrust: { workspaceTrusted: true } };
+  const bridgeMemory = await request('memoryList', scopedMemory);
+  assert.ok(bridgeMemory.project.some(({ id, title }) => id === memoryId && title === memoryTitle));
+  assert.deepEqual((await request('memoryList', { workspaceRoot })).project, []);
+  const listedMemory = await memory(['--trust', 'memory', 'list']);
+  assert.equal(listedMemory.code, 0, listedMemory.stderr);
+  assert.ok(listedMemory.stdout.includes(memoryTitle));
+  assert.ok(!listedMemory.stdout.includes(memoryBody));
+  const deleteMemory = ['--trust', 'memory', 'delete', 'project', memoryId];
+  assert.notEqual((await memory(deleteMemory)).code, 0);
+  assert.equal((await memory([...deleteMemory, '--yes'])).code, 0);
+  assert.deepEqual((await request('memoryList', scopedMemory)).project, []);
+  console.log('PASS: bundled CLI and bridge shared project memory without a provider; workspace trust and deletion confirmation held.');
+
   const continuation = ['--resume', sessionId, '--model', 'anthropic/claude-fixture', '-p', 'Continue in the CLI.', '--output-format', 'json'];
   const chatCallsBeforeRefusal = provider.chatCalls;
   const refused = await runCli(...continuation);

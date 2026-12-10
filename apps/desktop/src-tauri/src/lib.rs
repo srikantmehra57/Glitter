@@ -407,6 +407,7 @@ fn snoop_bridge_response(state: &AppState, value: &Value) {
         }
         "listSessions" => {
             if let Some(rows) = result.get("sessions").and_then(Value::as_array) {
+                let mut root_cache: HashMap<&str, bool> = HashMap::new();
                 for row in rows {
                     let Some(session_id) = row.get("sessionId").and_then(Value::as_str) else {
                         continue;
@@ -417,9 +418,12 @@ fn snoop_bridge_response(state: &AppState, value: &Value) {
                     // through this grant. Rows without a workspace stay bound —
                     // the listing was scoped by the injected root.
                     if let Some(root) = row.get("workspaceRoot").and_then(Value::as_str).filter(|root| !root.is_empty()) {
-                        match PathBuf::from(root).canonicalize() {
-                            Ok(canon) if canon.starts_with(grant_root) => {}
-                            _ => continue,
+                        let allowed = *root_cache.entry(root).or_insert_with(|| {
+                            Path::new(root) == grant_root.as_path()
+                                || PathBuf::from(root).canonicalize().is_ok_and(|canon| canon.starts_with(grant_root))
+                        });
+                        if !allowed {
+                            continue;
                         }
                     }
                     session_ids.push(session_id.to_string());
@@ -448,11 +452,30 @@ fn snoop_bridge_response(state: &AppState, value: &Value) {
 /// FIFO order when `MAX_SESSION_BINDINGS` is exceeded.
 fn bind_sessions(state: &AppState, session_ids: Vec<String>, grant_id: &str) {
     if let (Ok(mut sessions), Ok(mut order)) = (state.sessions.lock(), state.session_order.lock()) {
+        let mut refreshed = HashSet::new();
+        let mut appended = Vec::new();
         for session_id in session_ids.into_iter().filter(|id| valid_session_id(id)) {
             if sessions.insert(session_id.clone(), grant_id.to_string()).is_some() {
-                order.retain(|existing| existing != &session_id);
+                refreshed.insert(session_id.clone());
             }
-            order.push_back(session_id);
+            appended.push(session_id);
+        }
+        if !refreshed.is_empty() {
+            order.retain(|existing| !refreshed.contains(existing));
+        }
+        // Deduplicate trailing additions while keeping the last occurrence order.
+        if appended.len() > 1 {
+            let mut seen = HashSet::with_capacity(appended.len());
+            let mut unique = Vec::with_capacity(appended.len());
+            for id in appended.into_iter().rev() {
+                if seen.insert(id.clone()) {
+                    unique.push(id);
+                }
+            }
+            unique.reverse();
+            order.extend(unique);
+        } else {
+            order.extend(appended);
         }
         while sessions.len() > MAX_SESSION_BINDINGS {
             let Some(oldest) = order.pop_front() else {
@@ -869,23 +892,33 @@ fn snapshot_barrier<R: Runtime>(app: &AppHandle<R>, payload: &Value) {
 
 /// Only the bundled process can call these operations. Neither the vault nor
 /// the authorization URL (which can carry an ID-token hint) is sent to the webview.
+/// Runs off the stdout reader thread and performs Keychain/browser I/O without
+/// holding `state.bridge.lock()`, so other bridge traffic is never stalled.
 fn chatgpt_native<R: Runtime>(app: &AppHandle<R>, pid: u32, payload: &Value) {
-    let Some(id) = payload.get("id").and_then(Value::as_str).filter(|id| uuid::Uuid::parse_str(id).is_ok()) else { return; };
-    let state = app.state::<AppState>();
-    let Ok(mut guard) = state.bridge.lock() else { return; };
-    let Some(bridge) = guard.as_mut().filter(|bridge| bridge.child.id() == pid) else { return; };
-    let result = match payload.get("operation").and_then(Value::as_str) {
-        Some("read") => credentials::chatgpt_credentials().map(|value| value.unwrap_or(Value::Null)),
-        Some("write") => credentials::save_chatgpt_credentials(&payload["vault"]).map(|()| Value::Null),
-        Some("openBrowser") => open_chatgpt_authorization(app, payload["url"].as_str().unwrap_or_default()).map(|()| Value::Null),
-        _ => Err("Unknown ChatGPT account operation.".into()),
-    };
-    let params = match result {
-        Ok(value) => json!({ "id": id, "ok": true, "value": value }),
-        Err(error) => json!({ "id": id, "ok": false, "error": error }),
-    };
-    let ack = json!({ "id": id, "method": "chatGptNativeResult", "params": params });
-    let _ = writeln!(bridge.stdin, "{ack}").and_then(|_| bridge.stdin.flush());
+    let Some(id) = payload.get("id").and_then(Value::as_str).filter(|id| uuid::Uuid::parse_str(id).is_ok()).map(str::to_owned) else { return; };
+    let operation = payload.get("operation").and_then(Value::as_str).map(str::to_owned);
+    let vault = payload.get("vault").cloned().unwrap_or(Value::Null);
+    let url = payload.get("url").and_then(Value::as_str).unwrap_or_default().to_owned();
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        let result = match operation.as_deref() {
+            Some("read") => credentials::chatgpt_credentials().map(|value| value.unwrap_or(Value::Null)),
+            Some("write") => credentials::save_chatgpt_credentials(&vault).map(|()| Value::Null),
+            Some("openBrowser") => open_chatgpt_authorization(&handle, &url).map(|()| Value::Null),
+            _ => Err("Unknown ChatGPT account operation.".into()),
+        };
+        let params = match result {
+            Ok(value) => json!({ "id": id, "ok": true, "value": value }),
+            Err(error) => json!({ "id": id, "ok": false, "error": error }),
+        };
+        let ack = json!({ "id": id, "method": "chatGptNativeResult", "params": params });
+        let state = handle.state::<AppState>();
+        if let Ok(mut guard) = state.bridge.lock() {
+            if let Some(bridge) = guard.as_mut().filter(|bridge| bridge.child.id() == pid) {
+                let _ = writeln!(bridge.stdin, "{ack}").and_then(|_| bridge.stdin.flush());
+            }
+        };
+    });
 }
 
 fn opens_chatgpt_authorization(url: &str) -> bool {
@@ -1071,7 +1104,8 @@ fn browser_env(state: &AppState, cmd: &mut std::process::Command) {
     // With no authorized executable the bridge must not search ambient channels.
     cmd.env("GLITTER_NATIVE_BROWSER_CHECK", "1");
     if let Some(path) = resolve_browser_bin(state) {
-        if let Ok(digest) = exec::sha256_file(&path) {
+        // Reuse the cached digest populated by `resolve_browser_bin` -> `exec_pins.check`.
+        if let Ok(digest) = exec::digest_of(&path) {
             cmd.env("GLITTER_BROWSER_BIN", &path);
             cmd.env("GLITTER_BROWSER_SHA256", digest);
         }
@@ -1105,6 +1139,9 @@ fn spawn_bridge<R: Runtime>(app: &AppHandle<R>, state: &AppState) -> Result<Brid
         process::isolate_command(&mut cmd);
         cmd.env("GLITTER_SNAPSHOT_BARRIER", "1");
         cmd.env("GLITTER_CHATGPT_AUTH", "1");
+        if env!("BRIDGE_BROWSER_SHA256") != "none" {
+            cmd.env("GLITTER_BROWSER_MODULE_SHA256", env!("BRIDGE_BROWSER_SHA256"));
+        }
         cmd.env("PATH", augmented_path());
         harness_env(app, &mut cmd);
         browser_env(state, &mut cmd);
@@ -3408,6 +3445,211 @@ struct GrantVerdict {
     path: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NativeSessionRow {
+    session_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    custom_title: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pinned: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    archived: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    order: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    native_managed: Option<bool>,
+    workspace_root: String,
+    updated_at: String,
+    status: &'static str,
+}
+
+fn valid_harness_session_id(id: &str) -> bool {
+    let Some(rest) = id.strip_prefix("h-") else {
+        return false;
+    };
+    (8..=64).contains(&rest.len()) && rest.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// Fast-path read of `harness/index.json` + `deletions.json` so projects and
+/// threads populate immediately on launch before Node starts. Returns `None`
+/// whenever the index is missing alongside `.jsonl` logs or fails validation,
+/// letting the bridge's `SessionStore` run its backup recovery & repair notice.
+fn read_native_sessions(
+    harness_dir: &Path,
+    granted: &[(String, PathBuf)],
+) -> Option<(Vec<NativeSessionRow>, Vec<(String, String)>)> {
+    let index_path = harness_dir.join("index.json");
+    let index_raw = match std::fs::read_to_string(&index_path) {
+        Ok(raw) => raw,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            let has_logs = std::fs::read_dir(harness_dir.join("sessions"))
+                .ok()
+                .is_some_and(|entries| {
+                    entries
+                        .flatten()
+                        .any(|entry| entry.file_name().to_str().is_some_and(|name| name.ends_with(".jsonl")))
+                });
+            if has_logs {
+                return None;
+            }
+            return Some((Vec::new(), Vec::new()));
+        }
+        Err(_) => return None,
+    };
+    let parsed_index: Vec<Value> = serde_json::from_str(&index_raw).ok()?;
+    let mut deleted: HashSet<String> = HashSet::new();
+    let deletions_path = harness_dir.join("deletions.json");
+    match std::fs::read_to_string(&deletions_path) {
+        Ok(raw) => {
+            let journal: Value = serde_json::from_str(&raw).ok()?;
+            if journal.get("version").and_then(Value::as_u64) != Some(1) {
+                return None;
+            }
+            let receipts = journal.get("deletions").and_then(Value::as_array)?;
+            for receipt in receipts {
+                if receipt.get("state").and_then(Value::as_str) != Some("complete") {
+                    continue;
+                }
+                if let Some(ids) = receipt.get("sessionIds").and_then(Value::as_array) {
+                    for id in ids {
+                        if let Some(id) = id.as_str() {
+                            deleted.insert(id.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return None,
+    }
+
+    let mut by_root: HashMap<PathBuf, String> = HashMap::with_capacity(granted.len());
+    for (grant_id, root) in granted {
+        by_root.entry(root.clone()).or_insert_with(|| grant_id.clone());
+    }
+    let mut canon_cache: HashMap<String, Option<PathBuf>> = HashMap::new();
+    let mut seen_ids: HashSet<String> = HashSet::with_capacity(parsed_index.len());
+    let mut rows: Vec<NativeSessionRow> = Vec::new();
+    let mut bindings: Vec<(String, String)> = Vec::new();
+
+    for entry in &parsed_index {
+        let obj = entry.as_object()?;
+        let session_id = obj.get("sessionId").and_then(Value::as_str)?;
+        if !valid_harness_session_id(session_id) || !seen_ids.insert(session_id.to_string()) {
+            return None;
+        }
+        let workspace_root = obj.get("workspaceRoot").and_then(Value::as_str)?;
+        let _created_at = obj.get("createdAt").and_then(Value::as_str)?;
+        let updated_at = obj.get("updatedAt").and_then(Value::as_str)?;
+        let title_val = obj.get("title")?;
+        let title = if title_val.is_null() {
+            None
+        } else {
+            Some(title_val.as_str()?.to_string())
+        };
+        let check_opt_bool = |key: &str| -> Option<Option<bool>> {
+            match obj.get(key) {
+                None => Some(None),
+                Some(v) => v.as_bool().map(Some),
+            }
+        };
+        let custom_title = check_opt_bool("customTitle")?;
+        let pinned = check_opt_bool("pinned")?;
+        let archived = check_opt_bool("archived")?;
+        let native_managed = check_opt_bool("nativeManaged")?;
+        let order = match obj.get("order") {
+            None => None,
+            Some(v) => Some(v.as_i64()?),
+        };
+        if deleted.contains(session_id) {
+            continue;
+        }
+        if obj.get("delegation").is_some_and(|v| !v.is_null()) {
+            continue;
+        }
+        if obj.get("sideChat").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        let direct_grant = by_root.get(Path::new(workspace_root));
+        let matched_grant = if let Some(grant) = direct_grant {
+            Some(grant.clone())
+        } else {
+            let canon = canon_cache
+                .entry(workspace_root.to_string())
+                .or_insert_with(|| PathBuf::from(workspace_root).canonicalize().ok());
+            canon.as_ref().and_then(|path| by_root.get(path)).cloned()
+        };
+        let Some(grant_id) = matched_grant else {
+            continue;
+        };
+        bindings.push((session_id.to_string(), grant_id));
+        rows.push(NativeSessionRow {
+            session_id: session_id.to_string(),
+            name: title.clone(),
+            title,
+            custom_title,
+            pinned,
+            archived,
+            order,
+            native_managed,
+            workspace_root: workspace_root.to_string(),
+            updated_at: updated_at.to_string(),
+            status: "idle",
+        });
+    }
+    rows.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    Some((rows, bindings))
+}
+
+/// Fast-path native session listing across one or more granted workspaces so
+/// the sidebar renders all threads without waiting for the Node bridge to boot.
+/// Sessions returned here are bound to their authorizing grants natively.
+#[tauri::command]
+async fn list_sessions_native(app: AppHandle, grant_ids: Vec<String>) -> Result<Option<Vec<NativeSessionRow>>, String> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let Ok(base) = app.path().app_data_dir() else {
+            return Ok(None);
+        };
+        let harness_dir = base.join("harness");
+        let granted: Vec<(String, PathBuf)> = {
+            let grants = state.grants.lock().map_err(|err| err.to_string())?;
+            grant_ids
+                .into_iter()
+                .take(256)
+                .filter(|id| valid_grant_id(id))
+                .filter_map(|id| grants.get(&id).cloned().map(|root| (id, root)))
+                .collect()
+        };
+        if granted.is_empty() {
+            return Ok(Some(Vec::new()));
+        }
+        let Some((rows, bindings)) = read_native_sessions(&harness_dir, &granted) else {
+            return Ok(None);
+        };
+        if !bindings.is_empty() {
+            // Preserve lock order `grants -> sessions` so revocation stays atomic.
+            let grants = state.grants.lock().map_err(|err| err.to_string())?;
+            let mut by_grant: HashMap<String, Vec<String>> = HashMap::new();
+            for (session_id, grant_id) in bindings {
+                if grants.contains_key(&grant_id) {
+                    by_grant.entry(grant_id).or_default().push(session_id);
+                }
+            }
+            for (grant_id, session_ids) in by_grant {
+                bind_sessions(&state, session_ids, &grant_id);
+            }
+        }
+        Ok(Some(rows))
+    })
+    .await
+}
+
 /// Verify-only reconciliation: the renderer submits the (id, path) pairs it
 /// holds and learns which are live. There is deliberately no grant listing —
 /// enumerating every id+path would hand any renderer script all capabilities.
@@ -4977,6 +5219,7 @@ pub fn run() {
         .invoke_handler({
             let commands: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
                 bridge_request,
+                list_sessions_native,
                 verify_grants,
                 remove_grant,
                 git_snapshot,
@@ -7834,5 +8077,82 @@ while :; do sleep 1; done
         assert_eq!(std::fs::read_to_string(dir.join("sibling.txt")).expect("read"), "sibling edited\n");
         assert_eq!(std::fs::read_to_string(dir.join("sibling-new.txt")).expect("read"), "sibling new\n");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn native_session_listing_filters_grants_deletions_delegations_and_side_chats() {
+        let dir = std::env::temp_dir().join(format!("glitter-native-sessions-{}", uuid::Uuid::new_v4().simple()));
+        let ws_a = dir.join("ws-a");
+        let ws_b = dir.join("ws-b");
+        let ws_ungranted = dir.join("ws-c");
+        std::fs::create_dir_all(&ws_a).unwrap();
+        std::fs::create_dir_all(&ws_b).unwrap();
+        std::fs::create_dir_all(&ws_ungranted).unwrap();
+        let canon_a = ws_a.canonicalize().unwrap();
+        let canon_b = ws_b.canonicalize().unwrap();
+        let canon_c = ws_ungranted.canonicalize().unwrap();
+        let harness = dir.join("harness");
+        std::fs::create_dir_all(&harness).unwrap();
+
+        let index = json!([
+            { "sessionId": "h-11111111", "workspaceRoot": canon_a.to_string_lossy(), "title": "Older A", "createdAt": "2026-12-01T00:00:00.000Z", "updatedAt": "2026-12-01T00:00:00.000Z" },
+            { "sessionId": "h-22222222", "workspaceRoot": canon_b.to_string_lossy(), "title": "Newer B", "pinned": true, "createdAt": "2026-12-02T00:00:00.000Z", "updatedAt": "2026-12-02T00:00:00.000Z" },
+            { "sessionId": "h-33333333", "workspaceRoot": canon_a.to_string_lossy(), "title": "Deleted", "createdAt": "2026-12-03T00:00:00.000Z", "updatedAt": "2026-12-03T00:00:00.000Z" },
+            { "sessionId": "h-44444444", "workspaceRoot": canon_a.to_string_lossy(), "title": "Child", "delegation": { "parentSessionId": "h-11111111" }, "createdAt": "2026-12-04T00:00:00.000Z", "updatedAt": "2026-12-04T00:00:00.000Z" },
+            { "sessionId": "h-55555555", "workspaceRoot": canon_a.to_string_lossy(), "title": "Side", "sideChat": true, "createdAt": "2026-12-05T00:00:00.000Z", "updatedAt": "2026-12-05T00:00:00.000Z" },
+            { "sessionId": "h-66666666", "workspaceRoot": canon_c.to_string_lossy(), "title": "Ungranted", "createdAt": "2026-12-06T00:00:00.000Z", "updatedAt": "2026-12-06T00:00:00.000Z" }
+        ]);
+        std::fs::write(harness.join("index.json"), index.to_string()).unwrap();
+        let deletions = json!({
+            "version": 1,
+            "deletions": [
+                { "receiptId": "del-1", "sessionIds": ["h-33333333"], "workspaceRoots": [], "nativeManaged": true, "state": "complete", "createdAt": "2026-12-03T00:00:00.000Z" },
+                { "receiptId": "del-2", "sessionIds": ["h-11111111"], "workspaceRoots": [], "nativeManaged": true, "state": "pending", "createdAt": "2026-12-03T00:00:00.000Z" }
+            ]
+        });
+        std::fs::write(harness.join("deletions.json"), deletions.to_string()).unwrap();
+
+        let granted = vec![
+            ("wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(), canon_a),
+            ("wg-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_string(), canon_b),
+        ];
+        let (rows, bindings) = read_native_sessions(&harness, &granted).expect("native rows");
+        let ids: Vec<&str> = rows.iter().map(|row| row.session_id.as_str()).collect();
+        assert_eq!(ids, vec!["h-22222222", "h-11111111"]);
+        assert_eq!(rows[0].pinned, Some(true));
+        assert!(bindings.contains(&("h-11111111".to_string(), "wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string())));
+        assert!(bindings.contains(&("h-22222222".to_string(), "wg-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_string())));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn native_session_listing_falls_back_on_corrupt_or_missing_index_with_logs() {
+        let dir = std::env::temp_dir().join(format!("glitter-native-fallback-{}", uuid::Uuid::new_v4().simple()));
+        let harness = dir.join("harness");
+        std::fs::create_dir_all(harness.join("sessions")).unwrap();
+        let granted = vec![("wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(), dir.clone())];
+
+        // Empty store with no logs succeeds cleanly with empty list.
+        let (rows, bindings) = read_native_sessions(&harness, &granted).expect("empty ok");
+        assert!(rows.is_empty() && bindings.is_empty());
+
+        // Missing index with existing logs falls back to bridge recovery.
+        std::fs::write(harness.join("sessions/h-11111111.jsonl"), "").unwrap();
+        assert!(read_native_sessions(&harness, &granted).is_none());
+
+        // Corrupt index falls back to bridge recovery.
+        std::fs::write(harness.join("index.json"), "{not-json").unwrap();
+        assert!(read_native_sessions(&harness, &granted).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bind_sessions_relisting_keeps_fifo_order_without_duplicates() {
+        let state = AppState::new();
+        let grant = "wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        bind_sessions(&state, vec!["h-aaaaaaaa".into(), "h-bbbbbbbb".into(), "h-cccccccc".into()], grant);
+        bind_sessions(&state, vec!["h-aaaaaaaa".into(), "h-dddddddd".into(), "h-aaaaaaaa".into()], grant);
+        let order: Vec<String> = state.session_order.lock().unwrap().iter().cloned().collect();
+        assert_eq!(order, vec!["h-bbbbbbbb", "h-cccccccc", "h-dddddddd", "h-aaaaaaaa"]);
     }
 }

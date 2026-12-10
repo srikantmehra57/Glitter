@@ -321,7 +321,7 @@ test('the theme engine resolves appearance settings to root attributes and the s
   const base = { theme: 'system', darkIntensity: 'mid', accentColor: 'ember', accentSidebar: false, sidebarTranslucency: 50 };
   const desktop = { prefersDark: true, windowMaterial: true, reducedTransparency: false };
   const resolved = resolveTheme(base, desktop);
-  assert.deepEqual(resolved.attributes, { theme: 'dark', dark: 'mid', accent: 'ember', sidebarAccent: 'false', translucent: 'true', sidebarDensity: 'standard', motion: 'system' });
+  assert.deepEqual(resolved.attributes, { theme: 'dark', dark: 'mid', accent: 'ember', sidebarAccent: 'false', translucent: 'true', sidebarDensity: 'standard', motion: 'system', font: 'system' });
   assert.equal(resolved.properties['--shell-opacity'], '0.56');
   // The native window follows the setting, not the resolved scheme: `system` hands the choice back to the OS.
   assert.equal(resolved.windowAppearance, 'system');
@@ -402,9 +402,27 @@ test('the interface font is an available sans-serif, and an unknown choice stays
   const base = { theme: 'system', darkIntensity: 'mid', accentColor: 'ember', accentSidebar: false, sidebarTranslucency: 50 };
   const desktop = { prefersDark: true, windowMaterial: true, reducedTransparency: false };
   assert.equal(resolveTheme(base, desktop).properties['--font-sans'], UI_FONT_STACKS.system);
-  assert.equal(resolveTheme({ ...base, uiFont: 'helvetica' }, desktop).properties['--font-sans'], UI_FONT_STACKS.helvetica);
-  assert.equal(resolveTheme({ ...base, uiFont: 'inter' }, desktop).properties['--font-sans'], UI_FONT_STACKS.inter);
-  assert.equal(resolveTheme({ ...base, uiFont: 'googleSans' }, desktop).properties['--font-sans'], UI_FONT_STACKS.googleSans);
+  assert.equal(resolveTheme(base, desktop).attributes.font, 'system');
+  for (const font of UI_FONTS) {
+    const resolved = resolveTheme({ ...base, uiFont: font }, desktop);
+    assert.equal(resolved.properties['--font-sans'], UI_FONT_STACKS[font]);
+    assert.equal(resolved.attributes.font, font);
+  }
+  assert.equal(resolveTheme({ ...base, uiFont: 'nope' }, desktop).attributes.font, 'system');
+  // Every font normalizes optical size and maps semantic weight tokens onto real native weights.
+  assert.ok(css.includes('--weight-regular: 400;'));
+  assert.ok(css.includes('--weight-medium: 500;'));
+  assert.ok(css.includes('--weight-semibold: 600;'));
+  assert.ok(css.includes('font-size-adjust: 0.526;'));
+  assert.ok(css.includes('@supports not (font-size-adjust: 0.526)'));
+  assert.ok(css.includes('html[data-font="helvetica"]'));
+  assert.ok(css.includes('html[data-font="gill"]'));
+  assert.ok(css.includes('html[data-font="futura"]'));
+  assert.ok(css.includes('--prose-heading: #FFFFFF;'));
+  assert.ok(css.includes('--code-bg:'));
+  assert.ok(css.includes('--code-ink:'));
+  assert.ok(!css.includes('max-width: 72ch'), 'chat prose spans the full composer column width');
+  assert.ok(!/font-weight:\s*(300|400|450|500|550|600)\b/.test(css), 'UI weights use semantic --weight-* tokens');
   assert.ok(settingsTabsMatching('helvetica').includes('Appearance'));
   assert.ok(settingsTabsMatching('futura').includes('Appearance'));
   assert.ok(settingsTabsMatching('inter').includes('Appearance'));

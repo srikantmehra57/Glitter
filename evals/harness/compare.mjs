@@ -67,6 +67,11 @@ export function compareHarnessReports(left, right) {
     || left.source.evaluatorSha256 !== right.source.evaluatorSha256) {
     return mismatch("Model, runtime, corpus, evaluator, policy or budget differs.");
   }
+  const [leftStyle, rightStyle] = [styleOf(left), styleOf(right)];
+  if (leftStyle && rightStyle && leftStyle.leanLoop !== rightStyle.leanLoop
+    && left.source.sourceSha256 !== right.source.sourceSha256) {
+    return mismatch("Lean Loop A/B requires matching harness source.");
+  }
   const a = samples(left);
   const b = samples(right);
   if (!a || !b || a.count !== b.count || a.tasks.size !== b.tasks.size || [...a.tasks.keys()].some((id) => !b.tasks.has(id))) {
@@ -81,7 +86,6 @@ export function compareHarnessReports(left, right) {
   const result = { comparable: true, samplesPerTask: a.count, tasks: a.tasks.size, left: totals(a), right: totals(b), perTask };
   const [leftWork, rightWork] = [work(left), work(right)];
   if (leftWork && rightWork) result.work = { left: leftWork, right: rightWork };
-  const [leftStyle, rightStyle] = [styleOf(left), styleOf(right)];
   if (leftStyle || rightStyle) result.workingStyle = { left: leftStyle, right: rightStyle };
   return result;
 }

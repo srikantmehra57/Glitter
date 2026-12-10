@@ -725,15 +725,17 @@ describe("Settings: Permissions and Agent", () => {
     seedStore({ settingsOpen: true, preview: true, settingsTab: "Agent" });
   });
 
-  it("chooses the default approvals for new threads from one list", async () => {
+  it("chooses the default permission preset for new threads from one list", async () => {
     seedStore({ defaultApprovalMode: "onRequest", settingsTab: "Permissions" });
     render(<SettingsModal />);
     const approvals = screen.getByRole("radiogroup", { name: "Default permissions for new threads" });
-    expect(within(approvals).queryByRole("radio", { name: /Full access/ })).toBeNull();
     const radios = within(approvals).getAllByRole("radio");
+    expect(radios.map((radio) => radio.getAttribute("value"))).toEqual(["onRequest", "guarded", "allowAll"]);
     expect(radios.find((radio) => (radio as HTMLInputElement).checked)).toHaveAttribute("value", "onRequest");
     fireEvent.click(radios.find((radio) => radio.getAttribute("value") === "guarded")!);
     await vi.waitFor(() => expect(useAppStore.getState().defaultApprovalMode).toBe("guarded"));
+    fireEvent.click(radios.find((radio) => radio.getAttribute("value") === "allowAll")!);
+    await vi.waitFor(() => expect(useAppStore.getState().defaultApprovalMode).toBe("allowAll"));
   });
 
   it("saves the spend cap in whole dollars", async () => {

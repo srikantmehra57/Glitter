@@ -53,6 +53,7 @@ const replacements = {
     export const gitSnapshot=async()=>({branch:'main',dirty:false,files:[],diff:'',truncated:false});
     export const gitGraph=async(...args)=>globalThis.readGitGraph?.(...args) ?? {graph:'',truncated:false};
     export const verifyGrants=async(entries)=>entries.map((entry)=>({id:entry.id,ok:true,path:entry.path}));
+    export const listSessionsNative=async(grantIds)=>globalThis.listSessionsNative ? globalThis.listSessionsNative(grantIds) : null;
     export const removeGrant=async()=>{};
     export const onBridgeEvent=(handler)=>{globalThis.storeEvent=handler;return ()=>{}};
     export const onWindowCloseRequested=()=>()=>{};
@@ -445,4 +446,54 @@ test('detection failure still settles the app: it is shown, and reports the fail
   assert.equal(state.booting, false);
   assert.equal(state.detectionChecked, true, 'a failed check is still a finished check');
   assert.match(state.error, /Startup failed: sidecar missing/);
+});
+
+test('native session fast path populates all workspaces before detection settles and reopens the last thread inline', async () => {
+  globalThis.detectGate = deferred();
+  globalThis.listSessionsNative = async (grantIds) => {
+    assert.deepEqual(grantIds.sort(), ['g1', 'g2']);
+    return [session('s1', '/repo'), session('s2', '/other')];
+  };
+  const { store, calls } = await bootedStore({
+    workspaces: [{ id: 'w', path: '/repo', name: 'repo', grantId: 'g1' }, { id: 'w2', path: '/other', name: 'other', grantId: 'g2' }],
+    selectedWorkspaceId: 'w',
+    selectedSessionId: 's1',
+  });
+  const baseBridge = globalThis.storeBridge;
+  globalThis.storeBridge = async (method, params) => {
+    if (method === 'resumeSession') {
+      calls.push([method, params]);
+      return {
+        alreadyOpen: false,
+        agentConfig: { modes: [] },
+        history: {
+          cursor: null,
+          exhausted: true,
+          items: [{ itemId: 'i1', kind: 'userMessage', text: 'Inline prompt', status: 'completed' }],
+        },
+      };
+    }
+    return baseBridge(method, params);
+  };
+  try {
+    const hydration = store.getState().hydrate();
+    await until(() => store.getState().ready, 'ready');
+    // Both workspaces' threads are already populated before detection finishes.
+    assert.equal(store.getState().detectionChecked, false);
+    assert.deepEqual(store.getState().threads.map((thread) => thread.sessionId), ['s1', 's2']);
+    assert.deepEqual(store.getState().loadedWorkspaces, ['w', 'w2']);
+    assert.equal(count(calls, 'listSessions'), 0, 'native fast path skips bridge listSessions');
+    // Reopening the last thread starts without waiting for detect.
+    await until(() => store.getState().threads.find((t) => t.sessionId === 's1')?.opened === true, 'reopened before detect');
+    const resumeCall = calls.find(([method]) => method === 'resumeSession');
+    assert.equal(resumeCall[1].inlineHistory, true);
+    assert.equal(count(calls, 'setApprovalMode'), 0, 'approval mode rides inside resumeSession');
+    assert.deepEqual(store.getState().threads.find((t) => t.sessionId === 's1')?.items.map((item) => item.itemId), ['i1']);
+    globalThis.detectGate.resolve();
+    await hydration;
+    assert.equal(store.getState().booting, false);
+  } finally {
+    globalThis.detectGate = undefined;
+    globalThis.listSessionsNative = undefined;
+  }
 });

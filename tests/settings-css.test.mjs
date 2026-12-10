@@ -115,6 +115,7 @@ describe("Settings visual contracts", () => {
 
   it("uses tokens for type and never the code face for interface text", () => {
     assert.ok(!/font-size:\s*\d/.test(css), "font sizes come from the --text-* scale");
+    assert.ok(!/font-weight:\s*\d/.test(css), "font weights come from the --weight-* tokens");
     assert.ok(!css.includes("var(--font-code)"), "interface text stays in the sans face");
   });
 });

@@ -47,7 +47,7 @@ describe("UserInputCards", () => {
 
   it("is a named alertdialog that takes focus on mount", () => {
     mount(request());
-    const card = screen.getByRole("alertdialog", { name: "Harness needs your input" });
+    const card = screen.getByRole("alertdialog", { name: "Question" });
     expect(card).toHaveFocus();
   });
 
@@ -59,13 +59,36 @@ describe("UserInputCards", () => {
     invoker.focus();
     mount(request());
     fireEvent.click(screen.getByRole("radio", { name: /A/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+    fireEvent.click(screen.getByRole("button", { name: "Submit" }));
     expect(respondUserInput).toHaveBeenCalledWith("s1", "ui1", { action: "answer", answers: [{ questionId: "q1", selectedLabel: "A" }] });
     // The settlement removes the request: the card leaves and the invoker is re-focused.
     act(() => useAppStore.setState({ threads: [thread()] }));
     expect(screen.queryByRole("alertdialog")).toBeNull();
     expect(invoker).toHaveFocus();
     invoker.remove();
+  });
+
+  it("supports number-key option picking, custom answer row, collapse and dismiss", () => {
+    const respondUserInput = vi.fn(async () => {});
+    useAppStore.setState({ respondUserInput });
+    mount(request());
+    const card = screen.getByRole("alertdialog", { name: "Question" });
+
+    // Number keys pick options directly, and the last slot activates the inline custom input.
+    fireEvent.keyDown(card, { key: "2" });
+    expect(screen.getByRole("radio", { name: /B/ })).toBeChecked();
+    fireEvent.keyDown(card, { key: "3" });
+    const field = screen.getByRole("textbox", { name: "Answer: Which option?" });
+    fireEvent.change(field, { target: { value: "Custom choice" } });
+    fireEvent.click(screen.getByRole("button", { name: "Submit" }));
+    expect(respondUserInput).toHaveBeenCalledWith("s1", "ui1", { action: "answer", answers: [{ questionId: "q1", freeText: "Custom choice" }] });
+
+    // Collapse toggles the body down to a single line and back.
+    fireEvent.click(screen.getByRole("button", { name: "Collapse question" }));
+    expect(screen.queryByRole("button", { name: "Submit" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Expand question" }));
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(respondUserInput).toHaveBeenLastCalledWith("s1", "ui1", { action: "cancel" });
   });
 
   it("keeps Esc inside its fields instead of letting it reach the page", () => {

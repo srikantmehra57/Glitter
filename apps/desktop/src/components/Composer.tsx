@@ -2,7 +2,7 @@ import { memo, useEffect, useId, useMemo, useRef, useState, type ReactNode, type
 import { describeError } from "../lib/errors";
 import { useShallow } from "zustand/react/shallow";
 import { CHATGPT_PROVIDER_ID } from "../../../../packages/glitter-harness/src/chatgpt-plan";
-import { FileText, FileUp, GitBranch, Hammer, Lock, Play, RotateCcw, ShieldAlert, ShieldCheck, Terminal, TriangleAlert, X } from "lucide-react";
+import { FileText, FileUp, GitBranch, Hammer, Lock, Play, RotateCcw, Shield, ShieldAlert, Terminal, TriangleAlert, X } from "lucide-react";
 import { AttachGlyph, MentionGlyph, SendGlyph, StopGlyph } from "./Glyph";
 import { AGENT_LABELS, APPROVAL_DESCRIPTIONS, APPROVAL_LABELS, APPROVAL_ORDER, approvalModeForAgent, type ApprovalMode, type ContextRef, type OrchestratorGoal, type Thread, type TranscriptItem } from "../lib/types";
 import { defaultTier, isPeak, modelFor, tiersFor } from "../lib/effort";
@@ -81,7 +81,7 @@ function pickComposerThread(state: Parameters<typeof currentThread>[0]) {
   };
 }
 
-function ComposerView({ above }: { above?: ReactNode }) {
+function ComposerView({ above, below }: { above?: ReactNode; below?: ReactNode }) {
   const s = useAppStore(useShallow((state) => ({
     booting: state.booting,
     selectedSessionId: state.selectedSessionId,
@@ -141,6 +141,7 @@ function ComposerView({ above }: { above?: ReactNode }) {
   const agentId = "harness" as const;
   const agentName = AGENT_LABELS[agentId];
   const approval = approvalModeForAgent(agentId, config.approvalMode);
+  const defaultApproval = approvalModeForAgent(agentId, s.defaultApprovalMode) ?? "onRequest";
   const approvalModes: ApprovalMode[] = approval === "denyUnmatched" ? ["denyUnmatched", ...APPROVAL_ORDER] : [...APPROVAL_ORDER];
   // A draft has no session to report its modes yet; the catalog lists them,
   // so Build/Plan shows before the first message as well as after it.
@@ -830,9 +831,10 @@ function ComposerView({ above }: { above?: ReactNode }) {
             <div className={`selector-chip${approval === "allowAll" ? " danger" : ""}`} title={lockReason ?? "Permissions"}>
               <SelectMenu
                 id="approval"
-                icon={approval === "allowAll" ? <TriangleAlert size={13} aria-hidden="true" /> : approval === "guarded" ? <ShieldAlert size={13} aria-hidden="true" /> : approval === "denyUnmatched" ? <Lock size={13} aria-hidden="true" /> : <ShieldCheck size={13} aria-hidden="true" />}
+                icon={approval === "allowAll" ? <ShieldAlert size={13} aria-hidden="true" /> : approval === "guarded" ? <Shield size={13} aria-hidden="true" /> : <Lock size={13} aria-hidden="true" />}
                 ariaLabel="Permissions"
-                heading="Permissions"
+                heading="This Conversation"
+                headingInfo="Applies to this conversation. Set your default in Settings → Permissions."
                 className="approval-select"
                 value={approval}
                 placeholder="Permissions"
@@ -840,7 +842,8 @@ function ComposerView({ above }: { above?: ReactNode }) {
                   value: mode,
                   label: APPROVAL_LABELS[mode],
                   description: APPROVAL_DESCRIPTIONS[mode],
-                  icon: mode === "allowAll" ? <TriangleAlert size={15} aria-hidden="true" /> : mode === "denyUnmatched" ? <Lock size={15} aria-hidden="true" /> : mode === "guarded" ? <ShieldAlert size={15} aria-hidden="true" /> : <ShieldCheck size={15} aria-hidden="true" />,
+                  icon: mode === "allowAll" ? <ShieldAlert size={15} aria-hidden="true" /> : mode === "guarded" ? <Shield size={15} aria-hidden="true" /> : <Lock size={15} aria-hidden="true" />,
+                  ...(mode === defaultApproval ? { tag: "From settings", tagInfo: "Your default permission preset from Settings." } : {}),
                   ...(mode === "allowAll" ? { tone: "danger" as const } : {}),
                 }))}
                 disabled={locked}
@@ -934,6 +937,7 @@ function ComposerView({ above }: { above?: ReactNode }) {
         </div>
         <span className="beam-ring" aria-hidden="true" />
       </div>
+      {below}
     </div>
   );
 }

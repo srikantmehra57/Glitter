@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { AgentTimeline, WorkingIndicator } from "./AgentTimeline";
 import { useAppStore } from "../lib/store";
@@ -18,21 +18,19 @@ vi.mock("./Markdown", async (importOriginal) => {
 });
 vi.mock("./Orb", () => ({ Orb: ({ state, paused, "aria-label": label }: { state: string; paused?: boolean; "aria-label"?: string }) => <span data-testid="thinking-orb" data-state={state} data-paused={paused} data-label={label} /> }));
 
-describe("thinking orb preference", () => {
+describe("working status text", () => {
   beforeEach(resetStore);
 
-  it("updates a live indicator, keeps automatic effort states and preserves the paused indicator", () => {
-    const view = render(<WorkingIndicator label="Thinking" />);
-    expect(screen.getByTestId("thinking-orb")).toHaveAttribute("data-state", "working");
-    view.rerender(<WorkingIndicator label="Thinking" peak />);
-    expect(screen.getByTestId("thinking-orb")).toHaveAttribute("data-state", "solving");
-    act(() => seedStore({ thinkingOrb: "weaving" }));
-    expect(screen.getByTestId("thinking-orb")).toHaveAttribute("data-state", "weaving");
+  it("renders glowing status text without a thinking orb and reflects peak and paused states", () => {
+    const view = render(<WorkingIndicator label="Working" />);
+    expect(screen.queryByTestId("thinking-orb")).toBeNull();
+    expect(view.container.querySelector(".working-wrap")).toHaveClass("active");
+    expect(view.container.querySelector(".working-label")).toHaveTextContent("Working");
+    view.rerender(<WorkingIndicator label="Working" peak />);
+    expect(view.container.querySelector(".working-wrap")).toHaveClass("active", "peak");
     view.rerender(<WorkingIndicator label="Waiting for approval" paused />);
-    expect(screen.getByTestId("thinking-orb")).toHaveAttribute("data-state", "breathing");
-    expect(screen.getByTestId("thinking-orb")).toHaveAttribute("data-paused", "true");
-    view.rerender(<WorkingIndicator label="Thinking" />);
-    expect(screen.getByTestId("thinking-orb")).toBeInTheDocument();
+    expect(view.container.querySelector(".working-wrap")).toHaveClass("paused");
+    expect(view.container.querySelector(".working-wrap")).not.toHaveClass("active");
   });
 });
 

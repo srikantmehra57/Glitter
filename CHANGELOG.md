@@ -15,6 +15,10 @@ superseded, including the retired Muse and ACP integrations.
 
 ### Added
 
+- **CLI memory commands.** List saved titles and IDs, save a body from stdin,
+  or delete one entry with `--yes`, without connecting to a model provider.
+  Add `--trust` to access project memory for the selected folder.
+
 - **Four new skills in the store.** Playwright testing, Modern web platform,
   Plain writing and Product spec give the agent depth on demand. The Frontend
   bundle now includes Modern web platform and Playwright testing, and Docs and

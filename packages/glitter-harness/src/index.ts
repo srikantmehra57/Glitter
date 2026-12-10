@@ -11,10 +11,13 @@ import { ChatGptAuth, type ChatGptVault } from "./harness/chatgpt-auth.js";
 import { CHATGPT_PROVIDER_ID } from "./chatgpt-plan.js";
 import { normalizeModelLibraryImport } from "./model-library-migration.js";
 import type { BrowserControlInput, BrowserManager } from "./browser.js";
+import { lazyBrowserExtension, parseBrowserControl } from "./browser-tool.js";
 import type { BridgeRequest, UserInputResponse } from "./protocol.js";
 import { CREATE_CACHE_TTL_MS, HOST_QUEUE_LIMIT } from "./isolation.js";
 import { normalizeProtectedPaths } from "./harness/permission/protected.js";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 
 /**
  * The app's agent process. The native shell spawns it once and speaks NDJSON
@@ -27,6 +30,7 @@ diagnostics.remember(process.env);
 const harnessAuthorizations = new Map<string, McpAuthorization>();
 let browser: BrowserManager | undefined;
 let browserLoading: Promise<BrowserManager> | null = null;
+const browserWorkspaceEpochs = new Map<string, number>();
 const snapshotWaiters = new Map<string, () => void>();
 function waitForSnapshot(sessionId: string, turnId: string, itemId: string, signal: AbortSignal): Promise<void> {
   if (signal.aborted) return Promise.reject(new Error("The user stopped this turn."));
@@ -85,16 +89,36 @@ function syncProviderCredentials() {
   const authorization = chatGpt?.authorization;
   harness.setCredentials(authorization ? { ...providerKeys, [CHATGPT_PROVIDER_ID]: { chatGpt: authorization } } : providerKeys);
 }
+async function verifyBrowserModule(): Promise<void> {
+  const expected = process.env.GLITTER_BROWSER_MODULE_SHA256;
+  if (!expected) return;
+  const modulePath = fileURLToPath(new URL("./browser.js", import.meta.url));
+  const actual = createHash("sha256").update(await readFile(modulePath)).digest("hex");
+  if (actual !== expected) throw new Error("The Glitter browser module does not match this installation. Reinstall the app.");
+}
+
 async function ensureBrowser(): Promise<BrowserManager> {
   if (!browserLoading) browserLoading = (async () => {
-    const { BrowserManager, browserExtension } = await import("./browser.js");
+    await verifyBrowserModule();
+    const { BrowserManager } = await import("./browser.js");
     const manager = new BrowserManager((event, payload) => emit(event, payload));
-    harness.registry.register(browserExtension(manager, (sessionId) => harness.visibleSessionId(sessionId)));
     browser = manager;
     return manager;
-  })();
+  })().catch((error) => {
+    browserLoading = null;
+    throw error;
+  });
   return browserLoading;
 }
+
+// Register the lightweight tool definition upfront so turns advertise the browser
+// tool without parsing or initializing Playwright until it is actually used.
+harness.registry.register(lazyBrowserExtension(
+  ensureBrowser,
+  () => browser,
+  (sessionId) => harness.visibleSessionId(sessionId),
+  (root) => browserWorkspaceEpochs.get(root) ?? 0,
+));
 
 function write(value: unknown) {
   try {
@@ -238,12 +262,20 @@ const queues = new Map<string, { tail: Promise<unknown>; pending: number }>();
 const createCache = new Map<string, { expires: number; result: unknown }>();
 
 const LIFECYCLE = new Set(["ping", "detect", "startHost", "stopHost"]);
+const MODEL_METHODS = new Set(["listModels", "listProviderModels", "modelLibraryList", "modelLibraryPut", "modelLibraryRemove", "testModel", "orchestratorProbe"]);
+const CONFIG_METHODS = new Set(["harnessRules", "harnessLimits", "harnessHooks", "harnessDiagnostics", "harnessFallbacks", "harnessWorkingStyle"]);
 
 function queueKey(method: string, params: Record<string, unknown>) {
   if (method.startsWith("chatGpt")) return "chatgpt";
   if (["browserOpen", "browserControl", "browserClose", "browserCloseWorkspace"].includes(method)) return `browser:${String(params.workspaceRoot ?? "")}`;
   // Suggestions never hold a session queue: a suggestion may run while a turn does.
   if (method === "suggest") return `suggest:${typeof params.workspaceRoot === "string" ? params.workspaceRoot : ""}`;
+  // Keep local session listing, model catalog HTTP fetches, and harness config
+  // off the shared lifecycle queue so slow provider network calls never stall
+  // thread loading or session resume.
+  if (method === "listSessions") return "sessions";
+  if (MODEL_METHODS.has(method)) return "models";
+  if (CONFIG_METHODS.has(method)) return "config";
   if (LIFECYCLE.has(method)) return "lifecycle";
   const session = typeof params.sessionId === "string" ? params.sessionId : "";
   return session ? `session:${session}` : "lifecycle";
@@ -352,18 +384,18 @@ function harnessProviders(params: Record<string, unknown>): string[] {
 }
 
 async function dispatchBrowser(method: string, params: Record<string, unknown>) {
-  const manager = await ensureBrowser();
-  const { parseBrowserControl } = await import("./browser.js");
   const workspaceRoot = typeof params.workspaceRoot === "string" ? params.workspaceRoot : "";
   if (!workspaceRoot.trim()) throw new Error("A workspace root is required for browser control.");
   // Native-only verb. Settle the revoked sessions so queued turns cannot reopen their pages.
   if (method === "browserCloseWorkspace") {
+    browserWorkspaceEpochs.set(workspaceRoot, (browserWorkspaceEpochs.get(workspaceRoot) ?? 0) + 1);
     const sessions = Array.isArray(params.sessionIds) ? params.sessionIds.filter((id): id is string => typeof id === "string") : [];
-    const closed = await Promise.allSettled([manager.closeWorkspace(workspaceRoot), ...sessions.map((id) => harness.closeSession({ sessionId: id }))]);
+    const closed = await Promise.allSettled([browser ? browser.closeWorkspace(workspaceRoot) : Promise.resolve(), ...sessions.map((id) => harness.closeSession({ sessionId: id }))]);
     for (const id of sessions) harnessAuthorizations.delete(id);
     if (closed[0].status === "rejected") throw closed[0].reason;
     return { closed: true };
   }
+  const manager = await ensureBrowser();
   const sessionId = typeof params.sessionId === "string" && params.sessionId ? params.sessionId : undefined;
   if (method === "browserClose") return manager.control(workspaceRoot, { action: "close" }, { sessionId });
   if (method === "browserOpen") {
@@ -402,7 +434,6 @@ async function dispatch(method: string, params: Record<string, unknown>) {
       case "chatGptSignOut": return chatGpt.signOut(accountId ?? "");
     }
   }
-  await ensureBrowser();
   await chatGpt?.load().catch(() => {});
   providerKeys = nativeProviderCredentials(params.providerKeys) ?? providerKeys;
   syncProviderCredentials();
@@ -459,7 +490,7 @@ async function dispatchHarness(method: string, params: Record<string, unknown>) 
     case "resumeSession": {
       const replayed = replayCreate("resumeSession", params);
       if (replayed) return replayed;
-      const resumed = await harness.resumeSession({ sessionId, workspaceRoot, permissionWorkspaceRoot: typeof params.permissionWorkspaceRoot === "string" ? params.permissionWorkspaceRoot : undefined, approvalMode: typeof params.approvalMode === "string" ? params.approvalMode : undefined, historyLimit: typeof params.historyLimit === "number" && Number.isFinite(params.historyLimit) ? params.historyLimit : undefined });
+      const resumed = await harness.resumeSession({ sessionId, workspaceRoot, permissionWorkspaceRoot: typeof params.permissionWorkspaceRoot === "string" ? params.permissionWorkspaceRoot : undefined, approvalMode: typeof params.approvalMode === "string" ? params.approvalMode : undefined, historyLimit: typeof params.historyLimit === "number" && Number.isFinite(params.historyLimit) ? params.historyLimit : undefined, inlineHistory: params.inlineHistory === true });
       rememberCreate("resumeSession", params, resumed);
       return resumed;
     }

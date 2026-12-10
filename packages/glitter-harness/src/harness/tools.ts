@@ -158,7 +158,7 @@ export type ToolDefinition = {
 
 /** What a handler may know about the call beyond its arguments. */
 export type ToolContext = {
-  /** The thread is in Full access: the shell is not kept offline. */
+  /** The thread is in Turbo (`allowAll`): commands run online without sandbox restrictions. */
   fullAccess?: boolean;
   /** The session the call belongs to, for state that outlives the call (background shells). */
   sessionId?: string;
@@ -1226,12 +1226,22 @@ function shellWrapper(marker: string | null, command: string): string {
 
 /**
  * The harness shell: the workspace write sandbox, and offline unless the call
- * asked for the network (and was allowed it) or the thread is in Full access.
- * An offline command cannot read cloud and registry tokens either.
+ * asked for the network (and was allowed it) or the thread is in Turbo (`allowAll`),
+ * which runs commands without sandbox restrictions.
+ * An offline sandboxed command cannot read cloud and registry tokens either.
  */
-export function spawnShell(root: string, command: string, online: boolean, protectedPaths?: readonly string[], options?: { cwd?: string; env?: Record<string, string> }) {
+export function spawnShell(root: string, command: string, online: boolean, protectedPaths?: readonly string[], options?: { cwd?: string; env?: Record<string, string>; unsandboxed?: boolean }) {
   const workspace = realpathSync(root);
-  return spawnIsolated("/bin/sh", ["-c", command], { workspace, cwd: options?.cwd ?? workspace, network: online, protectedPaths, ...(options?.env ? { extraEnv: options.env } : {}), ...(online ? {} : { denyReadRoots: credentialRoots() }) });
+  const unsandboxed = options?.unsandboxed === true;
+  return spawnIsolated("/bin/sh", ["-c", command], {
+    workspace,
+    cwd: options?.cwd ?? workspace,
+    sandbox: !unsandboxed,
+    network: online || unsandboxed,
+    protectedPaths,
+    ...(options?.env ? { extraEnv: options.env } : {}),
+    ...(online || unsandboxed ? {} : { denyReadRoots: credentialRoots() }),
+  });
 }
 
 async function shellTool(root: string, input: Readonly<Record<string, unknown>>, signal?: AbortSignal, context?: ToolContext): Promise<{ value: ToolValue }> {
@@ -1242,7 +1252,8 @@ async function shellTool(root: string, input: Readonly<Record<string, unknown>>,
   const start = validCwd(root, state?.cwd) ?? realpathSync(root);
   const marker = state ? await shellMarker(state) : null;
   if (marker) await unlink(marker).catch(() => {});
-  const { child } = spawnShell(root, shellWrapper(marker, command), input.network === true || context?.fullAccess === true, context?.protectedPaths, { cwd: start, ...(state?.env ? { env: state.env } : {}) });
+  const unsandboxed = context?.fullAccess === true;
+  const { child } = spawnShell(root, shellWrapper(marker, command), input.network === true || unsandboxed, context?.protectedPaths, { cwd: start, ...(state?.env ? { env: state.env } : {}), ...(unsandboxed ? { unsandboxed: true } : {}) });
   child.stdin.end();
   let stdout = "";
   let capped = false;
@@ -1301,10 +1312,11 @@ function startBackground(root: string, input: Readonly<Record<string, unknown>>,
   const command = str(input.command);
   if (!command.trim()) throw new ToolError("A command is required.");
   if (!context?.sessionId) throw new ToolError("Background shells need a thread.");
-  const online = input.network === true || context.fullAccess === true;
+  const unsandboxed = context.fullAccess === true;
+  const online = input.network === true || unsandboxed;
   const start = validCwd(root, context.shellState?.cwd);
   const env = context.shellState?.env;
-  const shell = startShell(context.sessionId, command, () => spawnShell(root, command, online, context.protectedPaths, { ...(start ? { cwd: start } : {}), ...(env ? { env } : {}) }).child);
+  const shell = startShell(context.sessionId, command, () => spawnShell(root, command, online, context.protectedPaths, { ...(start ? { cwd: start } : {}), ...(env ? { env } : {}), ...(unsandboxed ? { unsandboxed: true } : {}) }).child);
   return { value: { kind: "process", shellId: shell.id, command, output: "", running: true, started: true } };
 }
 

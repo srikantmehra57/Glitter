@@ -47,6 +47,7 @@ async function main(argv: string[]): Promise<number> {
   if (args.command === "version") { process.stdout.write(`glitter ${VERSION}\n`); return 0; }
 
   const workspaceRoot = workspaceOf(args.cwd);
+  if (args.command === "memory-list" || args.command === "memory-save" || args.command === "memory-delete") return runMemory(workspaceRoot, args);
   const credentials = loadCredentials({ keychain: args.keychain });
   const defaults = appDefaults(undefined, workspaceRoot);
   const dataDir = harnessDataDir();
@@ -178,6 +179,44 @@ async function listModels(host: HarnessHost): Promise<number> {
   const { models } = await host.listModels(undefined, true);
   if (!models.length) { process.stdout.write("No models are available from your providers.\n"); return 1; }
   for (const model of models) process.stdout.write(`${model.isDefault ? "*" : " "} ${model.modelId}${model.displayLabel ? `  ${paint.dim(safeText(model.displayLabel))}` : ""}\n`);
+  return 0;
+}
+
+async function runMemory(workspaceRoot: string, args: CliArgs): Promise<number> {
+  // This command needs neither a running session nor access to provider credentials.
+  const host = new HarnessHost(() => {}, new SessionStore(harnessDataDir()));
+  const options = { workspaceRoot, projectTrusted: args.trust };
+  if (args.command === "memory-save") {
+    if (!args.memoryScope || !args.title) throw new UsageError("A memory scope and title are required.");
+    if (process.stdin.isTTY) throw new UsageError("Pipe the memory body to standard input.");
+    const chunks: Buffer[] = [];
+    let bytes = 0;
+    for await (const chunk of process.stdin) {
+      const buffer = Buffer.from(chunk);
+      bytes += buffer.length;
+      if (bytes > 6000) throw new UsageError("The memory body exceeded 6000 bytes.");
+      chunks.push(buffer);
+    }
+    const content = Buffer.concat(chunks).toString("utf8").trim();
+    if (content.length > 1500) throw new UsageError("The memory body exceeded 1500 characters.");
+    const { entry } = await host.memorySave({ ...options, scope: args.memoryScope, title: args.title, content });
+    process.stdout.write(`Saved memory ${entry.id}.\n`);
+    return 0;
+  }
+  if (args.command === "memory-delete") {
+    if (!args.memoryScope || !args.target || !args.yes) throw new UsageError("A memory scope, id and --yes are required.");
+    const { deleted } = await host.memoryDelete({ ...options, scope: args.memoryScope, id: args.target });
+    process.stdout.write(deleted ? "Deleted one memory.\n" : "No matching memory.\n");
+    return deleted ? 0 : 1;
+  }
+  const snapshot = await host.memoryList(options);
+  const rows = [...snapshot.global, ...snapshot.project];
+  for (const entry of rows) {
+    const title = safeText(diagnostics.text(entry.title)).replace(/\s+/g, " ").trim();
+    process.stdout.write(`${entry.scope}  ${entry.id}  ${title}\n`);
+  }
+  if (!rows.length) process.stdout.write("No saved memories.\n");
+  if (!snapshot.projectTrusted) process.stdout.write("Use --trust to include this folder's project memories.\n");
   return 0;
 }
 

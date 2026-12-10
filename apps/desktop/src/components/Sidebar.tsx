@@ -475,6 +475,7 @@ const LIST_CAP = 8;
 export function Sidebar({ onOpenThreads }: { onOpenThreads?: () => void } = {}) {
   const s = useAppStore(useShallow((state) => ({
     threadsLoading: state.threadsLoading,
+    loadedWorkspaces: state.loadedWorkspaces,
     threadSearch: state.threadSearch,
     threadSearchOpen: state.threadSearchOpen,
     workspaces: state.workspaces,
@@ -588,26 +589,32 @@ export function Sidebar({ onOpenThreads }: { onOpenThreads?: () => void } = {}) 
     if (id) setExpanded((ids) => ids.includes(id) ? ids : [...ids, id]);
   }, [s.selectedWorkspaceId]);
 
+  // Mark workspaces already populated by the native launch fast path so
+  // expanding another folder shows its threads immediately without re-listing.
+  useEffect(() => {
+    for (const id of s.loadedWorkspaces) loaded.current.add(id);
+  }, [s.loadedWorkspaces]);
+
   // An expanded workspace fills its own list; the selected one is already
   // loading through selectWorkspace, so mark it instead of listing twice.
   useEffect(() => {
     for (const id of expanded) {
       if (id === s.selectedWorkspaceId) { loaded.current.add(id); continue; }
-      if (loaded.current.has(id)) continue;
+      if (loaded.current.has(id) || s.loadedWorkspaces.includes(id)) { loaded.current.add(id); continue; }
       loaded.current.add(id);
       void s.loadWorkspaceThreads(id);
     }
-  }, [expanded, s.selectedWorkspaceId]);
+  }, [expanded, s.selectedWorkspaceId, s.loadedWorkspaces]);
 
   // A search spans every workspace, so it lists the threads of folders never opened.
   useEffect(() => {
     if (!search) { setHiddenInSearch([]); return; }
     for (const item of s.workspaces) {
-      if (loaded.current.has(item.id)) continue;
+      if (loaded.current.has(item.id) || s.loadedWorkspaces.includes(item.id)) { loaded.current.add(item.id); continue; }
       loaded.current.add(item.id);
       if (item.id !== s.selectedWorkspaceId) void s.loadWorkspaceThreads(item.id);
     }
-  }, [Boolean(search), s.workspaces, s.selectedWorkspaceId, s.loadWorkspaceThreads]);
+  }, [Boolean(search), s.workspaces, s.selectedWorkspaceId, s.loadedWorkspaces, s.loadWorkspaceThreads]);
 
   useEffect(() => {
     if (!menu) return;

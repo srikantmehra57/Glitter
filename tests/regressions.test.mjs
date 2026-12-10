@@ -195,7 +195,7 @@ const storeReplacements = {
     export const gitReview=async(...args)=>globalThis.readReview?.(...args) ?? {files:[],diff:"",truncated:false};
     export const gitSnapshot=(grantId)=>globalThis.readGit(grantId);
     export const gitGraph=async(...args)=>globalThis.readGitGraph?.(...args) ?? {graph:'',truncated:false};
-    export const verifyGrants=async()=>[];export const removeGrant=async()=>{};
+    export const verifyGrants=async()=>[];export const listSessionsNative=async()=>null;export const removeGrant=async()=>{};
     export const onBridgeEvent=(handler)=>{globalThis.storeEvent=handler;return ()=>{}};
     export const onWindowCloseRequested=()=>()=>{};
     export const pickFolder=async()=>null;export const mockThreads=()=>[];
@@ -662,8 +662,8 @@ test('confirm resolves with the answer and a second confirm cancels the first', 
   assert.equal(await third, false);
 });
 
-test('hydrate clamps a persisted per-thread-only approval default', async () => {
-  for (const [mode, expected] of [['allowAll', 'onRequest'], ['promptUnmatched', 'onRequest'], ['guarded', 'guarded']]) {
+test('hydrate normalizes legacy approval defaults while keeping Turbo and Auto', async () => {
+  for (const [mode, expected] of [['allowAll', 'allowAll'], ['promptUnmatched', 'onRequest'], ['guarded', 'guarded']]) {
     globalThis.persistedData = { settings: { defaultApprovalMode: mode } };
     const store = await frontendStore({
       '@tauri-apps/plugin-store': `export class LazyStore { async entries(){ return Object.entries(globalThis.persistedData ?? {}); } async get(key){ return globalThis.persistedData?.[key]; } async set(key, value){ globalThis.persistedData = { ...globalThis.persistedData, [key]: value }; } async save(){ throw new Error('the non-atomic plugin writer must not be used'); } }`,
@@ -777,7 +777,7 @@ async function questionComponent(request) {
   const { UserInputCard } = await bundle('apps/desktop/src/components/UserInputCard.tsx', {
     react: 'export const useState=(...args)=>globalThis.componentHooks.useState(...args); export const useRef=(...args)=>globalThis.componentHooks.useRef(...args); export const useEffect=(...args)=>globalThis.componentHooks.useEffect(...args); export const useId=(()=>{let n=0;return()=>`id-${++n}`})();',
     'react/jsx-runtime': 'export const jsx=(type,props,key)=>({type,props,key});export const jsxs=jsx;export const Fragment=Symbol.for("react.fragment");',
-    'lucide-react': 'const I=()=>null;export const MessageSquare=I;',
+    'lucide-react': 'const I=()=>null;export const ChevronDown=I;export const ChevronUp=I;',
     '../lib/store': 'export const useAppStore=(selector)=>selector(globalThis.componentState);',
   });
   return { sent, render: () => runtime.render(UserInputCard, { request, disabled: false }) };
@@ -804,25 +804,29 @@ test('question form asks one question at a time, validates each step and sends e
   nodes(render()).filter(node => node.type === 'input' && node.props.type === 'checkbox')[1].props.onChange({ target: { checked: true } });
   button('Next').props.onClick();
   assert.deepEqual(legend(), ['Explain: Why?']);
-  button('Send answers').props.onClick(); assert.equal(sent.length, 0);
+  button('Submit').props.onClick(); assert.equal(sent.length, 0);
   nodes(render()).find(node => node.type === 'textarea').props.onChange({ target: { value: 'Because it works' } });
-  button('Send answers').props.onClick();
+  button('Submit').props.onClick();
   assert.deepEqual(sent, [['s', 'q', { action: 'answer', answers: [
     { questionId: 'choice', selectedLabel: 'A' },
     { questionId: 'multi', selectedLabels: ['C', 'D'] },
     { questionId: 'text', freeText: 'Because it works' },
   ] }]]);
 });
-test('question form offers clarification and decline independently of required answers', async () => {
+test('question form offers inline custom answers and dismiss independently of preset options', async () => {
   const { sent, render } = await questionComponent(question());
-  nodes(render()).find(node => node.type === 'button' && node.props.children === 'Let me explain').props.onClick();
+  const radios = nodes(render()).filter(node => node.type === 'input' && node.props.type === 'radio');
+  // Last radio is the inline "Type your own answer..." row.
+  radios[radios.length - 1].props.onChange({ target: { checked: true } });
   let tree = nodes(render());
-  assert.equal(tree.find(node => node.type === 'button' && node.props.children === 'Send explanation').props.disabled, true);
   tree.find(node => node.type === 'textarea').props.onChange({ target: { value: 'Consider a third option' } });
   tree = nodes(render());
-  tree.find(node => node.type === 'button' && node.props.children === 'Send explanation').props.onClick();
-  tree.find(node => node.type === 'button' && node.props.children === 'Decline to answer').props.onClick();
-  assert.deepEqual(sent.map(args => args[2]), [{ action: 'clarify', text: 'Consider a third option' }, { action: 'cancel' }]);
+  tree.find(node => node.type === 'button' && node.props.children === 'Submit').props.onClick();
+  tree.find(node => node.type === 'button' && node.props.children === 'Dismiss').props.onClick();
+  assert.deepEqual(sent.map(args => args[2]), [
+    { action: 'answer', answers: [{ questionId: 'choice', freeText: 'Consider a third option' }] },
+    { action: 'cancel' },
+  ]);
 });
 
 test('workflow reconciled envelope renders as a summary, not raw JSON', async () => {

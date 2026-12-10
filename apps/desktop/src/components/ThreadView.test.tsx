@@ -1,3 +1,4 @@
+import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { ThreadView } from "./ThreadView";
@@ -43,18 +44,38 @@ describe("thread layout", () => {
     expect(screen.getByRole("region", { name: "Plan" }).closest(".conversation")).not.toBeNull();
   });
 
-  it("shows the latest Build update in the working line while the activity stays folded", () => {
+  it("consolidates running turn activity into one working indicator without a second Activity row", () => {
     const [thread] = useAppStore.getState().threads;
     seedStore({ threads: [{ ...thread, config: { mode: "build" }, items: [...thread.items,
       { itemId: "older", kind: "agentMessage", turnId: "t", status: "completed", text: "I’ll trace how the cache is populated." },
-      { itemId: "read", kind: "toolCall", turnId: "t", status: "completed", tool: "read_file" },
+      { itemId: "read", kind: "toolCall", turnId: "t", status: "completed", tool: "read_file", args: JSON.stringify({ path: "src/cache.ts" }) },
       { itemId: "progress", kind: "agentMessage", turnId: "t", status: "completed", text: "I found a stale cache entry.\n\nI’ll check how it is invalidated." },
-      { itemId: "test", kind: "toolCall", turnId: "t", status: "inProgress", tool: "read_file" },
+      { itemId: "test", kind: "toolCall", turnId: "t", status: "inProgress", tool: "read_file", args: JSON.stringify({ path: "src/invalidate.ts" }) },
     ] }] });
     const { container } = render(<ThreadView />);
-    expect(container.querySelector(".trace-head")).toHaveAttribute("aria-expanded", "false");
+    // Only one live indicator is shown while working — never a stacked Activity spinner row above it.
+    expect(container.querySelector(".trace-head")).toBeNull();
+    const working = container.querySelector(".working") as HTMLButtonElement;
+    expect(working).toHaveAttribute("aria-expanded", "false");
     expect(container.querySelector(".working-label")).toHaveTextContent("I found a stale cache entry.");
     expect(screen.queryByText("I’ll check how it is invalidated.")).toBeNull();
+    // Opening the single working row reveals both prior work and the live step.
+    fireEvent.click(working);
+    expect(working).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText("src/cache.ts")).toBeInTheDocument();
+    expect(screen.getByText("src/invalidate.ts")).toBeInTheDocument();
+    fireEvent.click(within(container.querySelector(".working-detail") as HTMLElement).getByRole("button", { name: /I found a stale cache entry/ }));
+    expect(screen.getByText("I’ll check how it is invalidated.")).toBeInTheDocument();
+    // Once a visible answer streams, Activity returns with a static icon (no spinner) above the reply.
+    act(() => useAppStore.setState((state) => ({
+      threads: state.threads.map((item) => ({
+        ...item,
+        items: [...item.items, { itemId: "reply", kind: "agentMessage", turnId: "t", status: "inProgress", text: "Here is the fix." }],
+      })),
+    })));
+    const traceHead = container.querySelector(".trace-head");
+    expect(traceHead).not.toBeNull();
+    expect(traceHead?.querySelector(".spin")).toBeNull();
   });
 
   it("keeps a stopped checklist through a quick follow-up, then drops it once a second planned task writes its own", () => {
@@ -125,6 +146,45 @@ describe("thread layout", () => {
     expect(scroller.scrollTop).toBe(2000);
     expect(scroller).toHaveFocus();
     expect(screen.queryByRole("button", { name: "Jump to latest" })).toBeNull();
+  });
+
+  it("docks pending questions above the composer while keeping plan reviews in the transcript", () => {
+    const [thread] = useAppStore.getState().threads;
+    seedStore({
+      threads: [{
+        ...thread,
+        userInputs: [
+          {
+            sessionId: "s1",
+            turnId: "t",
+            itemId: "q-item",
+            toolCallId: "tc1",
+            toolName: "ask",
+            userInputId: "q1",
+            viewCursor: "c1",
+            questions: [{ id: "choice", header: "", question: "How should we proceed?", selection: { mode: "single" }, options: [{ label: "Ship it" }] }],
+          },
+          {
+            sessionId: "s1",
+            turnId: "t",
+            itemId: "p-item",
+            toolCallId: "tc2",
+            toolName: "ask",
+            userInputId: "p1",
+            viewCursor: "c2",
+            intent: { kind: "planReview", plan: "# Plan\n\n1. Update scroll" },
+            questions: [{ id: "review", header: "Plan", question: "Approve?", selection: { mode: "single" }, options: [{ label: "Approve" }] }],
+          },
+        ],
+      }],
+    });
+    render(<ThreadView />);
+    const questionDialog = screen.getByRole("alertdialog", { name: "Question" });
+    expect(questionDialog.closest(".composer-wrap")).not.toBeNull();
+    expect(questionDialog.closest(".conversation")).toBeNull();
+    const planDialog = screen.getByRole("alertdialog", { name: "Review the plan" });
+    expect(planDialog.closest(".conversation")).not.toBeNull();
+    expect(planDialog.closest(".composer-wrap")).toBeNull();
   });
 
   it("replaces the transcript when switching from a running thread", () => {
@@ -235,13 +295,14 @@ describe("thread layout", () => {
     expect(bar?.nextElementSibling).toBe(container.querySelector("main.main"));
   });
 
-  it("keeps the composer last in the thread column and empty states free of artwork", () => {
+  it("keeps the composer last in the thread column and empty states free of artwork or hero clutter", () => {
     seedStore({ threads: [], selectedSessionId: null });
     const { container } = render(<ThreadView />);
     expect(container.querySelector(".thread-main")?.lastElementChild).toBe(container.querySelector(".composer-wrap"));
     expect(container.querySelector(".ember-tiles")).toBeNull();
-    // The new thread's heading is the workspace itself, its title page.
-    expect(screen.getByRole("heading", { name: "repo" })).toBeInTheDocument();
+    // The workspace is already named in the title bar and sidebar; the home stage stays clear.
+    expect(screen.queryByRole("heading", { name: "repo" })).toBeNull();
+    expect(container.querySelector(".welcome-card")).toBeNull();
   });
 
   it("offers a Thread/Changes toggle for focused layouts", () => {
@@ -295,12 +356,14 @@ describe("predicted suggestions", () => {
     { title: "Review dirty files", prompt: "Review my uncommitted changes." },
   ] });
 
-  it("renders predicted chips with their source when the feature is on", () => {
+  it("renders predicted pills quietly beneath the composer without a source caption when the feature is on", () => {
     seedStore({ suggestionsEnabled: true, suggestions: predicted(), refreshSuggestions: vi.fn(async () => {}) });
-    render(<ThreadView />);
-    expect(screen.getByText("Predicted from workspace state by Harness")).toBeInTheDocument();
+    const { container } = render(<ThreadView />);
+    expect(screen.queryByText(/Predicted from workspace state/)).toBeNull();
     const chip = screen.getByRole("button", { name: /Finish the login flow/ });
     expect(chip.closest(".composer-wrap")).not.toBeNull();
+    const beam = container.querySelector(".composer-beam") as HTMLElement;
+    expect(beam.compareDocumentPosition(chip) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Explain this codebase/ })).toBeNull();
   });
 
@@ -325,23 +388,22 @@ describe("predicted suggestions", () => {
     expect(useAppStore.getState().composer).toBe("Wire the login submit handler and cover it.");
   });
 
-  it("sets the workspace as the home's title, with its facts beneath and four cards on the composer", () => {
+  it("keeps the new-thread home uncluttered with four compact starter pills below the composer", () => {
     seedStore({ suggestionsEnabled: false, git: { repository: true, branch: "main", dirty: false, files: [], diff: "", truncated: false }, refreshSuggestions: vi.fn(async () => {}) });
     const { container } = render(<ThreadView />);
     expect(container.querySelector(".thread-main")).toHaveClass("home");
-    const hero = screen.getByRole("region", { name: "repo" });
-    expect(within(hero).getByRole("heading", { level: 2, name: "repo" })).toBeInTheDocument();
-    expect(within(hero).getByText("main")).toBeInTheDocument();
-    expect(within(hero).getByText("Clean tree")).toBeInTheDocument();
+    expect(container.querySelector(".welcome-card")).toBeNull();
+    expect(screen.queryByRole("region", { name: "repo" })).toBeNull();
+    expect(screen.queryByText("Clean tree")).toBeNull();
     expect(screen.queryByText(/suggestion above the composer/)).toBeNull();
-    // The cards ride the composer's top edge, never the stage: four of them, each one line with its prompt as the tooltip.
+    // Four compact starter pills sit beneath the centered composer, each carrying its prompt as a tooltip.
     const card = screen.getByRole("button", { name: "Explain this codebase" });
     expect(card.closest(".composer-wrap")).not.toBeNull();
+    const beam = container.querySelector(".composer-beam") as HTMLElement;
+    expect(beam.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(container.querySelectorAll(".suggestion")).toHaveLength(4);
     expect(card).toHaveAttribute("title", expect.stringContaining("Give me a tour"));
     expect(within(card).queryByText("01")).toBeNull();
-    // No kicker on the page: the title bar already names it.
-    expect(within(hero).queryByText("New thread")).toBeNull();
   });
 
   it("keeps an empty thread on its home beside the terminal and leaves it once it has messages", () => {
@@ -596,6 +658,261 @@ describe("routed turns", () => {
     });
     render(<ThreadView />);
     expect(screen.getByText(/Lead-guided route · floor/)).toBeInTheDocument();
+  });
+});
+
+describe("follow latest scroll", () => {
+  const OriginalResizeObserver = window.ResizeObserver;
+  const originalRaf = window.requestAnimationFrame;
+  const originalCancelRaf = window.cancelAnimationFrame;
+  const originalMatchMedia = window.matchMedia;
+
+  let observers: Array<{ callback: ResizeObserverCallback; targets: Set<Element> }>;
+  let rafQueue: Map<number, FrameRequestCallback>;
+  let nextRafId: number;
+  let rafNow: number;
+
+  const triggerResize = () => {
+    for (const entry of observers) {
+      if (entry.targets.size > 0) entry.callback([], {} as ResizeObserver);
+    }
+  };
+
+  const flushFrame = (stepMs = 16.67) => {
+    rafNow += stepMs;
+    const pending = Array.from(rafQueue.entries());
+    rafQueue.clear();
+    for (const [, cb] of pending) cb(rafNow);
+  };
+
+  const setMetrics = (node: HTMLElement, scrollHeight: number, clientHeight = 400) => {
+    Object.defineProperties(node, {
+      scrollHeight: { value: scrollHeight, configurable: true },
+      clientHeight: { value: clientHeight, configurable: true },
+    });
+  };
+
+  beforeEach(() => {
+    resetStore();
+    observers = [];
+    rafQueue = new Map();
+    nextRafId = 1;
+    rafNow = 1000;
+    class ControllableResizeObserver {
+      private entry: { callback: ResizeObserverCallback; targets: Set<Element> };
+      constructor(callback: ResizeObserverCallback) {
+        this.entry = { callback, targets: new Set() };
+        observers.push(this.entry);
+      }
+      observe(target: Element) { this.entry.targets.add(target); }
+      unobserve(target: Element) { this.entry.targets.delete(target); }
+      disconnect() { this.entry.targets.clear(); }
+      takeRecords() { return []; }
+    }
+    window.ResizeObserver = ControllableResizeObserver as unknown as typeof ResizeObserver;
+    window.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+      const id = nextRafId++;
+      rafQueue.set(id, cb);
+      return id;
+    }) as typeof window.requestAnimationFrame;
+    window.cancelAnimationFrame = ((id: number) => {
+      rafQueue.delete(id);
+    }) as typeof window.cancelAnimationFrame;
+    window.matchMedia = ((query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    })) as typeof window.matchMedia;
+
+    seedStore({
+      workspaces: [{ id: "w", path: "/repo", name: "repo", grantId: "g" }],
+      selectedWorkspaceId: "w",
+      selectedSessionId: "s1",
+      threads: [{
+        sessionId: "s1",
+        workspacePath: "/repo",
+        title: "Streaming",
+        updatedAt: new Date().toISOString(),
+        status: "running",
+        unread: false,
+        opened: true,
+        activeTurnId: "t1",
+        turnStartedAt: 1000,
+        items: [
+          { itemId: "u1", kind: "userMessage", status: "completed", text: "Write a long answer", turnId: "t1" },
+          { itemId: "a1", kind: "agentMessage", status: "inProgress", text: "Starting…", turnId: "t1" },
+        ],
+      }],
+    });
+  });
+
+  afterEach(() => {
+    window.ResizeObserver = OriginalResizeObserver;
+    window.requestAnimationFrame = originalRaf;
+    window.cancelAnimationFrame = originalCancelRaf;
+    window.matchMedia = originalMatchMedia;
+  });
+
+  it("glides smoothly to streaming output under StrictMode without showing Jump to latest", () => {
+    render(<StrictMode><ThreadView /></StrictMode>);
+    const scroller = screen.getByRole("region", { name: "Thread messages" });
+    setMetrics(scroller, 400, 400);
+    scroller.scrollTop = 0;
+
+    // Agent streams 220px of new output below the fold.
+    setMetrics(scroller, 620, 400);
+    act(() => { triggerResize(); });
+    act(() => { flushFrame(); });
+
+    // Moves smoothly instead of snapping all 220px in one frame, and never shows Jump to latest.
+    expect(scroller.scrollTop).toBeGreaterThan(0);
+    expect(scroller.scrollTop).toBeLessThan(220);
+    expect(screen.queryByRole("button", { name: "Jump to latest" })).toBeNull();
+
+    // Simulate browser firing async scroll events for each glide step while more content streams.
+    act(() => { fireEvent.scroll(scroller); });
+    setMetrics(scroller, 780, 400);
+    act(() => { triggerResize(); });
+    for (let i = 0; i < 60; i += 1) {
+      act(() => { flushFrame(); });
+      act(() => { fireEvent.scroll(scroller); });
+    }
+    expect(scroller.scrollTop).toBe(380);
+    expect(screen.queryByRole("button", { name: "Jump to latest" })).toBeNull();
+  });
+
+  it("stays locked on latest through layout collapse clamping and simultaneous output growth", () => {
+    render(<ThreadView />);
+    const scroller = screen.getByRole("region", { name: "Thread messages" });
+    setMetrics(scroller, 1400, 400);
+    act(() => { triggerResize(); });
+    for (let i = 0; i < 40; i += 1) act(() => { flushFrame(); });
+    expect(scroller.scrollTop).toBe(1000);
+
+    // Live status collapses (clamping scrollTop down to 940) while reply expands scrollHeight to 1560.
+    setMetrics(scroller, 1560, 400);
+    act(() => { fireEvent.scroll(scroller, { target: { scrollTop: 940 } }); });
+    expect(screen.queryByRole("button", { name: "Jump to latest" })).toBeNull();
+
+    for (let i = 0; i < 60; i += 1) {
+      act(() => { flushFrame(); });
+      act(() => { fireEvent.scroll(scroller); });
+    }
+    expect(scroller.scrollTop).toBe(1160);
+    expect(screen.queryByRole("button", { name: "Jump to latest" })).toBeNull();
+  });
+
+  it("yields immediately to upward wheel scrolling and re-engages when scrolling back to the bottom", () => {
+    render(<ThreadView />);
+    const scroller = screen.getByRole("region", { name: "Thread messages" });
+    setMetrics(scroller, 1000, 400);
+    act(() => { triggerResize(); });
+    for (let i = 0; i < 60; i += 1) act(() => { flushFrame(); });
+    expect(scroller.scrollTop).toBe(600);
+
+    // User scrolls up with trackpad/wheel while new content arrives.
+    act(() => {
+      fireEvent.wheel(scroller, { deltaY: -40, deltaX: 0 });
+      fireEvent.scroll(scroller, { target: { scrollTop: 560 } });
+    });
+    setMetrics(scroller, 1180, 400);
+    act(() => { triggerResize(); });
+    act(() => { flushFrame(); });
+
+    // Stays pinned where the user scrolled and offers Jump to latest.
+    expect(scroller.scrollTop).toBe(560);
+    expect(screen.getByRole("button", { name: "Jump to latest" })).toBeInTheDocument();
+
+    // Scrolling back down to the bottom re-engages following and hides Jump to latest.
+    act(() => { fireEvent.scroll(scroller, { target: { scrollTop: 770 } }); });
+    const closingJump = screen.queryByRole("button", { name: "Jump to latest" });
+    if (closingJump) expect(closingJump).toHaveClass("closing");
+    setMetrics(scroller, 1300, 400);
+    act(() => { triggerResize(); });
+    for (let i = 0; i < 60; i += 1) act(() => { flushFrame(); });
+    expect(scroller.scrollTop).toBe(900);
+  });
+
+  it("ignores horizontal wheel swipes and upward wheel when already at the top of an unscrollable thread", () => {
+    render(<ThreadView />);
+    const scroller = screen.getByRole("region", { name: "Thread messages" });
+    setMetrics(scroller, 360, 400);
+    scroller.scrollTop = 0;
+
+    // Upward wheel before overflow must not disable auto-follow.
+    act(() => { fireEvent.wheel(scroller, { deltaY: -20, deltaX: 0 }); });
+    setMetrics(scroller, 600, 400);
+    act(() => { triggerResize(); });
+    for (let i = 0; i < 60; i += 1) act(() => { flushFrame(); });
+    expect(scroller.scrollTop).toBe(200);
+
+    // Horizontal swipe across a wide code block must not disable auto-follow.
+    act(() => { fireEvent.wheel(scroller, { deltaY: -2, deltaX: 40 }); });
+    setMetrics(scroller, 760, 400);
+    act(() => { triggerResize(); });
+    for (let i = 0; i < 60; i += 1) act(() => { flushFrame(); });
+    expect(scroller.scrollTop).toBe(360);
+    expect(screen.queryByRole("button", { name: "Jump to latest" })).toBeNull();
+  });
+
+  it("smoothly re-engages following when the user sends a new prompt while scrolled up", () => {
+    render(<ThreadView />);
+    const scroller = screen.getByRole("region", { name: "Thread messages" });
+    setMetrics(scroller, 1000, 400);
+    act(() => { fireEvent.scroll(scroller, { target: { scrollTop: 100 } }); });
+    expect(screen.getByRole("button", { name: "Jump to latest" })).toBeInTheDocument();
+
+    // User sends a follow-up prompt on the same thread.
+    setMetrics(scroller, 1200, 400);
+    act(() => {
+      useAppStore.setState((state) => ({
+        threads: state.threads.map((t) => ({
+          ...t,
+          turnStartedAt: 2000,
+          items: [...t.items, { itemId: "u2", kind: "userMessage", status: "completed", text: "Follow up", turnId: "t2" }],
+        })),
+      }));
+    });
+    const closingJump = screen.queryByRole("button", { name: "Jump to latest" });
+    if (closingJump) expect(closingJump).toHaveClass("closing");
+    for (let i = 0; i < 80; i += 1) act(() => { flushFrame(); });
+    expect(scroller.scrollTop).toBe(800);
+  });
+
+  it("attaches auto-follow when a new empty thread begins running", () => {
+    seedStore({
+      threads: [{
+        sessionId: "s-new",
+        workspacePath: "/repo",
+        title: "New",
+        updatedAt: new Date().toISOString(),
+        status: "idle",
+        unread: false,
+        opened: true,
+        items: [],
+      }],
+      selectedSessionId: "s-new",
+    });
+    render(<ThreadView />);
+    expect(screen.queryByRole("region", { name: "Thread messages" })).toBeNull();
+
+    // Thread starts running while still empty, mounting the scroller.
+    act(() => {
+      useAppStore.setState((state) => ({
+        threads: state.threads.map((t) => ({ ...t, status: "running", activeTurnId: "t1", turnStartedAt: 3000 })),
+      }));
+    });
+    const scroller = screen.getByRole("region", { name: "Thread messages" });
+    setMetrics(scroller, 640, 400);
+    act(() => { triggerResize(); });
+    for (let i = 0; i < 60; i += 1) act(() => { flushFrame(); });
+    expect(scroller.scrollTop).toBe(240);
+    expect(screen.queryByRole("button", { name: "Jump to latest" })).toBeNull();
   });
 });
 

@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { backgroundAgents, describeAgents, describeLive, describeProgress, dockedChecklist, estimateTurnTokens, hasVisibleReply, trailingWork } from "../lib/agent";
+import { ACTIVITY_KINDS, backgroundAgents, describeAgents, describeLive, describeProgress, dockedChecklist, estimateTurnTokens, hasVisibleReply, priorWork, trailingWork } from "../lib/agent";
 import { GitFork, MessagesSquare, ArrowDown, ArrowUpRight, TriangleAlert, Bug, CircleAlert, FlaskConical, FolderOpen, GitCompareArrows, LoaderCircle, Pencil, ScanSearch, WifiOff, X } from "lucide-react";
-import { BranchGlyph, BrowserGlyph, FolderGlyph, PanelGlyph, SearchGlyph, TerminalGlyph } from "./Glyph";
+import { BrowserGlyph, FolderGlyph, PanelGlyph, SearchGlyph, TerminalGlyph } from "./Glyph";
 import { SelectMenu } from "./SelectMenu";
 import { Orb } from "./Orb";
 import { BranchMenu } from "./BranchMenu";
@@ -12,7 +12,8 @@ import { WorkLocation } from "./WorkLocation";
 import { TerminalPane } from "./TerminalPane";
 import { BrowserPane } from "./BrowserPane";
 import { shortcutText } from "../lib/commands";
-import { EXIT_FAST_MS, motionReduced, usePresence, useRetained } from "../lib/presence";
+import { EXIT_FAST_MS, usePresence, useRetained } from "../lib/presence";
+import { useFollowScroll } from "../lib/useFollowScroll";
 import { Collapse } from "./Presence";
 import { currentThread, currentWorkspace, needsGrant, needsWorkspace, turnTokens, useAppStore } from "../lib/store";
 import { formatDuration, formatTokens } from "../lib/format";
@@ -42,10 +43,14 @@ function Activity({ thread, closing = false }: { thread: Thread; closing?: boole
   const speed = !closing && !waiting && !thread.cancelRequested && speedReading && !speedReading.idle ? formatTokenSpeed(speedReading.tokensPerSecond) : "";
   const route = thread.activeTurnId ? thread.routes?.[thread.activeTurnId] : undefined;
   const routeFloor = route ? orchestratorRouteFloor(route) : undefined;
-  const meta = [formatDuration(now - (thread.turnStartedAt ?? seen)), route ? `${orchestratorRouteLabel(route)} route${routeFloor ? " · floor" : ""}` : "", tokens, speed].filter(Boolean).join(" · ");
   const live = useMemo(() => trailingWork(thread.items), [thread.items]);
+  const prior = useMemo(() => priorWork(thread.items), [thread.items]);
+  const priorStepCount = useMemo(() => prior.filter((step) => ACTIVITY_KINDS.has(step.kind)).length, [prior]);
+  const liveAction = useMemo(() => describeLive(live), [live]);
   const progress = thread.config?.mode !== "plan" && thread.activeTurnId && live.length ? describeProgress(thread.items, thread.activeTurnId) : undefined;
-  const label = thread.userInputs?.length ? "Waiting for your answer" : thread.pendingApproval ? "Waiting for approval" : thread.cancelRequested ? "Stopping…" : progress ?? describeLive(live) ?? describeAgents(backgroundAgents(thread.items)) ?? thread.goal?.currentWork ?? "Thinking";
+  const label = thread.userInputs?.length ? "Waiting for your answer" : thread.pendingApproval ? "Waiting for approval" : thread.cancelRequested ? "Stopping…" : progress ?? liveAction ?? describeAgents(backgroundAgents(thread.items)) ?? thread.goal?.currentWork ?? "Working";
+  const toolNote = progress && liveAction && liveAction !== progress ? liveAction : "";
+  const meta = [toolNote, priorStepCount ? `${priorStepCount} ${priorStepCount === 1 ? "step" : "steps"}` : "", formatDuration(now - (thread.turnStartedAt ?? seen)), route ? `${orchestratorRouteLabel(route)} route${routeFloor ? " · floor" : ""}` : "", tokens, speed].filter(Boolean).join(" · ");
   const models = useAppStore((state) => state.models);
   const model = modelFor(models, thread.config ?? {});
   const tiers = tiersFor(model);
@@ -57,7 +62,7 @@ function Activity({ thread, closing = false }: { thread: Thread; closing?: boole
   const stop = useAppStore((state) => state.stopTurn);
   return (
     <>
-      <WorkingIndicator label={/retrying/i.test(thread.notice?.message ?? "") ? "Retrying" : thread.notice?.level === "warning" ? "Couldn't complete" : label} paused={waiting || thread.cancelRequested} peak={peak} meta={meta} live={live} agentId={agentId} agentName={agentName} closing={closing} />
+      <WorkingIndicator label={/retrying/i.test(thread.notice?.message ?? "") ? "Retrying" : thread.notice?.level === "warning" ? "Couldn't complete" : label} paused={waiting || thread.cancelRequested} peak={peak} meta={meta} live={live} prior={prior} agentId={agentId} agentName={agentName} closing={closing} />
       {retry ? (
         <div className="agent-notice info retry-notice" role="status">
           <LoaderCircle size={13} className="spin" aria-hidden="true" />
@@ -124,34 +129,6 @@ export function ThreadView() {
     fileIndex: state.fileIndex,
     closeSideChat: state.closeSideChat,
   })));
-  const scroller = useRef<HTMLDivElement>(null);
-  const content = useRef<HTMLDivElement>(null);
-  const following = useRef(true);
-  const positions = useRef(new Map<string, { top: number; follow: boolean }>());
-  const [showLatest, setShowLatest] = useState(false);
-  // Following the bottom glides instead of jumping: as a reply grows, the view
-  // eases down to it a little each frame, so new lines arrive without a lurch.
-  // `glidedTo` is where the glide last put scrollTop, so its own scroll events
-  // are not mistaken for the reader scrolling away.
-  const glide = useRef<number | null>(null);
-  const glidedTo = useRef<number | null>(null);
-  const glideToBottom = useCallback((node: HTMLDivElement) => {
-    if (glide.current != null) return;
-    const step = () => {
-      const target = node.scrollHeight - node.clientHeight;
-      const gap = target - node.scrollTop;
-      if (!following.current || gap <= 0.5) {
-        glide.current = null;
-        return;
-      }
-      // A jump bigger than the view (a long paste, reopening a thread) or reduced motion lands at once.
-      node.scrollTop = motionReduced() || gap > node.clientHeight ? target : node.scrollTop + Math.max(1, gap * 0.2);
-      glidedTo.current = node.scrollTop;
-      glide.current = requestAnimationFrame(step);
-    };
-    glide.current = requestAnimationFrame(step);
-  }, []);
-  useEffect(() => () => { if (glide.current != null) cancelAnimationFrame(glide.current); }, []);
   // Active plans float above the composer by default; completed plans return to their place in the thread.
   const checklist = dockedChecklist(thread);
   const findOpen = useAppStore((state) => state.findOpen);
@@ -169,57 +146,38 @@ export function ThreadView() {
     setEditingTitle(true);
   }, [titleEditRequest]);
   const empty = !thread || thread.items.length === 0;
+  const starting = !thread && workspace && s.pendingSend?.workspaceId === workspace.id ? s.pendingSend : null;
+  const newThreadView = !thread || (empty && thread.status !== "running");
+  const transcriptMounted = Boolean(workspace && !starting && !newThreadView);
+  const lastUserItemId = useMemo(() => {
+    const items = thread?.items;
+    if (!items?.length) return undefined;
+    for (let i = items.length - 1; i >= 0; i -= 1) {
+      if (items[i].kind === "userMessage") return items[i].itemId;
+    }
+    return undefined;
+  }, [thread?.items]);
+  const turnSignal = thread ? `${thread.turnStartedAt ?? ""}:${lastUserItemId ?? ""}` : undefined;
+  const contentSignal = thread ? `${thread.items.length}:${thread.status}:${thread.pendingApproval ? 1 : 0}:${thread.userInputs?.length ?? 0}` : undefined;
+  const { scroller, content, jumpButton, showLatest, jump, pauseFollowing, scrollerProps } = useFollowScroll({
+    sessionId: thread?.sessionId,
+    active: transcriptMounted,
+    turnSignal,
+    contentSignal,
+  });
   const turnFault = thread?.lastOutcome === "failed" || thread?.lastOutcome === "cancelled";
   const error = s.error || (turnFault ? null : thread?.error);
   // What a banner shows while it shrinks away, after its cause has cleared.
   const shownError = useRetained(error);
   const persistNotice = useRetained(s.persistNotice);
   const viewHealth = useRetained(thread?.viewHealth);
-  const jump = useCallback(() => {
-    following.current = true;
-    setShowLatest(false);
-    const node = scroller.current;
-    if (node) {
-      node.scrollTop = node.scrollHeight;
-      node.focus({ preventScroll: true });
-    }
-  }, []);
   const latest = usePresence(showLatest, EXIT_FAST_MS);
-  useEffect(() => {
-    const node = scroller.current;
-    const id = thread?.sessionId;
-    const saved = id ? positions.current.get(id) : undefined;
-    following.current = saved?.follow ?? true;
-    setShowLatest(!following.current);
-    if (node) node.scrollTop = following.current ? node.scrollHeight : saved?.top ?? 0;
-    if (positions.current.size > 30) {
-      const oldest = Array.from(positions.current.keys()).slice(0, positions.current.size - 30);
-      for (const key of oldest) positions.current.delete(key);
-    }
-  }, [thread?.sessionId]);
-  useEffect(() => {
-    const node = scroller.current;
-    const inner = content.current;
-    if (!node || !inner) return;
-    const follow = () => {
-      if (following.current) glideToBottom(node);
-      else setShowLatest(node.scrollHeight - node.scrollTop - node.clientHeight > 80);
-    };
-    if (following.current) node.scrollTop = node.scrollHeight;
-    follow();
-    const observer = new ResizeObserver(follow);
-    observer.observe(inner);
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [thread?.sessionId, empty, glideToBottom]);
   const activeAgentId: AgentId = "harness";
   const activeAgentName = s.agents.find((agent) => agent.id === activeAgentId)?.name ?? AGENT_LABELS[activeAgentId];
   useEffect(() => { document.title = `${thread?.title ?? (workspace ? "No thread selected" : "Welcome")} · ${activeAgentName}`; }, [activeAgentName, thread?.title, workspace?.name]);
 
   const topTitle = thread?.title ?? (workspace ? "No thread selected" : "Welcome");
   const branch = s.git?.branch ?? thread?.hostBranch;
-  const starting = !thread && workspace && s.pendingSend?.workspaceId === workspace.id ? s.pendingSend : null;
-  const newThreadView = !thread || (empty && thread.status !== "running");
   const find = usePresence(Boolean(findOpen && thread && workspace && !newThreadView), EXIT_FAST_MS);
   // The live cards leave on the shared `closing` convention: presence keeps them
   // mounted for one rise-out exit instead of dropping them on the same frame.
@@ -255,41 +213,39 @@ export function ThreadView() {
     if (!changesOpen && s.inspectorTab !== "graph") s.setInspectorTab("changes");
     s.setDockOpen(true);
   };
+  const sessionId = thread?.sessionId;
   const aboveComposer = useMemo(() => {
     const planMenu = checklist?.plan ? <PlanMenu key={checklist.itemId} items={checklist.plan} /> : null;
     const isRunning = thread?.status === "running";
     const jumpRow = latest.mounted ? (
       <div className="jump-latest-row">
-        <button className={`jump-latest${latest.closing ? " closing" : ""}${isRunning ? " live" : ""}`} tabIndex={latest.closing ? -1 : undefined} onClick={jump}>
+        <button ref={jumpButton} className={`jump-latest${latest.closing ? " closing" : ""}${isRunning ? " live" : ""}`} tabIndex={latest.closing ? -1 : undefined} onClick={jump}>
           {isRunning ? <i className="jump-latest-dot" aria-hidden="true" /> : null}
           <ArrowDown size={13} aria-hidden="true" />
           Jump to latest
         </button>
       </div>
     ) : null;
-    // Starter chips hug the composer's top edge; centred on the empty stage they read as decoration.
-    if (!starters.mounted || !workspace) return planMenu || jumpRow ? <>{planMenu}{jumpRow}</> : undefined;
+    const questionDock = sessionId ? <div className="question-dock"><UserInputCards filter="questions" /></div> : null;
+    return planMenu || jumpRow || questionDock ? <>{planMenu}{jumpRow}{questionDock}</> : undefined;
+  }, [latest.mounted, latest.closing, jump, jumpButton, checklist, thread?.status, sessionId]);
+  const belowComposer = useMemo(() => {
+    if (!starters.mounted || !workspace) return undefined;
     const predicted = s.suggestionsEnabled && s.suggestions?.workspaceId === workspace.id ? s.suggestions : null;
     const chips: Array<{ icon?: typeof ScanSearch; title: string; prompt: string }> = (predicted?.items ?? SUGGESTIONS).slice(0, 4);
-    const agentName = predicted?.agentId ? s.agents.find((agent) => agent.id === predicted.agentId)?.name ?? AGENT_LABELS[predicted.agentId] : null;
-    return <>
-      {planMenu}
-      {/* Four cards on the composer's top edge: the task's icon and name, with
-          the prompt it writes as the tooltip. A fresh prediction deals them again so the swap is seen. */}
+    return (
       <div className={`suggestions${starters.closing ? " closing" : ""}`} key={predicted?.signature ?? "static"} inert={starters.closing} style={{ "--n": chips.length } as CSSProperties}>
-        {predicted ? <p className="suggestion-src">Predicted from workspace state{agentName ? ` by ${agentName}` : ""}</p> : null}
         {chips.map(({ icon: Icon = ArrowUpRight, title, prompt }, index) => (
           <button key={title} className="suggestion" aria-label={title} title={prompt} style={{ "--i": index } as CSSProperties} onClick={() => { s.setComposer(prompt); document.getElementById("prompt")?.focus(); }}>
-            <Icon size={15} className="suggestion-icon" aria-hidden="true" />
+            <Icon size={13} className="suggestion-icon" aria-hidden="true" />
             <span className="suggestion-title">{title}</span>
           </button>
         ))}
       </div>
-      {jumpRow}
-    </>;
-  }, [latest.mounted, latest.closing, jump, starters.mounted, starters.closing, workspace, s.suggestionsEnabled, s.suggestions, s.agents, s.setComposer, checklist, thread?.status]);
-  // The title bar is the window's own strip on the shell; the panel below it is the canvas.
-  return <>
+    );
+  }, [starters.mounted, starters.closing, workspace, s.suggestionsEnabled, s.suggestions, s.setComposer]);
+  // The right side sits inside one rounded frame so the left navigation shell wraps smoothly around it.
+  return <div className="workspace-frame">
     <header className="topbar" data-tauri-drag-region>
       <nav className="crumbs" aria-label="Location">
         {workspace ? <>
@@ -369,8 +325,8 @@ export function ThreadView() {
     <div className={`review-layout${s.dockOpen ? " docked" : ""}${s.dockExpanded && s.dockOpen ? " expanded" : ""}${browserOpen ? " browser-docked" : ""}`}>
     <div className={`thread-main${home ? " home" : ""}`}>
     <div className="thread-transcript">
-    {thread && workspace && !newThreadView ? <TurnRail key={thread.sessionId} thread={thread} scroller={scroller} /> : null}
-    {find.mounted && thread ? <FindBar key={`find-${thread.sessionId}`} thread={thread} scroller={scroller} closing={find.closing} /> : null}
+    {thread && workspace && !newThreadView ? <TurnRail key={thread.sessionId} thread={thread} scroller={scroller} onNavigate={pauseFollowing} /> : null}
+    {find.mounted && thread ? <FindBar key={`find-${thread.sessionId}`} thread={thread} scroller={scroller} closing={find.closing} onNavigate={pauseFollowing} /> : null}
     {!workspace ? (
       <div className="empty welcome-stage">
         <section className="welcome-card" aria-labelledby="workspace-welcome-title">
@@ -387,46 +343,30 @@ export function ThreadView() {
         <WorkingIndicator label="Starting thread" />
       </div></div>
     ) : newThreadView ? (
-      <div className="empty welcome-stage thread-welcome">
-        {/* The workspace as a title page: its name, then where it stands. The
-            title bar already says New thread, so the page carries no kicker. */}
-        <section className="welcome-card" aria-labelledby="thread-welcome-title">
-        {thread?.opening || restoring ? <Orb state="connecting" size={64} aria-label="Connecting" /> : null}
-        <h2 id="thread-welcome-title">{thread?.opening ? "Opening thread…" : restoring ? "Restoring your last thread…" : <span className="welcome-name" title={workspace.path}>{workspace.name}</span>}</h2>
-        {restoring ? <p className="welcome-meta">Reconnecting to your workspace.</p> : (
-          <p className="welcome-meta">
-            {branch ? <span className="welcome-meta-branch"><BranchGlyph size={13} />{branch}</span> : null}
-            {s.git?.files.length ? <span>{s.git.files.length === 1 ? "1 changed file" : `${s.git.files.length} changed files`}</span> : s.git?.repository ? <span>Clean tree</span> : null}
-          </p>
-        )}
-        </section>
-      </div>
-    ) : <div className="conversation" ref={scroller} role="region" aria-label="Thread messages" tabIndex={0} onScroll={() => {
-        const node = scroller.current;
-        if (!node) return;
-        // The glide's own step is not the reader scrolling: keep following.
-        const ours = glidedTo.current != null && Math.abs(node.scrollTop - glidedTo.current) < 2;
-        if (!ours) {
-          glidedTo.current = null;
-          following.current = node.scrollHeight - node.scrollTop - node.clientHeight < 80;
-          setShowLatest(!following.current);
-        }
-        if (thread) positions.current.set(thread.sessionId, { top: node.scrollTop, follow: following.current });
-      }}><div className="conversation-inner" ref={content} role="log" aria-label="Thread transcript" aria-live="off">
-        {thread ? <AgentTimeline key={`timeline-${thread.sessionId}`} thread={thread} scrollContainerRef={scroller} dockedChecklistId={checklist?.itemId} /> : null}
+      thread?.opening || restoring ? (
+        <div className="empty welcome-stage thread-welcome">
+          <section className="welcome-card" aria-labelledby="thread-welcome-title">
+            <Orb state="connecting" size={64} aria-label="Connecting" />
+            <h2 id="thread-welcome-title">{thread?.opening ? "Opening thread…" : "Restoring your last thread…"}</h2>
+            {restoring ? <p className="welcome-meta">Reconnecting to your workspace.</p> : null}
+          </section>
+        </div>
+      ) : null
+    ) : <div className="conversation" ref={scroller} role="region" aria-label="Thread messages" tabIndex={0} {...scrollerProps}><div className="conversation-inner" ref={content} role="log" aria-label="Thread transcript" aria-live="off">
+        {thread ? <AgentTimeline key={`timeline-${thread.sessionId}`} thread={thread} scrollContainerRef={scroller} dockedChecklistId={checklist?.itemId} hideActiveTrace={Boolean(workingThread)} /> : null}
         <ApprovalCard />
-        <UserInputCards />
+        <UserInputCards filter="planReview" />
         {activity.mounted && lastWorkingThread && lastWorkingThread.sessionId === thread?.sessionId ? <Activity key={`activity-${thread.sessionId}`} thread={lastWorkingThread} closing={activity.closing} /> : null}
         {background.mounted && thread ? <BackgroundAgents key={`background-${thread.sessionId}`} thread={thread} closing={background.closing} /> : null}
         {thread?.lastOutcome === "cancelled" && thread.status !== "running" && !thread.items.length ? <p className="muted">Turn cancelled.</p> : null}
       </div></div>}
     </div>
-    <Composer above={aboveComposer} />
+    <Composer above={aboveComposer} below={belowComposer} />
     </div>
     {workspace ? <BrowserPane /> : null}
     {workspace ? <TerminalPane /> : null}
     <ReviewDock />
     </div>
     </main>
-  </>;
+  </div>;
 }

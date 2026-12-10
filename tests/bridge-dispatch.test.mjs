@@ -658,3 +658,17 @@ test('memoryList, memorySave, and memoryDelete route grant scope and native trus
     assert.equal(deleted.result.options.id, 'm-abc12345');
   });
 });
+
+test('listSessions does not wait behind a hung listModels call', async () => {
+  await withBridge(async (bridge) => {
+    const hung = bridge.request('listModels', {});
+    const guarded = hung.then((response) => response, (error) => ({ ok: false, error: String(error) }));
+    const started = performance.now();
+    const listed = await bridge.request('listSessions', {});
+    const elapsed = performance.now() - started;
+    assert.equal(listed.ok, true, 'session listing must bypass the models queue');
+    assert.ok(elapsed < 1000, `listSessions waited ${elapsed.toFixed(1)}ms behind listModels`);
+    const settled = await guarded;
+    assert.equal(settled.ok, false);
+  }, { GLITTER_WORK_CEILING_MS: '1500', GLITTER_TEST_HANG_MODELS: '1' });
+});

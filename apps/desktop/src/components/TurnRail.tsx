@@ -8,7 +8,7 @@ const find = (root: HTMLElement, key: string, value: string) => root.querySelect
  * The thread's prompts as a rail at the edge of the transcript: one dash per
  * message you sent, opening on hover or focus into a list to jump back to.
  */
-export function TurnRail({ thread, scroller }: { thread: Thread; scroller: React.RefObject<HTMLDivElement | null> }) {
+export function TurnRail({ thread, scroller, onNavigate }: { thread: Thread; scroller: React.RefObject<HTMLDivElement | null>; onNavigate?: () => void }) {
   const turns = useMemo(() => thread.items.flatMap((item) => (item.kind === "userMessage" ? [{ id: item.itemId, text: (item.text ?? "").trim().split("\n")[0] }] : [])), [thread.items]);
   const [active, setActive] = useState(turns.length - 1);
 
@@ -37,6 +37,7 @@ export function TurnRail({ thread, scroller }: { thread: Thread; scroller: React
   const jump = (id: string, index: number) => {
     const root = scroller.current;
     if (!root) return;
+    onNavigate?.();
     setActive(index);
     // A run scrolled far away is only a placeholder: scroll to that first, then look for the message again.
     let runId: string | undefined;

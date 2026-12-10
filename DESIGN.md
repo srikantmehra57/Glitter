@@ -111,7 +111,7 @@ Use this checklist to pick up and redesign the remaining parts of Glitter cleanl
 - **Redesign goals**:
   - Refresh `.turn-rail` hover flyout to opaque `--pop-bg` + `--pop-shadow` (remove glass blur/border).
   - Refresh `.work-location` pills, `.terminal-pane` / `.browser-pane` headers, and `Onboarding.tsx` cards with borderless tonal fills and crisp hierarchy.
-  - **Respect pinned shell invariants** (see Section 7 below—do NOT break `.sidebar`, `.main`, `.topbar`, `.app::before`, or `.app::after`!).
+  - **Respect pinned shell invariants** (see Section 7 below—do NOT break `.sidebar`, `.workspace-frame`, `.main`, `.topbar`, `.app::before`, or `.app::after`!).
 
 ---
 

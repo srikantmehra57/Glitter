@@ -36,5 +36,22 @@ fn main() {
             println!("cargo:rustc-env=BRIDGE_SCRIPT_SHA256=none");
         }
     }
+    let browser = script.with_file_name("browser.js");
+    println!("cargo:rerun-if-changed={}", browser.display());
+    match std::fs::read(&browser) {
+        Ok(bytes) => {
+            let digest: String = sha2::Sha256::digest(&bytes)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            println!("cargo:rustc-env=BRIDGE_BROWSER_SHA256={digest}");
+        }
+        Err(err) if std::env::var("PROFILE").as_deref() == Ok("release") => {
+            panic!("Could not read browser module at {}: {err}. Run npm run build:bridge before building the release.", browser.display());
+        }
+        Err(_) => {
+            println!("cargo:rustc-env=BRIDGE_BROWSER_SHA256=none");
+        }
+    }
     tauri_build::build()
 }

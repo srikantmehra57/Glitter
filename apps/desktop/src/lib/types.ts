@@ -859,30 +859,30 @@ export const DEFAULT_SETTINGS: Settings = {
 
 /**
  * The permission menu is the app's, for every agent and model.
- * Ask, Auto, Full access. Read only remains for a thread already using it.
+ * Request Review, Auto, Turbo. Read only remains for a thread already using it.
  */
 export const APPROVAL_LABELS: Record<ApprovalMode, string> = {
   denyUnmatched: "Read only",
-  promptUnmatched: "Ask",
-  onRequest: "Ask",
+  promptUnmatched: "Request Review",
+  onRequest: "Request Review",
   guarded: "Auto",
-  allowAll: "Full access",
+  allowAll: "Turbo",
 };
 
 export const APPROVAL_DESCRIPTIONS: Record<ApprovalMode, string> = {
   denyUnmatched: "Reads files. Changes nothing.",
-  promptUnmatched: "Edits run, commands ask.",
-  onRequest: "Edits run, commands ask.",
-  guarded: "Commands may read outside the workspace.",
-  allowAll: "Asks only before changing protected files.",
+  promptUnmatched: "Run commands in sandbox; ask before sensitive operations.",
+  onRequest: "Run commands in sandbox; ask before sensitive operations.",
+  guarded: "Automatically decide if commands run.",
+  allowAll: "Run all commands without restrictions.",
 };
 
-/** Composer order, strict to open. Full access stays off the saved default. */
+/** Composer and Settings order, strictest to most permissive. */
 export const APPROVAL_ORDER: ApprovalMode[] = ["onRequest", "guarded", "allowAll"];
 
 /**
  * The app owns the mode. The agent id is unused: a provider does not get its
- * own list. A saved Ask-me (`promptUnmatched`) is Ask.
+ * own list. A saved Ask-me (`promptUnmatched`) is Request Review.
  */
 export const approvalModeForAgent = (_agentId: AgentId | undefined, mode: ApprovalMode | undefined): ApprovalMode | undefined =>
   mode === "promptUnmatched" ? "onRequest" : mode;

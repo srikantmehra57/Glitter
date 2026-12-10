@@ -1,5 +1,5 @@
-import { uiFontStack } from "./fonts";
-import { DEFAULT_SETTINGS, type AccentColor, type DarkIntensity, type Settings, type SidebarDensity, type ThemeMode } from "./types";
+import { normalizeUiFont, uiFontStack } from "./fonts";
+import { DEFAULT_SETTINGS, type AccentColor, type DarkIntensity, type Settings, type SidebarDensity, type ThemeMode, type UiFont } from "./types";
 
 /**
  * The theme engine: appearance settings in, what the document root should carry
@@ -22,7 +22,7 @@ export type ThemeEnvironment = {
 
 export type ResolvedTheme = {
   /** `data-*` attributes for the document root. The token blocks in styles.css select on them. */
-  attributes: { theme: "light" | "dark"; dark: DarkIntensity; accent: AccentColor; sidebarAccent: "true" | "false"; translucent: "true" | "false"; sidebarDensity: SidebarDensity; motion: "system" | "reduce" };
+  attributes: { theme: "light" | "dark"; dark: DarkIntensity; accent: AccentColor; sidebarAccent: "true" | "false"; translucent: "true" | "false"; sidebarDensity: SidebarDensity; motion: "system" | "reduce"; font: UiFont };
   /** Custom properties for the document root. */
   properties: { "--shell-opacity": string; "--font-sans": string };
   /** The appearance the native window takes, so its material matches the interface. */
@@ -48,6 +48,7 @@ export function resolveTheme(settings: ThemeSettings, environment: ThemeEnvironm
   // Without a material behind the page there is nothing to show through, and
   // reduced transparency asks for solid surfaces: both keep the shell opaque.
   const opacity = environment.windowMaterial && !environment.reducedTransparency ? shellOpacity(settings.sidebarTranslucency) : 100;
+  const font = normalizeUiFont(settings.uiFont);
   return {
     attributes: {
       theme: dark ? "dark" : "light",
@@ -59,8 +60,9 @@ export function resolveTheme(settings: ThemeSettings, environment: ThemeEnvironm
       translucent: opacity < 100 ? "true" : "false",
       sidebarDensity: settings.sidebarDensity ?? "standard",
       motion: settings.reduceMotion === true ? "reduce" : "system",
+      font,
     },
-    properties: { "--shell-opacity": String(opacity / 100), "--font-sans": uiFontStack(settings.uiFont) },
+    properties: { "--shell-opacity": String(opacity / 100), "--font-sans": uiFontStack(font) },
     windowAppearance: settings.theme,
   };
 }

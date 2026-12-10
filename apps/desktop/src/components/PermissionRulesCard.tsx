@@ -38,7 +38,7 @@ export function PermissionRulesCard({ rules, onChange, workspaces, workspaceRule
       </SettingRow>
     </Group>
     <RuleList effect="allow" title="Always allow" help="Skips the question for the commands, web calls and MCP tools it names. A risky command still asks, and the danger checks still run." placeholder="Bash(npm test)" rules={current} onChange={change} key={`${scope}:allow`} />
-    <RuleList effect="deny" title="Never allow" help="Refused in every mode, Full access included. A deny always wins." placeholder="Edit(.env)" rules={current} onChange={change} key={`${scope}:deny`} />
+    <RuleList effect="deny" title="Never allow" help="Refused in every mode, Turbo included. A deny always wins." placeholder="Edit(.env)" rules={current} onChange={change} key={`${scope}:deny`} />
     {syncError ? <div className="settings-error" role="alert">
       <p>{syncError}</p>
       {onRetry ? <button type="button" className="text-btn" onClick={onRetry}>Retry applying rules</button> : null}

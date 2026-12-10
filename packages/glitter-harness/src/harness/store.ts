@@ -269,6 +269,8 @@ export class SessionStore {
   private index: Map<string, SessionMeta> | null = null;
   /** The index file's identity when this process last read or wrote it. */
   private indexStamp = "";
+  private deletionCache: DeletionJournal | null = null;
+  private deletionStamp = "";
   private writes: Promise<unknown> = Promise.resolve();
   private readonly writers = new Set<string>();
   private readonly writerToken = randomUUID();
@@ -301,13 +303,17 @@ export class SessionStore {
   private get lockFile() { return `${this.indexFile}.lock`; }
   private get backupFile() { return `${this.indexFile}.bak`; }
 
-  private async stampOf(): Promise<string> {
+  private async fileStamp(path: string): Promise<string> {
     try {
-      const info = await stat(this.indexFile);
+      const info = await stat(path);
       return `${info.ino}:${info.size}:${info.mtimeMs}`;
     } catch {
       return "missing";
     }
+  }
+
+  private async stampOf(): Promise<string> {
+    return this.fileStamp(this.indexFile);
   }
 
   /** The parsed index, re-read when another process has replaced the file since. */
@@ -481,16 +487,25 @@ export class SessionStore {
   private get deletionFile() { return join(this.root, "deletions.json"); }
 
   private async deletionJournal(): Promise<DeletionJournal> {
+    const stamp = await this.fileStamp(this.deletionFile);
+    if (this.deletionCache && stamp === this.deletionStamp) return this.deletionCache;
     let raw: string;
     try { raw = await readFile(this.deletionFile, "utf8"); }
     catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return { version: 1, deletions: [] };
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        const empty: DeletionJournal = { version: 1, deletions: [] };
+        this.deletionCache = empty;
+        this.deletionStamp = "missing";
+        return empty;
+      }
       throw error;
     }
     let parsed: DeletionJournal;
     try { parsed = JSON.parse(raw) as DeletionJournal; }
     catch { throw new Error("The thread deletion journal is corrupt; it has not been ignored."); }
     if (parsed.version !== 1 || !Array.isArray(parsed.deletions)) throw new Error("The thread deletion journal is corrupt; it has not been ignored.");
+    this.deletionCache = parsed;
+    this.deletionStamp = stamp;
     return parsed;
   }
 
@@ -499,6 +514,8 @@ export class SessionStore {
     try {
       await writeFile(temporary, JSON.stringify(journal), { mode: 0o600 });
       await rename(temporary, this.deletionFile);
+      this.deletionCache = journal;
+      this.deletionStamp = await this.fileStamp(this.deletionFile);
     } finally { await rm(temporary, { force: true }); }
   }
 

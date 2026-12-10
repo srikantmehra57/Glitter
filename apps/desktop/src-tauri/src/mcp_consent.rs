@@ -177,12 +177,24 @@ pub fn workspace_trust(state: tauri::State<'_, AppState>, grant_id: String) -> R
     Ok(trusted)
 }
 
-#[tauri::command]
-pub fn workspace_trust_set(state: tauri::State<'_, AppState>, grant_id: String, trusted: bool) -> Result<(), String> {
-    let root = grant_root(&state, &grant_id)?;
+fn workspace_trust_set_sync(state: &AppState, grant_id: &str, trusted: bool) -> Result<(), String> {
+    let root = grant_root(state, grant_id)?;
     let mut permission = state.workspace_security.records.lock().map_err(|err| err.to_string())?.get(&root.to_string_lossy().into_owned()).cloned().unwrap_or_default();
+    if permission.trusted == trusted {
+        return Ok(());
+    }
     permission.trusted = trusted;
     state.workspace_security.set(&root, permission)
+}
+
+#[tauri::command]
+pub async fn workspace_trust_set(app: tauri::AppHandle, grant_id: String, trusted: bool) -> Result<(), String> {
+    super::blocking(move || {
+        use tauri::Manager;
+        let state = app.state::<AppState>();
+        workspace_trust_set_sync(&state, &grant_id, trusted)
+    })
+    .await
 }
 
 /// Recompute the complete authorization on every request. An explicit false
@@ -268,15 +280,30 @@ mod tests {
         let (state, root, grant, _) = fixture();
         let app = tauri::test::mock_app();
         app.manage(state);
-        workspace_trust_set(app.state::<AppState>(), grant.clone(), true).unwrap();
+        workspace_trust_set_sync(app.state::<AppState>().inner(), &grant, true).unwrap();
         assert!(workspace_trust(app.state::<AppState>(), grant.clone()).unwrap());
+        // Setting an unchanged trust value must not rewrite the security file.
+        let (state2, root2, grant2, data2) = fixture();
+        workspace_trust_set_sync(&state2, &grant2, true).unwrap();
+        let meta_before = fs::metadata(&data2).unwrap();
+        let ino_before = {
+            use std::os::unix::fs::MetadataExt;
+            meta_before.ino()
+        };
+        workspace_trust_set_sync(&state2, &grant2, true).unwrap();
+        let ino_after = {
+            use std::os::unix::fs::MetadataExt;
+            fs::metadata(&data2).unwrap().ino()
+        };
+        assert_eq!(ino_before, ino_after, "an unchanged trust mirror must not rewrite workspace-security.json");
+        fs::remove_dir_all(root2).ok();
         let review = review_mcp(app.state::<AppState>(), grant.clone()).unwrap();
         assert!(!review.trusted && !review.current, "no servers are approved to start by trusting the folder");
         let mut params = json!({});
         inject(app.state::<AppState>().inner(), &grant, None, &mut params).unwrap();
         assert_eq!(params["harnessMcpTrust"]["workspaceTrusted"], true);
         assert_eq!(params["harnessMcpTrust"]["configurationDigest"], Value::Null, "MCP stays off until its configuration is approved");
-        workspace_trust_set(app.state::<AppState>(), grant.clone(), false).unwrap();
+        workspace_trust_set_sync(app.state::<AppState>().inner(), &grant, false).unwrap();
         inject(app.state::<AppState>().inner(), &grant, None, &mut params).unwrap();
         assert_eq!(params["harnessMcpTrust"]["workspaceTrusted"], false);
         fs::remove_dir_all(root).ok();
@@ -295,13 +322,13 @@ mod tests {
         let mut params = json!({});
         inject(app.state::<AppState>().inner(), &worktree_grant, Some(&origin), &mut params).unwrap();
         assert_eq!(params["harnessMcpTrust"]["workspaceTrusted"], false, "an untrusted workspace's worktree is untrusted");
-        workspace_trust_set(app.state::<AppState>(), workspace_grant.clone(), true).unwrap();
+        workspace_trust_set_sync(app.state::<AppState>().inner(), &workspace_grant, true).unwrap();
         inject(app.state::<AppState>().inner(), &worktree_grant, Some(&origin), &mut params).unwrap();
         assert_eq!(params["harnessMcpTrust"]["workspaceTrusted"], true, "the worktree follows its workspace");
         inject(app.state::<AppState>().inner(), &worktree_grant, None, &mut params).unwrap();
         assert_eq!(params["harnessMcpTrust"]["workspaceTrusted"], false, "a grant with no known origin gets no inherited trust");
-        workspace_trust_set(app.state::<AppState>(), worktree_grant.clone(), true).unwrap();
-        workspace_trust_set(app.state::<AppState>(), workspace_grant.clone(), false).unwrap();
+        workspace_trust_set_sync(app.state::<AppState>().inner(), &worktree_grant, true).unwrap();
+        workspace_trust_set_sync(app.state::<AppState>().inner(), &workspace_grant, false).unwrap();
         inject(app.state::<AppState>().inner(), &worktree_grant, Some(&origin), &mut params).unwrap();
         assert_eq!(params["harnessMcpTrust"]["workspaceTrusted"], true, "a worktree trusted on its own stays trusted");
         assert!(!workspace_trust(app.state::<AppState>(), workspace_grant).unwrap(), "trust never flows back up to the workspace");

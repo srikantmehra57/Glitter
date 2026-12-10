@@ -24,7 +24,7 @@ const byData = (root: HTMLElement, name: "item" | "run" | "virtualRun", value: s
   Array.from(root.querySelectorAll<HTMLElement>(`[data-${name === "virtualRun" ? "virtual-run" : name}]`)).find((node) => node.dataset[name] === value);
 
 /** Find within the open thread: ⌘F opens it, Enter and ⌘G step forward, ⇧ steps back, Esc closes. */
-export function FindBar({ thread, scroller, closing = false }: { thread: Thread; scroller: React.RefObject<HTMLDivElement | null>; closing?: boolean }) {
+export function FindBar({ thread, scroller, closing = false, onNavigate }: { thread: Thread; scroller: React.RefObject<HTMLDivElement | null>; closing?: boolean; onNavigate?: () => void }) {
   const setFindOpen = useAppStore((state) => state.setFindOpen);
   const focusRequest = useAppStore((state) => state.findFocus);
   const [query, setQuery] = useState("");
@@ -119,7 +119,7 @@ export function FindBar({ thread, scroller, closing = false }: { thread: Thread;
         // A note inside a settled turn's folded work: open the fold, then look again.
         const fold = root.querySelector<HTMLButtonElement>(`[data-holds~="${CSS.escape(current.itemId)}"][aria-expanded="false"]`);
         if (fold) fold.click();
-        else (byData(root, "virtualRun", current.runId) ?? byData(root, "run", current.runId))?.scrollIntoView({ block: "center" });
+        else { onNavigate?.(); (byData(root, "virtualRun", current.runId) ?? byData(root, "run", current.runId))?.scrollIntoView({ block: "center" }); }
         if (tries++ < 30) frame = requestAnimationFrame(reveal);
         return;
       }
@@ -145,11 +145,11 @@ export function FindBar({ thread, scroller, closing = false }: { thread: Thread;
       }
       const box = (typeof targetRange?.getBoundingClientRect === "function" ? targetRange : message).getBoundingClientRect();
       const view = root.getBoundingClientRect();
-      if (box.top < view.top + 48 || box.bottom > view.bottom - 24) root.scrollTop += box.top - view.top - view.height / 3;
+      if (box.top < view.top + 48 || box.bottom > view.bottom - 24) { onNavigate?.(); root.scrollTop += box.top - view.top - view.height / 3; }
     };
     reveal();
     return () => cancelAnimationFrame(frame);
-  }, [at, current?.itemId, current?.runId, matches, query, scroller]);
+  }, [at, current?.itemId, current?.runId, matches, onNavigate, query, scroller]);
 
   return <div ref={bar} className={`find-bar${closing ? " closing" : ""}`} role="search">
     <Search size={13} className="find-icon" aria-hidden="true" />

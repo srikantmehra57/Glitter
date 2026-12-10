@@ -8,15 +8,22 @@ import { UserInputCard } from "./UserInputCard";
 
 const keyOf = (request: UserInputRequest) => `${request.sessionId}:${request.userInputId}`;
 
+export type UserInputFilter = "all" | "questions" | "planReview";
+
+const matchesFilter = (request: UserInputRequest, filter: UserInputFilter) => {
+  const isPlan = request.intent?.kind === "planReview";
+  return filter === "all" ? true : filter === "planReview" ? isPlan : !isPlan;
+};
+
 /** Every open question of the current thread, as cards. */
-export function UserInputCards() {
+export function UserInputCards({ filter = "all" }: { filter?: UserInputFilter } = {}) {
   // Questions and the flags that lock them, not the thread that changes every token.
   const { requests, disabled } = useAppStore(useShallow((state) => {
     const thread = currentThread(state);
     return { requests: thread?.userInputs, disabled: Boolean(thread?.userInputPending || thread?.cancelRequested || !thread?.opened) };
   }));
   const agentName = AGENT_LABELS.harness;
-  const live = useMemo(() => new Map((requests ?? []).map((request) => [keyOf(request), request])), [requests]);
+  const live = useMemo(() => new Map((requests ?? []).filter((request) => matchesFilter(request, filter)).map((request) => [keyOf(request), request])), [requests, filter]);
   // Answered requests keep rendering for one exit, so the card animates out
   // instead of vanishing on the same frame — the shared `closing` convention.
   const [leaving, setLeaving] = useState<ReadonlyMap<string, UserInputRequest>>(new Map());

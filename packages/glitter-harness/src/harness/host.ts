@@ -559,9 +559,9 @@ export class HarnessHost {
   private stopWork?: Promise<void>;
   private deleting = new Set<string>();
   private approvals = new Map<string, Approval>();
-  private catalog: { key: string; at: number; models: CatalogModel[] } | null = null;
+  private catalog: { key: string; at: number; models: CatalogModel[]; providers: Set<string> } | null = null;
   /** The listing in flight and the keys it was started with; a newly added key starts a new one. */
-  private catalogLoading: { key: string; run: Promise<CatalogModel[]> } | null = null;
+  private catalogLoading: { key: string; scope: string; run: Promise<CatalogModel[]> } | null = null;
   /** The model library, read once and rewritten on each change. */
   private libraryCache: UserModelEntry[] | null = null;
   private libraryLoading: Promise<UserModelEntry[]> | null = null;
@@ -830,23 +830,35 @@ export class HarnessHost {
     return models.map((model) => ({ ...model, isDefault: model === pick }));
   }
 
-  private async loadCatalog(refresh: boolean): Promise<CatalogModel[]> {
+  private async loadCatalog(refresh: boolean, providerIds?: ReadonlySet<string>): Promise<CatalogModel[]> {
     const key = this.credentialKey();
-    if (!refresh && this.catalog && this.catalog.key === key && Date.now() - this.catalog.at < CATALOG_TTL_MS) return this.catalog.models;
-    if (this.catalogLoading?.key === key && !refresh) return this.catalogLoading.run;
-    const providers = configuredProviders(this.credentials);
-    if (!providers.length) throw new Error(`${HARNESS_NAME} has no model provider yet. Add an API key in Settings → Models.`);
+    const configured = configuredProviders(this.credentials);
+    if (!configured.length) throw new Error(`${HARNESS_NAME} has no model provider yet. Add an API key in Settings → Models.`);
+    const wanted = providerIds ? configured.filter((provider) => providerIds.has(provider.id)) : configured;
+    if (!wanted.length) return [];
+    const fresh = this.catalog && this.catalog.key === key && Date.now() - this.catalog.at < CATALOG_TTL_MS ? this.catalog : null;
+    if (!refresh && fresh && wanted.every((provider) => fresh.providers.has(provider.id))) return fresh.models;
+    const toFetch = !refresh && fresh ? wanted.filter((provider) => !fresh.providers.has(provider.id)) : wanted;
+    const scope = toFetch.map((provider) => provider.id).sort().join(",");
+    if (this.catalogLoading?.key === key && this.catalogLoading.scope === scope && !refresh) return this.catalogLoading.run;
     const run = (async () => {
-      const results = await Promise.allSettled(providers.map((provider) => this.providerModels(provider)));
-      const models = results.flatMap((result) => result.status === "fulfilled" ? result.value : []);
+      const results = await Promise.allSettled(toFetch.map((provider) => this.providerModels(provider)));
+      const fetched = results.flatMap((result) => result.status === "fulfilled" ? result.value : []);
       const failures = results.flatMap((result) => result.status === "rejected" ? [result.reason instanceof Error ? result.reason.message : String(result.reason)] : []);
-      if (!models.length) throw new Error(failures.join(" ") || "No chat models were listed.");
+      const fetchedIds = new Set(toFetch.map((provider) => provider.id));
+      const prior = !refresh && this.catalog && this.catalog.key === key && Date.now() - this.catalog.at < CATALOG_TTL_MS ? this.catalog : null;
+      const kept = prior ? prior.models.filter((model) => !fetchedIds.has(model.providerId)) : [];
+      const combined = [...kept, ...fetched];
+      if (!combined.length) throw new Error(failures.join(" ") || "No chat models were listed.");
       if (failures.length) this.emit("agentNotice", { level: "warning", message: failures.join(" ") });
-      const marked = this.markDefault(models);
-      if (this.credentialKey() === key) this.catalog = { key, at: Date.now(), models: marked };
+      const marked = this.markDefault(combined);
+      if (this.credentialKey() === key) {
+        const providers = new Set([...(prior?.providers ?? []), ...fetchedIds]);
+        this.catalog = { key, at: Date.now(), models: marked, providers };
+      }
       return marked;
     })();
-    this.catalogLoading = { key, run };
+    this.catalogLoading = { key, scope, run };
     try { return await run; } finally { if (this.catalogLoading?.run === run) this.catalogLoading = null; }
   }
 
@@ -913,7 +925,8 @@ export class HarnessHost {
     // `start()` (or anything else) has read it, and an unread library would drop
     // the user's saved window and output cap for the provisional budget.
     await this.library().catch(() => []);
-    const rows = await this.loadCatalog(false).catch(() => [] as CatalogModel[]);
+    const { providerId } = splitModelId(modelId);
+    const rows = await this.loadCatalog(false, providerId ? new Set([providerId]) : undefined).catch(() => [] as CatalogModel[]);
     return this.withLibrary(rows, modelId);
   }
 
@@ -927,7 +940,9 @@ export class HarnessHost {
   /** The picker's rows: the library, with fresh catalog metadata where the user left a field open. */
   private async libraryModels(refresh = false): Promise<HarnessModel[]> {
     const library = await this.library();
-    const rows = await this.loadCatalog(refresh).catch(() => [] as CatalogModel[]);
+    if (!library.length) return [];
+    const referenced = new Set(library.map((entry) => entry.providerId));
+    const rows = await this.loadCatalog(refresh, referenced).catch(() => [] as CatalogModel[]);
     const planModels = new Set(rows.filter((row) => row.providerId === CHATGPT_PROVIDER_ID).map((row) => row.modelId));
     const models = library.filter((entry) => entry.providerId === CHATGPT_PROVIDER_ID
       ? planModels.has(entryKey(entry)) && Boolean(this.credentials[CHATGPT_PROVIDER_ID]?.chatGpt)
@@ -1129,7 +1144,7 @@ export class HarnessHost {
     return live;
   }
 
-  async resumeSession(options: { sessionId: string; workspaceRoot: string; permissionWorkspaceRoot?: string; approvalMode?: string; historyLimit?: number; nativeManaged?: boolean }) {
+  async resumeSession(options: { sessionId: string; workspaceRoot: string; permissionWorkspaceRoot?: string; approvalMode?: string; historyLimit?: number; inlineHistory?: boolean; nativeManaged?: boolean }) {
     if (this.stopping) throw new Error("Harness is stopping.");
     if (this.deleting.has(options.sessionId)) throw new Error("This thread is being deleted.");
     if (this.closing.has(options.sessionId)) throw new Error("This thread is closing. Try again when it has closed.");
@@ -1138,6 +1153,9 @@ export class HarnessHost {
     if (open) {
       if (open.meta.workspaceRoot !== options.workspaceRoot) throw new Error("That thread belongs to another workspace.");
       open.permissionWorkspaceRoot = options.permissionWorkspaceRoot ?? open.meta.workspaceRoot;
+      if (options.approvalMode && !open.meta.delegation && APPROVAL_MODES.has(options.approvalMode as ApprovalMode)) {
+        open.approvalMode = options.approvalMode as ApprovalMode;
+      }
       if (options.nativeManaged && !open.meta.nativeManaged) {
         open.meta.nativeManaged = true;
         this.contained(open, "the thread's native binding", this.store.update(options.sessionId, { nativeManaged: true }));
@@ -1146,7 +1164,7 @@ export class HarnessHost {
       // its transcript; re-emitting is idempotent (items merge by id).
       const history = options.historyLimit === undefined
         ? undefined
-        : await this.replayHistoryPage(options.sessionId, options.historyLimit);
+        : await this.replayHistoryPage(options.sessionId, options.historyLimit, options.inlineHistory === true);
       return { sessionId: options.sessionId, alreadyOpen: true, agentConfig: this.config(open), userInputs: this.openQuestions(open), ...(history ? { history } : {}) };
     }
     this.opening.add(options.sessionId);
@@ -1174,7 +1192,7 @@ export class HarnessHost {
     } finally { this.opening.delete(options.sessionId); }
   }
 
-  private async restoreSession(options: { sessionId: string; workspaceRoot: string; permissionWorkspaceRoot?: string; approvalMode?: string; historyLimit?: number }, meta: SessionMeta) {
+  private async restoreSession(options: { sessionId: string; workspaceRoot: string; permissionWorkspaceRoot?: string; approvalMode?: string; historyLimit?: number; inlineHistory?: boolean }, meta: SessionMeta) {
     const { messages, items, workspaceRestoreIds, steering, question, delegation, routes, leadMessages, builder, checkpoint, damaged } = await this.store.read(options.sessionId);
     const openedTurn = checkpoint.turn?.state === "open" ? checkpoint.turn : undefined;
     // A crash can leave the last assistant's tool calls without results. Settle
@@ -1231,7 +1249,9 @@ export class HarnessHost {
       const pendingRoute = (routes ?? []).find((entry) => entry.turnId === question.turnId)?.route;
       if (pendingRoute) live.openTask = { shape: pendingRoute.executedShape ?? pendingRoute.shape, assessment: continuationAssessment(pendingRoute) };
     }
-    for (const route of routes ?? []) this.emit("route", { sessionId: options.sessionId, turnId: route.turnId, route: route.route });
+    if (!options.inlineHistory) {
+      for (const route of routes ?? []) this.emit("route", { sessionId: options.sessionId, turnId: route.turnId, route: route.route });
+    }
     // Close stream items in the log, not only on this emit, so the next resume does not do it again.
     // A pending question's card stays open: its answer is what completes it.
     const closing = items.filter((item) => item.status === "inProgress" && item.itemId !== question?.itemId);
@@ -1248,7 +1268,7 @@ export class HarnessHost {
     else if (openedTurn && question) await this.store.append(options.sessionId, [{ type: "checkpoint", checkpoint: { kind: "turn", turnId: openedTurn.turnId, state: "completed" } }]);
     // The call a pending question belongs to is still open: it completes when the question is answered.
     const checklist = unfinishedChecklist(items, checkpoint.turn?.turnId)?.saved;
-    const history = this.emitTranscriptPage(options.sessionId, items, options.historyLimit, checklist);
+    const history = this.emitTranscriptPage(options.sessionId, items, options.historyLimit, checklist, options.inlineHistory === true, routes);
     if (settledInterrupted) {
       this.emit("agentNotice", {
         sessionId: options.sessionId,
@@ -1274,25 +1294,48 @@ export class HarnessHost {
 
   /**
    * Emit the newest transcript page, oldest-first, and describe the backward
-   * cursor. With no limit the whole transcript is emitted, as before paging.
+   * cursor. When `inline` is true, return the page items and routes directly
+   * in the response so the renderer can apply them in a single state update.
    */
-  private emitTranscriptPage(sessionId: string, items: Array<Record<string, unknown>>, limit?: number, checklist?: Record<string, unknown>): { cursor: string | null; exhausted: boolean } {
+  private emitTranscriptPage(
+    sessionId: string,
+    items: Array<Record<string, unknown>>,
+    limit?: number,
+    checklist?: Record<string, unknown>,
+    inline = false,
+    routes?: Array<{ turnId: string; route: RouteRecord }>,
+  ): { cursor: string | null; exhausted: boolean; items?: Array<Record<string, unknown>>; routes?: Array<{ turnId: string; route: RouteRecord }> } {
     const size = limit === undefined ? items.length : Math.min(TRANSCRIPT_PAGE_MAX, Math.max(1, Math.floor(Number.isFinite(limit) ? limit : 1)));
     const start = Math.max(0, items.length - size);
     const page = items.slice(start);
-    if (checklist && !page.includes(checklist)) this.emit("item", { sessionId, item: checklist });
-    for (const item of page) this.emit("item", { sessionId, item });
-    return { cursor: start > 0 ? String(items[start].itemId) : null, exhausted: start === 0 };
+    const delivered = checklist && !page.includes(checklist) ? [checklist, ...page] : page;
+    if (!inline) {
+      for (const item of delivered) this.emit("item", { sessionId, item });
+    }
+    return {
+      cursor: start > 0 ? String(items[start].itemId) : null,
+      exhausted: start === 0,
+      ...(inline ? { items: delivered, ...(routes?.length ? { routes } : {}) } : {}),
+    };
   }
 
-  private async replayHistoryPage(sessionId: string, limit: number) {
+  private async replayHistoryPage(sessionId: string, limit: number, inline = false) {
     const page = await this.store.historyPage(sessionId, { limit });
     // A long active turn can push its first checklist update outside the
     // newest page. Keep its live card available until that page loads.
     const checklist = this.sessions.get(sessionId)?.checklist;
-    if (checklist && !page.items.some((item) => item.itemId === checklist.itemId)) this.emit("item", { sessionId, item: checklist });
-    for (const item of page.items) this.emit("item", { sessionId, item: item.itemId === checklist?.itemId ? checklist : item });
-    return { cursor: page.items.length && !page.exhausted ? String(page.items[0].itemId) : null, exhausted: page.exhausted };
+    const delivered = [
+      ...(checklist && !page.items.some((item) => item.itemId === checklist.itemId) ? [checklist] : []),
+      ...page.items.map((item) => item.itemId === checklist?.itemId ? checklist : item),
+    ];
+    if (!inline) {
+      for (const item of delivered) this.emit("item", { sessionId, item });
+    }
+    return {
+      cursor: page.items.length && !page.exhausted ? String(page.items[0].itemId) : null,
+      exhausted: page.exhausted,
+      ...(inline ? { items: delivered } : {}),
+    };
   }
 
   /** One page of a saved thread, read-only. The native side binds the session to its grant. */
@@ -2539,7 +2582,8 @@ export class HarnessHost {
    * Read once per turn so a mid-turn edit of AGENTS.md does not bust the cache on the next step.
    */
   private async systemPrompt(live: Live, turn: TurnContributions): Promise<SystemPrompt> {
-    live.leanLoop = this.leanLoop;
+    const leanLoop = this.leanLoop;
+    live.leanLoop = leanLoop;
     let rules = "";
     let rulesFile = "AGENTS.md";
     // A repository's own instructions reach the model only once the user has
@@ -2557,7 +2601,7 @@ export class HarnessHost {
       `Workspace root: ${live.meta.workspaceRoot}. Platform: ${platform()}.`,
       ...turn.prompt.stable,
       // Every model and provider, delegated runs and Orchestrator roles included, gets the same working style.
-      this.leanLoop ? (live.meta.delegation ? leanLoopPrompt(this.limits.maxSubagentSteps ?? MAX_DELEGATED_STEPS) : leanLoopPrompt(this.limits.maxSteps ?? MAX_STEPS, true)) : "",
+      leanLoop ? (live.meta.delegation ? leanLoopPrompt(this.limits.maxSubagentSteps ?? MAX_DELEGATED_STEPS) : leanLoopPrompt(this.limits.maxSteps ?? MAX_STEPS, true)) : "",
       "Paths are relative to the workspace root. Tools cannot reach outside it, and the shell cannot write outside it.",
       "The user may refuse a tool call; if so, adjust instead of retrying the same call. Never claim to have run or changed something you did not.",
       "Reply in concise Markdown. When you finish, summarise what changed and anything left to do.",

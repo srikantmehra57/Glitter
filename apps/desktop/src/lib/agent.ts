@@ -404,6 +404,22 @@ export function trailingWork(items: TranscriptItem[]): AgentStep[] {
   return steps.slice(start).filter((step) => !(step.kind === "reminder" && !step.item.text?.trim()));
 }
 
+/**
+ * Routine steps and updates from the current turn before `trailingWork`: folded
+ * into the single live status line while the turn runs, so there is never a
+ * second Activity row competing with the live working indicator.
+ */
+export function priorWork(items: TranscriptItem[]): AgentStep[] {
+  const steps = currentTurnItems(items).filter((item) => item.kind !== "taskChecklist" && item.kind !== "reminderChild").map(stepFromItem);
+  let start = steps.length;
+  while (start > 0 && ACTIVITY_KINDS.has(steps[start - 1].kind)) start -= 1;
+  return steps.slice(0, start).filter((step) => {
+    if (step.kind === "compaction") return false;
+    if (ACTIVITY_KINDS.has(step.kind)) return !(step.kind === "reminder" && !step.item.text?.trim());
+    return step.kind === "message" && Boolean(step.detail?.trim());
+  });
+}
+
 function clip(text: string, max: number) {
   const flat = text.replace(/\s+/g, " ").trim();
   return flat.length > max ? `${flat.slice(0, max - 1).trimEnd()}…` : flat;

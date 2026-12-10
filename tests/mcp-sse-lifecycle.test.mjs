@@ -31,6 +31,7 @@ async function legacyFixture(t, opening = 'ready') {
   await mkdir(home);
 
   let events;
+  const openStreams = new Set();
   let markStarted;
   let markClosed;
   const streamStarted = new Promise((resolveStarted) => { markStarted = resolveStarted; });
@@ -38,7 +39,8 @@ async function legacyFixture(t, opening = 'ready') {
   const server = createServer(async (request, response) => {
     if (request.url === '/sse' && request.method === 'GET') {
       events = response;
-      response.once('close', markClosed);
+      openStreams.add(response);
+      response.once('close', () => { openStreams.delete(response); markClosed(); });
       if (opening !== 'no-headers') {
         response.writeHead(200, { 'content-type': 'text/event-stream' });
         response.flushHeaders();
@@ -108,6 +110,14 @@ async function legacyFixture(t, opening = 'ready') {
       assert.ok(definition, 'the real legacy connection discovered the fixture tool');
       return (mode, signal) => definition.run(root, { mode }, signal);
     },
+    disconnect: async () => {
+      const stream = events;
+      const closed = stream && !stream.destroyed ? once(stream, 'close') : Promise.resolve();
+      manager.release(turn);
+      await manager.closeSession(turn.sessionId);
+      await closed;
+    },
+    openStreamCount: () => openStreams.size,
     streamStarted, streamClosed, close,
   };
 }
@@ -130,6 +140,24 @@ test('legacy MCP SSE releases a turn’s abort listeners after every reply, erro
   await assert.rejects(run('timeout', signal), /did not answer tools\/call in 1s/);
   assert.equal(getEventListeners(signal, 'abort').length, before, 'the reply timeout retained a listener');
   assert.equal((await run('sse', signal)).value.text, 'result:sse', 'the timeout did not close the shared stream');
+});
+
+test('reopening the same MCP session keeps only its current legacy stream', { timeout: 15_000 }, async (t) => {
+  const fixture = await legacyFixture(t);
+  const { signal } = new AbortController();
+  const listeners = getEventListeners(signal, 'abort').length;
+  for (let generation = 1; generation <= 24; generation += 1) {
+    await fixture.start();
+    assert.equal(fixture.status().error, null, `generation ${generation}`);
+    assert.equal(fixture.openStreamCount(), 1, `opened generation ${generation}`);
+    const run = fixture.tool();
+    const marker = `sse-${generation}`;
+    assert.equal((await run(marker, signal)).value.text, `result:${marker}`);
+    await fixture.disconnect();
+    assert.equal(fixture.openStreamCount(), 0, `closed generation ${generation}`);
+    assert.deepEqual(fixture.status().servers, []);
+    assert.equal(getEventListeners(signal, 'abort').length, listeners);
+  }
 });
 
 /** Advance only the 15-second connect deadline; per-call and test timers stay real. */

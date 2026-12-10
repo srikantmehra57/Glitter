@@ -20,7 +20,7 @@ import { stepZoom } from "./zoom";
 import { asLedger, compact, EMPTY_LEDGER, recordTurn, turnEntry, type UsageLedger } from "./usageLedger";
 import { formatCost, usageSpendUsd } from "./cost";
 import { persistableDrafts, rememberPrompt, NewerSessionMemoryError, SessionMemoryPersistence, SESSION_MEMORY_VERSION, type Draft, type SessionMemory, type ThreadMeta } from "./sessionMemory";
-import { bridge, catalogInstall, catalogList, catalogRemove, githubInstall, libraryCheckUpdates, libraryList, libraryRemove, librarySetEnabled, marketplaceAdd, marketplaceAvatars, marketplaceRefresh, marketplaceRemove, gitCommit, gitDiscardAll, gitDiscardFiles, gitDiscardHunk, gitGraph as readGitGraph, gitInit, gitReview, gitBranches, gitPull, gitPullRequest, gitPush, gitSnapshot, gitStage, gitSwitch, gitWorktreeCreate, gitWorktreeHandoff, gitWorktreeRemove, turnSnapshots, restoreTurnSnapshot, rewindSnapshotStep, listWorkspaceFiles, listProviderModels, mcpOAuthDisconnect, mcpOAuthStatus as readMcpOAuthStatus, modelLibraryList, modelLibraryPut, modelLibraryRemove, MOCK_FILES, mockThreads, mockWorkspaceFile, mockWorktree, openUrl, providerKeysGet, readWorkspaceFile, onBridgeEvent, onWindowCloseRequested, persistStoreDocument, preserveLegacyMuseKey, pickFolder, readDroppedPaths, removeGrant, repairStoreDocument, setInterfaceZoom, setWindowAppearance, setMenuShortcuts, setWorkspaceTrust, trustPreview, verifyGrants, type BridgeEventPayloads } from "./bridge";
+import { bridge, catalogInstall, catalogList, catalogRemove, githubInstall, libraryCheckUpdates, libraryList, libraryRemove, librarySetEnabled, marketplaceAdd, marketplaceAvatars, marketplaceRefresh, marketplaceRemove, gitCommit, gitDiscardAll, gitDiscardFiles, gitDiscardHunk, gitGraph as readGitGraph, gitInit, gitReview, gitBranches, gitPull, gitPullRequest, gitPush, gitSnapshot, gitStage, gitSwitch, gitWorktreeCreate, gitWorktreeHandoff, gitWorktreeRemove, turnSnapshots, restoreTurnSnapshot, rewindSnapshotStep, listSessionsNative, listWorkspaceFiles, listProviderModels, mcpOAuthDisconnect, mcpOAuthStatus as readMcpOAuthStatus, modelLibraryList, modelLibraryPut, modelLibraryRemove, MOCK_FILES, mockThreads, mockWorkspaceFile, mockWorktree, openUrl, providerKeysGet, readWorkspaceFile, onBridgeEvent, onWindowCloseRequested, persistStoreDocument, preserveLegacyMuseKey, pickFolder, readDroppedPaths, removeGrant, repairStoreDocument, setInterfaceZoom, setWindowAppearance, setMenuShortcuts, setWorkspaceTrust, trustPreview, verifyGrants, type BridgeEventPayloads } from "./bridge";
 import { MOCK_AGENTS, MOCK_GIT, MOCK_GIT_GRAPH, mockGitReview } from "./mock";
 import { isCustomProviderId, KEYED_PROVIDER_IDS, withChatGptProvider, type ProviderStatus } from "./providers";
 import { clampTier, modelFor, tiersFor } from "./effort";
@@ -57,7 +57,7 @@ import {
   type WorkspaceFile,
   type Workspace,
   type ComposerImage, type ContextRef, type HostInfo, type Model, type ModelTestResult, type SessionConfig, type SessionMetadata, type SessionPreview, type UserModelEntry,
-  type UserInputResponse, type TokenUsage, type SubagentResult, type Suggestion, type TrustPreview, type SkillRow, type HarnessMcpStatus, type HarnessMcpConfig, type HarnessMcpOAuthStatus, type HarnessMcpScope, type HarnessMcpServerInput, type MemoryKind, type MemoryScope, type MemorySnapshot, type CatalogEntry, type CatalogInstallResult, type CatalogRemoveResult, type MarketplaceSource, type PluginInstallOutcome, type PluginLibrary, type PluginUpdate, type SettingsTab, type BrowserControlInput, type BrowserControlResult, type BrowserFrame, type BrowserState, type BrowserStateEvent, type OrchestratorModel, type OrchestratorProbeResult, type OrchestratorRole, type OrchestratorShape,
+  type UserInputResponse, type TokenUsage, type SubagentResult, type Suggestion, type TrustPreview, type SkillRow, type HarnessMcpStatus, type HarnessMcpConfig, type HarnessMcpOAuthStatus, type HarnessMcpScope, type HarnessMcpServerInput, type MemoryKind, type MemoryScope, type MemorySnapshot, type CatalogEntry, type CatalogInstallResult, type CatalogRemoveResult, type MarketplaceSource, type PluginInstallOutcome, type PluginLibrary, type PluginUpdate, type SettingsTab, type BrowserControlInput, type BrowserControlResult, type BrowserFrame, type BrowserState, type BrowserStateEvent, type OrchestratorModel, type OrchestratorProbeResult, type OrchestratorRole, type OrchestratorRoute, type OrchestratorShape,
 } from "./types";
 
 const persist = isTauri() ? new LazyStore("glitter.json", { autoSave: false, defaults: {} }) : null;
@@ -85,6 +85,8 @@ let memoryTimer: ReturnType<typeof setTimeout> | null = null;
 const previewTimers = new Map<string, number>();
 let hostStart: Promise<boolean> | null = null;
 let hydration: Promise<void> | null = null;
+/** Background workspace trust mirroring launched during hydration; awaited before opening/starting sessions. */
+let trustMirrored: Promise<void> = Promise.resolve();
 /** The rules the running bridge was last told. A new process starts with none, so an exit clears this. */
 let harnessRulesApplied: string | null = null;
 let harnessRulesGeneration = 0;
@@ -356,7 +358,7 @@ type AppStore = Settings & {
   /** The model library's read error; the page shows it instead of an empty list. */
   modelLibraryError: string | null;
   /** Read the library and refresh the models the pickers list from it. */
-  refreshModelLibrary: () => Promise<void>;
+  refreshModelLibrary: (refreshCatalog?: boolean) => Promise<void>;
   /** Add or update one library entry; the answer becomes the library. */
   putModelEntry: (entry: Omit<UserModelEntry, "source" | "addedAt">) => Promise<void>;
   /** Remove one library entry by its full `provider/model` id. */
@@ -484,6 +486,8 @@ type AppStore = Settings & {
   threads: Thread[];
   /** Workspaces whose session listing is in flight; the sidebar shows a loading note. */
   threadsLoading: string[];
+  /** Workspaces whose threads were already populated (e.g. by the native launch fast path). */
+  loadedWorkspaces: string[];
   git: GitSnapshot | null;
   gitGraph: { key: string; data: GitGraph } | null;
   gitGraphLoading: string | null;
@@ -1126,6 +1130,76 @@ async function mirrorWorkspaceTrust(workspaces: Workspace[]): Promise<void> {
 }
 
 /**
+ * Fold listed sessions (across one or all granted workspaces + known worktrees)
+ * into the store's thread list without duplicating already-loaded rows.
+ */
+function foldSessions(
+  existing: Thread[],
+  workspaces: Workspace[],
+  threadMeta: Record<string, ThreadMeta>,
+  sessions: SessionMetadata[],
+  options: { fallbackWorkspacePath?: string; agentId?: AgentId; migrate?: boolean } = {},
+): Thread[] {
+  const agentId: AgentId = options.agentId ?? "harness";
+  const threads = [...existing];
+  const byPath = new Map(workspaces.map((item) => [item.path, item]));
+  const byId = new Map(workspaces.map((item) => [item.id, item]));
+  const listed = new Set(threads.map((thread) => thread.sessionId));
+  for (const session of sessions) {
+    const meta = threadMeta[session.sessionId];
+    if (meta?.deleted || listed.has(session.sessionId)) continue;
+    let workspacePath: string | undefined;
+    let worktree: ThreadWorktree | undefined;
+    if (session.workspaceRoot && byPath.has(session.workspaceRoot)) {
+      workspacePath = session.workspaceRoot;
+    } else if (meta?.worktree && byId.has(meta.worktree.workspaceId) && (!session.workspaceRoot || session.workspaceRoot === meta.worktree.path)) {
+      workspacePath = byId.get(meta.worktree.workspaceId)!.path;
+      worktree = meta.worktree;
+    } else if (!session.workspaceRoot && options.fallbackWorkspacePath) {
+      workspacePath = options.fallbackWorkspacePath;
+    } else {
+      continue;
+    }
+    listed.add(session.sessionId);
+    if (options.migrate !== false) migrateSharedThreadMeta(session, meta);
+    threads.push(applyMeta({
+      sessionId: session.sessionId,
+      agentId,
+      workspacePath,
+      ...(worktree ? { worktree } : {}),
+      title: listedTitle(session, meta),
+      order: Date.parse(session.updatedAt ?? "") || Date.now(),
+      updatedAt: session.updatedAt ?? new Date().toISOString(),
+      status: session.status === "running" ? "running" : "idle",
+      unread: false,
+      items: [],
+      activeTurnId: session.activeTurnId,
+      config: { ...metadataConfig(session, undefined), agentId },
+    }, sharedThreadMeta(session, meta), session.status));
+  }
+  return threads;
+}
+
+/** Collect every granted workspace id and known worktree grant id for native session listing. */
+function nativeGrantIds(workspaces: Workspace[], threadMeta: Record<string, ThreadMeta>, onlyWorkspaceId?: string): string[] {
+  const ids = new Set<string>();
+  const grantedWorkspaces = new Set<string>();
+  for (const workspace of workspaces) {
+    if (onlyWorkspaceId && workspace.id !== onlyWorkspaceId) continue;
+    if (workspace.grantId) {
+      ids.add(workspace.grantId);
+      grantedWorkspaces.add(workspace.id);
+    }
+  }
+  for (const meta of Object.values(threadMeta)) {
+    if (meta.worktree && !meta.deleted && meta.worktree.grantId && grantedWorkspaces.has(meta.worktree.workspaceId)) {
+      ids.add(meta.worktree.grantId);
+    }
+  }
+  return [...ids];
+}
+
+/**
  * List one workspace's sessions from every ready agent and fold them into the
  * thread list. Shared by selecting a workspace and by merely expanding one in
  * the tree; `quiet` keeps a background expansion from raising banners that
@@ -1140,6 +1214,21 @@ async function listWorkspaceThreads(
 ) {
   const fail = (text: string) => { if (!quiet) set({ error: text }); };
   if (!workspace.grantId && isTauri()) { fail(UNGRANTED_ERROR); return; }
+  // Fast path: read `index.json` + `deletions.json` directly in Rust when no
+  // time filter or all-workspaces view is active, avoiding Node bridge startup
+  // and provider detection latency for local thread listing.
+  if (isTauri() && workspace.grantId && !get().showAllWorkspaces && !get().listSince) {
+    const grantIds = nativeGrantIds(get().workspaces, get().threadMeta, workspace.id);
+    const nativeRows = await listSessionsNative(grantIds);
+    if (nativeRows !== null) {
+      if (!current()) return;
+      const threads = foldSessions(get().threads, get().workspaces, get().threadMeta, nativeRows, { fallbackWorkspacePath: workspace.path, migrate: false });
+      const loadedWorkspaces = get().loadedWorkspaces.includes(workspace.id) ? get().loadedWorkspaces : [...get().loadedWorkspaces, workspace.id];
+      set({ threads, loadedWorkspaces });
+      scheduleMemory(get);
+      return;
+    }
+  }
   // "Loading threads…" shows from the first moment, including while the agent
   // detection this depends on is still finishing at launch.
   set({ threadsLoading: [...get().threadsLoading, workspace.id] });
@@ -1220,9 +1309,9 @@ async function listWorkspaceThreads(
       threads.push(applyMeta({ sessionId: session.sessionId, agentId, workspacePath: workspace.path, worktree, title: listedTitle(session, meta), order: Date.parse(session.updatedAt ?? "") || Date.now(), updatedAt: session.updatedAt ?? new Date().toISOString(), status: session.status === "running" ? "running" : "idle", unread: false, items: [], activeTurnId: session.activeTurnId, config: { ...metadataConfig(session, undefined), agentId } }, sharedThreadMeta(session, meta), session.status));
     }
   }
-  set({ threads });
+  const loadedWorkspaces = get().loadedWorkspaces.includes(workspace.id) ? get().loadedWorkspaces : [...get().loadedWorkspaces, workspace.id];
+  set({ threads, loadedWorkspaces });
   scheduleMemory(get);
-  void get().refreshModels();
 }
 
 /**
@@ -1408,6 +1497,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   selectedSessionId: null,
   threads: [],
   threadsLoading: [],
+  loadedWorkspaces: [],
   threadMeta: {},
   threadSearch: "",
   threadSearchOpen: false,
@@ -1470,24 +1560,29 @@ export const useAppStore = create<AppStore>((set, get) => ({
         } catch (error) {
           log.warn("store.repair_failed", { error: String(error) });
         }
-        // The two persisted documents are independent reads, so they overlap.
-        const [memory, saved] = await Promise.all([
+        // The persisted documents are independent reads in the same store, so overlap them all.
+        const [memory, saved, storedLedger] = await Promise.all([
           memoryPersistence.load(),
           settingsPersistence ? settingsPersistence.load() : Promise.resolve(null),
+          (persistentStore
+            ? persistentStore.get<unknown>(LEDGER_KEY)
+            : Promise.resolve().then(() => JSON.parse(localStorage.getItem(`glitter.${LEDGER_KEY}`) ?? "null"))
+          ).catch(() => null),
         ]);
         let coerced = false;
+        const usageLedger = (() => {
+          try { return compact(asLedger(storedLedger)); } catch { return EMPTY_LEDGER; }
+        })();
         if (saved) {
-          // `allowAll` is a per-thread composer choice, never a durable default:
-          // a stored value (older build or hand-edited file) is clamped on load.
-          // Full access is a per-thread choice. A saved Ask-me is Ask.
-          if (saved.defaultApprovalMode === "allowAll" || saved.defaultApprovalMode === "promptUnmatched") {
+          // Legacy Ask-me (`promptUnmatched`) normalizes to Request Review (`onRequest`).
+          if (saved.defaultApprovalMode === "promptUnmatched") {
             log.info("settings.approval_default_coerced");
             saved.defaultApprovalMode = "onRequest";
             coerced = true;
           }
-          set({ ...DEFAULT_SETTINGS, ...saved, threadMeta: memory.threadMeta, drafts: memory.drafts, promptHistory: memory.promptHistory, lineComments: memory.lineComments, recentCommands: memory.recentCommands, settingsTab: memory.settingsTab, dockOpen: memory.dockOpen, dockWidth: memory.dockWidth, zoom: memory.zoom, sidebarCollapsed: memory.sidebarCollapsed, sidebarWidth: memory.sidebarWidth });
+          set({ ...DEFAULT_SETTINGS, ...saved, usageLedger, threadMeta: memory.threadMeta, drafts: memory.drafts, promptHistory: memory.promptHistory, lineComments: memory.lineComments, recentCommands: memory.recentCommands, settingsTab: memory.settingsTab, dockOpen: memory.dockOpen, dockWidth: memory.dockWidth, zoom: memory.zoom, sidebarCollapsed: memory.sidebarCollapsed, sidebarWidth: memory.sidebarWidth });
         } else {
-          set({ threadMeta: memory.threadMeta, drafts: memory.drafts, promptHistory: memory.promptHistory, lineComments: memory.lineComments, recentCommands: memory.recentCommands, settingsTab: memory.settingsTab, dockOpen: memory.dockOpen, dockWidth: memory.dockWidth, zoom: memory.zoom, sidebarCollapsed: memory.sidebarCollapsed, sidebarWidth: memory.sidebarWidth });
+          set({ usageLedger, threadMeta: memory.threadMeta, drafts: memory.drafts, promptHistory: memory.promptHistory, lineComments: memory.lineComments, recentCommands: memory.recentCommands, settingsTab: memory.settingsTab, dockOpen: memory.dockOpen, dockWidth: memory.dockWidth, zoom: memory.zoom, sidebarCollapsed: memory.sidebarCollapsed, sidebarWidth: memory.sidebarWidth });
         }
         // Attachment bytes were never written to the settings document: a
         // draft that came back with only image references must say so, or the
@@ -1498,10 +1593,6 @@ export const useAppStore = create<AppStore>((set, get) => ({
         }
         if (get().zoom !== 1) void setInterfaceZoom(get().zoom).catch(() => {});
         if (Object.keys(get().shortcutOverrides ?? {}).length) void setMenuShortcuts(menuAccelerators(get().shortcutOverrides ?? {})).catch(() => {});
-        try {
-          const storedLedger = persistentStore ? await persistentStore.get<unknown>(LEDGER_KEY) : JSON.parse(localStorage.getItem(`glitter.${LEDGER_KEY}`) ?? "null");
-          set({ usageLedger: compact(asLedger(storedLedger)) });
-        } catch { /* an unreadable ledger starts empty */ }
         applyTheme(get());
         const reconciled = await reconcileGrants(get().workspaces);
         const ungranted = reconciled.workspaces.filter((workspace) => !workspace.grantId);
@@ -1511,21 +1602,31 @@ export const useAppStore = create<AppStore>((set, get) => ({
           set({ error: `${ungranted.length} ${ungranted.length === 1 ? "folder needs" : "folders need"} to be re-opened to restore access after a security upgrade. Use Open workspace and pick the folder again.` });
         }
         if (healed || coerced) void get().save();
-        // Before any thread is resumed, so the first turn already sees the user's decision.
-        await mirrorWorkspaceTrust(get().workspaces);
+        // Mirror remembered trust in the background (awaited before any session
+        // starts or resumes) so it never delays the first frame.
+        trustMirrored = mirrorWorkspaceTrust(get().workspaces);
+        // Fast path: read saved threads across all granted workspaces directly
+        // in Rust before showing the window, so projects and threads appear
+        // together without waiting for Node startup, detection, or model calls.
+        const grantIds = nativeGrantIds(get().workspaces, get().threadMeta);
+        const nativeRows = isTauri() && grantIds.length ? await listSessionsNative(grantIds) : null;
+        if (nativeRows !== null) {
+          const threads = foldSessions(get().threads, get().workspaces, get().threadMeta, nativeRows, { migrate: false });
+          const loadedWorkspaces = get().workspaces.filter((workspace) => workspace.grantId).map((workspace) => workspace.id);
+          set({ threads, loadedWorkspaces });
+        }
 
         // Everything above is local. From here on the app can be shown: what
         // remains — agent detection, starting the agent process,
-        // listing threads, reopening the last one — takes as long as it takes,
-        // and used to hold the whole window on a boot screen until it finished.
-        // Detection starts first so listing and sending can wait on it. Provider
-        // status (custom endpoint names included) is a cheap local read.
+        // listing threads (on fallback), reopening the last one — runs in the
+        // background instead of holding the window on a boot screen.
         const detecting = get().refreshDetection();
         detecting.catch(() => {});
         void get().refreshProviders();
         void get().refreshChatGpt();
-        // The model library backs every picker; it also refreshes the models.
-        void get().refreshModelLibrary();
+        // Share the initial catalog load with refreshProviders instead of forcing
+        // a duplicate refresh:true round trip on every launch.
+        void get().refreshModelLibrary(false);
         // Selection, draft and the changes dock need nothing from the host.
         const restoreId = memory.selectedWorkspaceId && get().workspaces.some((workspace) => workspace.id === memory.selectedWorkspaceId)
           ? memory.selectedWorkspaceId
@@ -1533,15 +1634,32 @@ export const useAppStore = create<AppStore>((set, get) => ({
         const begun = restoreId ? beginWorkspaceSelection(get, set, restoreId) : null;
         set({ ready: true, booting: begun != null, restoringSession: begun ? memory.selectedSessionId : null });
         try {
-          await detecting;
-          if (!isTauri()) await get().refreshModels();
-          if (begun && restoreId) {
-            // A listing is applied whenever its workspace is still the open one;
-            // reopening a thread only if the user has not navigated on their own.
-            await listWorkspaceThreads(get, set, begun.workspace, () => get().selectedWorkspaceId === begun.workspace.id, false);
-            void get().promptWorkspaceTrust(restoreId);
-            if (memory.selectedSessionId && selectionVersion === begun.version && get().threads.some((thread) => thread.sessionId === memory.selectedSessionId)) {
-              await get().selectThread(memory.selectedSessionId);
+          if (nativeRows !== null) {
+            if (begun && restoreId) {
+              void get().promptWorkspaceTrust(restoreId);
+              // Reopen the last thread directly without waiting for `detect`
+              // (which performs a ChatGPT Keychain round trip); detection
+              // finishes alongside it.
+              const reopening = memory.selectedSessionId && selectionVersion === begun.version && get().threads.some((thread) => thread.sessionId === memory.selectedSessionId)
+                ? get().selectThread(memory.selectedSessionId)
+                : Promise.resolve();
+              await Promise.all([detecting, reopening]);
+              // Carry any desktop-only metadata fields to the index once the bridge is warm.
+              for (const session of nativeRows) migrateSharedThreadMeta(session, get().threadMeta[session.sessionId]);
+            } else {
+              await detecting;
+            }
+          } else {
+            await detecting;
+            if (!isTauri()) await get().refreshModels();
+            if (begun && restoreId) {
+              // A listing is applied whenever its workspace is still the open one;
+              // reopening a thread only if the user has not navigated on their own.
+              await listWorkspaceThreads(get, set, begun.workspace, () => get().selectedWorkspaceId === begun.workspace.id, false);
+              void get().promptWorkspaceTrust(restoreId);
+              if (memory.selectedSessionId && selectionVersion === begun.version && get().threads.some((thread) => thread.sessionId === memory.selectedSessionId)) {
+                await get().selectThread(memory.selectedSessionId);
+              }
             }
           }
         } finally {
@@ -1646,13 +1764,14 @@ export const useAppStore = create<AppStore>((set, get) => ({
           const { rules, protectedPaths, workspaces } = snapshot();
           const signature = JSON.stringify({ rules, protectedPaths, workspaces });
           if (harnessRulesApplied === signature) return;
-          const result = await bridge<{ problems?: string[] }>("harnessRules", { agentId: "harness", rules, protectedPaths });
+          const [result, ...scopedResults] = await Promise.all([
+            bridge<{ problems?: string[] }>("harnessRules", { agentId: "harness", rules, protectedPaths }),
+            ...workspaces.map((workspace) => bridge<{ problems?: string[] }>("harnessRules", { agentId: "harness", grantId: workspace.grantId, rules: workspace.rules })),
+          ]);
           if (generation !== harnessRulesGeneration) throw new Error("The agent connection restarted while applying rules.");
           const problems = [...(result.problems ?? [])];
-          for (const workspace of workspaces) {
-            const scoped = await bridge<{ problems?: string[] }>("harnessRules", { agentId: "harness", grantId: workspace.grantId, rules: workspace.rules });
-            if (generation !== harnessRulesGeneration) throw new Error("The agent connection restarted while applying rules.");
-            problems.push(...(scoped.problems ?? []).map((problem) => `${workspace.path}: ${problem}`));
+          for (let index = 0; index < workspaces.length; index += 1) {
+            problems.push(...(scopedResults[index]?.problems ?? []).map((problem) => `${workspaces[index].path}: ${problem}`));
           }
           harnessRulesApplied = signature;
           // Settings may have changed while the bridge was answering. Install
@@ -1831,15 +1950,16 @@ export const useAppStore = create<AppStore>((set, get) => ({
   cancelChatGpt: () => chatGptAction("Could not cancel ChatGPT sign-in", () => bridge<ChatGptStatus>("chatGptCancel")),
   signOutChatGpt: (accountId) => chatGptAction("Could not sign out of ChatGPT", () => bridge<ChatGptStatus>("chatGptSignOut", { accountId })),
 
-  refreshModelLibrary: async () => {
+  refreshModelLibrary: async (refreshCatalog = false) => {
     try {
       const state = get();
       const defaults = [state.defaultModel, ...Object.values(state.orchestratorModels ?? {}).map((role) => role?.modelId), state.suggestionsModelId]
         .filter((id): id is string => Boolean(id?.includes("/")));
       const { entries } = await modelLibraryList({ defaults, migration: modelLibraryExclusions(state.modelLibraryMigration) });
-      invalidateModelCatalog();
+      const changed = JSON.stringify(entries) !== JSON.stringify(state.modelLibrary);
+      if (refreshCatalog || changed) invalidateModelCatalog();
       set({ modelLibrary: entries, modelLibraryError: null });
-      await get().refreshModels(true);
+      await get().refreshModels(refreshCatalog);
     } catch (error) {
       set({ modelLibraryError: describeError("Could not load the model library", error) });
     }
@@ -3053,22 +3173,63 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const update = (patch: Partial<Thread>) => set({ threads: get().threads.map((item) => item.sessionId === sessionId ? { ...item, ...patch } : item) });
     update({ opening: true, error: null, ...(thread.items.length ? {} : { historyExhausted: false }) });
     try {
-      await get().applyHarnessRules();
-      await get().applyHarnessLimits();
-      await get().applyHarnessHooks();
-      await get().applyHarnessDiagnostics();
-      await get().applyHarnessFallbacks();
-      await get().applyHarnessWorkingStyle();
-      const opened = await bridge<{ agentConfig?: AgentSessionConfig; alreadyOpen?: boolean; history?: { cursor: string | null; exhausted: boolean } }>("resumeSession", { agentId: "harness", sessionId, historyLimit: TRANSCRIPT_PAGE_SIZE });
-      // A reopened thread keeps the app's permission mode.
+      await trustMirrored;
+      await Promise.all([
+        get().applyHarnessRules(),
+        get().applyHarnessLimits(),
+        get().applyHarnessHooks(),
+        get().applyHarnessDiagnostics(),
+        get().applyHarnessFallbacks(),
+        get().applyHarnessWorkingStyle(),
+      ]);
+      // A reopened thread keeps the app's permission mode; pass it directly and
+      // request inline history to avoid per-item IPC storms and a trailing RPC.
       const approvalMode = approvalModeForAgent("harness", thread.config?.approvalMode);
-      if (approvalMode) await bridge("setApprovalMode", { agentId: "harness", sessionId, mode: approvalMode }).catch(() => {});
+      type ResumeResult = {
+        agentConfig?: AgentSessionConfig;
+        alreadyOpen?: boolean;
+        history?: { cursor: string | null; exhausted: boolean; items?: TranscriptItem[]; routes?: Array<{ turnId: string; route: OrchestratorRoute }> };
+      };
+      const opened = await bridge<ResumeResult>("resumeSession", {
+        agentId: "harness",
+        sessionId,
+        ...(approvalMode ? { approvalMode } : {}),
+        historyLimit: TRANSCRIPT_PAGE_SIZE,
+        inlineHistory: true,
+      });
       void get().refreshTurnSnapshots(sessionId);
       // A reconnect keeps the window the user already expanded; the page cursor
       // from this resume describes only the newest page.
-      update({ opened: true, config: { ...thread.config, ...agentConfigPatch(opened.agentConfig), agentId: "harness", ...(approvalMode ? { approvalMode } : {}) }, modes: opened.agentConfig?.modes ?? thread.modes, ...(opened.history && !thread.items.length ? { historyCursor: opened.history.cursor, historyExhausted: opened.history.exhausted, historyFailed: false, historyLoading: false } : {}) });
+      const latest = get().threads.find((item) => item.sessionId === sessionId) ?? thread;
+      const inlineItems = opened.history?.items;
+      const inlineRoutes = opened.history?.routes;
+      let mergedItems: TranscriptItem[] | undefined;
+      if (inlineItems?.length) {
+        const byId = new Map<string, TranscriptItem>();
+        for (const existing of latest.items) byId.set(existing.itemId, existing);
+        for (const incoming of inlineItems) {
+          const prior = byId.get(incoming.itemId);
+          byId.set(incoming.itemId, prior ? { ...prior, ...incoming } : incoming);
+        }
+        mergedItems = [...byId.values()];
+      }
+      let mergedRoutes = latest.routes;
+      if (inlineRoutes?.length) {
+        mergedRoutes = { ...(latest.routes ?? {}) };
+        for (const entry of inlineRoutes) mergedRoutes[entry.turnId] = entry.route;
+      }
+      const exhausted = opened.history && !thread.items.length ? opened.history.exhausted : latest.historyExhausted;
+      const firstUser = exhausted !== false && mergedItems ? mergedItems.find((item) => item.kind === "userMessage" && item.text) : undefined;
+      update({
+        opened: true,
+        config: { ...thread.config, ...agentConfigPatch(opened.agentConfig), agentId: "harness", ...(approvalMode ? { approvalMode } : {}) },
+        modes: opened.agentConfig?.modes ?? thread.modes,
+        ...(mergedItems ? { items: mergedItems, title: latest.customTitle ? latest.title : firstUser?.text ? titleFromText(firstUser.text) : latest.title } : {}),
+        ...(mergedRoutes && inlineRoutes?.length ? { routes: mergedRoutes } : {}),
+        ...(opened.history && !thread.items.length ? { historyCursor: opened.history.cursor, historyExhausted: opened.history.exhausted, historyFailed: false, historyLoading: false } : {}),
+      });
       // The picker keeps showing the last catalog meanwhile; opening does not wait on it.
-      if (get().selectedSessionId === sessionId) void get().refreshModels();
+      if (get().selectedSessionId === sessionId && !get().models.length) void get().refreshModels();
     } catch (error) {
       update({ error: describeError("Could not open the thread", error), opened: false });
     } finally { update({ opening: false }); }
@@ -3148,12 +3309,15 @@ export const useAppStore = create<AppStore>((set, get) => ({
         // Orchestrator replaces the manual model and effort. A draft switched in
         // the composer carries its own answer; otherwise Settings decides.
         const orchestrator = config.orchestrator !== undefined ? config.orchestrator ?? undefined : orchestratorStart(get());
-        await get().applyHarnessRules();
-        await get().applyHarnessLimits();
-        await get().applyHarnessHooks();
-        await get().applyHarnessDiagnostics();
-        await get().applyHarnessFallbacks();
-        await get().applyHarnessWorkingStyle();
+        await trustMirrored;
+        await Promise.all([
+          get().applyHarnessRules(),
+          get().applyHarnessLimits(),
+          get().applyHarnessHooks(),
+          get().applyHarnessDiagnostics(),
+          get().applyHarnessFallbacks(),
+          get().applyHarnessWorkingStyle(),
+        ]);
       await get().applyHarnessFallbacks();
       await get().applyHarnessWorkingStyle();
         let opened: { sessionId: string; agentConfig?: AgentSessionConfig };

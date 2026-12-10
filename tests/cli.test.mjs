@@ -392,6 +392,56 @@ test('CLI refuses an app-owned thread without calling the provider, then resumes
   assert.equal(requests.length, 1);
 });
 
+test('D3.7.7: memory list shows bounded metadata without a provider and respects workspace trust', async () => {
+  assert.equal(parseArgs(['memory', 'list']).command, 'memory-list');
+  assert.equal(parseArgs(['--', 'memory', 'list']).prompt, 'memory list');
+  assert.throws(() => parseArgs(['memory', 'bogus']), /memory list/);
+  const cwd = await project();
+  const other = await project();
+  const directory = await mkdtemp(join(temporary, 'memory-cli-'));
+  const host = new HarnessHost(() => {}, new SessionStore(directory));
+  await host.memorySave({ scope: 'global', title: 'Saved workflow', content: 'body not listed' });
+  await host.memorySave({ scope: 'project', title: 'Workspace decision', content: 'body not listed', workspaceRoot: cwd, projectTrusted: true });
+  const api = await provider([]);
+  const env = { GLITTER_HARNESS_DIR: directory, ANTHROPIC_API_KEY: '' };
+  const untrusted = await run(['memory', 'list'], { cwd, url: api.url, env });
+  assert.equal(untrusted.code, 0, untrusted.stderr);
+  assert.match(untrusted.stdout, /global.*Saved workflow/);
+  assert.doesNotMatch(untrusted.stdout, /Workspace decision|body not listed/);
+  const trusted = await run(['--trust', 'memory', 'list'], { cwd, url: api.url, env });
+  assert.equal(trusted.code, 0, trusted.stderr);
+  assert.match(trusted.stdout, /project.*Workspace decision/);
+  assert.doesNotMatch(trusted.stdout, /body not listed/);
+  const switched = await run(['--trust', '-C', other, 'memory', 'list'], { cwd, url: api.url, env });
+  assert.equal(switched.code, 0, switched.stderr);
+  assert.doesNotMatch(switched.stdout, /Workspace decision/);
+  assert.equal(api.requests.length, 0);
+});
+
+test('D3.7.7: CLI saves from stdin and deletes one entry only after confirmation', async () => {
+  const cwd = await project();
+  const directory = await mkdtemp(join(temporary, 'memory-cli-write-'));
+  const api = await provider([]);
+  const opts = { cwd, url: api.url, env: { GLITTER_HARNESS_DIR: directory, ANTHROPIC_API_KEY: '' } };
+  assert.equal(parseArgs(['memory', 'save', 'global', 'Title']).command, 'memory-save');
+  assert.throws(() => parseArgs(['memory', 'save', 'global', 'Title', 'body']), /memory save/);
+  const refused = await run(['memory', 'save', 'project', 'Project title'], { ...opts, input: 'private body' });
+  assert.notEqual(refused.code, 0);
+  const saved = await run(['--trust', 'memory', 'save', 'project', 'Project title'], { ...opts, input: 'private body' });
+  assert.equal(saved.code, 0, saved.stderr);
+  const id = saved.stdout.match(/m-[a-z0-9]{4,32}/)?.[0];
+  assert.ok(id);
+  assert.doesNotMatch(saved.stdout + saved.stderr, /private body|Project title/);
+  assert.notEqual((await run(['--trust', 'memory', 'delete', 'project', id], opts)).code, 0);
+  assert.notEqual((await run(['memory', 'delete', 'project', id, '--yes'], opts)).code, 0);
+  const listed = await run(['--trust', 'memory', 'list'], opts);
+  assert.match(listed.stdout, /Project title/);
+  assert.doesNotMatch(listed.stdout, /private body/);
+  assert.equal((await run(['--trust', 'memory', 'delete', 'project', id, '--yes'], opts)).code, 0);
+  assert.doesNotMatch((await run(['--trust', 'memory', 'list'], opts)).stdout, /Project title/);
+  assert.equal(api.requests.length, 0);
+});
+
 test('D3.7.3: fork and export run without a provider and leave the source thread alone', async () => {
   const cwd = await project();
   const directory = await mkdtemp(join(temporary, 'fork-export-'));

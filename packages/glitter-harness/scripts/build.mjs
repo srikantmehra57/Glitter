@@ -6,6 +6,20 @@ import { chromiumRevision, metadataPlugin, STANDALONE_BANNER } from "./playwrigh
 
 const here = dirname(fileURLToPath(import.meta.url));
 
+// Split the heavy Playwright runtime into its own chunk loaded only when the
+// browser tool or panel is actually used, keeping the bridge entrypoint small.
+await build({
+  entryPoints: [join(here, "..", "src", "browser.ts")],
+  outfile: join(here, "..", "dist", "browser.js"),
+  bundle: true,
+  platform: "node",
+  format: "esm",
+  packages: "bundle",
+  plugins: [metadataPlugin],
+  banner: { js: STANDALONE_BANNER },
+  logLevel: "info",
+});
+
 await build({
   entryPoints: [join(here, "..", "src", "index.ts")],
   outfile: join(here, "..", "dist", "index.js"),
@@ -13,7 +27,7 @@ await build({
   platform: "node",
   format: "esm",
   packages: "bundle",
-  plugins: [metadataPlugin],
+  external: ["./browser.js"],
   banner: { js: `#!/usr/bin/env node\n${STANDALONE_BANNER}` },
   logLevel: "info",
 });

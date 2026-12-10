@@ -104,6 +104,8 @@ the interface resolves to dark, including the dark half of `system`.
 | `--wash-meta` | Tertiary lifted 60% toward secondary. The tinted sidebar and Settings rail take it as their `--tertiary`, so labels and timestamps keep AA over the wash |
 | `--surface`, `--surface-2`, `--surface-3` | Solid panels, raised rows, wells, from lowest to highest — where transcript, code and diff content lives |
 | `--ink` | Primary text |
+| `--prose-heading` | Chat headings and bold lead-ins (crisp pure white on dark, `--ink` on light) |
+| `--code-bg`, `--code-ink`, `--code-link-*` | Borderless soft-blue inline code and clickable file link highlights |
 | `--secondary` | Secondary text |
 | `--tertiary` (alias `--muted`) | Meta, timestamps, captions only |
 | `--border`, `--border-heavy` | Subtle dividers; composer and dialogs |
@@ -177,19 +179,21 @@ reset to the interface face (`:where(code, kbd, samp, pre, tt)`), so a bare
 element never brings mono back. Appearance → Font changes `--font-sans`, and
 with it the whole interface.
 
-`--font-sans` is the interface face. It starts as the system stack above. Appearance → Font (`uiFont`, stacks in `lib/fonts.ts`, applied by `resolveTheme` as the `--font-sans` property) can replace it. The declaration in `styles.css` stays the System stack, so the first paint matches the default. Code blocks, diffs and the terminal keep `--font-code`.
+`--font-sans` is the interface face. It starts as the system stack above. Appearance → Font (`uiFont`, stacks in `lib/fonts.ts`, applied by `resolveTheme` as the `--font-sans` property and `data-font` root attribute) can replace it. The declaration in `styles.css` stays the System stack, so the first paint matches the default. Code blocks, diffs and the terminal keep `--font-code`.
 
-| Choice | Face |
-|---|---|
-| System | SF Pro on this Mac (the default) |
-| Inter | Inter Variable, bundled locally with weights 100–900 |
-| Google Sans | Google Sans Variable, bundled locally with weights 400–700 |
-| Helvetica | Helvetica Neue, then Helvetica |
-| Avenir | Avenir Next |
-| Gill Sans | Gill Sans |
-| Futura | Futura |
+| Choice | Face | Weight normalization |
+|---|---|---|
+| System | SF Pro on this Mac (the default) | `400 / 500 / 600` |
+| Inter | Inter Variable, bundled locally with weights 100–900 | `400 / 500 / 600` (`425 / 525 / 625` in dark mode) |
+| Google Sans | Google Sans Variable, bundled locally with weights 400–700 | `400 / 500 / 600` (`425 / 525 / 625` in dark mode) |
+| Helvetica | Helvetica Neue, then Helvetica | `400 / 500 / 700` (macOS lacks 600) |
+| Avenir | Avenir Next | `400 / 500 / 600` |
+| Gill Sans | Gill Sans | `400 / 600 / 700` (macOS lacks 500) |
+| Futura | Futura | `500 / 500 / 700` (macOS ships Medium and Bold) |
 
 Inter and Google Sans come from `@fontsource-variable/*` and are compiled into the app, so they work offline and look the same on every Mac. Each other optional stack names a face that ships with macOS and then a relative that ships more widely, so a missing face still resolves. There are no remote font requests and no serif choice for the interface face; a retired or unknown saved value falls back to System.
+
+**Optical size and weight normalization.** Every UI and chat rule uses the semantic weight tokens (`--weight-regular`, `--weight-medium`, `--weight-semibold`) rather than hardcoded numeric weights, so switching faces maps cleanly onto real native weights and never collapses medium to regular or semibold to medium. `body` sets `font-optical-sizing: auto` and `font-size-adjust: 0.526` (SF Pro Text's x-height aspect ratio), with a `@supports not (font-size-adjust: 0.526)` token fallback lifting smaller x-height faces (Avenir Next, Gill Sans, Futura) so all seven choices share the same perceived size and match `--font-code`.
 
 **Interface zoom is native window scaling, not a second type scale.** Appearance →
 Display & accessibility has Zoom out, the current percentage, Zoom in and Reset.
@@ -199,32 +203,38 @@ font-size preference or scale individual components to imitate it.
 
 **The type scale.** UI text uses these tokens and nothing between them. A new
 or changed rule names a token, never a literal size; the only literals left are
-reading prose in replies (`.prose`, 14px body with its own heading steps).
+reading prose headings in replies (`.prose`, `--text-chat` 14px body with its own heading steps).
 
 | Token | Size | Use |
 |---|---|---|
-| `--text-2xs` | 10.5px | Engraved labels, tags, counts, kbd hints, facts in meta lines |
-| `--text-xs` | 11px | Captions, timestamps, facts (receipts, durations) |
-| `--text-sm` | 12px | Help text, meta lines, small buttons, notes, step rows |
-| `--text-md` | 13px | Body, row labels, controls, nav rows — the default |
+| `--text-2xs` | 11px | Engraved labels, tags, counts, kbd hints, facts in meta lines |
+| `--text-xs` | 11.5px | Captions, timestamps, table column headers, facts (receipts, durations) |
+| `--text-sm` | 12.5px | Help text, meta lines, small buttons, notes, step rows, code blocks |
+| `--text-md` | 13px | UI body, row labels, controls, nav rows — the default |
+| `--text-chat` | 14.5px | Chat conversation text: your messages, agent replies, tables, blockquotes, composer |
 | `--text-lg` | 15px | Panel titles, the model picker's provider name, the browser's empty-state title |
-| `--text-xl` | 18px | Modal headings |
+| `--text-xl` | 18px | Modal headings, brand mark |
 | `--text-2xl` | 22px | Empty-state and Settings page headings |
 | `--text-3xl` | 28px | Onboarding heading, the launch wordmark |
-| `--text-display` | 40px | The workspace title on a new thread (weight 600) |
+| `--text-display` | 40px | The workspace title on a new thread (`--weight-semibold`) |
 
 | Role | Face | Size | Weight | Tracking |
 |---|---|---|---|---|
-| Workspace title (new thread) | sans | `--text-display` | 600 | -0.035em |
-| Your message | sans | `--text-md` | 400 | -0.01em |
-| Thread title (title bar) | sans | `--text-md` | 600 | -0.01em |
-| Answer headings | sans | 21 / 18 / 15.5px | 600 | -0.018em |
-| Settings page title | sans | `--text-2xl` | 600 | -0.025em |
-| Section heading in a page | sans | `--text-md` | 600 | -0.01em |
-| Body | sans | `--text-md` | 400 | -0.01em |
-| Compact | sans | `--text-sm` | 400 | 0 |
-| Engraved label | sans | `--text-2xs` | 500 | 0.08em, uppercase |
-| Facts | sans, tabular figures | `--text-xs` | 400 | 0 |
+| Workspace title (new thread) | sans | `--text-display` | `--weight-semibold` | -0.035em |
+| Your message | sans | `--text-chat` | `--weight-regular` | -0.006em |
+| Agent reply & chat tables | sans | `--text-chat` | `--weight-regular` | 0 |
+| Inline code in chat | sans | `0.92em` | `--weight-medium` | 0 |
+| Thread title (title bar) | sans | `--text-md` | `--weight-semibold` | -0.01em |
+| Answer headings | sans | `22 / 19 / 16.5 / 15px` | `--weight-semibold` | -0.022em to -0.014em |
+| Settings page title | sans | `--text-2xl` | `--weight-semibold` | -0.025em |
+| Section heading in a page | sans | `--text-md` | `--weight-semibold` | -0.01em |
+| Body | sans | `--text-md` | `--weight-regular` | -0.01em |
+| Compact | sans | `--text-sm` | `--weight-regular` | 0 |
+| Engraved label | sans | `--text-2xs` | `--weight-medium` | 0.08em, uppercase |
+| Chat table header | sans | `--text-xs` | `--weight-semibold` | 0.06em, uppercase |
+| Facts | sans, tabular figures | `--text-xs` | `--weight-regular` | 0 |
+
+**Chat markdown formatting & dark-mode contrast.** Dark themes use a lifted Obsidian text ladder (`--ink`, `--secondary`, `--tertiary`) with `--prose-heading` stepping headings and bold lead-ins up to crisp white so long replies scan effortlessly without blurring into monochrome gray. User bubbles, agent replies, tables, blockquotes, and the composer all share `--text-chat` (`14.5px`) with `1.72` line-height in replies, and chat prose spans the full `--content-max` (`860px`) conversation column so text aligns edge-to-edge with the composer. Inline code chips and clickable workspace file links use quiet, borderless soft-blue highlights (`--code-bg`, `--code-ink`, `--code-link-*`) with rounded `6px` corners and no drop shadow so they integrate calmly into running prose. Code blocks and markdown tables share `--chat-fill` / `--chat-fill-band` tonal cards with subtle `--border` hairlines and `--r-lg` corners.
 
 ---
 
@@ -248,11 +258,11 @@ values.
 
 | Token | Value | Continuous | Use |
 |---|---|---|---|
-| `--r-sm` | 6px | 8px | Menu and option items, progress tracks, rename inputs, Settings cards and controls |
-| `--r-md` | 8px | 11px | Inputs, rows (threads, steps, changed files, model rows), code wells |
-| `--r-pill` | 8px | 11px | Single-line controls: buttons, chips, icon buttons, picker and menu triggers |
-| `--r-lg` | 12px | 16px | Cards, suggestion cards, code blocks, popovers, dialogs, the prompt rail's index |
-| `--r-xl` | 16px | 22px | The composer and the command palette |
+| `--r-sm` | 8px | 10px | Menu and option items, progress tracks, rename inputs, small tags |
+| `--r-md` | 12px | 15px | Inputs, rows (threads, steps, changed files, model rows), code wells |
+| `--r-pill` | 12px | 15px | Single-line controls: buttons, chips, icon buttons, picker and menu triggers |
+| `--r-lg` | 16px | 20px | Cards, suggestion cards, code blocks, tables, popovers, dialogs, the prompt rail's index |
+| `--r-xl` | 20px | 26px | The composer and the command palette |
 
 A row inside a popover takes a smaller corner than the popover, so the two
 curves stay concentric. Sections that nest inside a bordered surface use
@@ -280,8 +290,13 @@ leaves circles (50% and up), pills (99px and up), micro marks (4px and below),
 Micro marks — inline code, key caps, checkboxes, chart swatches — keep their own
 small radii.
 
-The main pane has no radius of its own: it runs flush to the window's edges,
-and the window's 16pt corner (macOS 26 and later) rounds it.
+The right side of the app — title bar and workspace together — sits inside one
+rounded frame (`.workspace-frame`) inset by `--frame-gap` (8px) on top, right
+and bottom (and on the left when the sidebar is collapsed), with a 1px
+`--border` hairline and `--frame-radius` (`--r-lg` continuous squircle where
+`corner-shape` is supported, 12px circular radius on WebKit to avoid per-frame
+`shape()` rasterization while scrolling). The left navigation sits directly on
+the outer shell and flows smoothly around this thin frame.
 
 Circles are allowed for status dots, spinners, radio knobs, Send and Stop, plan
 marks, the profile avatar and avatars-as-dots; switches are pill tracks with
@@ -465,11 +480,16 @@ not literal milliseconds:
   (history, a remount while scrolling) shows whole and never animates; reduced
   motion shows text as it arrives.
 - **Following the latest.** While the reader is at the bottom, the thread
-  glides down to new lines (a fifth of the remaining distance each frame)
-  instead of jumping; a jump larger than the view lands at once. The glide's
-  own scrolling never counts as the reader scrolling away. The live status
-  block folds its height and the gap above it as it leaves, so the reply that
-  replaces it settles in place.
+  glides smoothly down to new output with refresh-rate-independent exponential
+  smoothing (75ms time constant — roughly a fifth of the remaining distance per
+  60Hz frame) instead of jumping; a jump larger than two views or reduced motion
+  lands at once. Neither the glide's own scrolling nor layout/collapse clamping
+  counts as the reader scrolling away. An upward scroll gesture (wheel, touch,
+  scrollbar drag, keyboard, Find, or prompt rail) pauses following immediately
+  without fighting the reader, and scrolling back to the bottom, clicking
+  **Jump to latest**, or sending a new message smoothly re-engages it. The live
+  status block folds its height and the gap above it as it leaves, so the reply
+  that replaces it settles in place.
 
 - **Rows and controls.** Hover, selected and focus states transition over
   `--dur-1`. Buttons scale down slightly while pressed.
@@ -620,22 +640,25 @@ A user message or settled answer with a real `recordedAt` shows its local
 invalid timestamps are omitted. Action tooltips open above the controls
 and align inward from the trailing edge.
 
-While the turn runs, its tool calls, thoughts and notes already sit behind that
-same single **Activity** row (a spinner replaces its mark while live), folded
-until opened, so the thread shows the checklist, agents, errors, the live
-status line and the answer. While Build mode continues working after an update,
-the live status line shows the update's first line. Waiting and stopping labels
-take priority, and the complete update stays in the activity trace. A turn with
-one row of work shows that row on its own. Work with multiple activity rows gets
-one borderless **Activity** row
-directly on the canvas (taking `--hover` only on hover or when open, with bare
-monochrome icons and danger text only on the failure count). It shows **Worked
-for 3m 21s** when timing is available (summed step time is marked `~`), step and
-update counts, and any failure count. It starts folded on running, completed, stopped and
+While the turn runs and no visible answer is streaming yet, routine tool calls,
+thoughts and intermediate updates fold into the single live working row
+(`WorkingIndicator`), so there is only one live thinking/activity indicator on
+screen while delegated agents, workflows, errors, compactions and the floating
+checklist stay visible. While Build mode continues working after an update, the
+live status line shows the update's first line (waiting and stopping labels take
+priority), and expanding that row reveals both earlier steps/updates and the
+current live work. Once a visible reply streams or the turn settles, routine
+work with multiple activity rows collapses behind one borderless **Activity**
+row directly on the canvas using the static activity icon (never a second
+spinner), taking `--hover` only on hover or when open, with bare monochrome
+icons and danger text only on the failure count. It shows **Worked for 3m 21s**
+when timing is available (summed step time is marked `~`), step and update
+counts, and any failure count. It starts folded on completed, stopped and
 interrupted turns and open on failed turns; when opened, a soft left guide rail
 connects the expanded rows to the header. A single row reads on its own. Find in
-thread opens the activity and note that hold the match; the floating Find bar
-and centered **Jump to latest** pill use soft borderless fills with elevation.
+thread opens the activity (or live working block) and note that hold the match;
+the floating Find bar and centered **Jump to latest** pill use soft borderless
+fills with elevation.
 
 ### Agent step / tool row
 
@@ -694,14 +717,17 @@ The section stays visible when routine activity folds away.
 
 ### Live status line
 
-The working block sits on a borderless `--chat-fill` surface with `--r-lg`
-corners (warming gently in `--warning` tint when paused for approval or input).
-Its head holds one 20px live Orb, the current action in `--text-md` `--ink`,
-elapsed and token facts in `--text-xs` `--tertiary`, and a trailing caret
-when details are available. Only action changes are announced. Expanding it
-reveals the live step rows and the streamed thought in a borderless recessed
-panel with a **Thinking** header and Copy chip. A compaction is omitted there:
-that seam is already marked in the trace above.
+The live status line sits directly on the transcript canvas with no box or
+thinking orb. While a turn is working before a visible answer streams, its
+single inline head shows the current action, tool call, or progress update in
+`--text-md` glowing text (a subtle luminous sweep across the letters under
+full motion; steady muted text when paused or under reduced motion), followed
+by any active tool call, failure count in `--danger`, prior step count plus
+elapsed and token facts in `--text-xs` `--tertiary`, and a trailing caret when
+details are available. Only action changes are announced. Expanding it reveals
+earlier steps and updates from the turn, the live step rows, and the streamed
+thought in a quiet left-ruled section with a **Thinking** header and Copy chip.
+A compaction is omitted there: that seam is already marked in the trace above.
 
 While reply or reasoning text is streaming, the working facts may add `~N tok/s`
 after the token count. Once the answer is visible, the rate moves into that
@@ -725,21 +751,23 @@ with a strike. In-progress, failed, stopped and skipped steps carry their state
 in text. Each mark has a text equivalent for assistive technology. The inline
 plan and the floating plan's panel use the same rows and progress count.
 
-While a turn has pending or active plan steps, the checklist **floats as a pill
-on the composer's top-left edge** (`PlanMenu`, `.plan-float`), 8px above it like
-**Jump to latest**, so it never takes a row from the transcript. The 30px pill
-(`--chat-fill-strong`, `--shadow`) holds a 16px progress ring in `--success`,
-the current step (its `activeForm`, else the next pending step, ellipsized; it
-rises in when the step changes), `N of M` and a caret. It stops at half the
-composer's width less 84px so it never meets the centred Jump pill. Clicking it
-opens the full list upward in a 420px popover slab (`.plan-panel`, `--pop-bg`,
-`--pop-shadow`, `pop-up` from the bottom-left, `pop-out` on close) headed by the
-list glyph, **Plan**, `N of M` and the 56px progress track; the list shows about
-eight rows and scrolls itself to keep the current step in view. The panel starts
-closed. Escape and outside clicks close it, and while it is open Escape closes
-the panel instead of stopping the turn. When the Changes or Browser pane
-replaces the transcript in a narrow window, the pill takes its own row above the
-composer instead of covering the pane's footer. Each turn owns its
+While a turn has pending or active plan steps, the checklist **floats as a
+centered pill above the composer** (`PlanMenu`, `.plan-float`), 8px above it,
+so it never takes a row from the transcript. The 30px pill (`--chat-fill-strong`,
+`--shadow`, capped at `min(440px, 100% - 16px)`) holds a 16px progress ring in
+`--success`, the current step (its `activeForm`, else the next pending step,
+ellipsized; it rises in when the step changes), `N of M` and a caret. When
+**Jump to latest** is also visible, Jump lifts cleanly above the centered Plan
+pill (`calc(100% + 46px)`) so the two centered pills never collide. Clicking
+the pill opens the full list upward centered over it in a popover slab
+(`.plan-panel`, `min(420px, 100cqw - 24px)`, `--pop-bg`, `--pop-shadow`,
+`pop-up` from `bottom center`, `pop-out` on close) headed by the list glyph,
+**Plan**, `N of M` and the 56px progress track; the list shows about eight rows
+and scrolls itself to keep the current step in view. The panel starts closed.
+Escape and outside clicks close it, and while it is open Escape closes the
+panel instead of stopping the turn. When the Changes or Browser pane replaces
+the transcript in a narrow window, the pill takes its own centered row above
+the composer instead of covering the pane's footer. Each turn owns its
 checklist. Finishing or stopping restores the card to the position of its first
 update in that turn. Revising or reordering steps keeps it there. Reopening a
 thread restores those cards, and a history fork keeps them up to its cut.
@@ -756,33 +784,33 @@ as Done: its receipt says **Ended early** with a `--warning`-tinted dashed-circl
 mark and `· N steps left` in `--secondary`, and the thread's latest such turn
 offers a quiet **Continue** before Undo and Review. Undone wins over Ended early.
 
-### Waiting decision cards (Approvals, Questions, Plan review)
+### Waiting decision surfaces (Approvals, Questions, Plan review)
 
-When a turn pauses for permission, clarification, or plan sign-off, a single
-`role="alertdialog"` borderless tonal section floats inline above the composer —
-softly warning-tinted for tool approvals or `--chat-fill` for user input and
-plan review. Each card shares one anatomy: a soft 24px circular icon, title and
-context, borderless header pills (queue count, expiry countdown, or a **Copy**
-plan chip), a recessed `--chat-fill-recessed` body (command with inline Copy and
-custom-caret `Full arguments`, borderless option cards for questions, or
-scrollable Markdown for a proposed plan), optional feedback textarea with `⌘↵`
-submission, and a clean footer keeping decline/deny actions on the left and
-allow/approve actions grouped on the right.
+When a turn pauses for permission or plan sign-off, a single `role="alertdialog"`
+borderless tonal card sits inline in the transcript — softly warning-tinted for
+tool approvals or `--chat-fill` for plan review, with a recessed body, optional
+feedback textarea with `⌘↵` submission, and decline/allow actions in the footer.
 
-A request with several questions asks them **one at a time**: the card shows
-the current question with a **Question N of M** header pill, the primary action
-reads **Next** until the last question and then **Send answers** (**Send
-answer** for a single question), and **Back** replaces **Let me explain** after
-the first question. Next checks the current answer before moving on, answers
-are kept when stepping back, Enter on a choice (or `⌘↵` in a written answer)
-advances, and focus moves to the new question's first control. The question
-slides in 10px from the side the reader moved toward over `--dur-2`.
+When the agent asks one or more **Questions**, a compact OpenCode-style
+`role="alertdialog"` panel (`.question-card`) docks directly **above the
+composer** inside `.composer-wrap` (keeping the Plan pill and **Jump to latest**
+floating cleanly above it). It opens with a quiet **Question** header (or
+**Question N of M** for multi-step requests) and a collapse chevron, the prompt
+and selection hint, bordered option rows with custom radio/checkbox marks and
+`1`–`9` keyboard shortcut badges, an inline **Type your own answer…** row at
+the end of the options, and a hairline footer with **Dismiss** on the left and
+**Back** / **Next** / **Submit** on the right. Pressing `1`–`9` picks an option
+(or activates the custom answer field), Enter advances/submits (or `⌘↵` inside
+the custom answer field), answers are kept when stepping back, and focus moves
+to the new question's first control. The question slides in 10px from the side
+the reader moved toward over `--dur-2`.
 
 ### Composer
 
-Attached to the thread, not a floating island, and **always docked at the
-foot of the column** — on a new thread too. Enter sends, Shift+Enter newline.
-Stop replaces send while running. Context chips are removable.
+Docked at the foot of the column on active threads, and optically centred on an
+idle new-thread home stage (with compact starter pills directly beneath it).
+Enter sends, Shift+Enter newline. Stop replaces send while running. Context
+chips are removable.
 
 The composer is a stone slab: `--surface-2`, a `--border-heavy` edge, the bevel
 and `--shadow`, at `--r-xl`. **Its top edge is the seam.** Typing draws the seam
@@ -811,20 +839,26 @@ pairs the agent mark with the model name; effort is its own control beside it.
 On a built-in agent thread the model control may instead read **Orchestrator**
 with an Activity mark, and the effort control becomes the goal control in the
 same footprint (see Goal below). Every agent has the same permissions control,
-headed Permissions. The app
-decides for every model: **Ask** (edits run, commands ask), **Auto** (ordinary
-commands run and can read outside the workspace; risky commands still ask) and
-**Full access** (asks only before changing protected files). The Auto description names the outside
-read boundary. A thread already
-on Read only keeps that choice until it is changed. Each description is one
-line, and the menu is wide enough to show it without a break. A mode never changes its shape, only its tone: Full access takes the warning
-colour for as long as it is selected. When the composer
+headed **This Conversation** (with an info tooltip explaining that changes apply
+to the active conversation and the default lives in Settings → Permissions). The
+app offers three presets matching Antigravity: **Request Review** (run commands
+in sandbox; ask before sensitive operations), **Auto** (automatically decide if
+commands run — safe sandboxed commands run, risky or online ones still ask) and
+**Turbo** (run all commands without restrictions, unsandboxed). Whichever preset
+is currently configured as the default in Settings carries a quiet **From
+settings** pill beside its label. A thread already on Read only keeps that
+choice until it is changed. Each description is one line, and the menu is wide
+enough to show it without a break. A mode never changes its shape, only its
+tone: **Turbo** takes the warning colour for as long as it is selected. When the
+composer
 narrows, the model name truncates first, then labels fold to their icons; the
 row never wraps.
 
-Keep a 16px clear buffer above the composer. It is the final surface in the
-thread column: nothing may render below it, including warnings, capabilities,
-worktree details, status lines or the terminal. Status and recovery controls
+Keep a 16px clear buffer above the composer. On active threads it is the final
+surface in the thread column: nothing may render below it, including warnings,
+capabilities, worktree details, status lines or the terminal. (On an idle
+new-thread home stage, only the compact starter pills sit beneath the centred
+composer.) Status and recovery controls
 belong inside the input frame; worktree details sit above its writing area.
 For a selected ChatGPT plan model, the status row says **Using ChatGPT plan**
 and offers **Manage usage**. A usage limit uses the same row with the limit
@@ -1199,10 +1233,11 @@ diagnostics, saving a connection and similar confirmations use the same toast.
   editing metadata cannot silently create a second entry. The footer provides
   **Reset form**, the provider summary, **Cancel**, **Save & add another**
   (in add mode), and **Add model** / **Save changes**.
-- **Permissions**: **Approvals** — the default for new threads as a choice
-  list, each mode with its tile, name, a **Recommended** or **Strict** badge
-  where it applies, and one sentence; Full access is chosen per thread from the
-  composer. **Safety** — Trust this workspace (when one is open; turning it off
+- **Permissions**: **Permission preset** — the default for new conversations as
+  a choice list (**Request Review**, **Auto**, and **Turbo**), each mode with
+  its icon, name, a **Recommended** or **Strict** badge where it applies, and
+  one sentence; the active global default is marked **From settings** in the
+  composer menu. **Safety** — Trust this workspace (when one is open; turning it off
   confirms), Protected files › (removable chips and an add field) and Allow &
   deny rules › (a scope picker for all workspaces or one, **Always allow** and
   **Never allow** chip lists that refuse invalid patterns, and **How to write a
@@ -1602,23 +1637,27 @@ Footer/About: **Not affiliated with Meta.** No Meta wordmark.
 
 ## Seam identity: the shell, the home and the launch
 
-Shared radii use `--r-sm` through `--r-xl` (6/8/12/16px). The main pane is
-flush with the window, title bar included, on `--surface`; one `--border`
-hairline separates it from the sidebar. "Tint the sidebar" is **light, not
-paint**: the stone stays stone. The shell warms by only a trace of the accent
-(2.5% dark, 1.5% light), and `--sidebar-wash` fades in over it under the rows: a
-wide key light of `--wash-light` falling from above the window controls, a
-fainter pool at the foot behind the account row, and a fine grain (`--wash-grain`,
-3% alpha) that dithers the gradient's 8-bit steps so it never bands. Each light
-is one hue at falling alpha along an eased curve, so neither has a visible rim,
-and the key light has spent itself above the Workspaces label at any window
-height. Travertine takes a gentler key and foot. The hairline between sidebar
-and panel catches the key light — lit at the top and fading into `--border` by
-mid-height, with no glow (the seam stays reserved for what is chosen). Meta text
-there takes `--wash-meta` so it keeps AA over the wash. Never fill the column
-with a flat accent colour, never anchor a saturated blob in a corner and never
-band the wash into stripes. With it off the sidebar carries no accent colour
-beyond the open thread's seam.
+Shared radii use `--r-sm` through `--r-xl` (6/8/12/16px). The entire right side
+(title bar and workspace together) sits in one rounded sheet (`.workspace-frame`)
+on `--surface`, inset by a thin 8px shell frame (`--frame-gap`) on top, right
+and bottom — and on the left as well when the sidebar is collapsed — with a 1px
+`--border` hairline and `--shadow-sm`. Because there is no full-height vertical
+divider wall cutting the window in two, the left navigation sits directly on the
+outer shell and mixes continuously with the thin frame cradling the right side.
+"Tint the sidebar" is **light, not paint**: the stone stays stone. The shell
+warms by only a trace of the accent (2.5% dark, 1.5% light), and `--shell-wash`
+(on `.app::after`, behind both the sidebar and the opaque workspace frame) fades
+in over it: a wide key light of `--wash-light` falling from above the window
+controls, a fainter pool at the foot behind the account row, and a fine grain
+(`--wash-grain`, 3% alpha) that dithers the gradient's 8-bit steps so it never
+bands. Each light is one hue at falling alpha along an eased curve, so neither
+has a visible rim, and the key light has spent itself above the Workspaces
+label at any window height while wrapping gently into the thin outer frame with
+no vertical cutoff seam. Travertine takes a gentler key and foot. Meta text in
+the sidebar takes `--wash-meta` so it keeps AA over the wash. Never fill the
+column with a flat accent colour, never anchor a saturated blob in a corner and
+never band the wash into stripes. With it off the sidebar carries no accent
+colour beyond the open thread's seam.
 
 The sidebar has no fill, blur or edge of its own: it sits on the shell, so the
 accent tint and the window's translucency reach it. The main pane is opaque and
@@ -1668,53 +1707,35 @@ its tail on hover instead of leaving a scrollbar.
 
 ### The home (a new thread)
 
-A new thread is the workspace's **title page**, and the composer stays docked
-at the foot of the column — it never rides the middle of the stage. The page
-is set entirely in the sans: no mono, no engraved kicker (the title bar already
-says New thread), no indices. Reading down, all on the composer's left edge and
-column:
+A new thread is a calm, uncluttered canvas. The title bar and sidebar already
+name the workspace and branch, so the home stage never repeats the workspace
+name, git facts, a seam rule, or a "Predicted from workspace state" label.
+Instead, the composer sits optically centred in the workspace column, with up
+to four lightweight, compact starter pills directly beneath it:
 
-1. **The workspace's name** as the heading, in the sans at
-   `--text-display`, weight 600, tightly tracked. The heading is the place, never a slogan or a
-   question; it is the region's name. While a thread opens or restores, the
-   connecting orb sits above it and the heading says so.
-2. One line of where it stands, 10px under the heading, in the sans
-   `--text-md` `--tertiary`, separated by small dots: the branch (with the
-   branch glyph, in `--secondary`) and the changed-file count or **Clean
-   tree**. Only real values appear; nothing else joins this line.
-3. **Four suggestion cards** on the composer's top edge, 16px above it, in one
-   row of four (two by two in a thread column under 840px, one a row under
-   420px). Each card is one 44px line on a bevelled slab at `--r-lg`: the
-   task's icon (15px, `--tertiary`) and the task in `--text-md` weight 500,
-   10px apart, inset 18px so the icon stands on the composer's text edge. The prompt it writes is the card's tooltip, not printed on the
-   card. Hover lifts the card 1px and draws the seam across its top edge.
-   Choosing one fills the composer and focuses it. The cards deal in one after
-   another (`card-deal`, `--dur-4`, 60ms apart) and fade when the first
-   message replaces them.
-4. The composer. Its status strip (for example **Using ChatGPT plan · Manage
-   usage**) starts on the textarea's text edge (18px in), at least 40px tall,
-   with its words and link on one centre line.
+1. **The composer**, centred vertically on the empty stage (slightly above
+   midpoint) with generous open negative space above and below. Its status strip
+   (for example **Using ChatGPT plan · Manage usage**) starts on the textarea's
+   text edge (18px in), at least 40px tall, with its words and link on one
+   centre line.
+2. **Compact starter pills** (`30px` tall, `border-radius: 999px`, whisper-quiet
+   tonal tint, `13px` icon + `--text-sm` label, `12px` beneath the composer),
+   centred in a balanced wrapping row. The full prompt is the pill's tooltip,
+   not printed on the pill. Choosing one fills the composer and focuses it; the
+   pills fade out cleanly when the first message replaces them, and hide in
+   narrow docked pane views so the composer stays compact.
 
-A 72px **title rule** sits 16px under the facts line: a seam brightest at its
-left end and fading right, drawn out from the left (`seam-draw`, `--dur-4`)
-as the page settles. It is left out while a thread opens or restores.
+Smart suggestions (opt-in, Settings → General) populate those same pills with
+up to four predicted starters drafted from project state — file names, branch
+and thread titles, never file contents — with no extra caption above them. A
+predicted pill without its own icon takes a plain arrow, never a sparkle, and
+everything falls back to the static set when the feature is off, the agent is
+unreachable, or the reply doesn't parse.
 
-The title page settles onto the cards (`justify-content: flex-end`), leaving
-the space above it empty: negative space is the design, not a gap to fill.
-There is no artwork, glow or greeting.
-
-Smart suggestions (opt-in, Settings → General) replace the static cards with up
-to four predicted starters an agent drafts from project state — file names,
-branch and thread titles, never file contents. A predicted card without its own
-icon takes a plain arrow, never a sparkle; a "Predicted from workspace state by
-{agent}" note sits over the row on its left edge, and a fresh prediction deals
-the cards again so the swap is seen. Everything falls back to the static set
-when the feature is off, the agent is unreachable, or the reply doesn't parse.
-
-With no workspace open, the stage shows the same title-page treatment: the
-heading **Open a workspace**, one line of copy and an ink
-primary button. The connecting orb appears only while a thread is actually
-opening or restoring. `EmberTiles` remains in onboarding only.
+With no workspace open, the stage shows a centred **Open a workspace** card
+with one line of copy and an ink primary button. While a thread is opening or
+restoring, the connecting orb and status heading appear centred above the
+composer. `EmberTiles` remains in onboarding only.
 
 ### The launch
 

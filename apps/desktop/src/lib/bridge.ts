@@ -796,6 +796,21 @@ export async function verifyGrants(entries: Array<{ id: string; path: string }>)
   return invoke<GrantVerdict[]>("verify_grants", { entries });
 }
 
+/**
+ * Fast-path native listing of saved harness sessions across granted workspaces
+ * directly from `index.json` + `deletions.json`. Returns `null` when recovery
+ * or a bridge-backed listing is needed.
+ */
+export async function listSessionsNative(grantIds: string[]): Promise<SessionMetadata[] | null> {
+  if (!isTauri() || !grantIds.length) return null;
+  try {
+    const rows = await invoke<SessionMetadata[] | null>("list_sessions_native", { grantIds });
+    return Array.isArray(rows) ? rows : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function removeGrant(grantId: string): Promise<void> {
   if (!isTauri()) return;
   await invoke("remove_grant", { grantId });

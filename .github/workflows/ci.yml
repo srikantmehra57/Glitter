@@ -76,3 +76,11 @@ jobs:
         run: |
           tar -xf "$RUNNER_TEMP/downloaded/glitter-macos-unsigned.tar" -C "$RUNNER_TEMP/downloaded"
           node scripts/verify-macos-package.mjs "$RUNNER_TEMP/downloaded/Glitter.app" --launch
+      # These fixtures use a disposable home and loopback only. Keep them
+      # on the downloaded artifact, not the checkout's CLI or bridge.
+      - name: Verify downloaded bundle lifecycle and CLI migration
+        timeout-minutes: 5
+        run: |
+          app="$RUNNER_TEMP/downloaded/Glitter.app"
+          node scripts/verify-packaged-approval.mjs "$app"
+          node scripts/verify-packaged-model-migration.mjs "$app"

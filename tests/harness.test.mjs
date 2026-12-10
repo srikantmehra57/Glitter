@@ -10860,14 +10860,15 @@ test('Lean Loop rides every turn prompt until it is switched off, and tags model
   const live = instance.sessions.get(sessionId);
   const turn = instance.registry.snapshot({ sessionId, turnId: 'lean-loop', workspaceRoot: root, mode: 'build', delegationDepth: 0, workspaceTrusted: true });
   instance.setLimits({ maxSteps: 120 });
-  const on = await instance.systemPrompt(live, turn);
+  const pendingOn = instance.systemPrompt(live, turn);
+  assert.deepEqual(instance.setWorkingStyle({ leanLoop: false }), { applied: true, leanLoop: false });
+  const on = await pendingOn;
   assert.match(on.stable, /Lean Loop \(the user's working style for this agent\): This turn has a budget of 120 model steps, renewed while it keeps making progress\./);
   assert.match(on.stable, /check it once against what done means/);
   assert.ok(on.stable.indexOf('Lean Loop') < on.stable.indexOf('Project rule: tabs'), 'project rules come after Lean Loop, so AGENTS.md wins');
   assert.doesNotMatch(on.volatile, /Lean Loop/, 'the style stays in the cached prefix');
   instance.emitCall(live, { callId: 'c-on', providerId: 'anthropic', modelId: 'anthropic/claude-sonnet-9' });
 
-  assert.deepEqual(instance.setWorkingStyle({ leanLoop: false }), { applied: true, leanLoop: false });
   const off = await instance.systemPrompt(live, turn);
   assert.doesNotMatch(off.stable, /Lean Loop/);
   instance.emitCall(live, { callId: 'c-off', providerId: 'anthropic', modelId: 'anthropic/claude-sonnet-9' });
@@ -10892,4 +10893,50 @@ test('turn prompts carry project guidance only for trusted workspaces', async ()
     assert.match(system.stable, /Built-in playbooks/, 'the always-on playbooks ride the stable (cached) prefix');
     assert.doesNotMatch(system.volatile, /Built-in playbooks/, 'playbooks never enter the volatile half');
   }
+});
+
+test('listModels only queries providers referenced by the model library and skips network on an empty library', async (t) => {
+  const store = new SessionStore(await mkdtemp(join(temporary, 'scoped-models-')));
+  const fetched = [];
+  const fetchImpl = async (url) => {
+    fetched.push(String(url));
+    if (String(url).includes('api.anthropic.com')) return Response.json({ data: [{ id: 'claude-sonnet-9' }] });
+    throw new Error(`Unreferenced provider should not have been fetched: ${url}`);
+  };
+  const instance = new HarnessHost(() => {}, store, fetchImpl);
+  t.after(() => instance.stop());
+  instance.setCredentials({
+    anthropic: { key: 'sk-ant-test' },
+    openai: { key: 'sk-openai-test' },
+    ollama: { baseUrl: 'http://127.0.0.1:11434/v1' },
+  });
+  // Empty library makes zero provider network requests.
+  assert.deepEqual((await instance.listModels()).models, []);
+  assert.equal(fetched.length, 0, 'empty library skips network calls');
+  // Adding an Anthropic model fetches only Anthropic, never OpenAI or Ollama.
+  await instance.modelLibraryPut({ providerId: 'anthropic', model: 'claude-sonnet-9' });
+  const listed = await instance.listModels();
+  assert.deepEqual(listed.models.map((m) => m.modelId), ['anthropic/claude-sonnet-9']);
+  assert.equal(fetched.length, 1);
+  assert.match(fetched[0], /api\.anthropic\.com/);
+});
+
+test('resumeSession with inlineHistory returns transcript items without per-item events', async (t) => {
+  const root = await workspace();
+  const store = new SessionStore(await seededStore());
+  const { instance, events } = host(anthropicStub([() => textReply('Hello back.')]).fetchImpl, store);
+  t.after(() => instance.stop());
+  const { sessionId } = await instance.startSession({ workspaceRoot: root, modelId: 'anthropic/claude-sonnet-9' });
+  await instance.sendTurn({ sessionId, text: 'Hello' });
+  await until(events, ({ event }) => event === 'turnCompleted');
+  await instance.closeSession({ sessionId });
+
+  const resumedEvents = [];
+  const second = new HarnessHost((event, payload) => resumedEvents.push({ event, payload }), new SessionStore(store.root), anthropicStub([]).fetchImpl);
+  t.after(() => second.stop());
+  second.setCredentials({ anthropic: { key: 'sk-ant-test-key' } });
+  const resumed = await second.resumeSession({ sessionId, workspaceRoot: root, approvalMode: 'guarded', historyLimit: 100, inlineHistory: true });
+  assert.equal(resumedEvents.filter((e) => e.event === 'item').length, 0, 'inlineHistory emits no per-item events');
+  assert.ok(Array.isArray(resumed.history?.items) && resumed.history.items.length >= 2, 'inlineHistory returns transcript items directly');
+  assert.equal(second.sessions.get(sessionId)?.approvalMode, 'guarded', 'approvalMode applies on resume');
 });

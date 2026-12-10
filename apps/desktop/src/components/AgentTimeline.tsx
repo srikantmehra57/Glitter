@@ -3,7 +3,6 @@ import {
   Activity, AlignLeft, BellRing, Check, CircleDashed, CircleDot, ChevronRight, CircleAlert, CircleSlash, ChevronUp, Copy, Eye, FilePen, FileText, FoldVertical, Globe, Info, Lightbulb, ListChecks,
   LoaderCircle, Play, RotateCcw, Search, SquareTerminal, Target, Undo2, Workflow, Wrench, X,
 } from "lucide-react";
-import { Orb } from "./Orb";
 import { ACTIVITY_KINDS, activitySummary, activityTitle, agentCounts, backgroundAgents, computeVirtualWindow, estimateRunHeight, groupAgentRuns, openPlanSteps, parseWorkflowMessage, relativeToWorkspace, runSummary, showTerminalReceipt, stabilizeRuns, withoutSupersededChecklists, type AgentState, type AgentRun, type AgentStep, type AgentStepKind, type AgentStepStatus } from "../lib/agent";
 import { copyText, formatArgs, formatDuration, formatTokens, humanizeModelLabel, humanizeProvider, humanizeToolName, summarizeArgs } from "../lib/format";
 import { estimateCallCost, formatCost } from "../lib/cost";
@@ -194,9 +193,9 @@ function PlanRing({ done, total }: { done: number; total: number }) {
 }
 
 /**
- * The ongoing task's checklist, floating as one pill on the composer's top-left
- * edge while a turn works through it. The pill names the current step and the
- * count; it opens the full list in a popover above it, so the transcript keeps
+ * The ongoing task's checklist, floating as one centered pill above the composer
+ * while a turn works through it. The pill names the current step and the count;
+ * it opens the full list in a popover centered above it, so the transcript keeps
  * its room. Escape and outside clicks close the popover. Finishing or stopping
  * the turn returns the plan to its place in the transcript.
  */
@@ -548,7 +547,7 @@ function Trace({ entries, steps, holds, foldable, run, isLast }: { entries: Trac
   return <>
     {foldable ? (
       <button type="button" className={`trace-head${open ? " open" : ""}${summary.failures ? " failed" : ""}`} aria-expanded={open} data-holds={holds.join(" ")} onClick={() => { setToggled(true); setOpen(!open); }}>
-        {run.status === "running" ? <LoaderCircle size={13} className="card-glyph spin" aria-hidden="true" /> : <Activity size={14} className="card-glyph" aria-hidden="true" />}
+        <Activity size={14} className="card-glyph" aria-hidden="true" />
         <span className="trace-title">Activity</span>
         <span className="trace-meta">
           {duration ? <span>Worked for {duration}</span> : null}
@@ -946,7 +945,7 @@ function SystemErrorCard({ detail, live }: { detail: string; live: boolean }) {
   );
 }
 
-function RunViewView({ run, header, dateLabel, dockedChecklistId, isLast, onHeightChange, tokenSpeed }: { run: AgentRun; header?: ReactNode; dateLabel?: string; dockedChecklistId?: string; isLast: boolean; onHeightChange?: (id: string, height: number) => void; tokenSpeed?: TokenSpeed }) {
+function RunViewView({ run, header, dateLabel, dockedChecklistId, isLast, hideActiveTrace = false, onHeightChange, tokenSpeed }: { run: AgentRun; header?: ReactNode; dateLabel?: string; dockedChecklistId?: string; isLast: boolean; hideActiveTrace?: boolean; onHeightChange?: (id: string, height: number) => void; tokenSpeed?: TokenSpeed }) {
   const rootRef = useRef<HTMLElement>(null);
   useEffect(() => {
     const el = rootRef.current;
@@ -962,6 +961,10 @@ function RunViewView({ run, header, dateLabel, dockedChecklistId, isLast, onHeig
   }, [run.id, onHeightChange]);
 
   const live = run.status === "running" || run.status === "waiting";
+  // When the live WorkingIndicator is mounted for this active turn, routine work
+  // (tool groups, thoughts, and intermediate notes) is consolidated inside that
+  // single indicator so two thinking/activity rows never stack on top of each other.
+  const hideLiveTrace = Boolean(hideActiveTrace && live && isLast);
   // The user's message (and the goal or plan under it), then the agent's work,
   // its answer, and anything that came after the answer.
   const blocks: ReactNode[] = [];
@@ -977,8 +980,10 @@ function RunViewView({ run, header, dateLabel, dockedChecklistId, isLast, onHeig
   const push = (node: ReactElement, loose = false) => { if (answer) after.push(node); else entries.push({ node, loose }); };
   const flush = () => {
     if (!buffer.length) return;
-    push(<ActivityGroup key={`g-${buffer[0].id}`} steps={buffer} live={live && buffer.some((step) => step.status === "running")} />);
-    traceSteps.push(...buffer);
+    if (!hideLiveTrace) {
+      push(<ActivityGroup key={`g-${buffer[0].id}`} steps={buffer} live={live && buffer.some((step) => step.status === "running")} />);
+      traceSteps.push(...buffer);
+    }
     buffer = [];
   };
   for (const step of run.steps) {
@@ -992,7 +997,7 @@ function RunViewView({ run, header, dateLabel, dockedChecklistId, isLast, onHeig
     if (hiddenStep(step)) continue;
     if (step.kind === "compaction") {
       flush();
-      push(<ContextDivider key={step.id} step={step} />);
+      push(<ContextDivider key={step.id} step={step} />, hideLiveTrace);
       continue;
     }
     if (ACTIVITY_KINDS.has(step.kind)) { buffer.push(step); continue; }
@@ -1007,7 +1012,7 @@ function RunViewView({ run, header, dateLabel, dockedChecklistId, isLast, onHeig
     else if (step.kind === "workflow") push(<WorkflowCard key={step.id} step={step} />, true);
     else if (step.kind === "error") push(<SystemErrorCard key={step.id} detail={step.detail || "Something went wrong."} live={live} />, true);
     else if (step.detail && step.id === answerId) answer = <AgentMessage key={step.id} step={step} final={!live} partial={!live && run.status !== "completed"} canRetry={isLast && run.status === "completed"} tokenSpeed={live && isLast ? tokenSpeed : undefined} />;
-    else if (step.detail) { push(<AgentNote key={step.id} step={step} />); holds.push(step.id); }
+    else if (step.detail && !hideLiveTrace) { push(<AgentNote key={step.id} step={step} />); holds.push(step.id); }
   }
   // While the run is live, the work since the last message belongs to the live status line
   // (it opens to show it), so it isn't repeated above that line.
@@ -1017,7 +1022,7 @@ function RunViewView({ run, header, dateLabel, dockedChecklistId, isLast, onHeig
   // Tool calls, thoughts and notes fold into one Activity row while the turn runs, too;
   // the checklist, agents, errors and the live status line carry the progress.
   // One line is already its own summary; a fold over it would only add a click.
-  const foldable = entries.filter((entry) => !entry.loose).length > 1;
+  const foldable = !hideLiveTrace && entries.filter((entry) => !entry.loose).length > 1;
   return (
     <section ref={rootRef} className={`run ${run.status}`} data-run={run.id}>
       {dateLabel ? (
@@ -1042,13 +1047,38 @@ function RunViewView({ run, header, dateLabel, dockedChecklistId, isLast, onHeig
 
 const RunView = memo(RunViewView);
 
-/** The single live status line opens to show what the agent is doing right now. */
-export function WorkingIndicator({ label, paused, peak, meta, live, agentName = AGENT_LABELS.harness, closing = false }: { label: string; paused?: boolean; peak?: boolean; meta?: string; live?: AgentStep[]; agentId?: AgentId; agentName?: string; closing?: boolean }) {
-  const thinkingOrb = useAppStore((state) => state.thinkingOrb ?? "auto");
+/** The single live status line opens to show all activity for the running turn. */
+export function WorkingIndicator({ label, paused, peak, meta, live, prior, closing = false }: { label: string; paused?: boolean; peak?: boolean; meta?: string; live?: AgentStep[]; prior?: AgentStep[]; agentId?: AgentId; agentName?: string; closing?: boolean }) {
   const [open, setOpen] = useState(false);
   const thought = live?.find((step) => step.kind === "reasoning" && step.status === "running");
   // A compaction is a seam in the trace above, never a step in the live list.
   const actions = live?.filter((step) => step !== thought && step.kind !== "compaction") ?? [];
+  const priorWorkView = useMemo(() => {
+    if (!prior?.length) return { nodes: [] as ReactElement[], holds: [] as string[], failures: 0 };
+    const nodes: ReactElement[] = [];
+    const holds: string[] = [];
+    let buffer: AgentStep[] = [];
+    const activitySteps: AgentStep[] = [];
+    const flush = () => {
+      if (!buffer.length) return;
+      nodes.push(<ActivityGroup key={`pg-${buffer[0].id}`} steps={buffer} live={false} />);
+      activitySteps.push(...buffer);
+      buffer = [];
+    };
+    for (const step of prior) {
+      if (hiddenStep(step) || step.kind === "compaction") continue;
+      if (ACTIVITY_KINDS.has(step.kind)) { buffer.push(step); continue; }
+      flush();
+      if (step.kind === "message" && step.detail) {
+        nodes.push(<AgentNote key={step.id} step={step} />);
+        holds.push(step.id);
+      }
+    }
+    flush();
+    return { nodes, holds, failures: activitySummary(activitySteps).failures };
+  }, [prior]);
+  const failures = priorWorkView.failures + actions.filter((step) => step.status === "failed").length;
+  const expandable = Boolean(live || priorWorkView.nodes.length);
   // Leaving, the block folds its own height away (from what it measures now),
   // so the reply above it settles into place instead of the thread jumping.
   const wrap = useRef<HTMLDivElement>(null);
@@ -1057,16 +1087,17 @@ export function WorkingIndicator({ label, paused, peak, meta, live, agentName = 
   // box's height, so offsetHeight would read the animation's start value back.
   useLayoutEffect(() => { if (closing && wrap.current) setHeight(wrap.current.scrollHeight); }, [closing]);
   return (
-    <div ref={wrap} className={`working-wrap${paused ? " paused" : " active"}${peak ? " peak" : ""}${open && live ? " open" : ""}${closing ? " closing" : ""}`} style={closing && height != null ? { "--working-h": `${height}px` } as React.CSSProperties : undefined} inert={closing}>
+    <div ref={wrap} className={`working-wrap${paused ? " paused" : " active"}${peak ? " peak" : ""}${open && expandable ? " open" : ""}${closing ? " closing" : ""}`} style={closing && height != null ? { "--working-h": `${height}px` } as React.CSSProperties : undefined} inert={closing}>
       <span className="visually-hidden" role="status" aria-live="polite">{label}</span>
-      <button type="button" className={`working ${peak ? "peak" : ""}`} aria-expanded={live ? open : undefined} disabled={!live} onClick={() => setOpen(!open)}>
-        <Orb state={paused ? "breathing" : thinkingOrb !== "auto" ? thinkingOrb : peak ? "solving" : "working"} size={20} speed={peak && !paused ? 1.9 : 1} paused={paused} aria-label={agentName} />
+      <button type="button" className={`working${peak ? " peak" : ""}${paused ? " paused" : ""}`} aria-expanded={expandable ? open : undefined} data-holds={priorWorkView.holds.length ? priorWorkView.holds.join(" ") : undefined} disabled={!expandable} onClick={() => setOpen(!open)}>
         <span className="working-label" title={label}>{label}</span>
+        {failures ? <span className="group-fail">{failures} {failures === 1 ? "failure" : "failures"}</span> : null}
         {meta ? <span className="working-meta" title={meta}>{meta}</span> : null}
-        {live ? <ChevronRight size={13} className={`caret ${open ? "open" : ""}`} aria-hidden="true" /> : null}
+        {expandable ? <ChevronRight size={12} className={`caret ${open ? "open" : ""}`} aria-hidden="true" /> : null}
       </button>
-      <Collapse open={open && Boolean(live)}>{() => (
+      <Collapse open={open && expandable}>{() => (
         <div className="working-detail" aria-live="off">
+          {priorWorkView.nodes.length ? <div className="working-prior">{priorWorkView.nodes}</div> : null}
           {actions.length ? <ol className="steps">{actions.map((step) => <StepRow key={step.id} step={step} />)}</ol> : null}
           {thought?.detail ? (
             <div className="thought live">
@@ -1077,14 +1108,14 @@ export function WorkingIndicator({ label, paused, peak, meta, live, agentName = 
               <div className="thought-body"><Markdown>{thought.detail}</Markdown></div>
             </div>
           ) : null}
-          {!thought?.detail && !actions.length ? <p className="working-empty">{thought ? "Reasoning privately. The model hasn't shared its thoughts yet." : "Waiting on the model."}</p> : null}
+          {!priorWorkView.nodes.length && !thought?.detail && !actions.length ? <p className="working-empty">{thought ? "Reasoning privately. The model hasn't shared its thoughts yet." : "Waiting on the model."}</p> : null}
         </div>
       )}</Collapse>
     </div>
   );
 }
 
-export function AgentTimeline({ thread, scrollContainerRef, dockedChecklistId }: { thread: Thread; scrollContainerRef?: React.RefObject<HTMLDivElement | null>; dockedChecklistId?: string }) {
+export function AgentTimeline({ thread, scrollContainerRef, dockedChecklistId, hideActiveTrace = false }: { thread: Thread; scrollContainerRef?: React.RefObject<HTMLDivElement | null>; dockedChecklistId?: string; hideActiveTrace?: boolean }) {
   // Last render's runs, so a stream frame hands every settled run back as the same
   // object and only the run being written re-renders (see `stabilizeRuns`).
   const previousRuns = useRef<AgentRun[]>([]);
@@ -1255,6 +1286,7 @@ export function AgentTimeline({ thread, scrollContainerRef, dockedChecklistId }:
             key={run.id}
             run={run}
             isLast={index === runs.length - 1}
+            hideActiveTrace={hideActiveTrace}
             tokenSpeed={index === runs.length - 1 ? liveTokenSpeed : undefined}
             header={index === runs.length - 1 ? header : undefined}
             dateLabel={dateLabels.get(run.id)}

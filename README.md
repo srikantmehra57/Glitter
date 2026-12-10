@@ -196,8 +196,14 @@ glitter                  # chat in the current folder, with approvals
 glitter -p "explain src/main.ts" --output-format json   # one prompt, then exit
 glitter -c               # continue this folder's latest thread
 glitter models           # models in your library
+glitter memory list      # global memory titles; add --trust for this project
 glitter --help
 ```
+
+`glitter memory list` shows titles and IDs, not saved bodies. `glitter memory
+save <global|project> <title>` reads the body from stdin. `glitter memory delete
+<global|project> <id> --yes` deletes one entry. Add `--trust` for project scope;
+these commands do not contact a model provider.
 
 The launcher runs the CLI inside the app with the app's bundled Node, so it
 needs no Node install. From a checkout, `npm run build:bridge` and then
@@ -288,10 +294,13 @@ Coding agents should start with [AGENTS.md](AGENTS.md).
 - **Harness threads are local.** They live in this Mac's app data folder, with no
   sync. The `glitter` CLI uses the same store, so both list the same threads.
   A thread open for writing in one process must be closed there before another
-  app or CLI process can continue it.
-- **Thread lifecycle.** Harness threads do not yet support forking or a full
-  conversation export. Markdown export contains saved messages only; tools,
-  reasoning, attachments and delegated conversations are omitted.
+  app or CLI process can continue it. Glitter does not encrypt transcripts itself.
+  Enable FileVault in macOS System Settings to protect local data at rest; use
+  `fdesetup status` to check whether it is on.
+- **Thread lifecycle.** You can fork a saved thread or export it. A fork copies
+  saved conversation state without restoring workspace files. Markdown exports
+  saved messages; JSON includes more of the saved parent transcript. Exports
+  are redacted and bounded, and do not include delegated transcripts.
 - **Coverage gaps.** Native dialogs (folder picker, save panel) and a live,
   authenticated end-to-end session aren't covered by automated tests. The
   opt-in [Harness evaluation](evals/harness/README.md) exercises real providers.
@@ -301,6 +310,9 @@ Coding agents should start with [AGENTS.md](AGENTS.md).
   load later, and `scripts/check-chunks.mjs` fails the build if they move back
   into that script.
 - **Leftover data.** Uninstalling leaves local data behind (see below).
+
+For recovery, safe log collection, and the difference between offline and live
+checks, see [Operating Glitter](docs/OPERATIONS.md).
 
 ## Lean Loop
 
