@@ -35,7 +35,7 @@ export const SETTINGS_TAB_COPY: Record<SettingsTab, string> = {
   Permissions: "What the agent may do without asking, and what it never touches.",
   Agent: "How the agent works, how far a run goes, what it remembers, and what runs after its edits.",
   Extensions: "Plugins, skills and MCP servers.",
-  Usage: "Tokens and estimated spend, counted on this Mac.",
+  Usage: "Recorded turns, tokens, and estimated spend on this Mac.",
   About: "Version, privacy and help when something goes wrong.",
 };
 

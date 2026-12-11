@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { Check, ExternalLink, Info, Link2, LoaderCircle, Server, SquareSlash, TriangleAlert, WandSparkles, X } from "lucide-react";
+import { Check, ExternalLink, Info, Link2, LoaderCircle, Server, SquareSlash, TriangleAlert, UsersRound, WandSparkles, X } from "lucide-react";
 import { githubDiscard, githubInspect, openUrl } from "../lib/bridge";
 import { useModalDialog } from "../lib/dialogFocus";
 import { describeError } from "../lib/errors";
@@ -240,7 +240,7 @@ export function GithubInstallDialog({ request, onClose, onAddedSource }: {
       {phase === "done" && plugin && outcome ? <div className="github-done" role="status">
         <span className="github-done-mark"><Check size={20} strokeWidth={2.4} /></span>
         <h3>{pluginTitle(plugin)} is installed</h3>
-        <p>{componentSummary({ skills: outcome.skills.length, commands: outcome.commands.length, servers: outcome.servers.length })}. The built-in agent picks them up on its next turn; type / in the composer to call a skill by name.</p>
+        <p>{componentSummary({ skills: outcome.skills.length, commands: outcome.commands.length, servers: outcome.servers.length, agents: outcome.agents?.length ?? 0 })}. The built-in agent picks them up on its next turn; type / in the composer to call a skill by name.</p>
         {outcome.problems.length ? <ul className="github-notes">{outcome.problems.map((problem) => <li key={problem}><Info size={12} aria-hidden="true" />{problem}</li>)}</ul> : null}
       </div> : null}
 
@@ -282,6 +282,9 @@ export function GithubInstallDialog({ request, onClose, onAddedSource }: {
               const server = plugin.servers[index];
               return <span className="gh-part-copy"><code>{name}<span className="picker-tag">{server.transport}</span></code><span className="gh-command" title={server.display}>{server.display}</span>{server.needsEnv.length ? <span className="gh-warn">Needs {server.needsEnv.join(", ")}</span> : null}</span>;
             }}
+          </PartGroup>
+          <PartGroup icon={<UsersRound size={13} aria-hidden="true" />} title="Agents" hint="Subagents the agent can delegate to. Each runs with no more tools than the thread that starts it." names={plugin.agents} selected={selected} onToggle={toggle} onAll={setAll}>
+            {(name) => <span className="gh-part-copy"><code>{name}</code></span>}
           </PartGroup>
           {unsupported || notes.length ? <ul className="github-notes">
             {unsupported ? <li><Info size={12} aria-hidden="true" />{unsupported}</li> : null}

@@ -3,10 +3,11 @@ import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 
 const css = readFileSync(new URL("../apps/desktop/src/settings.css", import.meta.url), "utf8");
+const appCss = readFileSync(new URL("../apps/desktop/src/styles.css", import.meta.url), "utf8");
 
-function declarations(selector) {
+function declarations(selector, source = css) {
   const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const match = css.match(new RegExp(`(?:^|\\n)${escaped}\\s*\\{([^}]*)\\}`));
+  const match = source.match(new RegExp(`(?:^|\\n)${escaped}\\s*\\{([^}]*)\\}`));
   assert.ok(match, `Missing Settings rule: ${selector}`);
   return match[1].replace(/\s+/g, " ").trim();
 }
@@ -85,8 +86,8 @@ describe("Settings visual contracts", () => {
   it("scopes flat embedded surfaces and portaled menus to Settings", () => {
     contains(declarations(".settings-dialog .catalog-card"), "box-shadow: none");
     contains(
-      declarations('.settings-dialog .usage-periods button[aria-selected="true"]'),
-      "box-shadow: none",
+      declarations('.usage-segments button[aria-pressed="true"]', appCss),
+      "background: var(--chat-fill-strong)",
     );
     contains(
       declarations('html[data-settings="open"] .select-menu-overlay .select-menu-popover'),

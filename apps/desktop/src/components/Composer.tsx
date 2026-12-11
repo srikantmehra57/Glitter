@@ -1,9 +1,11 @@
-import { memo, useEffect, useId, useMemo, useRef, useState, type ReactNode, type DragEvent as ReactDragEvent } from "react";
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type DragEvent as ReactDragEvent } from "react";
 import { describeError } from "../lib/errors";
 import { useShallow } from "zustand/react/shallow";
 import { CHATGPT_PROVIDER_ID } from "../../../../packages/glitter-harness/src/chatgpt-plan";
 import { FileText, FileUp, GitBranch, Hammer, Lock, Play, RotateCcw, Shield, ShieldAlert, Terminal, TriangleAlert, X } from "lucide-react";
-import { AttachGlyph, MentionGlyph, SendGlyph, StopGlyph } from "./Glyph";
+import { AttachGlyph, EnhanceGlyph, HandoffGlyph, MentionGlyph, SendGlyph, StopGlyph } from "./Glyph";
+import { cancelEnhance, clearEnhance, draftKeyOf, enhanceDraft, openHandoff, restoreOriginal, usePromptCraft } from "../lib/handoff";
+import { shortcutText } from "../lib/commands";
 import { AGENT_LABELS, APPROVAL_DESCRIPTIONS, APPROVAL_LABELS, APPROVAL_ORDER, approvalModeForAgent, type ApprovalMode, type ContextRef, type OrchestratorGoal, type Thread, type TranscriptItem } from "../lib/types";
 import { defaultTier, isPeak, modelFor, tiersFor } from "../lib/effort";
 import { contextComposition, formatShare, formatTokens, humanizeModelLabel, isTauri, uid } from "../lib/format";
@@ -214,6 +216,16 @@ function ComposerView({ above, below }: { above?: ReactNode; below?: ReactNode }
   const [focused, setFocused] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [contextOpen, setContextOpen] = useState(false);
+  // Enhance belongs to the draft it started from; another thread's run shows nothing here.
+  const enhanceState = usePromptCraft((craft) => craft.enhance);
+  const enhance = enhanceState?.key === draftKeyOf(s) ? enhanceState : null;
+  const enhancing = enhance?.phase === "running";
+  const hasText = Boolean(s.composer.trim());
+  const canEnhance = hasText && Boolean(workspace) && !inputDisabled;
+  useEffect(() => {
+    // An enhanced draft that was sent or cleared has nothing left to restore.
+    if (enhance?.phase === "done" && !hasText) clearEnhance();
+  }, [enhance?.phase, hasText]);
   const empty = !s.composer.trim() && s.images.length === 0 && s.contextRefs.length === 0;
   const canContinue = Boolean(thread && !thread.recoveryDismissed && thread.status !== "running" && (thread.lastOutcome === "failed" || thread.lastOutcome === "cancelled" || thread.lastOutcome === "interrupted"));
   const canStopRecovery = Boolean(thread && !thread.recoveryDismissed && thread.status !== "running" && thread.lastOutcome === "interrupted");
@@ -378,6 +390,19 @@ function ComposerView({ above, below }: { above?: ReactNode; below?: ReactNode }
     el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
     syncGhostScroll();
   };
+  // Enhance replaces the draft without an input event: fit the new text, and
+  // put a fresh enhancement's first line in view so it reads from the start.
+  const enhancePhase = enhance?.phase;
+  useLayoutEffect(() => {
+    const el = areaRef.current;
+    if (!el || enhancePhase === "running" || enhancePhase === "failed") return;
+    resize(el);
+    if (enhancePhase === "done") {
+      el.setSelectionRange(0, 0);
+      el.scrollTop = 0;
+      syncGhostScroll();
+    }
+  }, [enhancePhase]);
 
   const applyEdit = (next: string, selStart: number, selEnd?: number, restoreFocus = true) => {
     const end = selEnd ?? selStart;
@@ -466,10 +491,13 @@ function ComposerView({ above, below }: { above?: ReactNode; below?: ReactNode }
   };
   /** Send with the queued per-message shape, then return the control to Auto. */
   const submit = async (options?: { disposition?: "queue" | "steer" | "replace" }) => {
+    // The draft is being rewritten: sending now would send the words it is about to replace.
+    if (enhancing) return;
     // A steer joins the running turn, which keeps its route: hold the shape for the next message.
     const shape = orchestratorOn && override !== "auto" && options?.disposition !== "steer" ? override : undefined;
     const sent = await s.sendPrompt({ ...(options?.disposition ? { disposition: options.disposition } : {}), ...(shape ? { shape } : {}) });
     if (sent && shape) setOverride("auto");
+    if (sent) clearEnhance();
   };
 
   return (
@@ -516,6 +544,9 @@ function ComposerView({ above, below }: { above?: ReactNode; below?: ReactNode }
             </span> : null}
             {thread?.notice && !running && thread.notice.key !== "chatgpt-plan-limit" ? <span className={`status-notice ${thread.notice.level}`}><TriangleAlert size={11} aria-hidden="true" />{thread.notice.message}</span> : null}
             {statusText ? <span>{statusText}</span> : null}
+            {enhance?.phase === "running" ? <span className="status-enhance" aria-live="polite"><EnhanceGlyph size={13} className="enhance-mark live" /><span>Writing a detailed prompt from your draft…</span><button type="button" className="text-btn" onClick={cancelEnhance}>Cancel</button></span>
+              : enhance?.phase === "done" ? <span className="status-enhance"><EnhanceGlyph size={13} className="enhance-mark" /><span>Enhanced — read it over, then send.</span><button type="button" className="text-btn" onClick={restoreOriginal}>Restore original</button></span>
+                : enhance?.phase === "failed" ? <span className="status-issue"><TriangleAlert size={11} aria-hidden="true" /><span>{enhance.error} Your draft is unchanged.</span><button type="button" className="text-btn" aria-label="Retry enhancing" disabled={!canEnhance} onClick={() => void enhanceDraft()}>Retry</button></span> : null}
           </div>
           {thread?.worktree ? <p className="work-location" title={thread.worktree.path}><GitBranch size={12} aria-hidden="true" />Worktree on <code>{thread.worktree.branch}</code>, started from {thread.worktree.base}. <button type="button" className="text-btn" disabled={running || busy} title="Apply this worktree's changes to the workspace folder" onClick={() => void s.handoffWorktree()}>Apply to Local</button></p> : null}
           {dragging ? (
@@ -560,7 +591,7 @@ function ComposerView({ above, below }: { above?: ReactNode; below?: ReactNode }
             </div>)}
           </div> : null}
           <label className="visually-hidden" htmlFor="prompt">Message {agentName}</label>
-          <div className="composer-input">
+          <div className={`composer-input${enhancing ? " enhancing" : ""}`}>
             <div ref={mirrorRef} className="ghost-mirror" aria-hidden="true">
               {s.composer.slice(0, caret)}
               {showGhost ? <span className="ghost-suffix">{ghostSuffix}</span> : null}
@@ -579,10 +610,13 @@ function ComposerView({ above, below }: { above?: ReactNode; below?: ReactNode }
               aria-activedescendant={mentionOpen ? `${mentionListId}-${mentionIndex}` : slashOpen ? `${slashListId}-${slashIndex}` : undefined}
               value={s.composer}
               disabled={inputDisabled}
+              readOnly={enhancing}
+              aria-busy={enhancing || undefined}
               placeholder={!workspace ? "Open a workspace to start" : busySend ? disposition === "steer" ? "Steer the running turn…" : disposition === "replace" ? "Replace the running turn…" : "Queue a follow-up — runs when this turn finishes…" : running ? `${speaker} is working — Stop to send a new message` : thread?.hasItems ? "Ask a follow-up…" : `Ask ${speaker} to plan, edit, or run anything in ${workspace.name}`}
               rows={1}
               onChange={(event) => {
                 historyCursor.current = null;
+                if (enhance?.phase === "failed") clearEnhance();
                 s.setComposer(event.target.value);
                 setCaret(event.target.selectionStart);
                 setMentionDismissed(false);
@@ -627,6 +661,11 @@ function ComposerView({ above, below }: { above?: ReactNode; below?: ReactNode }
                   if (showGhost) {
                     event.preventDefault();
                     setGhostDismissed(true);
+                    return;
+                  }
+                  if (enhancing) {
+                    event.preventDefault();
+                    cancelEnhance();
                     return;
                   }
                   // Nothing left to dismiss: Esc is the Stop button's shortcut, as its tooltip says.
@@ -868,7 +907,7 @@ function ComposerView({ above, below }: { above?: ReactNode; below?: ReactNode }
             </div>
             <div className="composer-actions">
             {showGhost ? <span className="ghost-hint" aria-hidden="true"><kbd>Tab</kbd> to complete</span> : null}
-            {!showGhost && !running && !empty && !locked && !s.offline ? <span className="composer-send-hint" aria-hidden="true"><kbd>Enter</kbd> to send</span> : null}
+            {!showGhost && !running && !empty && !locked && !s.offline && !enhancing ? <span className="composer-send-hint" aria-hidden="true"><kbd>Enter</kbd> to send</span> : null}
             {busySend && !empty ? <SelectMenu
               id="busy-disposition"
               icon={<Play size={13} aria-hidden="true" />}
@@ -925,13 +964,25 @@ function ComposerView({ above, below }: { above?: ReactNode; below?: ReactNode }
                       ))}
                     </div>
                   </div> : null}
-                  {contextLevel ? <span className={`context-pressure ${contextLevel}`}><TriangleAlert size={12} aria-hidden="true" />{contextLevel === "blocked" ? "Context limit reached. Compact or start a new thread to continue." : "Context is getting full. Older turns may be compacted."}</span> : null}
-                  {thread && !s.preview ? <button type="button" className="ghost-btn small context-compact" disabled={thread.status === "running"} title={thread.status === "running" ? "Compact when the turn finishes" : "Compact this thread's context now"} onClick={() => { setContextOpen(false); void s.compactThread(); }}>Compact now</button> : null}
+                  {contextLevel ? <span className={`context-pressure ${contextLevel}`}><TriangleAlert size={12} aria-hidden="true" />{contextLevel === "blocked" ? "Context limit reached. Compact, or hand off to a new thread with a brief of this one." : "Context is getting full. Older turns may be compacted, or hand off to a new thread."}</span> : null}
+                  {thread && (!s.preview || contextLevel) ? <div className="context-actions">
+                    {!s.preview ? <button type="button" className="ghost-btn small context-compact" disabled={thread.status === "running"} title={thread.status === "running" ? "Compact when the turn finishes" : "Compact this thread's context now"} onClick={() => { setContextOpen(false); void s.compactThread(); }}>Compact now</button> : null}
+                    {contextLevel ? <button type="button" className="ghost-btn small context-handoff" title="Start a new thread from a brief of this one" onClick={() => { setContextOpen(false); void openHandoff(); }}><HandoffGlyph size={12} />Hand off</button> : null}
+                  </div> : null}
                 </div>
               </div>
             ) : null}
-            {running ? <>{busySend && !empty ? <button className="send" disabled={busy || s.offline} aria-label={sendTitle} title={sendTitle} onClick={() => void submit({ disposition })}><SendGlyph size={16} /></button> : null}<button className="send stop" aria-label="Stop" title="Stop  Esc" disabled={thread?.cancelRequested} onClick={() => void s.stopTurn()}><StopGlyph size={16} /></button></>
-              : <button className={`send${settling && !empty && !s.offline ? " settling" : ""}`} disabled={empty || locked || s.offline} aria-label="Send" title={sendTitle} onClick={() => void submit()}><SendGlyph size={16} /></button>}
+            {workspace || enhancing ? <button
+              type="button"
+              className={`icon-btn enhance-btn${enhancing ? " live" : ""}`}
+              aria-label={enhancing ? "Stop enhancing" : "Enhance prompt"}
+              disabled={!enhancing && !canEnhance}
+              data-tooltip-side="top"
+              data-tooltip={enhancing ? "Stop enhancing  Esc" : `Enhance prompt — rewrite this draft in detail  ${shortcutText("enhance")}`}
+              onClick={() => (enhancing ? cancelEnhance() : void enhanceDraft())}
+            ><EnhanceGlyph size={16} /></button> : null}
+            {running ? <>{busySend && !empty ? <button className="send" disabled={busy || s.offline || enhancing} aria-label={sendTitle} title={sendTitle} onClick={() => void submit({ disposition })}><SendGlyph size={16} /></button> : null}<button className="send stop" aria-label="Stop" title="Stop  Esc" disabled={thread?.cancelRequested} onClick={() => void s.stopTurn()}><StopGlyph size={16} /></button></>
+              : <button className={`send${settling && !empty && !s.offline ? " settling" : ""}`} disabled={empty || locked || s.offline || enhancing} aria-label="Send" title={enhancing ? "Wait for the prompt to be written" : sendTitle} onClick={() => void submit()}><SendGlyph size={16} /></button>}
             </div>
           </div>
         </div>

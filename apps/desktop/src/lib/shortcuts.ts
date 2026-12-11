@@ -34,6 +34,7 @@ export const REMAPPABLE = {
   model: { group: "Composer", label: "Switch model", chord: "mod+shift+KeyI" },
   effort: { group: "Composer", label: "Reasoning effort", chord: "mod+shift+KeyE" },
   permissions: { group: "Composer", label: "Permissions", chord: "mod+shift+KeyM" },
+  enhance: { group: "Composer", label: "Enhance prompt", chord: "mod+KeyE" },
 } as const satisfies Record<string, { group: ShortcutGroup; label: string; chord: Chord; menu?: string }>;
 
 export type ShortcutId = keyof typeof REMAPPABLE;

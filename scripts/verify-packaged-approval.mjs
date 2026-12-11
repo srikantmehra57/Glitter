@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { execFile, spawn } from 'node:child_process';
+import { createServer } from 'node:http';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import { approvalCases, handoffReply, hookTurn, modelId, recoveryReply, shellStateTurns, startApprovalProvider } from '../tests/fixtures/delegated-approval-provider.mjs';
@@ -135,15 +136,15 @@ try {
 
   const cli = promisify(execFile);
   const runCli = (...args) => runBundledCli(args);
-  async function runBundledCli(args, { input, fixtureProvider = true } = {}) {
+  async function runBundledCli(args, { input, fixtureProvider = true, cwd = workspaceRoot, baseUrl } = {}) {
     try {
       const running = cli(runtime, [join(resources, 'cli.js'), '--no-keychain', ...args], {
-        cwd: workspaceRoot,
+        cwd,
         env: {
           ...env,
           ...(fixtureProvider ? {
             ANTHROPIC_API_KEY: 'local-fixture-key',
-            ANTHROPIC_BASE_URL: providerKeys['custom-1'].baseUrl,
+            ANTHROPIC_BASE_URL: baseUrl ?? providerKeys['custom-1'].baseUrl,
           } : {}),
         },
         timeout: 10_000,
@@ -365,6 +366,97 @@ try {
   assert.match(toolResult.content, /fixture hook saw the tool file: x{100,2000} …\[cut\] \(exit 7\)$/);
   assert.doesNotMatch(JSON.stringify(hookRequest), /fixture-hook-command-only/);
   console.log('PASS: packaged post-tool hook ran after the matching tool; its failure was non-fatal and only bounded output reached the model.');
+
+  // D3.7 exit gate: the bundled CLI manages the same canonical threads as the
+  // bridge without a provider, and its policy and trust bind to each thread's
+  // own root.
+  const offline = (...args) => runBundledCli(args, { fixtureProvider: false });
+  const lifecycleCalls = provider.chatCalls;
+  assert.equal((await offline('rename', kept, 'Renamed', 'in', 'CLI')).code, 0);
+  assert.equal((await offline('pin', kept)).code, 0);
+  const forked = await offline('fork', kept, '--json');
+  assert.equal(forked.code, 0, forked.stderr);
+  const cliFork = JSON.parse(forked.stdout).sessionId;
+  assert.ok(cliFork && cliFork !== kept);
+  const forkExport = await offline('export', cliFork);
+  assert.equal(forkExport.code, 0, forkExport.stderr);
+  assert.ok(forkExport.stdout.includes(recoveryReply), 'The CLI fork carries the source conversation.');
+  const shared = (await bridge.request('listSessions', { workspaceRoot })).sessions;
+  const keptRow = shared.find((row) => row.sessionId === kept);
+  assert.equal(keptRow?.title, 'Renamed in CLI');
+  assert.equal(keptRow?.pinned, true);
+  assert.ok(shared.some((row) => row.sessionId === cliFork), 'The bridge lists the CLI fork.');
+  assert.notEqual((await offline('delete', cliFork)).code, 0, 'Deletion needs confirmation.');
+  assert.equal((await offline('delete', cliFork, '--yes')).code, 0);
+  await assert.rejects(readFile(log(cliFork)), { code: 'ENOENT' });
+  const afterDelete = (await bridge.request('listSessions', { workspaceRoot })).sessions.map((row) => row.sessionId);
+  assert.ok(afterDelete.includes(kept) && !afterDelete.includes(cliFork), 'The bridge drops the CLI-deleted fork and keeps its source.');
+  assert.deepEqual(await readFile(log(kept)), keptLog, 'Metadata and fork commands leave the source transcript unchanged.');
+  assert.equal(provider.chatCalls, lifecycleCalls, 'Lifecycle commands never call the provider.');
+  console.log('PASS: bundled CLI renamed, pinned, forked, exported and deleted threads the bridge shares, without a provider.');
+
+  const rootA = join(temporary, 'root-a');
+  const rootB = join(temporary, 'root-b');
+  await mkdir(rootA);
+  await mkdir(rootB);
+  await writeFile(join(rootA, 'AGENTS.md'), 'AGENTS_MARKER_A\n');
+  await writeFile(join(rootB, 'AGENTS.md'), 'AGENTS_MARKER_B\n');
+  const settingsDir = join(home, 'Library', 'Application Support', 'com.glitter.desktop');
+  await mkdir(settingsDir, { recursive: true });
+  await writeFile(join(settingsDir, 'glitter.json'), JSON.stringify({ settings: {
+    workspaceHarnessRules: { [rootA]: [{ effect: 'allow', rule: 'Bash(touch allowed-by-a.txt)' }] },
+  } }));
+  const sse = (events) => events.map((data) => `event: ${data.type}\ndata: ${JSON.stringify(data)}\n\n`).join('');
+  const textReply = (text) => sse([
+    { type: 'message_start', message: { usage: { input_tokens: 10 } } },
+    { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+    { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } },
+    { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 3 } },
+  ]);
+  const toolReply = (id, name, input) => sse([
+    { type: 'message_start', message: { usage: { input_tokens: 10 } } },
+    { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id, name } },
+    { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: JSON.stringify(input) } },
+    { type: 'message_delta', delta: { stop_reason: 'tool_use' } },
+  ]);
+  const rootScript = [textReply('Started.'), toolReply('tu_root', 'bash', { command: 'touch allowed-by-a.txt' }), textReply('Done.')];
+  const rootRequests = [];
+  const rootServer = createServer((request, response) => {
+    let body = '';
+    request.on('data', (chunk) => { body += chunk; });
+    request.on('end', () => {
+      if (request.url.startsWith('/v1/models')) {
+        response.setHeader('content-type', 'application/json');
+        response.end(JSON.stringify({ data: [{ id: 'claude-fixture', display_name: 'Fixture' }] }));
+        return;
+      }
+      rootRequests.push(JSON.parse(body));
+      response.setHeader('content-type', 'text/event-stream');
+      response.end(rootScript[rootRequests.length - 1] ?? textReply('No more replies.'));
+    });
+  });
+  await new Promise((done) => rootServer.listen(0, '127.0.0.1', done));
+  try {
+    const baseUrl = `http://127.0.0.1:${rootServer.address().port}`;
+    const headless = ['--model', 'anthropic/claude-fixture', '--output-format', 'json'];
+    const startedB = await runBundledCli(['-C', rootB, '-p', 'start', ...headless], { cwd: rootA, baseUrl });
+    assert.equal(startedB.code, 0, startedB.stderr);
+    const threadB = JSON.parse(startedB.stdout.trim()).sessionId;
+    const resumedFromA = await runBundledCli(['-C', rootA, '--trust', '-p', 'continue', '-r', threadB, ...headless], { cwd: rootB, baseUrl });
+    assert.equal(resumedFromA.code, 0, resumedFromA.stderr);
+    const deniedResult = rootRequests[2]?.messages?.at(-1)?.content?.find((part) => part.type === 'tool_result' && part.tool_use_id === 'tu_root');
+    assert.equal(deniedResult?.is_error, true, 'Root A\u2019s allow rule must not follow a thread stored in root B.');
+    assert.match(deniedResult.content, /denied/);
+    await assert.rejects(readFile(join(rootB, 'allowed-by-a.txt')), { code: 'ENOENT' });
+    await assert.rejects(readFile(join(rootA, 'allowed-by-a.txt')), { code: 'ENOENT' });
+    const resumedPrompt = JSON.stringify(rootRequests[1]?.system);
+    assert.doesNotMatch(resumedPrompt, /AGENTS_MARKER_A/, 'Root A\u2019s instructions do not follow the resume.');
+    assert.doesNotMatch(resumedPrompt, /AGENTS_MARKER_B/, '--trust for root A does not trust root B.');
+    assert.equal((await runBundledCli(['delete', threadB, '--yes'], { fixtureProvider: false, cwd: rootB })).code, 0);
+  } finally {
+    await new Promise((done) => rootServer.close(done));
+  }
+  console.log('PASS: bundled CLI bound rules and trust to each thread\u2019s own root; a cross-root resume inherited neither.');
 
   assert.ok(provider.finished(), 'Expected every fixture response to be used.');
   assert.equal(await bridge.close(), 0, 'Recovered bridge failed to shut down cleanly.');

@@ -6,6 +6,7 @@ import { defaultTier, isPeak, modelFor, tiersFor } from "./lib/effort";
 import { sidebarWidthFor, subscribeResize } from "./lib/reviewLayout";
 import { CommandPalette } from "./components/CommandPalette";
 import { ConfirmDialog } from "./components/ConfirmDialog";
+import { HandoffDialog } from "./components/HandoffDialog";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { ImageViewer } from "./components/ImageViewer";
 import { Onboarding } from "./components/Onboarding";
@@ -15,6 +16,7 @@ import { TrustModal } from "./components/TrustModal";
 import { Sidebar } from "./components/Sidebar";
 import { ThreadView } from "./components/ThreadView";
 import { openPicker } from "./lib/commands";
+import { cancelEnhance, enhanceDraft, usePromptCraft } from "./lib/handoff";
 import { approvalShortcutBlocked, approvalViewKey, trackShownApproval, type ShownApproval } from "./lib/approvalShortcut";
 import { modalOpen } from "./lib/dialogFocus";
 import { actionFor, chordOf, menuOwned, shortcutForMenu, type ShortcutId } from "./lib/shortcuts";
@@ -82,6 +84,10 @@ function runShortcut(id: ShortcutId) {
     case "attention": void state.selectNextAttentionThread(); break;
     case "archive": if (state.selectedSessionId) state.archiveThread(state.selectedSessionId); break;
     case "model": case "effort": case "permissions": openPicker(id); break;
+    case "enhance":
+      if (usePromptCraft.getState().enhance?.phase === "running") cancelEnhance();
+      else void enhanceDraft();
+      break;
   }
 }
 
@@ -213,6 +219,7 @@ export default function App() {
   const viewingChildAgent = useAppStore((s) => s.childSession);
   const trustDialog = useAppStore((s) => s.trustDialog);
   const confirmDialog = useAppStore((s) => s.confirmDialog);
+  const handoffOpen = usePromptCraft((c) => Boolean(c.handoff && !c.handoff.headless));
   const enterPreview = useAppStore((s) => s.enterPreview);
   const showBootPreview = import.meta.env.DEV && new URLSearchParams(window.location.search).has("boot");
   const showUsagePreview = import.meta.env.DEV && new URLSearchParams(window.location.search).get("usage") === "preview";
@@ -284,6 +291,7 @@ export default function App() {
         <Presence open={settingsOpen}><Suspense fallback={null}><SettingsModal /></Suspense></Presence>
         <Presence open={Boolean(viewingChildAgent)}><SubagentModal /></Presence>
         <Presence open={Boolean(trustDialog)}><TrustModal /></Presence>
+        <Presence open={handoffOpen}><HandoffDialog /></Presence>
         <Presence open={Boolean(confirmDialog)}><ConfirmDialog /></Presence>
         <Onboarding />
         <Presence open={paletteOpen}><CommandPalette /></Presence>

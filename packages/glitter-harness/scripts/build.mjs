@@ -36,7 +36,7 @@ writeFileSync(join(here, "..", "dist", "chromium-revision"), chromiumRevision);
 // The `glitter` command: the same Harness engine, driven from a terminal.
 const { version } = JSON.parse(readFileSync(join(here, "..", "package.json"), "utf8"));
 await build({
-  entryPoints: [join(here, "..", "src", "cli.ts")],
+  entryPoints: [join(here, "..", "src", "cli-entry.ts")],
   outfile: join(here, "..", "dist", "cli.js"),
   bundle: true,
   platform: "node",

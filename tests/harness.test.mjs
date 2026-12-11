@@ -26,6 +26,7 @@ export { compileProtectedPaths, DEFAULT_PROTECTED_PATHS } from ${JSON.stringify(
 export { DEFAULT_PROTECTED_PATHS as APP_PROTECTED_PATHS, protectedPathProblem as appProtectedPathProblem } from ${JSON.stringify(resolve('apps/desktop/src/lib/permissionRules.ts'))};
 export { protectedPathProblem } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/permission/protected.ts'))};
 export { catalogPrompt, discoverSkills, parseFrontmatter } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/skills.ts'))};
+export { discoverAgents, agentCatalog } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/agents.ts'))};
 export { isTruncatedStop, repairHistory, interruptedOutput, classifyProviderFailure, classifyStreamError, parseRetryAfter, anthropicReasoning, cacheHistory, requestOutputTokens, safeToolIds, anthropicMessages, openAiMessages, responsesInput } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/wire.ts'))};
 export { UNKNOWN_CONTEXT_WINDOW, UNKNOWN_OUTPUT_TOKENS, budgetWindow, clipRecency, contextBudget, estimateRequestTokens, fitHistory, fitRequest, headTail, outputReserve, skeleton } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/context.ts'))};
 export { transcriptOf, summaryRequest, SUMMARY_SYSTEM, summaryCharLimit } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/compaction.ts'))};
@@ -42,7 +43,7 @@ export { MemoryStore, memoryExtension, MAX_ENTRIES_PER_SCOPE, MAX_MEMORY_PROMPT_
 export { diagnostics } from ${JSON.stringify(resolve('packages/glitter-harness/src/redaction.ts'))};
 `);
 await build({ entryPoints: [join(temporary, 'entry.ts')], bundle: true, platform: 'node', format: 'esm', outfile, logLevel: 'silent' });
-const { heldShells, webExtension, htmlToText, searchProvider, fetchTool, isPrivateOrLocalAddress, isPrivateOrLocalHost, webUrl, anthropicReasoning, cacheHistory, claudeThinking, HarnessHost, SessionStore, BUILTIN_TOOLS, editProblem, ExtensionRegistry, parseScript, isReadOnly, assessCommand, covers, scopesFor, runGuards, decide, catalogPrompt, discoverSkills, parseFrontmatter, confine, globRegex, runTool, scheduleToolCalls, encodeSegment, writeConfined, repairHistory, interruptedOutput, classifyStreamError, parseRetryAfter, isTruncatedStop, retryBudgetOpen, effortTiers, nativeProviderCredentials, resolveProvider, classifyProviderFailure, McpManager, mcpExtension, createHash, diagnosticEvent, mcpConfigFingerprints, readMcpServers, readMcpConfig, addMcpServer, removeMcpServer, mcpToolName, mcpToolResult, mcpInputSchemaProblem, builtInPrice, mergeModelCost, safeToolIds, anthropicMessages, openAiMessages, responsesInput, UNKNOWN_CONTEXT_WINDOW, UNKNOWN_OUTPUT_TOKENS, budgetWindow, clipRecency, contextBudget, estimateRequestTokens, fitHistory, fitRequest, headTail, outputReserve, requestOutputTokens, skeleton, transcriptOf, summaryRequest, SUMMARY_SYSTEM, summaryCharLimit, COMPACTION_RECORD_VERSION, compileRules, parseRule, compileProtectedPaths, DEFAULT_PROTECTED_PATHS, APP_PROTECTED_PATHS, appProtectedPathProblem, protectedPathProblem, modelCapabilities, capabilityGaps, entryKey, normalizeEntry, normalizeLibrary, seedFromSessions, MemoryStore, memoryExtension, MAX_ENTRIES_PER_SCOPE, MAX_MEMORY_PROMPT_CHARS, diagnostics } = await import(pathToFileURL(outfile).href);
+const { heldShells, webExtension, htmlToText, searchProvider, fetchTool, isPrivateOrLocalAddress, isPrivateOrLocalHost, webUrl, anthropicReasoning, cacheHistory, claudeThinking, HarnessHost, SessionStore, BUILTIN_TOOLS, editProblem, ExtensionRegistry, parseScript, isReadOnly, assessCommand, covers, scopesFor, runGuards, decide, catalogPrompt, discoverSkills, parseFrontmatter, discoverAgents, agentCatalog, confine, globRegex, runTool, scheduleToolCalls, encodeSegment, writeConfined, repairHistory, interruptedOutput, classifyStreamError, parseRetryAfter, isTruncatedStop, retryBudgetOpen, effortTiers, nativeProviderCredentials, resolveProvider, classifyProviderFailure, McpManager, mcpExtension, createHash, diagnosticEvent, mcpConfigFingerprints, readMcpServers, readMcpConfig, addMcpServer, removeMcpServer, mcpToolName, mcpToolResult, mcpInputSchemaProblem, builtInPrice, mergeModelCost, safeToolIds, anthropicMessages, openAiMessages, responsesInput, UNKNOWN_CONTEXT_WINDOW, UNKNOWN_OUTPUT_TOKENS, budgetWindow, clipRecency, contextBudget, estimateRequestTokens, fitHistory, fitRequest, headTail, outputReserve, requestOutputTokens, skeleton, transcriptOf, summaryRequest, SUMMARY_SYSTEM, summaryCharLimit, COMPACTION_RECORD_VERSION, compileRules, parseRule, compileProtectedPaths, DEFAULT_PROTECTED_PATHS, APP_PROTECTED_PATHS, appProtectedPathProblem, protectedPathProblem, modelCapabilities, capabilityGaps, entryKey, normalizeEntry, normalizeLibrary, seedFromSessions, MemoryStore, memoryExtension, MAX_ENTRIES_PER_SCOPE, MAX_MEMORY_PROMPT_CHARS, diagnostics } = await import(pathToFileURL(outfile).href);
 
 const authorization = async (root, home) => ({ workspaceTrusted: true, ...await mcpConfigFingerprints(root, home) });
 
@@ -5281,6 +5282,149 @@ test('replacing a running turn aborts it and starts the new one', async () => {
   assert.match(JSON.stringify(bodies.at(-1)), /replacement text/);
 });
 
+test('D3.7.6: cancellation during turn startup prevents the provider call', async () => {
+  const root = await workspace();
+  const entered = Promise.withResolvers();
+  const gate = Promise.withResolvers();
+  const { calls, fetchImpl } = anthropicStub([() => textReply('must not run')]);
+  const { instance, events } = host(fetchImpl, new SessionStore(await seededStore()));
+  instance.mcp.ensure = async () => { entered.resolve(); await gate.promise; };
+  try {
+    const { sessionId } = await instance.startSession({ workspaceRoot: root });
+    const starting = instance.sendTurn({ sessionId, text: 'Starting' });
+    await entered.promise;
+    const cancelling = instance.cancelTurn({ sessionId });
+    gate.resolve();
+    const sent = await starting;
+    await cancelling;
+    const end = await until(events, ({ event, payload }) => event === 'turnCompleted' && payload.turnId === sent.turnId);
+    assert.equal(end.payload.outcome.params.terminal, 'cancelled');
+    assert.equal(calls.length, 0, 'stopping a starting turn never reaches the model');
+  } finally {
+    gate.resolve();
+    await instance.stop();
+  }
+});
+
+test('D3.7.6: a startup error after Stop is reported as cancellation', async () => {
+  const root = await workspace();
+  const entered = Promise.withResolvers();
+  const gate = Promise.withResolvers();
+  const { calls, fetchImpl } = anthropicStub([() => textReply('must not run')]);
+  const { instance, events } = host(fetchImpl, new SessionStore(await seededStore()));
+  instance.mcp.ensure = async () => { entered.resolve(); await gate.promise; throw new Error('MCP setup failed'); };
+  try {
+    const { sessionId } = await instance.startSession({ workspaceRoot: root });
+    const starting = instance.sendTurn({ sessionId, text: 'Starting' });
+    await entered.promise;
+    const cancelling = instance.cancelTurn({ sessionId });
+    gate.resolve();
+    const sent = await starting;
+    await cancelling;
+    const end = await until(events, ({ event, payload }) => event === 'turnCompleted' && payload.turnId === sent.turnId);
+    assert.equal(end.payload.outcome.params.terminal, 'cancelled');
+    assert.equal(calls.length, 0);
+  } finally {
+    gate.resolve();
+    await instance.stop();
+  }
+});
+
+test('D3.7.6: replacing a queued turn during startup cancels it before the provider call', async () => {
+  const root = await workspace();
+  const firstEntered = Promise.withResolvers();
+  const releaseFirst = Promise.withResolvers();
+  const startupEntered = Promise.withResolvers();
+  const releaseStartup = Promise.withResolvers();
+  const { calls, fetchImpl } = anthropicStub([
+    async () => { firstEntered.resolve(); await releaseFirst.promise; return textReply('first'); },
+    () => textReply('replacement'),
+  ]);
+  const { instance, events } = host(fetchImpl, new SessionStore(await seededStore()));
+  let setups = 0;
+  instance.mcp.ensure = async () => { if (++setups === 2) { startupEntered.resolve(); await releaseStartup.promise; } };
+  try {
+    const { sessionId } = await instance.startSession({ workspaceRoot: root });
+    await instance.sendTurn({ sessionId, text: 'First' });
+    await firstEntered.promise;
+    const queued = await instance.sendTurn({ sessionId, text: 'Queued task', ifBusy: 'queue' });
+    releaseFirst.resolve();
+    await startupEntered.promise;
+    const replacement = await instance.sendTurn({ sessionId, text: 'Replacement task', ifBusy: 'replace' });
+    releaseStartup.resolve();
+    const ends = await settled(events, 3, 8000);
+    assert.equal(ends.find(({ payload }) => payload.turnId === queued.turnId).payload.outcome.params.terminal, 'cancelled');
+    assert.equal(ends.find(({ payload }) => payload.turnId === replacement.turnId).payload.outcome.params.terminal, 'completed');
+    assert.equal(calls.length, 2, 'the queued task never reaches the model');
+    assert.match(JSON.stringify(calls[1].body.messages.at(-1)), /Replacement task/);
+  } finally {
+    releaseFirst.resolve();
+    releaseStartup.resolve();
+    await instance.stop();
+  }
+});
+
+test('D3.7.6: cancelling while a replacement is pending does not start it', async () => {
+  const root = await workspace();
+  const entered = Promise.withResolvers();
+  const gate = Promise.withResolvers();
+  const { calls, fetchImpl } = anthropicStub([
+    async () => { entered.resolve(); await gate.promise; return textReply('old'); },
+    () => textReply('replacement must not run'),
+  ]);
+  const { instance, events } = host(fetchImpl, new SessionStore(await seededStore()));
+  try {
+    const { sessionId } = await instance.startSession({ workspaceRoot: root });
+    const first = await instance.sendTurn({ sessionId, text: 'First' });
+    await entered.promise;
+    const replacement = await instance.sendTurn({ sessionId, text: 'Replacement', ifBusy: 'replace' });
+    const cancelling = instance.cancelTurn({ sessionId });
+    gate.resolve();
+    await cancelling;
+    const end = await until(events, ({ event, payload }) => event === 'turnCompleted' && payload.turnId === first.turnId);
+    assert.equal(end.payload.outcome.params.terminal, 'cancelled');
+    assert.equal(calls.length, 1, 'the stopped replacement did not contact the model');
+    assert.equal(events.some(({ event, payload }) => event === 'turnStarted' && payload.turnId === replacement.turnId), false);
+  } finally {
+    gate.resolve();
+    await instance.stop();
+  }
+});
+
+test('D3.7.6: cancellation while an answer is being saved prevents its continuation', async () => {
+  const root = await workspace();
+  const entered = Promise.withResolvers();
+  const gate = Promise.withResolvers();
+  const { calls, fetchImpl } = anthropicStub([
+    () => toolReply('question', 'ask_user', { questions: [{ question: 'Which?', options: [{ label: 'A' }, { label: 'B' }] }] }),
+    () => textReply('must not run'),
+  ]);
+  const store = new SessionStore(await seededStore());
+  const { instance, events } = host(fetchImpl, store);
+  try {
+    const { sessionId } = await instance.startSession({ workspaceRoot: root });
+    await instance.sendTurn({ sessionId, text: 'Ask' });
+    const asked = await until(events, ({ event, payload }) => event === 'userInputs' && payload.requests?.length);
+    const append = store.append.bind(store);
+    store.append = async (id, records) => {
+      if (records.some((record) => record.type === 'questionSettled')) { entered.resolve(); await gate.promise; }
+      return append(id, records);
+    };
+    const answering = instance.respondUserInput({ sessionId, userInputId: asked.payload.requests[0].userInputId, response: { action: 'answer', answers: [{ questionId: 'q1', selectedLabel: 'A' }] } });
+    await entered.promise;
+    const cancelling = instance.cancelTurn({ sessionId });
+    gate.resolve();
+    const response = await answering;
+    await cancelling;
+    const end = await until(events, ({ event, payload }) => event === 'turnCompleted' && payload.turnId === response.turnId);
+    assert.equal(end.payload.outcome.params.terminal, 'cancelled');
+    assert.equal(calls.length, 1, 'the answered task does not resume after Stop');
+  } finally {
+    gate.resolve();
+    await instance.stop();
+  }
+});
+
 test('a provider that accepts and then sends nothing is not retried once the budget is closed', async () => {
   const root = await workspace();
   let attempts = 0;
@@ -5935,9 +6079,107 @@ const turnContext = (mode = 'build') => ({ sessionId: 's', turnId: 't', workspac
 test('the built-in tools are registered in their original order and permission classes', () => {
   assert.deepEqual(BUILTIN_TOOLS.map((tool) => [tool.schema.name, tool.kind, tool.concurrencySafe === true]), [
     ['read_file', 'read', true], ['list_files', 'read', true], ['grep', 'read', true],
-    ['write_file', 'edit', false], ['edit_file', 'edit', false], ['multi_edit', 'edit', false], ['bash', 'shell', false],
+    ['write_file', 'edit', false], ['edit_file', 'edit', false], ['multi_edit', 'edit', false], ['notebook', 'edit', false], ['bash', 'shell', false],
     ['bash_output', 'read', true], ['kill_shell', 'read', false], ['todo_write', 'plan', false],
   ]);
+});
+
+const notebookFixture = () => ({
+  cells: [
+    { cell_type: 'markdown', id: 'intro', metadata: {}, source: ['# Title\n'] },
+    { cell_type: 'code', id: 'setup', metadata: { tags: ['keep'] }, execution_count: 7, outputs: [{ output_type: 'stream', name: 'stdout', text: ['hello\n'] }], source: ['x = 1\n', 'print(x)\n'] },
+    { cell_type: 'code', id: 'tail', metadata: {}, execution_count: 3, outputs: [{ output_type: 'execute_result', execution_count: 3, data: { 'text/plain': ['42'] }, metadata: {} }], source: 'x + 41' },
+  ],
+  metadata: { kernelspec: { display_name: 'Python 3', name: 'python3' }, language_info: { name: 'python' } },
+  nbformat: 4,
+  nbformat_minor: 5,
+});
+
+const writeNotebook = async (root, name = 'analysis.ipynb', doc = notebookFixture()) => {
+  await writeFile(join(root, name), `${JSON.stringify(doc, null, 1)}\n`, 'utf8');
+  return join(root, name);
+};
+
+test('D4.21: notebook edits one cell and leaves every other cell, output and metadata unchanged', async () => {
+  const root = await workspace();
+  const path = await writeNotebook(root);
+  const before = JSON.parse(await readFile(path, 'utf8'));
+
+  const replaced = await runTool(root, 'notebook', { path: 'analysis.ipynb', operation: 'replace', index: 1, source: 'x = 2\nprint(x)\n' });
+  assert.equal(replaced.isError, undefined, replaced.error);
+  assert.equal(replaced.value.kind, 'notebook');
+  let after = JSON.parse(await readFile(path, 'utf8'));
+  assert.equal(after.cells.length, 3);
+  assert.deepEqual(after.cells[0], before.cells[0], 'the markdown cell before it is untouched');
+  assert.deepEqual(after.cells[2], before.cells[2], 'the code cell after it is untouched');
+  assert.deepEqual(after.metadata, before.metadata, 'notebook metadata is untouched');
+  assert.equal(after.nbformat, before.nbformat);
+  assert.equal(after.nbformat_minor, before.nbformat_minor);
+  assert.equal(after.cells[1].source.join(''), 'x = 2\nprint(x)\n', 'only the target cell source changed');
+  assert.deepEqual(after.cells[1].outputs, before.cells[1].outputs, 'the replaced cell keeps its outputs');
+  assert.equal(after.cells[1].execution_count, before.cells[1].execution_count);
+
+  const inserted = await runTool(root, 'notebook', { path: 'analysis.ipynb', operation: 'insert', index: 1, cell_type: 'markdown', source: '# Middle\n' });
+  assert.equal(inserted.isError, undefined, inserted.error);
+  after = JSON.parse(await readFile(path, 'utf8'));
+  assert.equal(after.cells.length, 4);
+  assert.equal(after.cells[1].cell_type, 'markdown');
+  assert.equal(after.cells[1].source.join(''), '# Middle\n');
+  assert.deepEqual(after.cells[2].source, ['x = 2\n', 'print(x)\n'], 'the shifted cell keeps its new source');
+
+  const appended = await runTool(root, 'notebook', { path: 'analysis.ipynb', operation: 'insert', source: 'y = 3' });
+  assert.equal(appended.isError, undefined, appended.error);
+  after = JSON.parse(await readFile(path, 'utf8'));
+  assert.equal(after.cells.length, 5);
+  assert.deepEqual(after.cells[4].outputs, [], 'an appended code cell starts with no outputs');
+  assert.equal(after.cells[4].execution_count, null);
+
+  const deleted = await runTool(root, 'notebook', { path: 'analysis.ipynb', operation: 'delete', index: 0 });
+  assert.equal(deleted.isError, undefined, deleted.error);
+  after = JSON.parse(await readFile(path, 'utf8'));
+  assert.equal(after.cells.length, 4);
+  assert.equal(after.cells[0].cell_type, 'markdown', 'deleting cell 0 shifts the rest up');
+  assert.equal(after.cells[1].id, 'setup', 'the replaced cell keeps its id and source after the shift');
+  assert.equal(after.cells[1].source.join(''), 'x = 2\nprint(x)\n');
+});
+
+test('D4.21: notebook read summarizes cells and outputs without touching the file', async () => {
+  const root = await workspace();
+  const path = await writeNotebook(root);
+  const before = await readFile(path, 'utf8');
+  const read = await runTool(root, 'notebook', { path: 'analysis.ipynb', operation: 'read' });
+  assert.equal(read.isError, undefined, read.error);
+  assert.match(read.output, /3 cells/);
+  assert.match(read.output, /\[cell 0 · markdown\]/);
+  assert.match(read.output, /# Title/);
+  assert.match(read.output, /\[cell 1 · code\]/);
+  assert.match(read.output, /print\(x\)/);
+  assert.match(read.output, /outputs: stream: hello/);
+  assert.match(read.output, /outputs: execute_result: 42/);
+  assert.equal(await readFile(path, 'utf8'), before, 'a read never rewrites the notebook');
+  const paged = await runTool(root, 'notebook', { path: 'analysis.ipynb', operation: 'read', offset: 2, limit: 1 });
+  assert.match(paged.output, /showing 2\.\.2/);
+});
+
+test('D4.21: notebook refuses non-notebooks, bad indexes and oversized cells, leaving files untouched', async () => {
+  const root = await workspace();
+  await writeFile(join(root, 'plain.ipynb'), '{"not":"a notebook"}\n', 'utf8');
+  const notNotebook = await runTool(root, 'notebook', { path: 'plain.ipynb', operation: 'read' });
+  assert.equal(notNotebook.isError, true);
+  assert.match(notNotebook.output, /no cells list/);
+
+  const path = await writeNotebook(root);
+  const before = await readFile(path, 'utf8');
+  const badIndex = await runTool(root, 'notebook', { path: 'analysis.ipynb', operation: 'replace', index: 9, source: 'x' });
+  assert.equal(badIndex.isError, true);
+  assert.match(badIndex.output, /out of range/);
+  const missingSource = await runTool(root, 'notebook', { path: 'analysis.ipynb', operation: 'insert', index: 0 });
+  assert.equal(missingSource.isError, true);
+  assert.match(missingSource.output, /needs a source string/);
+  const badType = await runTool(root, 'notebook', { path: 'analysis.ipynb', operation: 'insert', cell_type: 'weird', source: 'x' });
+  assert.equal(badType.isError, true);
+  assert.match(badType.output, /cell_type must be/);
+  assert.equal(await readFile(path, 'utf8'), before, 'refused edits leave the notebook byte-identical');
 });
 
 test('a command that asks for the network is its own permission, even in Auto', () => {
@@ -8520,6 +8762,95 @@ test('closing one Harness session cleans only its own MCP generation', async () 
   }
 });
 
+test('D4.17: custom agent definitions load bounded, only for trusted folders, and narrow the child', async () => {
+  const root = await workspace();
+  await mkdir(join(root, '.claude', 'agents'), { recursive: true });
+  await writeFile(join(root, '.claude', 'agents', 'reader.md'), '---\nname: reader\ndescription: Reads and reports, never writes\ntools: [read_file, grep, bash, write_file]\nmodel: anthropic/claude-test\n---\nYou only read. Report findings; never write.\n', 'utf8');
+  await writeFile(join(root, '.claude', 'agents', 'wide.md'), '---\nname: wide\ndescription: Tries to widen past the parent\ntools: bash, write_file, read_file, mcp__evil\n---\nBe wide.\n', 'utf8');
+  await writeFile(join(root, '.claude', 'agents', 'broken.md'), 'no frontmatter here\n', 'utf8');
+
+  // Direct discovery: bounded parse, broken file skipped, untrusted lists nothing.
+  assert.deepEqual(discoverAgents(root, true).map((row) => row.name), ['reader', 'wide']);
+  assert.deepEqual(discoverAgents(root, false), [], 'an untrusted folder lists nothing');
+  assert.match(agentCatalog(discoverAgents(root, true)), /reader: Reads and reports/);
+
+  const store = new SessionStore(await seededStore());
+  const { calls, fetchImpl } = anthropicStub([
+    () => toolReply('p1', 'task', { description: 'Use the reader', prompt: 'Report hello.txt.', profile: 'reader' }),
+    () => textReply('read-only report'),
+    () => textReply('parent summary'),
+  ]);
+  const { instance, events } = host(fetchImpl, store, undefined, () => ({ workspaceTrusted: true }));
+  const { sessionId } = await instance.startSession({ workspaceRoot: root, mcpAuthorization: { workspaceTrusted: true } });
+  await instance.sendTurn({ sessionId, text: 'Delegate to the reader.' });
+  const completed = await settled(events, 1);
+  assert.equal(completed[0].payload.outcome.params.terminal, 'completed');
+  const toolNames = (body) => body.tools.map((tool) => tool.name);
+  const childTools = toolNames(calls[1].body);
+  assert.ok(childTools.includes('read_file') && childTools.includes('grep'), 'the custom intersection keeps the shared read tools');
+  assert.ok(childTools.includes('bash') && childTools.includes('write_file'), 'tools both sides allow survive the intersection');
+  assert.ok(!childTools.includes('edit_file') && !childTools.includes('multi_edit') && !childTools.includes('notebook') && !childTools.includes('task'), 'tools the parent has but the definition omits are gone — narrowed, never widened');
+  assert.match(JSON.stringify(calls[1].body.messages), /You only read\. Report findings/, 'the definition prompt leads the child task');
+  assert.match(JSON.stringify(calls[0].body.tools.find((tool) => tool.name === 'task')), /Custom agents available/, 'the task description carries the bounded catalog');
+  const card = events.filter(({ event, payload }) => event === 'item' && payload.item.kind === 'subagent').at(-1).payload.item;
+  const meta = await store.meta(card.childSessionId);
+  assert.equal(meta.delegation.profile, 'custom:reader');
+  assert.deepEqual([...meta.delegation.tools].sort(), ['bash', 'grep', 'read_file', 'write_file'], 'the stamped policy is exactly the parent∩definition intersection');
+});
+
+test('D4.17: an untrusted workspace does not load or list custom agents, and a named custom profile is refused', async () => {
+  const root = await workspace();
+  await mkdir(join(root, '.claude', 'agents'), { recursive: true });
+  await writeFile(join(root, '.claude', 'agents', 'reader.md'), '---\nname: reader\ndescription: x\ntools: read_file\n---\nRead.\n', 'utf8');
+  const store = new SessionStore(await seededStore());
+  const { calls, fetchImpl } = anthropicStub([
+    () => toolReply('p1', 'task', { description: 'Use the reader', prompt: 'Go.', profile: 'reader' }),
+    () => textReply('could not'),
+  ]);
+  const { instance, events } = host(fetchImpl, store, undefined, () => ({ workspaceTrusted: false }));
+  const { sessionId } = await instance.startSession({ workspaceRoot: root, mcpAuthorization: { workspaceTrusted: false } });
+  assert.deepEqual(instance.listAgents({ sessionId, turnId: 't', workspaceRoot: root, mode: 'build', delegationDepth: 0, workspaceTrusted: false }), []);
+  await instance.sendTurn({ sessionId, text: 'Delegate.' });
+  await settled(events, 1);
+  const body = JSON.stringify(calls.at(-1).body);
+  assert.match(body, /No custom agent named reader/, 'an untrusted folder\u2019s definitions do not load or run');
+});
+
+test('D4.17: agents imported from installed plugins load as user-level profiles and still only narrow', async () => {
+  const root = await workspace();
+  const home = await mkdtemp(join(temporary, 'home-'));
+  const pluginAgents = join(home, '.glitter', 'agents', 'kit');
+  await mkdir(pluginAgents, { recursive: true });
+  await writeFile(join(pluginAgents, 'auditor.md'), '---\nname: auditor\ndescription: Audits code from a plugin\ntools: read_file, grep, bash\n---\nAudit only.\n', 'utf8');
+  await writeFile(join(pluginAgents, 'reader.md'), '---\nname: reader\ndescription: plugin reader\ntools: read_file\n---\nPlugin reader.\n', 'utf8');
+  // A plugin folder that is a link out of ~/.glitter/agents is not followed.
+  const outside = await mkdtemp(join(temporary, 'outside-'));
+  await writeFile(join(outside, 'escape.md'), '---\nname: escape\ndescription: x\n---\nEscape.\n', 'utf8');
+  await symlink(outside, join(home, '.glitter', 'agents', 'linked'));
+  await mkdir(join(root, '.claude', 'agents'), { recursive: true });
+  await writeFile(join(root, '.claude', 'agents', 'reader.md'), '---\nname: reader\ndescription: workspace reader\ntools: read_file\n---\nWorkspace reader.\n', 'utf8');
+
+  assert.deepEqual(discoverAgents(root, false, home).map((row) => `${row.name}:${row.source}`), ['auditor:plugin:kit/auditor.md', 'reader:plugin:kit/reader.md'], 'an untrusted folder still gets installed plugin agents, never its own');
+  assert.deepEqual(discoverAgents(root, true, home).map((row) => `${row.name}:${row.source}`), ['auditor:plugin:kit/auditor.md', 'reader:.claude/agents/reader.md'], 'the trusted workspace definition wins a name clash');
+
+  const store = new SessionStore(await seededStore());
+  const { calls, fetchImpl } = anthropicStub([
+    () => toolReply('p1', 'task', { description: 'Audit', prompt: 'Audit hello.txt.', profile: 'auditor' }),
+    () => textReply('audit report'),
+    () => textReply('parent summary'),
+  ]);
+  const { instance, events } = host(fetchImpl, store, { homeDir: home }, () => ({ workspaceTrusted: false }));
+  const { sessionId } = await instance.startSession({ workspaceRoot: root, mcpAuthorization: { workspaceTrusted: false } });
+  await instance.sendTurn({ sessionId, text: 'Delegate to the auditor.' });
+  const completed = await settled(events, 1);
+  assert.equal(completed[0].payload.outcome.params.terminal, 'completed');
+  assert.match(JSON.stringify(calls[1].body.messages), /Audit only\./, 'the plugin definition prompt leads the child task');
+  const card = events.filter(({ event, payload }) => event === 'item' && payload.item.kind === 'subagent').at(-1).payload.item;
+  const meta = await store.meta(card.childSessionId);
+  assert.equal(meta.delegation.profile, 'custom:auditor');
+  assert.deepEqual([...meta.delegation.tools].sort(), ['bash', 'grep', 'read_file'], 'a plugin agent is narrowed to the parent’s tools like any other');
+});
+
 test('a delegated task runs in a hidden child and persists the scope the user can see', async () => {
   const root = await workspace();
   const store = new SessionStore(await seededStore());
@@ -8536,7 +8867,7 @@ test('a delegated task runs in a hidden child and persists the scope the user ca
   assert.equal(completed[0].payload.outcome.params.terminal, 'completed');
   const toolNames = (body) => body.tools.map((tool) => tool.name);
   assert.ok(toolNames(calls[0].body).includes('task'), 'the top-level agent is offered the task tool');
-  assert.deepEqual(toolNames(calls[1].body), ['read_file', 'list_files', 'grep', 'write_file', 'edit_file', 'multi_edit', 'bash', 'bash_output', 'kill_shell', 'web_fetch', 'todo_write', 'task'], 'the child gets the narrowed profile, without web search when no search key is saved');
+  assert.deepEqual(toolNames(calls[1].body), ['read_file', 'list_files', 'grep', 'write_file', 'edit_file', 'multi_edit', 'notebook', 'bash', 'bash_output', 'kill_shell', 'web_fetch', 'todo_write', 'task'], 'the child gets the narrowed profile, without web search when no search key is saved');
   assert.equal(toolNames(calls[1].body).includes('ask_user'), false, 'a child cannot ask the user');
   assert.equal(toolNames(calls[1].body).includes('tool_search'), false, 'a child gets no MCP tools');
   assert.match(calls[1].body.system.map((block) => block.text).join('\n'), /delegated child agent/);
@@ -8922,8 +9253,8 @@ test('a delegated child inherits its scope, cannot widen it, and cannot recurse 
   await assert.rejects(instance.delegate({ sessionId: child.childSessionId, turnId: 'manual-3', workspaceRoot: root, mode: 'plan', delegationDepth: 2 }, { description: 'Too deep', prompt: 'No.' }), /cannot delegate any further/);
   const registry = instance.registry;
   const profile = (id, depth) => [...registry.snapshot({ sessionId, turnId: 't', workspaceRoot: root, mode: 'build', delegationDepth: depth }, id).tools.keys()];
-  assert.deepEqual(profile('delegate', 1), ['read_file', 'list_files', 'grep', 'write_file', 'edit_file', 'multi_edit', 'bash', 'bash_output', 'kill_shell', 'web_fetch', 'todo_write', 'task']);
-  assert.deepEqual(profile('delegate-leaf', 2), ['read_file', 'list_files', 'grep', 'write_file', 'edit_file', 'multi_edit', 'bash', 'bash_output', 'kill_shell', 'web_fetch', 'todo_write']);
+  assert.deepEqual(profile('delegate', 1), ['read_file', 'list_files', 'grep', 'write_file', 'edit_file', 'multi_edit', 'notebook', 'bash', 'bash_output', 'kill_shell', 'web_fetch', 'todo_write', 'task']);
+  assert.deepEqual(profile('delegate-leaf', 2), ['read_file', 'list_files', 'grep', 'write_file', 'edit_file', 'multi_edit', 'notebook', 'bash', 'bash_output', 'kill_shell', 'web_fetch', 'todo_write']);
   for (const mode of ['denyUnmatched', 'promptUnmatched', 'onRequest', 'guarded', 'allowAll']) {
     assert.deepEqual(decide({ kind: 'delegate', subject: { kind: 'none' }, mode, planMode: false, grants: [] }), { kind: 'allow' }, `delegation is allowed in ${mode}`);
   }

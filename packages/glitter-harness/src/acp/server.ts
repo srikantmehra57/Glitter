@@ -8,11 +8,25 @@ import { encodeFrame, LineFrames } from "../framing.js";
  * runs the same HarnessHost and never touches the desktop bridge.
  */
 export type AcpHost = {
-  startSession(options: { workspaceRoot: string; permissionWorkspaceRoot?: string; approvalMode?: string; modelId?: string; effort?: string }): Promise<{ sessionId: string }>;
+  startSession(options: { workspaceRoot: string; permissionWorkspaceRoot?: string; approvalMode?: string; modelId?: string; effort?: string }): Promise<{ sessionId: string; agentConfig?: AcpConfig }>;
+  resumeSession(options: { sessionId: string; workspaceRoot: string; permissionWorkspaceRoot?: string; approvalMode?: string; historyLimit?: number }): Promise<{ sessionId: string; agentConfig?: AcpConfig }>;
+  listSessions(workspaceRoot?: string): Promise<{ sessions: Array<{ sessionId: string; title?: string | null; name?: string | null; updatedAt?: string | null; workspaceRoot?: string | null; status?: string }> }>;
+  listModels(sessionId?: string): Promise<{ models: Array<{ modelId: string; name?: string; providerId?: string; reasoning?: boolean; efforts?: string[] }>; modes?: Array<{ value: string; name?: string; description?: string }>; defaultMode?: string }>;
+  setModel(options: { sessionId: string; modelId: string }): Promise<{ agentConfig?: AcpConfig }>;
+  setOption(options: { sessionId: string; option: string; value: string }): Promise<{ agentConfig?: AcpConfig }>;
   sendTurn(options: { sessionId: string; text: string }): Promise<unknown>;
   cancelTurn(options: { sessionId: string }): Promise<unknown>;
   decideApproval(options: { approvalId: string; choiceId: string }): unknown;
   closeSession(options: { sessionId: string }): Promise<unknown>;
+};
+
+type AcpConfig = {
+  modelId?: string;
+  effort?: string;
+  mode?: string;
+  modes?: Array<{ value: string; name?: string; description?: string }>;
+  /** Presence only: an Orchestrator thread uses its role models, never the manual pickers. */
+  orchestrator?: unknown;
 };
 
 type Message = {
@@ -37,7 +51,20 @@ type TextChunkKind = "agent_message_chunk" | "agent_thought_chunk";
 type SessionUpdates = {
   textItems: Map<string, TextChunkKind>;
   toolItems: Set<string>;
+  config: AcpConfig;
+  approvalMode: string;
+  /** True while this session's saved history is replaying into the editor. */
+  replaying?: boolean;
 };
+
+/** ACP session/load replays the same bounded history page the terminal CLI replays on resume. */
+const LOAD_HISTORY_LIMIT = 200;
+const LIST_PAGE_SIZE = 50;
+const ACP_MODES = [
+  { value: "build", name: "Build" },
+  { value: "plan", name: "Plan" },
+];
+const ACP_TIERS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 type ApprovalChoice = { choiceId: string; label: string; decision: string; scope: string };
 
@@ -57,7 +84,7 @@ function textChunk(kind: TextChunkKind, value: string) {
 /** ACP's tool-call kind is a coarse hint for the editor's UI, not a permission decision. */
 function toolKind(tool: string): "read" | "edit" | "execute" | "search" | "other" {
   if (/^(bash|shell|terminal)$/.test(tool)) return "execute";
-  if (/^(write_file|edit_file|multi_edit)$/.test(tool)) return "edit";
+  if (/^(write_file|edit_file|multi_edit|notebook)$/.test(tool)) return "edit";
   if (/^(read_file|list_files)$/.test(tool)) return "read";
   if (/^(grep|web_fetch|web_search|memory_search)$/.test(tool)) return "search";
   return "other";
@@ -132,6 +159,11 @@ export class AcpServer {
         if (update) this.notify(sessionId, update);
         return;
       }
+      case "agentConfig": {
+        if (!session) return;
+        session.config = record(body.config) as AcpConfig;
+        return;
+      }
       case "delta": {
         const kind = session?.textItems.get(text(body.itemId));
         if (kind && body.field === "text" && typeof body.delta === "string") {
@@ -172,6 +204,12 @@ export class AcpServer {
     const itemId = text(item.itemId);
     if (!itemId) return null;
     if (item.kind === "agentMessage" || item.kind === "reasoning") {
+      // During session/load the host replays the saved page: completed items
+      // carry their full text, which the editor has never seen.
+      if (session.replaying) {
+        const full = text(item.text);
+        return full ? textChunk(item.kind === "agentMessage" ? "agent_message_chunk" : "agent_thought_chunk", full) : null;
+      }
       // Only the first chunk arrives as an item. Later deltas carry no kind,
       // and the terminal item holds the full text already sent to the editor.
       if (item.status !== "inProgress") {
@@ -234,7 +272,7 @@ export class AcpServer {
         return {
           protocolVersion: 1,
           serverInfo: { name: "glitter", version: "0.1.0" },
-          agentCapabilities: { loadSession: false, promptCapabilities: { image: false }, sessionCapabilities: { close: {} } },
+          agentCapabilities: { loadSession: true, promptCapabilities: { image: false }, sessionCapabilities: { close: {}, list: {}, nestedAgent: {} } },
         };
       case "session/new": {
         const workspaceRoot = text(params.cwd);
@@ -248,9 +286,24 @@ export class AcpServer {
           ...(this.options.modelId ? { modelId: this.options.modelId } : {}),
           ...(this.options.effort ? { effort: this.options.effort } : {}),
         });
-        this.sessions.set(opened.sessionId, { textItems: new Map(), toolItems: new Set() });
-        // Glitter's model and approval mode are chosen in Settings; no editor-side config options.
-        return { sessionId: opened.sessionId, configOptions: [] };
+        const session: SessionUpdates = {
+          textItems: new Map(),
+          toolItems: new Set(),
+          config: { modelId: this.options.modelId, effort: this.options.effort, mode: "build", ...opened.agentConfig },
+          approvalMode: this.options.approvalMode ?? "onRequest",
+        };
+        this.sessions.set(opened.sessionId, session);
+        return { sessionId: opened.sessionId, configOptions: await this.configOptions(session) };
+      }
+      case "session/list":
+        return this.listSessions(params);
+      case "session/load": {
+        const session = await this.loadSession(params);
+        return { configOptions: await this.configOptions(session) };
+      }
+      case "session/set_config_option": {
+        const session = await this.setConfigOption(params);
+        return { configOptions: await this.configOptions(session) };
       }
       case "session/prompt": {
         const sessionId = text(params.sessionId);
@@ -290,6 +343,139 @@ export class AcpServer {
       default:
         throw new Error(`unsupported ${method}`);
     }
+  }
+
+  /** Guarded editor cwd: the same refusal the terminal CLI applies before any session opens. */
+  private guardedCwd(params: Record<string, unknown>): string {
+    const workspaceRoot = text(params.cwd);
+    if (!workspaceRoot) throw new Error("A workspace path is required.");
+    const problem = this.options.validateWorkspace?.(workspaceRoot);
+    if (problem) throw new Error(problem);
+    return workspaceRoot;
+  }
+
+  private async listSessions(params: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const workspaceRoot = this.guardedCwd(params);
+    const { sessions } = await this.options.host.listSessions(workspaceRoot);
+    const indexed = sessions.findIndex((row) => row.sessionId === text(params.cursor));
+    const page = indexed >= 0 ? sessions.slice(indexed + 1, indexed + 1 + LIST_PAGE_SIZE) : sessions.slice(0, LIST_PAGE_SIZE);
+    const last = page[page.length - 1];
+    return {
+      sessions: page.map((row) => ({
+        sessionId: row.sessionId,
+        cwd: row.workspaceRoot ?? workspaceRoot,
+        title: text(row.title) || text(row.name) || undefined,
+        updatedAt: text(row.updatedAt) || undefined,
+        ...(row.status === "running" ? { _meta: { glitter: { status: "running" } } } : {}),
+      })),
+      ...(last && page.length === LIST_PAGE_SIZE && indexed + 1 + LIST_PAGE_SIZE < sessions.length ? { nextCursor: last.sessionId } : {}),
+    };
+  }
+
+  private async loadSession(params: Record<string, unknown>): Promise<SessionUpdates> {
+    const sessionId = text(params.sessionId);
+    if (!sessionId) throw new Error("A session id is required.");
+    const workspaceRoot = this.guardedCwd(params);
+    const existing = this.sessions.get(sessionId);
+    // Claim the slot before resuming so the host's bounded replay (emitted
+    // synchronously through onHostEvent) reaches this editor, and so a second
+    // load of the same thread is refused instead of double-replayed.
+    const session: SessionUpdates = existing ?? {
+      textItems: new Map(),
+      toolItems: new Set(),
+      config: {},
+      approvalMode: this.options.approvalMode ?? "onRequest",
+    };
+    if (!existing) this.sessions.set(sessionId, session);
+    session.replaying = true;
+    try {
+      const resumed = await this.options.host.resumeSession({
+        sessionId,
+        workspaceRoot,
+        permissionWorkspaceRoot: this.options.permissionRootFor?.(workspaceRoot),
+        ...(this.options.approvalMode ? { approvalMode: this.options.approvalMode } : {}),
+        historyLimit: LOAD_HISTORY_LIMIT,
+      });
+      session.config = resumed.agentConfig ?? session.config;
+      return session;
+    } catch (error) {
+      if (!existing) this.sessions.delete(sessionId);
+      throw error;
+    } finally {
+      session.replaying = false;
+    }
+  }
+
+  private async setConfigOption(params: Record<string, unknown>): Promise<SessionUpdates> {
+    const sessionId = text(params.sessionId);
+    const session = this.sessions.get(sessionId);
+    if (!session) throw new Error(`Unknown session: ${sessionId}`);
+    const configId = text(params.configId) || text(record(params).configId);
+    const value = text(params.value);
+    if (!configId) throw new Error("A config option id is required.");
+    if (configId === "permission") throw new Error("Permission mode is set when Glitter starts and cannot be changed from the editor.");
+    if (!value) throw new Error("A config option value is required.");
+    if (configId === "model") {
+      const updated = await this.options.host.setModel({ sessionId, modelId: value });
+      if (updated.agentConfig) session.config = updated.agentConfig;
+      else session.config = { ...session.config, modelId: value };
+    } else if (configId === "effort" || configId === "mode") {
+      const updated = await this.options.host.setOption({ sessionId, option: configId, value });
+      if (updated.agentConfig) session.config = updated.agentConfig;
+      else session.config = { ...session.config, [configId]: value };
+    } else {
+      throw new Error(`Unknown config option: ${configId}`);
+    }
+    return session;
+  }
+
+  /** The complete ACP config state for one session: model, effort, mode, and the read-only permission report. */
+  private async configOptions(session: SessionUpdates): Promise<Array<Record<string, unknown>>> {
+    const options: Array<Record<string, unknown>> = [];
+    const orchestrator = session.config.orchestrator;
+    if (!orchestrator) {
+      const { models } = await this.options.host.listModels();
+      const current = text(session.config.modelId);
+      const rows = models.filter((model) => typeof model.modelId === "string" && model.modelId);
+      const present = rows.some((model) => model.modelId === current);
+      const modelOptions = rows.map((model) => ({ value: model.modelId, name: text(model.name) || model.modelId }));
+      if (current && !present) modelOptions.unshift({ value: current, name: current });
+      if (modelOptions.length) {
+        options.push({ id: "model", category: "model", type: "select", currentValue: current || modelOptions[0].value, options: modelOptions });
+        const active = rows.find((model) => model.modelId === current);
+        const tiers = active?.efforts?.length ? active.efforts.filter((tier) => ACP_TIERS.includes(tier)) : ACP_TIERS;
+        if (tiers.length > 1) {
+          const effort = text(session.config.effort) || "medium";
+          options.push({
+            id: "effort",
+            category: "thought_level",
+            type: "select",
+            currentValue: tiers.includes(effort) ? effort : tiers[Math.min(3, tiers.length - 1)],
+            options: tiers.map((tier) => ({ value: tier, name: tier[0].toUpperCase() + tier.slice(1) })),
+          });
+        }
+      } else if (current) {
+        options.push({ id: "model", category: "model", type: "select", currentValue: current, options: [{ value: current, name: current }] });
+      }
+    }
+    const modes = session.config.modes?.length ? session.config.modes : ACP_MODES;
+    options.push({
+      id: "mode",
+      category: "mode",
+      type: "select",
+      currentValue: text(session.config.mode) === "plan" ? "plan" : "build",
+      options: modes.map((mode) => ({ value: mode.value, name: text(mode.name) || mode.value })),
+    });
+    // Reported, never settable from an editor: approval policy is bound when the
+    // ACP process launches, so an editor cannot widen it past that bound.
+    options.push({
+      id: "permission",
+      category: "mode",
+      type: "select",
+      currentValue: session.approvalMode,
+      options: [{ value: session.approvalMode, name: `Permission: ${session.approvalMode} (set at launch)` }],
+    });
+    return options;
   }
 
   private async requestPermission(body: Record<string, unknown>): Promise<void> {

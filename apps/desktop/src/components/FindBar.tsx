@@ -116,17 +116,8 @@ export function FindBar({ thread, scroller, closing = false, onNavigate }: { thr
     const reveal = () => {
       const message = byData(root, "item", current.itemId);
       if (!message) {
-        // A note inside a settled turn's folded work: open the fold, then look again.
-        const fold = root.querySelector<HTMLButtonElement>(`[data-holds~="${CSS.escape(current.itemId)}"][aria-expanded="false"]`);
-        if (fold) fold.click();
-        else { onNavigate?.(); (byData(root, "virtualRun", current.runId) ?? byData(root, "run", current.runId))?.scrollIntoView({ block: "center" }); }
-        if (tries++ < 30) frame = requestAnimationFrame(reveal);
-        return;
-      }
-      // A note stays one line until opened. The match may be past that line, so open it, then look again.
-      const note = message.querySelector<HTMLButtonElement>(".trace-note-head[aria-expanded='false']");
-      if (note) {
-        note.click();
+        onNavigate?.();
+        (byData(root, "virtualRun", current.runId) ?? byData(root, "run", current.runId))?.scrollIntoView({ block: "center" });
         if (tries++ < 30) frame = requestAnimationFrame(reveal);
         return;
       }

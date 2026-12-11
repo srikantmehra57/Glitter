@@ -9,6 +9,7 @@ import { formatTokenSpeed, readTokenSpeed, TOKEN_SPEED_ESTIMATE } from "../lib/t
 import type { ComposerImage, ContextRef, TokenSpeed } from "../lib/types";
 import { Markdown } from "./Markdown";
 import { SelectMenu, type SelectMenuOption } from "./SelectMenu";
+import { paneThread, usePaneSessionId } from "../lib/paneScope";
 
 /** The recorded local 24-hour time, with the full date and time on hover; nothing when missing or invalid. */
 function MessageTime({ recordedAt }: { recordedAt?: string }) {
@@ -109,6 +110,7 @@ export const selectThreadBusy = (state: Parameters<typeof currentThread>[0] & { 
 };
 
 function UserMessageView({ step }: { step: AgentStep }) {
+  const paneId = usePaneSessionId();
   const menuId = useId();
   const editHintId = useId();
   const [editing, setEditing] = useState(false);
@@ -119,11 +121,11 @@ function UserMessageView({ step }: { step: AgentStep }) {
   const sendPrompt = useAppStore((state) => state.sendPrompt);
   const editAndResend = useAppStore((state) => state.editAndResend);
   const rewindToMessage = useAppStore((state) => state.rewindToMessage);
-  const sessionId = useAppStore((state) => state.selectedSessionId);
+  const sessionId = paneId;
   const busy = useAppStore(selectThreadBusy);
   const { item } = step;
   const canRestoreFiles = useAppStore((state) => {
-    const snapshot = item.turnId ? currentThread(state)?.snapshots?.[item.turnId] : undefined;
+    const snapshot = item.turnId ? paneThread(state, paneId)?.snapshots?.[item.turnId] : undefined;
     return Boolean(snapshot?.state === "ready" && snapshot.files.length);
   });
   const text = step.detail ?? "";
@@ -278,3 +280,24 @@ function AgentMessageView({ step, final, partial, canRetry, tokenSpeed }: { step
 }
 
 export const AgentMessage = memo(AgentMessageView);
+
+/**
+ * An update the agent writes between steps: narration, not the answer. It is
+ * prose in the turn, in the place it was written, so the reader follows the
+ * work as it happens. It is set like the answer, so the last one becomes the
+ * answer by gaining its header and nothing else moves.
+ */
+function AgentNoteView({ step, live }: { step: AgentStep; live: boolean }) {
+  const text = step.detail ?? "";
+  const reveal = useStreamReveal(text, live && step.item.status !== "completed");
+  const source = reveal.writing ? stableMarkdown(reveal.text) : text;
+  const settling = reveal.writing || reveal.fresh < reveal.text.length;
+  if (!source.trim()) return null;
+  return (
+    <div className={`msg agent note${reveal.writing ? " writing" : ""}`} data-item={step.id}>
+      <div className="agent-message-body"><Markdown fresh={settling ? reveal.fresh : undefined}>{source}</Markdown></div>
+    </div>
+  );
+}
+
+export const AgentNote = memo(AgentNoteView);

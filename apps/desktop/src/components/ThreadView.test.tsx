@@ -17,34 +17,33 @@ describe("thread layout", () => {
         { itemId: "t:checklist", turnId: "t", kind: "taskChecklist", status: "inProgress", plan: [{ id: "p", text: "Inspect the code", status: "inProgress" }] }],
     }] });
   });
-  it("floats the ongoing task's checklist as a pill above the composer and restores it inline when complete", async () => {
+  it("renders the ongoing task's checklist inline in the chat transcript rather than floating above the composer", async () => {
     render(<ThreadView />);
-    const trigger = screen.getByRole("button", { name: "Plan: 0 of 1 completed" });
-    const dock = screen.getByRole("region", { name: "Task checklist" });
-    expect(dock.closest(".composer-wrap")).not.toBeNull();
-    expect(dock.closest(".conversation")).toBeNull();
-    // Closed, the pill names the step being worked on and the count.
-    expect(trigger).toHaveAttribute("aria-expanded", "false");
-    expect(within(trigger).getByText("Inspect the code")).toBeInTheDocument();
-    expect(within(trigger).getByText("0 of 1")).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Task checklist" })).toBeNull();
     expect(screen.queryByRole("dialog", { name: "Plan" })).toBeNull();
-    expect(screen.queryByRole("region", { name: "Plan" })).toBeNull();
+    const plan = screen.getByRole("region", { name: "Plan" });
+    expect(plan.closest(".conversation")).not.toBeNull();
+    expect(plan.closest(".composer-wrap")).toBeNull();
+    expect(within(plan).getByText("0 of 1")).toBeInTheDocument();
+    expect(within(plan).getByText("Inspect the code").closest("li")).toHaveClass("inProgress");
 
-    fireEvent.click(trigger);
-    expect(trigger).toHaveAttribute("aria-expanded", "true");
-    const panel = screen.getByRole("dialog", { name: "Plan" });
-    expect(trigger).toHaveAttribute("aria-controls", panel.id);
-    expect(within(panel).getByText("Inspect the code").closest("li")).toHaveClass("inProgress");
-    fireEvent.click(trigger);
-    expect(trigger).toHaveAttribute("aria-expanded", "false");
+    // Collapsible inline card.
+    const toggle = within(plan).getByRole("button", { name: /Plan/ });
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
 
     act(() => useAppStore.setState((s) => ({ threads: s.threads.map((t) => ({ ...t, status: "idle", items: t.items.map((item) => item.plan ? { ...item, status: "completed", plan: [{ id: "p", text: "Inspect the code", status: "completed" }] } : item) })) })));
-    expect(screen.queryByRole("button", { name: /^Plan:/ })).toBeNull();
     expect(screen.queryByRole("region", { name: "Task checklist" })).toBeNull();
-    expect(screen.getByRole("region", { name: "Plan" }).closest(".conversation")).not.toBeNull();
+    const settled = screen.getByRole("region", { name: "Plan" });
+    expect(settled.closest(".conversation")).not.toBeNull();
+    expect(within(settled).getByText("1 of 1")).toBeInTheDocument();
+    expect(within(settled).getByText("Inspect the code").closest("li")).toHaveClass("completed");
   });
 
-  it("consolidates running turn activity into one working indicator without a second Activity row", () => {
+  it("keeps the agent's updates in the thread as it works, with one live status line beneath them", () => {
     const [thread] = useAppStore.getState().threads;
     seedStore({ threads: [{ ...thread, config: { mode: "build" }, items: [...thread.items,
       { itemId: "older", kind: "agentMessage", turnId: "t", status: "completed", text: "I’ll trace how the cache is populated." },
@@ -53,29 +52,26 @@ describe("thread layout", () => {
       { itemId: "test", kind: "toolCall", turnId: "t", status: "inProgress", tool: "read_file", args: JSON.stringify({ path: "src/invalidate.ts" }) },
     ] }] });
     const { container } = render(<ThreadView />);
-    // Only one live indicator is shown while working — never a stacked Activity spinner row above it.
-    expect(container.querySelector(".trace-head")).toBeNull();
-    const working = container.querySelector(".working") as HTMLButtonElement;
-    expect(working).toHaveAttribute("aria-expanded", "false");
-    expect(container.querySelector(".working-label")).toHaveTextContent("I found a stale cache entry.");
-    expect(screen.queryByText("I’ll check how it is invalidated.")).toBeNull();
-    // Opening the single working row reveals both prior work and the live step.
-    fireEvent.click(working);
-    expect(working).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByText("src/cache.ts")).toBeInTheDocument();
-    expect(screen.getByText("src/invalidate.ts")).toBeInTheDocument();
-    fireEvent.click(within(container.querySelector(".working-detail") as HTMLElement).getByRole("button", { name: /I found a stale cache entry/ }));
+    // The updates read in full in the thread, in order, without a click.
+    expect(screen.getByText("I’ll trace how the cache is populated.")).toBeInTheDocument();
     expect(screen.getByText("I’ll check how it is invalidated.")).toBeInTheDocument();
-    // Once a visible answer streams, Activity returns with a static icon (no spinner) above the reply.
+    expect(container.querySelectorAll(".working")).toHaveLength(1);
+    // The status line names what is happening now and holds only that.
+    const working = container.querySelector(".working") as HTMLButtonElement;
+    expect(container.querySelector(".working-label")).toHaveTextContent("Reading invalidate.ts");
+    fireEvent.click(working);
+    expect(within(container.querySelector(".working-detail") as HTMLElement).getByText("src/invalidate.ts")).toBeInTheDocument();
+    expect(within(container.querySelector(".working-detail") as HTMLElement).queryByText(/stale cache entry/)).toBeNull();
+    // A reply streaming in keeps the status line, so it does not leave and come back.
     act(() => useAppStore.setState((state) => ({
       threads: state.threads.map((item) => ({
         ...item,
-        items: [...item.items, { itemId: "reply", kind: "agentMessage", turnId: "t", status: "inProgress", text: "Here is the fix." }],
+        items: [...item.items.map((entry) => entry.itemId === "test" ? { ...entry, status: "completed" } : entry), { itemId: "reply", kind: "agentMessage", turnId: "t", status: "inProgress", text: "Here is the fix." }],
       })),
     })));
-    const traceHead = container.querySelector(".trace-head");
-    expect(traceHead).not.toBeNull();
-    expect(traceHead?.querySelector(".spin")).toBeNull();
+    expect(container.querySelectorAll(".working")).toHaveLength(1);
+    expect(container.querySelector(".working-label")).toHaveTextContent("Responding");
+    expect(screen.getByText("I found a stale cache entry.")).toBeInTheDocument();
   });
 
   it("keeps a stopped checklist through a quick follow-up, then drops it once a second planned task writes its own", () => {
@@ -98,8 +94,10 @@ describe("thread layout", () => {
       { ...quick, itemId: "second-user", turnId: "second", text: "Next task" },
       { itemId: "second:checklist", turnId: "second", kind: "taskChecklist", status: "inProgress", plan: [{ id: "x", text: "Document", status: "inProgress" }] },
     ] }] }));
-    expect(screen.queryByRole("region", { name: "Plan" })).toBeNull();
-    expect(within(screen.getByRole("region", { name: "Task checklist" })).getByText("Document")).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Task checklist" })).toBeNull();
+    const latest = screen.getByRole("region", { name: "Plan" });
+    expect(latest.closest("[data-run]")).toHaveAttribute("data-run", "second");
+    expect(within(latest).getByText("Document")).toBeInTheDocument();
     expect(original.isConnected).toBe(false);
   });
 
@@ -118,23 +116,6 @@ describe("thread layout", () => {
     expect(closeSideChat).toHaveBeenCalledWith("s1");
   });
 
-  it("closes the checklist panel on Escape and outside clicks without stopping the turn", () => {
-    const stopTurn = vi.fn(async () => {});
-    seedStore({ stopTurn });
-    render(<ThreadView />);
-    const trigger = screen.getByRole("button", { name: "Plan: 0 of 1 completed" });
-    fireEvent.click(trigger);
-    fireEvent.pointerDown(document.body);
-    expect(trigger).toHaveAttribute("aria-expanded", "false");
-
-    fireEvent.click(trigger);
-    const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
-    act(() => { document.body.dispatchEvent(escape); });
-    expect(escape.defaultPrevented).toBe(true);
-    expect(trigger).toHaveAttribute("aria-expanded", "false");
-    expect(stopTurn).not.toHaveBeenCalled();
-    expect(screen.getByRole("region", { name: "Task checklist" })).toBeInTheDocument();
-  });
   it("places Jump to latest above the composer and jumps to the end", () => {
     render(<ThreadView />);
     const scroller = screen.getByRole("region", { name: "Thread messages" });
@@ -527,9 +508,8 @@ describe("live token speed", () => {
     });
 
     render(<ThreadView />);
-    const speed = screen.getByText("~25 tok/s");
-    expect(speed.closest(".msg.agent")).not.toBeNull();
-    expect(speed).toHaveAttribute("title", expect.stringContaining("no provider or CLI usage data"));
+    // While the turn runs, the rate sits with the live status line beneath the reply.
+    expect(document.querySelector(".working-meta")).toHaveTextContent("~25 tok/s");
   });
 });
 

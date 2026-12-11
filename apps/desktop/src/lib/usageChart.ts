@@ -352,6 +352,28 @@ export function computeTokenEconomy(slices: readonly UsageSlice[]): TokenEconomy
   };
 }
 
+export function buildUsageActivity(slices: readonly UsageSlice[], now: Date, range: TelemetryRange) {
+  const daysPerPeriod = range > 30 ? 7 : 1;
+  const firstPeriodDays = range % daysPerPeriod || daysPerPeriod;
+  const start = addDays(now, 1 - range);
+  const byDay = new Map<number, { turns: number; tokens: number; estimated: boolean }>();
+  const periods = Array.from({ length: Math.ceil(range / daysPerPeriod) }, (_, index) => {
+    const offset = index === 0 ? 0 : firstPeriodDays + (index - 1) * daysPerPeriod;
+    const length = index === 0 ? firstPeriodDays : daysPerPeriod;
+    const period = { from: addDays(start, offset), through: addDays(start, offset + length - 1), turns: 0, tokens: 0, estimated: false };
+    for (let day = 0; day < length; day += 1) byDay.set(addDays(start, offset + day).getTime(), period);
+    return period;
+  });
+  for (const slice of slices) {
+    const period = byDay.get(startOfDay(new Date(slice.at)).getTime());
+    if (!period || slice.at > now.getTime()) continue;
+    period.turns += slice.turns;
+    period.tokens += tokensOf(slice);
+    period.estimated ||= slice.estimatedTurns > 0;
+  }
+  return { periods, unit: daysPerPeriod === 1 ? "day" : "week" };
+}
+
 export type SkylineStack = { modelId: string; label: string; slot: number; tokens: number };
 export type SkylineBar = {
   key: string;

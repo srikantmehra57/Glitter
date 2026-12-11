@@ -99,11 +99,12 @@ Use this checklist to pick up and redesign the remaining parts of Glitter cleanl
   - Keep `.dock`'s outer `border-left: 1px solid var(--border)` quiet structural pane split (matching the app's flush pane geometry).
 
 #### 3. Usage & Extensions Views
-- **Files**: `UsageView.tsx`, `ExtensionsView.tsx`, `ExtensionsStore.tsx`, `PluginLibrary.tsx`, `ExtensionThumb.tsx`
-- **Styles**: `styles.css` (`/* Usage */`, `/* Extensions */`, lines ~1121–1670)
-- **Redesign goals**:
-  - Replace outlined stat boxes, chart wrappers, and extension discover cards with soft `--tone-fill` cards, borderless tonal pills/tags, and `--tone-fill-band` card footers.
-  - Remove redundant inner boxes around `ExtensionThumb` and usage trajectory steps; unify tab strips and filters with the calm tonal active fill.
+- **Usage** leads with activity, estimated spend and a filterable breakdown.
+  The panels use tonal fills, the trend uses one series color, and Recent
+  turns opens on demand. See the [Usage design](docs/DESIGN_SYSTEM.md).
+- **Extensions** retains the roadmap for soft `--chat-fill` cards, tonal
+  pills and active fills. Keep the store, Sources, and Installed in the
+  same visual language.
 
 #### 4. Topbar, Work Location, Turn Rail, Terminal, Browser & Onboarding
 - **Files**: `WorkLocation.tsx`, `TurnRail.tsx`, `TerminalPane.tsx`, `BrowserPane.tsx`, `Onboarding.tsx`

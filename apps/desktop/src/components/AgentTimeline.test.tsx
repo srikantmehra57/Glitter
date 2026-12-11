@@ -322,7 +322,6 @@ describe("AgentTimeline", () => {
       item({ kind: "agentMessage", turnId: "a", text: "Finished" }),
     ] }));
     const card = screen.getByRole("region", { name: "Plan" });
-    fireEvent.click(document.querySelector(".trace-head")!);
     const before = screen.getByText("Inspecting first");
     const after = screen.getByText("Checking the change");
     expect(before.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -609,30 +608,31 @@ describe("AgentTimeline", () => {
     expect(screen.queryByText(/Changed 0 files/)).toBeNull();
   });
 
-  it("folds a live turn's work into one Activity row, and keeps it folded once the turn settles", () => {
+  it("keeps a live turn's updates in place as prose, and leaves them there once the turn settles", () => {
     const items = [
       item({ itemId: "u1", kind: "userMessage", turnId: "t1", text: "Fix the flaky login test" }),
       item({ itemId: "m1", kind: "agentMessage", turnId: "t1", text: "Reading the guide first" }),
       item({ itemId: "c1", tool: "read_file", turnId: "t1", args: JSON.stringify({ path: "src/a.ts" }), durationMs: 2000 }),
       item({ itemId: "m2", kind: "agentMessage", turnId: "t1", text: "Found the race" }),
     ];
-    const view = mount(thread({ status: "running", activeTurnId: "t1", items }));
-    expect(screen.queryByText("Reading the guide first")).toBeNull();
-    expect(document.querySelector(".trace-head")).not.toBeNull();
+    const live = thread({ status: "running", activeTurnId: "t1", items });
+    seedStore({ threads: [live], selectedSessionId: live.sessionId });
+    const view = render(<AgentTimeline thread={live} hideActiveTrace />);
+    // Every update reads as prose where it was written; none is the answer yet.
+    expect(screen.getByText("Reading the guide first").closest(".msg.agent.note")).not.toBeNull();
+    expect(screen.getByText("Found the race").closest(".msg.agent.note")).not.toBeNull();
+    expect(screen.queryByRole("article", { name: "Agent reply" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Worked for/ })).toBeNull();
     expect(screen.queryByTestId("agent-mark")).toBeNull();
-    fireEvent.click(document.querySelector(".trace-head")!);
-    expect(screen.getByText("Reading the guide first").closest(".trace-note")).not.toBeNull();
     view.unmount();
     mount(thread({ lastTurnId: "t1", lastOutcome: "completed", items }));
-    expect(screen.queryByText("Reading the guide first")).toBeNull();
-    expect(screen.getByText("Found the race").closest(".msg.agent")).not.toBeNull();
-    const fold = screen.getByRole("button", { name: /Worked for/ });
-    expect(fold).toHaveAttribute("data-holds", "m1");
-    fireEvent.click(fold);
-    expect(screen.getByText("Reading the guide first")).toBeInTheDocument();
+    // Settled, the updates stay put and the last message becomes the answer.
+    expect(screen.getByText("Reading the guide first").closest(".msg.agent.note")).not.toBeNull();
+    expect(screen.getByText("Found the race").closest("article")).toHaveAccessibleName("Agent reply");
+    expect(screen.queryByRole("button", { name: /Worked for/ })).toBeNull();
   });
 
-  it("draws no note row for a whitespace-only message between tool calls", () => {
+  it("draws nothing for a whitespace-only message between tool calls", () => {
     const items = [
       item({ itemId: "u1", kind: "userMessage", turnId: "t1", text: "How much of the plan is done?" }),
       item({ itemId: "m1", kind: "agentMessage", turnId: "t1", text: "I'll look for the plan." }),
@@ -647,15 +647,15 @@ describe("AgentTimeline", () => {
     expect(document.querySelector('[data-item="m1"]')).not.toBeNull();
     expect(document.querySelector('[data-item="m2"]')).toBeNull();
     expect(document.querySelector('[data-item="m3"]')).toBeNull();
-    expect(document.querySelectorAll(".trace-note")).toHaveLength(1);
+    expect(document.querySelectorAll(".msg.agent.note")).toHaveLength(1);
     view.unmount();
     // Settled, a trailing blank message is not taken for the answer either.
     mount(thread({ lastTurnId: "t1", lastOutcome: "completed", items }));
     expect(document.querySelector('[data-item="m3"]')).toBeNull();
-    expect(Array.from(document.querySelectorAll(".trace-note-summary")).every((node) => node.textContent?.trim())).toBe(true);
+    expect(Array.from(document.querySelectorAll(".msg.agent")).every((node) => node.textContent?.trim())).toBe(true);
   });
 
-  it("keeps every note collapsed until it is opened, including the newest of a live turn", () => {
+  it("adds each update as it lands without redrawing the ones before it", () => {
     const source = (items: TranscriptItem[]) => thread({ status: "running", activeTurnId: "t1", items });
     const first = [
       item({ itemId: "u1", kind: "userMessage", turnId: "t1", text: "Fix the flaky login test" }),
@@ -665,23 +665,22 @@ describe("AgentTimeline", () => {
       item({ itemId: "c2", tool: "read_file", turnId: "t1", args: "{}" }),
     ];
     const note = (id: string) => document.querySelector(`[data-item="${id}"]`) as HTMLElement;
-    const expanded = (id: string) => note(id)?.querySelector(".trace-note-head")?.getAttribute("aria-expanded");
-    const view = mount(source(first));
-    fireEvent.click(document.querySelector(".trace-head")!);
-    expect(expanded("m1")).toBe("false");
-    expect(expanded("m2"), "the newest note stays one line").toBe("false");
-    expect(screen.queryByText("It is in the refresh path.")).toBeNull();
-    fireEvent.click(within(note("m2")).getByRole("button"));
-    expect(expanded("m2")).toBe("true");
+    const live = source(first);
+    seedStore({ threads: [live], selectedSessionId: live.sessionId });
+    const view = render(<AgentTimeline thread={live} hideActiveTrace />);
+    // An update shows in full with no click; the step in progress is the status line's.
     expect(screen.getByText("It is in the refresh path.")).toBeInTheDocument();
+    expect(note("c2")).toBeNull();
+    const before = { m1: note("m1"), m2: note("m2") };
     const next = source([...first,
       item({ itemId: "m3", kind: "agentMessage", turnId: "t1", text: "Applying the fix" }),
       item({ itemId: "c3", tool: "edit_file", turnId: "t1", args: JSON.stringify({ path: "src/a.ts" }) }),
     ]);
     seedStore({ threads: [next], selectedSessionId: next.sessionId });
-    view.rerender(<AgentTimeline thread={next} />);
-    expect(expanded("m3"), "a new note starts folded").toBe("false");
-    expect(expanded("m2"), "a note the reader opened").toBe("true");
+    view.rerender(<AgentTimeline thread={next} hideActiveTrace />);
+    expect(screen.getByText("Applying the fix")).toBeInTheDocument();
+    expect(note("m1"), "an earlier update keeps its node").toBe(before.m1);
+    expect(note("m2"), "an earlier update keeps its node").toBe(before.m2);
   });
 
   it("labels an in-progress tool call as Running", () => {
@@ -713,8 +712,6 @@ describe("AgentTimeline", () => {
         item({ itemId: "x1", tool: "grep", turnId: "t1", status: "inProgress", args: JSON.stringify({ pattern: "later" }) }),
       ],
     }));
-    expect(screen.queryByRole("button", { name: /Ran 2 tools/ })).toBeNull();
-    fireEvent.click(document.querySelector(".trace-head")!);
     const head = screen.getByRole("button", { name: /Ran 2 tools/ });
     expect(head).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByText("src/a.ts")).toBeNull();
@@ -736,10 +733,8 @@ describe("AgentTimeline", () => {
         item({ itemId: "x1", tool: "grep", turnId: "t1", status: "inProgress", args: JSON.stringify({ pattern: "later" }) }),
       ],
     }));
-    expect(screen.getByText("1 failure")).toBeInTheDocument();
-    fireEvent.click(document.querySelector(".trace-head")!);
     const head = screen.getByRole("button", { name: /Ran 2 tools/ });
-    expect(screen.getAllByText("1 failure")).toHaveLength(2);
+    expect(within(head).getByText("1 failure")).toBeInTheDocument();
     expect(head).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByText("npm test")).toBeNull();
     await userEvent.setup().click(head);

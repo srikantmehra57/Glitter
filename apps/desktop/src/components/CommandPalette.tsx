@@ -1,11 +1,12 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { Archive, ArrowDown, ArrowUp, Bell, CornerDownLeft, Keyboard, Cpu, FileText, FolderOpen, Gauge, History, Info, MessageSquare, Minimize2, Monitor, Moon, Pencil, Play, RotateCcw, ShieldCheck, Square, Sun, TextCursorInput } from "lucide-react";
-import { ComposeGlyph, PanelGlyph, SearchGlyph, SettingsGlyph, SidebarGlyph, TerminalGlyph } from "./Glyph";
+import { ComposeGlyph, EnhanceGlyph, HandoffGlyph, PanelGlyph, SearchGlyph, SettingsGlyph, SidebarGlyph, TerminalGlyph } from "./Glyph";
 import { useShallow } from "zustand/react/shallow";
 import { runBuiltinCommand, shortcutText } from "../lib/commands";
 import { availableBuiltins } from "../lib/composerText";
 import { afterDialogRestore, closeDialog, rememberDialogFocus } from "../lib/dialogFocus";
 import { fuzzyScore } from "../lib/fuzzy";
+import { enhanceDraft, openHandoff } from "../lib/handoff";
 import { needsAttention, threadMatches } from "../lib/format";
 import { paletteRows, type PaletteItem } from "../lib/palette";
 import { currentThread, currentWorkspace, useAppStore } from "../lib/store";
@@ -40,6 +41,7 @@ export function CommandPalette() {
     workspaces: state.workspaces,
     selectedWorkspaceId: state.selectedWorkspaceId,
     drafts: state.drafts,
+    composer: state.composer,
     preview: state.preview,
     theme: state.theme,
     shortcutOverrides: state.shortcutOverrides,
@@ -91,6 +93,8 @@ export function CommandPalette() {
       { id: "effort", label: "Set reasoning effort", icon: <Gauge size={14} />, shortcut: shortcutText("effort"), hidden: !workspace, defer: true, run: act("effort") },
       { id: "permissions", label: "Change permissions", icon: <ShieldCheck size={14} />, shortcut: shortcutText("permissions"), keywords: "approval mode", hidden: !workspace || !builtin.has("permissions"), defer: true, run: act("permissions") },
       { id: "compact", label: "Compact thread", icon: <Minimize2 size={14} />, keywords: "context", hidden: !builtin.has("compact") || thread?.status === "running", run: act("compact") },
+      { id: "enhance", label: "Enhance prompt", icon: <EnhanceGlyph size={14} />, shortcut: shortcutText("enhance"), keywords: "rewrite detailed draft", hidden: !workspace || !s.composer.trim(), defer: true, run: () => void enhanceDraft() },
+      { id: "handoff", label: "Hand off to a new thread", icon: <HandoffGlyph size={14} />, keywords: "brief new thread context handoff", hidden: !thread || Boolean(thread.sideChat), defer: true, run: () => void openHandoff() },
       { id: "rename", label: "Rename thread", icon: <Pencil size={14} />, hidden: !builtin.has("rename"), defer: true, run: act("rename") },
       { id: "status", label: "Thread status", icon: <Info size={14} />, keywords: "context usage session id", hidden: !builtin.has("status"), defer: true, run: act("status") },
       { id: "archive", label: "Archive thread", icon: <Archive size={14} />, shortcut: shortcutText("archive"), hidden: !thread, run: () => { if (thread) s.archiveThread(thread.sessionId); } },

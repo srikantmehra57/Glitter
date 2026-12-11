@@ -97,6 +97,18 @@ export const MentionGlyph = glyph("mention", <>
   <path d="M10.35 5.9v2.95a1.75 1.75 0 0 0 3.5 0V8a5.85 5.85 0 1 0-2.3 4.65" />
 </>);
 
+/** Enhance: a draft's lines growing longer, and the stroke that opens them out. */
+export const EnhanceGlyph = glyph("enhance", <>
+  <path d="M2.75 4.5h4.25M2.75 8.25h7M2.75 12h10.5" />
+  <path d="m10.25 5.75 3-3M10.9 2.75h2.35V5.1" />
+</>);
+
+/** Hand off: a slab, and the stroke that leaves it for a new one. */
+export const HandoffGlyph = glyph("handoff", <>
+  <path d="M7.25 2.75h-2.5a2 2 0 0 0-2 2v6.5a2 2 0 0 0 2 2h6.5a2 2 0 0 0 2-2v-2.5" />
+  <path d="M7.5 8.5 13.25 2.75M9.6 2.75h3.65V6.4" />
+</>);
+
 /** Send: one stroke rising. */
 export const SendGlyph = glyph("send", <path d="M8 12.75V3.5M4 7.4 8 3.4l4 4" />, 1.75);
 

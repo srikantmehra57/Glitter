@@ -7,41 +7,45 @@ only; their copy is not product copy.
 
 ## Mark and wordmark
 
-`glitter-mark.svg` is the editable source of the Glitter mark: The Obsidian Monolith,
-a standalone, non-alphabetical geometric emblem inspired by precision luxury hardware
-(Teenage Engineering meets Apple Pro industrial design). Geometry (viewBox 64):
+`glitter-mark.svg` is the editable vector source of the Glitter mark — the
+**Machined Seam Chassis**, a non-alphabetical geometric emblem uniting the
+desktop app's **Seam** visual language with its built-in **Harness** agent.
+Geometry (viewBox 64):
 
-- Left Monolith Slab (faceted titanium/obsidian): Chamfered prism wing spanning
-  (14, 18) to (28, 57), rendered in deep space-titanium and obsidian gradients
-  (#5A5A66 → #363640 → #202026 → #141418) with specular rim chamfer highlights.
-- Right Monolith Slab (faceted smoky obsidian): Symmetrical chamfered wing spanning
-  (36, 7) to (50, 46) in warm smoky obsidian tones (#463E36 → #2D2520 → #140F0D)
-  catching amber edge bounce light.
-- Fissure Chamfer Lips: Recessed bevels flanking the central fissure that catch
-  molten incandescent reflections (#FFA826 → #FF7A00 → #D94800).
-- Central Molten Plasma Fissure: A vertical hairline laser channel glowing from
-  pure white to blazing golden amber (#FFF8E7 → #FFD680 → #FFA019 → #FF6A00),
-  anchored by a central concentrated spark node at (32, 32).
-- Ambient Plasma Radiance: 26px radial caustic glow (#FF9E1A at 45% falling off to
-  transparent) delivering rich optical presence across light and dark surfaces.
+- Twin Warm Obsidian Slabs: Symmetrical 45-degree chamfered monolith halves
+  spanning `(7, 17.5)` to `(29.6, 56)` and `(34.4, 8)` to `(57, 46.5)` in warm
+  matte obsidian gradients (`#4F4942 → #2F2C28 → #1A1816 → #0F0E0C`) with a
+  restrained warm top chamfer highlight (`#FFF5E6`).
+- Stepped Inner Harness Rails: Recessed inner shoulders flanking the central
+  cleft that evoke a precision clamping chassis channeling the agent's live
+  execution spine, catching subtle champagne-gold bounce light (`#D9B26A → #F3DEAE`).
+- Central Molten Champagne-Gold Seam: A vertical hairline channel at `x = 32`
+  in the brand's Ember gold ladder (`#B9772A → #D9B26A → #FFF8E6`) with a soft
+  radial midpoint glow — matching `.agent-mark.harness` and `.boot-mark` without
+  neon orange or decorative sparkles.
 
-The mark reads cleanly at 16–36px in the interface beside “Glitter” (17px,
-weight 600, -0.03em tracking) and scales up to 1024px for macOS dock and App Store tiles.
-Avoid decorative glyph substitutes.
+The vector mark reads cleanly at 15–44px in the interface beside “Glitter”
+(17px, weight 600, -0.03em tracking) and as the browser favicon. Avoid
+decorative glyph substitutes.
 
 ## Icon generation
 
-Run `npm run icons` after editing the vector source. `scripts/generate-icons.mjs`
-copies the mark to `apps/desktop/public/spark.svg` and
-`apps/website/public/spark.svg`, then embeds the mark's inner SVG (with unique
-gradient ids) at 0.75 scale on a rounded `rx=14` tile:
+Run `npm run icons` after editing the vector mark or master artwork.
+`scripts/generate-icons.mjs`:
 
-- `glitter-icon-light.svg` — frosted silver tile (#F8F8FA → #DCDCE2, specular rim highlight)
-- `glitter-icon-dark.svg` — space-black brushed titanium tile (#24242C → #121216, specular rim highlight)
-
-It writes 1024px `glitter-light.png` / `glitter-dark.png` into
-`apps/desktop/src-tauri/icons/` and regenerates all native icon formats with
-`tauri icon` using the dark titanium tile for macOS Dock.
+1. Copies `docs/brand/glitter-mark.svg` to `apps/desktop/public/spark.svg` and
+   `apps/website/public/spark.svg`.
+2. Writes matching vector tile previews (`glitter-icon-light.svg` on warm
+   Travertine `#F8F6F1 → #E4DFD6`, `glitter-icon-dark.svg` on matte warm
+   Obsidian `#1B1917 → #0A0908`) clipped to an Apple-style continuous squircle.
+3. Composites the 1024px high-craft master renders
+   `docs/brand/glitter-icon-dark-source.png` and
+   `docs/brand/glitter-icon-light-source.png` with the continuous squircle alpha
+   mask and a subtle top specular rim bevel to produce
+   `apps/desktop/src-tauri/icons/glitter-dark.png` and `glitter-light.png`
+   (loaded by `app_icon.rs` to follow macOS Dark and Light appearance).
+4. Runs `tauri icon` on `apps/desktop/src-tauri/icons/glitter-dark.png` to
+   regenerate `icon.icns`, `icon.ico`, and all native bundle PNG sizes.
 
 ## EmberTiles artwork
 

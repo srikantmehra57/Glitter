@@ -91,7 +91,10 @@ with no real account or API key. It checks delegated approval, bridge-to-CLI
 writer handoff, transcript pagination against the JSON export, a fork at a
 conversation boundary, permanent deletion of parent and child logs, cold index
 recovery without resurrecting deleted threads, shell state across turns and on
-reopen, and non-fatal post-tool hooks with bounded model-visible output. It
+reopen, non-fatal post-tool hooks with bounded model-visible output, CLI
+rename/pin/fork/export/delete of threads the bridge shares (with no provider
+call), and that a CLI resume from another folder inherits neither that folder's
+allow rules nor its trust. It
 only damages an index it created itself and does not drive the desktop.
 `npm run verify` separately checks native capture and rewind against the real
 bridge through Tauri's headless test runtime.

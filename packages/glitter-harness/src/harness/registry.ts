@@ -110,7 +110,7 @@ export class ExtensionRegistry {
    * a turn never mixes old and new state. Throws on a duplicate tool name, an
    * unknown profile, or a profile naming a tool this turn does not have.
    */
-  snapshot(context: TurnContext, profileId?: string): TurnContributions {
+  snapshot(context: TurnContext, profileId?: string, toolNames?: readonly string[]): TurnContributions {
     // One object per turn. A factory that keys state by the context must see
     // the same object later in hooks; passing the caller's object to factories
     // and a copy as `turn.context` would split that identity.
@@ -132,7 +132,21 @@ export class ExtensionRegistry {
       }
     }
     let tools = all;
-    if (profileId !== undefined) {
+    if (toolNames !== undefined) {
+      // An explicit narrowed list (a custom agent's stamped tools, D4.17):
+      // same optional-`?` semantics as a named profile, no name lookup.
+      tools = new Map();
+      for (const entry of toolNames) {
+        const optional = entry.endsWith("?");
+        const name = optional ? entry.slice(0, -1) : entry;
+        const definition = all.get(name);
+        if (!definition) {
+          if (optional) continue;
+          throw new Error(`Tool list names ${name}, which this turn does not have.`);
+        }
+        tools.set(name, definition);
+      }
+    } else if (profileId !== undefined) {
       const names = extensions.find((extension) => extension.profiles && Object.hasOwn(extension.profiles, profileId))?.profiles?.[profileId];
       if (!names) throw new Error(`Unknown tool profile: ${profileId}.`);
       tools = new Map();

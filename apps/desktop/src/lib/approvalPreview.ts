@@ -8,9 +8,10 @@ export type ApprovalPreview =
   | { kind: "replace"; path?: string; before: string; after: string }
   | { kind: "patch"; diff: string }
   | { kind: "write"; path?: string; content: string }
+  | { kind: "notebook"; path?: string; operation: string; index?: number; cellType?: string; source: string }
   | null;
 
-const WRITE_TOOLS = new Set(["edit_file", "str_replace", "apply_patch", "write_file", "write", "edit"]);
+const WRITE_TOOLS = new Set(["edit_file", "str_replace", "apply_patch", "write_file", "write", "edit", "notebook"]);
 const REPLACE_KEYS: Array<[string, string]> = [["old_string", "new_string"], ["oldText", "newText"], ["old", "new"], ["before", "after"]];
 const PATCH_KEYS = ["patch", "diff"];
 const CONTENT_KEYS = ["content", "text", "contents"];
@@ -36,6 +37,13 @@ export function approvalPreview(toolName: string, rawArgs?: string): ApprovalPre
     const before = args[beforeKey];
     const after = args[afterKey];
     if (typeof before === "string" && typeof after === "string") return { kind: "replace", path, before, after };
+  }
+  if (tool === "notebook") {
+    const operation = typeof args.operation === "string" ? args.operation : "";
+    const index = typeof args.index === "number" && Number.isInteger(args.index) ? args.index : undefined;
+    const cellType = typeof args.cell_type === "string" ? args.cell_type : undefined;
+    const source = typeof args.source === "string" ? args.source : "";
+    return { kind: "notebook", path, operation, index, cellType, source };
   }
   const patch = firstString(args, PATCH_KEYS);
   if (patch) return { kind: "patch", diff: patch };

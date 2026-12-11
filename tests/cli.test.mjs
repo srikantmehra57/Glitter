@@ -23,21 +23,22 @@ after(() => rm(temporary, { recursive: true, force: true }));
 const entry = join(temporary, 'units.ts');
 await writeFile(entry, `
 export { parseArgs, PERMISSIONS, UsageError } from ${JSON.stringify(resolve('packages/glitter-harness/src/cli/args.ts'))};
-export { envCredentials, keychainCredentials, keychainMcpOAuthTokens, loadCredentials, appDefaults, appDataDir, canonicalWorkspaceRoot, safeBaseUrl } from ${JSON.stringify(resolve('packages/glitter-harness/src/cli/config.ts'))};
+export { envCredentials, keychainCredentials, keychainMcpOAuthTokens, loadCredentials, appDefaults, appDataDir, canonicalWorkspaceRoot, safeBaseUrl, normalizeMcpOAuthCredential, saveKeychainMcpOAuthToken, removeKeychainMcpOAuthToken } from ${JSON.stringify(resolve('packages/glitter-harness/src/cli/config.ts'))};
 export { CliRootPolicy } from ${JSON.stringify(resolve('packages/glitter-harness/src/cli/policy.ts'))};
 export { writeExportFile } from ${JSON.stringify(resolve('packages/glitter-harness/src/cli/export-file.ts'))};
 export { normalizeSettingsPolicy, normalizeProtectedPaths } from ${JSON.stringify(resolve('packages/glitter-harness/src/settings-policy.ts'))};
 export { settingsFields } from ${JSON.stringify(resolve('apps/desktop/src/lib/settingsPersistence.ts'))};
 export { safeText, toolSummary } from ${JSON.stringify(resolve('packages/glitter-harness/src/cli/render.ts'))};
+export { Session } from ${JSON.stringify(resolve('packages/glitter-harness/src/cli.ts'))};
 export { HarnessHost } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/host.ts'))};
 export { SessionStore } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/store.ts'))};
 `);
 const units = join(temporary, 'units.mjs');
 await build({ entryPoints: [entry], bundle: true, platform: 'node', format: 'esm', outfile: units, logLevel: 'silent' });
-const { parseArgs, PERMISSIONS, UsageError, envCredentials, keychainCredentials, keychainMcpOAuthTokens, loadCredentials, appDefaults, appDataDir, canonicalWorkspaceRoot, safeBaseUrl, CliRootPolicy, writeExportFile, normalizeSettingsPolicy, normalizeProtectedPaths, settingsFields, safeText, toolSummary, HarnessHost, SessionStore } = await import(pathToFileURL(units).href);
+const { parseArgs, PERMISSIONS, UsageError, envCredentials, keychainCredentials, keychainMcpOAuthTokens, loadCredentials, appDefaults, appDataDir, canonicalWorkspaceRoot, safeBaseUrl, normalizeMcpOAuthCredential, saveKeychainMcpOAuthToken, removeKeychainMcpOAuthToken, CliRootPolicy, writeExportFile, normalizeSettingsPolicy, normalizeProtectedPaths, settingsFields, safeText, toolSummary, HarnessHost, SessionStore, Session } = await import(pathToFileURL(units).href);
 
 const cli = join(temporary, 'cli.mjs');
-await build({ entryPoints: [resolve('packages/glitter-harness/src/cli.ts')], bundle: true, platform: 'node', format: 'esm', outfile: cli, logLevel: 'silent', define: { __GLITTER_VERSION__: '"9.9.9-test"' } });
+await build({ entryPoints: [resolve('packages/glitter-harness/src/cli-entry.ts')], bundle: true, platform: 'node', format: 'esm', outfile: cli, logLevel: 'silent', define: { __GLITTER_VERSION__: '"9.9.9-test"' } });
 
 /** The app's model library, as Settings → Models would have saved it. */
 await mkdir(join(temporary, 'harness'), { recursive: true });
@@ -114,6 +115,121 @@ test('bad arguments are refused with a reason', () => {
   ]) assert.throws(() => parseArgs(argv), (error) => error instanceof UsageError && reason.test(error.message), argv.join(' '));
 });
 
+test('D3.7.6: answers files only apply to a resumed headless thread', () => {
+  assert.equal(parseArgs(['-p', '-r', 'h-one', '--answers-file', 'answer.json']).answersFile, 'answer.json');
+  for (const argv of [
+    ['--answers-file', 'answer.json'],
+    ['-p', '--answers-file', 'answer.json'],
+    ['-p', '-r', 'h-one', '--answers-file', 'answer.json', 'another prompt'],
+    ['-p', '-r', 'h-one', '--answers-file', 'answer.json', '--mode', 'build'],
+  ]) assert.throws(() => parseArgs(argv), UsageError, argv.join(' '));
+});
+
+test('D3.7.6: image and skill flags are explicit headless inputs', () => {
+  const args = parseArgs(['-p', '--image', 'a.png', '--image=b.jpg', '--skill', 'review', 'Inspect']);
+  assert.deepEqual(args.images, ['a.png', 'b.jpg']);
+  assert.equal(args.skill, 'review');
+  for (const argv of [
+    ['--image', 'a.png'],
+    ['--skill', 'review'],
+    ['-p', '-r', 'h-one', '--answers-file', 'answer.json', '--image', 'a.png'],
+    ['-p', '-r', 'h-one', '--answers-file', 'answer.json', '--skill', 'review'],
+  ]) assert.throws(() => parseArgs(argv), UsageError, argv.join(' '));
+});
+
+function isolatedCliSession(policy, host) {
+  const renderer = { replaying: false, endTurn() {}, item() {} };
+  const session = new Session(renderer, parseArgs([]), policy);
+  session.sessionId = 'h-test-session';
+  session.host = host;
+  return session;
+}
+
+test('D3.7.6: stopping while policy reloads prevents the initial prompt from being sent', async () => {
+  const gate = Promise.withResolvers();
+  let session;
+  let sent = 0;
+  session = isolatedCliSession({ reloadIfChanged: () => gate.promise }, {
+    cancelTurn: async () => ({ status: 'terminal' }),
+    sendTurn: async () => {
+      sent += 1;
+      setImmediate(() => session.event('turnCompleted', { sessionId: session.sessionId, turnId: 'turn-original', outcome: { kind: 'completed', params: { terminal: 'completed' } } }));
+      return { turnId: 'turn-original', disposition: 'started' };
+    },
+  });
+  const running = session.run('Original prompt');
+  await session.cancel();
+  gate.resolve();
+  const end = await running;
+  assert.equal(sent, 0, 'a stopped prompt never reaches the host');
+  assert.equal(end.outcome.params.terminal, 'cancelled');
+});
+
+test('D3.7.6: stopping during policy reload leaves a question unanswered', async () => {
+  const gate = Promise.withResolvers();
+  let responded = 0;
+  const session = isolatedCliSession({ reloadIfChanged: () => gate.promise }, {
+    cancelTurn: async () => ({ status: 'terminal' }),
+    respondUserInput: async () => { responded += 1; return { status: 'accepted' }; },
+  });
+  const answering = session.answer({ userInputId: 'question' }, { action: 'cancel' });
+  await session.cancel();
+  gate.resolve();
+  const end = await answering;
+  assert.equal(responded, 0, 'the stopped answer does not settle the question');
+  assert.equal(end.outcome.params.terminal, 'cancelled');
+});
+
+test('D3.7.6: unqueue during an answer does not consume the answer waiter', async () => {
+  const gate = Promise.withResolvers();
+  const entered = Promise.withResolvers();
+  let session;
+  session = isolatedCliSession({ reloadIfChanged: async () => {} }, {
+    sendTurn: async () => ({ turnId: 'turn-queued', disposition: 'queued' }),
+    unqueueTurn: ({ turnId }) => session.event('turnCompleted', { sessionId: session.sessionId, turnId, outcome: { kind: 'unqueued' } }),
+    respondUserInput: async () => { entered.resolve(); await gate.promise; return { status: 'accepted' }; },
+  });
+  session.event('turnStarted', { sessionId: session.sessionId, turnId: 'turn-current' });
+  await session.followUp('Later', 'queue');
+  const answer = session.answer({ userInputId: 'question' }, { action: 'cancel' });
+  await entered.promise;
+  await session.dropQueuedFollowUps();
+  await new Promise((resolve) => setImmediate(resolve));
+  gate.resolve();
+  assert.equal(await answer, null);
+  const end = await Promise.race([session.nextFollowUp(), new Promise((resolve) => setTimeout(() => resolve('timed out'), 250))]);
+  assert.notEqual(end, 'timed out', 'the queued turn still completes');
+  assert.equal(end.turnId, 'turn-queued');
+  assert.equal(end.outcome.kind, 'unqueued');
+});
+
+test('D3.7.6: a queued message is admitted while a steer is still being saved', async () => {
+  const gate = Promise.withResolvers();
+  const entered = Promise.withResolvers();
+  const calls = [];
+  const session = isolatedCliSession({ reloadIfChanged: async () => {} }, {
+    sendTurn: async (request) => {
+      calls.push(request);
+      if (request.ifBusy === 'steer') { entered.resolve(); await gate.promise; return { turnId: 'turn-current', disposition: 'steered' }; }
+      return { turnId: 'turn-queued', disposition: 'queued' };
+    },
+  });
+  session.event('turnStarted', { sessionId: session.sessionId, turnId: 'turn-current' });
+  const steering = session.followUp('Guidance', 'steer');
+  await entered.promise;
+  const queued = session.followUp('Later', 'queue');
+  try {
+    const result = await Promise.race([queued, new Promise((resolve) => setTimeout(() => resolve('timed out'), 250))]);
+    assert.notEqual(result, 'timed out', 'saving a steer does not block admission of the follow-up');
+    assert.equal(result.disposition, 'queued');
+    assert.deepEqual(calls.map((call) => call.ifBusy), ['steer', 'queue']);
+  } finally {
+    gate.resolve();
+    await steering;
+    await queued.catch(() => {});
+  }
+});
+
 test('environment keys and addresses lay over the app keychain', () => {
   const keychain = JSON.stringify({ anthropic: { key: 'kc-anthropic' }, 'custom-1': { key: 'kc-custom', baseUrl: 'https://llm.example/v1', name: 'Mine', wire: 'openai' } });
   const read = () => keychain;
@@ -140,6 +256,38 @@ test('environment keys and addresses lay over the app keychain', () => {
   assert.deepEqual(keychainMcpOAuthTokens({ keychain: false, platform: 'darwin', read: () => '{}' }), {});
 });
 
+test('D3.7.7: CLI OAuth writes canonicalize, merge with a fresh read, and delete the last entry', () => {
+  let stored = JSON.stringify({
+    'https://other.example/mcp': { accessToken: 'other-token', tokenEndpoint: 'https://auth.example/token' },
+  });
+  const calls = [];
+  const run = (args) => {
+    calls.push(args);
+    if (args[0] === 'find-generic-password') return stored;
+    if (args[0] === 'add-generic-password') stored = args.at(-1);
+    if (args[0] === 'delete-generic-password') stored = '';
+    return '';
+  };
+  const saved = saveKeychainMcpOAuthToken('https://MCP.Example.com:443/v1?ignored=1#fragment', {
+    accessToken: '  fresh-access  ',
+    refreshToken: 'fresh-refresh',
+    tokenEndpoint: 'https://auth.example/token?client=1',
+    authorizationServer: 'https://auth.example/',
+  }, { keychain: true, platform: 'darwin', read: run, run });
+  assert.deepEqual(Object.keys(saved).sort(), ['https://mcp.example.com/v1', 'https://other.example/mcp'], 'the write merges into the freshly read document');
+  assert.equal(JSON.parse(stored)['https://mcp.example.com/v1'].accessToken, 'fresh-access');
+  assert.equal(JSON.parse(stored)['https://mcp.example.com/v1'].tokenEndpoint, 'https://auth.example/token?client=1');
+  assert.equal(calls.some((args) => args[0] === 'add-generic-password' && args.includes('-U')), true, 'security updates an existing generic-password item');
+  const afterOther = removeKeychainMcpOAuthToken('https://OTHER.example/mcp#ignored', { keychain: true, platform: 'darwin', read: run, run });
+  assert.deepEqual(Object.keys(afterOther), ['https://mcp.example.com/v1']);
+  const empty = removeKeychainMcpOAuthToken('https://mcp.example.com/v1', { keychain: true, platform: 'darwin', read: run, run });
+  assert.deepEqual(empty, {});
+  assert.equal(stored, '', 'removing the last token deletes the keychain entry');
+  assert.equal(calls.some((args) => args[0] === 'delete-generic-password'), true);
+  assert.throws(() => normalizeMcpOAuthCredential('http://remote.example/mcp', { accessToken: 'x', tokenEndpoint: 'https://auth.example/token' }), /requires https/);
+  assert.throws(() => normalizeMcpOAuthCredential('https://mcp.example/mcp', { accessToken: ' ', tokenEndpoint: 'https://auth.example/token' }), /access token/);
+});
+
 test('a provider address must be https, or http on this machine', () => {
   assert.equal(safeBaseUrl('https://api.example.com/v1/'), 'https://api.example.com/v1');
   assert.equal(safeBaseUrl('http://localhost:1234/v1'), 'http://localhost:1234/v1');
@@ -163,6 +311,32 @@ test('app defaults come from the app settings file, and unusable ones are droppe
   assert.deepEqual(appDefaults(file).diagnostics, { enabled: true, rules: [{ extensions: ['.ts'], command: 'tsc' }] }, 'the CLI reads the same post-edit diagnostics');
   await writeFile(file, JSON.stringify({ settings: { harnessDiagnostics: { enabled: false, rules: [{ extensions: ['.ts'], command: 'tsc' }] } } }));
   assert.equal(appDefaults(file).diagnostics, undefined, 'a disabled diagnostics setting is not applied');
+  await writeFile(file, JSON.stringify({ settings: {
+    orchestratorEnabled: true,
+    orchestratorGoal: 'output',
+    orchestratorModels: {
+      lead: { modelId: 'anthropic/claude-lead', providerId: 'anthropic' },
+      builder: { modelId: 'openai/gpt-builder' },
+      small: { modelId: 'x'.repeat(601) },
+      router: { modelId: 'google/gemini-router', providerId: 'google' },
+    },
+  } }));
+  assert.deepEqual(appDefaults(file).orchestrator, {
+    goal: 'output',
+    models: {
+      lead: { modelId: 'anthropic/claude-lead', providerId: 'anthropic' },
+      builder: { modelId: 'openai/gpt-builder' },
+      small: { modelId: 'openai/gpt-builder' },
+      router: { modelId: 'google/gemini-router', providerId: 'google' },
+    },
+  }, 'persisted defaults resolve Small-task from Builder like the app');
+  await disableOrchestrator(file);
+  assert.equal(appDefaults(file).orchestrator, undefined, 'a disabled Orchestrator default is never applied implicitly');
+  async function disableOrchestrator(path) {
+    const parsed = JSON.parse(await readFile(path, 'utf8'));
+    parsed.settings.orchestratorEnabled = false;
+    await writeFile(path, JSON.stringify(parsed));
+  }
   assert.equal(appDataDir('/Users/me', 'darwin'), '/Users/me/Library/Application Support/com.glitter.desktop');
 });
 
@@ -796,14 +970,16 @@ async function provider(script) {
   const server = createServer((request, response) => {
     let body = '';
     request.on('data', (chunk) => { body += chunk; });
-    request.on('end', () => {
+    request.on('end', async () => {
       if (request.url.startsWith('/v1/models')) {
         response.setHeader('content-type', 'application/json');
         response.end(JSON.stringify({ data: [{ id: 'claude-test', display_name: 'Claude Test' }] }));
         return;
       }
       requests.push(JSON.parse(body));
-      const reply = script[requests.length - 1] ?? text('No more replies.');
+      const scripted = script[requests.length - 1] ?? text('No more replies.');
+      const reply = typeof scripted === 'function' ? await scripted() : scripted;
+      if (response.destroyed) return;
       response.setHeader('content-type', 'text/event-stream');
       response.end(reply);
     });
@@ -889,8 +1065,46 @@ async function spawnCli(args, { url, cwd, env = {} }) {
   child.stdout.on('data', (chunk) => { state.stdout += chunk; });
   child.stderr.on('data', (chunk) => { state.stderr += chunk; });
   const timer = setTimeout(() => child.kill('SIGKILL'), 30_000);
-  const closed = new Promise((done) => child.on('close', done));
+  const closed = new Promise((done) => child.on('close', (code) => { clearTimeout(timer); done(code); }));
   return { child, state, closed, finish: async () => { clearTimeout(timer); return closed; } };
+}
+
+/** A real terminal for readline and Ctrl+C behavior on macOS. */
+async function spawnTtyCli(args, { url, cwd }) {
+  const home = await mkdtemp(join(temporary, 'tty-home-'));
+  const pty = `
+import os, pty, select, sys
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp(sys.argv[1], sys.argv[1:])
+inputs = [0, fd]
+while True:
+    readable, _, _ = select.select(inputs, [], [])
+    if fd in readable:
+        try: data = os.read(fd, 65536)
+        except OSError: break
+        if not data: break
+        os.write(1, data)
+    if 0 in readable:
+        data = os.read(0, 65536)
+        if data: os.write(fd, data)
+        else: inputs.remove(0)
+_, status = os.waitpid(pid, 0)
+sys.exit(os.waitstatus_to_exitcode(status))
+`;
+  const child = spawn('/usr/bin/python3', ['-c', pty, process.execPath, cli, '--no-keychain', ...args], {
+    cwd,
+    env: { PATH: process.env.PATH, HOME: home, TERM: 'dumb', NO_COLOR: '1', GLITTER_HARNESS_DIR: join(temporary, 'harness'), ANTHROPIC_API_KEY: 'sk-ant-test', ANTHROPIC_BASE_URL: url },
+    detached: true,
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  const state = { stdout: '', stderr: '' };
+  child.stdout.on('data', (chunk) => { state.stdout += chunk; });
+  child.stderr.on('data', (chunk) => { state.stderr += chunk; });
+  const kill = () => { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* exited */ } };
+  const timer = setTimeout(kill, 30_000);
+  const closed = new Promise((resolve) => child.on('close', (code) => { clearTimeout(timer); resolve(code); }));
+  return { child, state, closed, kill };
 }
 
 async function waitForText(read, pattern) {
@@ -935,6 +1149,195 @@ test('a headless run denies a step that needs approval and says so', async () =>
   assert.match(denial, /denied|rejected|declined/i, 'the model is told the step was refused');
 });
 
+test('D3.7.6: a saved full-access default cannot authorize headless tools without the explicit flag', async () => {
+  const api = await provider([
+    tool('implicit-access', 'bash', { command: 'touch implicit-access.txt' }), text('First done.'),
+    tool('explicit-access', 'bash', { command: 'touch explicit-access.txt' }), text('Second done.'),
+  ]);
+  const cwd = await project();
+  const home = await appSettings({ defaultApprovalMode: 'allowAll' });
+  const implicit = await run(['-p', 'Make the first file'], { url: api.url, cwd, env: { HOME: home } });
+  assert.equal(implicit.code, 0, implicit.stderr);
+  assert.equal(existsSync(join(cwd, 'implicit-access.txt')), false, 'a saved app default is not an explicit CLI grant');
+  assert.match(implicit.stderr, /Denied bash/);
+  const explicit = await run(['-p', '--permission-mode', 'full-access', 'Make the second file'], { url: api.url, cwd, env: { HOME: home } });
+  assert.equal(explicit.code, 0, explicit.stderr);
+  assert.equal(existsSync(join(cwd, 'explicit-access.txt')), true, 'an explicit full-access flag retains its documented behavior');
+});
+
+test('D3.7.6: headless answers resume only their pending question and never approve a tool', async () => {
+  const api = await provider([
+    tool('ask-one', 'ask_user', { questions: [{ header: 'Database', question: 'Which database?', options: [{ label: 'Postgres' }, { label: 'SQLite' }] }] }),
+    tool('write-one', 'bash', { command: 'touch answer-must-not-approve.txt' }),
+    text('Finished after the refusal.'),
+  ]);
+  const cwd = await project();
+  const first = await run(['-p', 'Choose a database', '--output-format', 'json'], { url: api.url, cwd });
+  assert.equal(first.code, 0, first.stderr);
+  const pending = JSON.parse(first.stdout);
+  assert.equal(pending.questions.length, 1);
+  const request = pending.questions[0];
+  const answer = { sessionId: pending.sessionId, userInputId: request.userInputId, response: { action: 'answer', answers: [{ questionId: 'q1', selectedLabel: 'Postgres' }] } };
+  const file = join(cwd, 'answer.json');
+  const invalid = [
+    { ...answer, sessionId: 'h-other' },
+    { ...answer, userInputId: 'stale' },
+    { ...answer, response: { action: 'answer', answers: [{ questionId: 'q1', selectedLabel: 'Mongo' }] } },
+    { ...answer, response: { action: 'answer', answers: [{ questionId: 'q1', selectedLabel: 'Postgres', freeText: 'SQLite' }] } },
+    { ...answer, response: { action: 'answer', answers: [{ questionId: 'q2', selectedLabel: 'Postgres' }] } },
+    { ...answer, response: { action: 'answer', answers: [{ questionId: 'q1', selectedLabel: 'Postgres' }, { questionId: 'q1', selectedLabel: 'SQLite' }] } },
+    { ...answer, response: { action: 'approve' } },
+  ];
+  for (const value of invalid) {
+    await writeFile(file, JSON.stringify(value));
+    const rejected = await run(['-p', '-r', pending.sessionId, '--answers-file', file, '--output-format', 'json'], { url: api.url, cwd });
+    assert.notEqual(rejected.code, 0, JSON.stringify(value));
+    assert.equal(api.requests.length, 1, 'a rejected answer makes no new model call');
+  }
+  await writeFile(file, '{not json');
+  assert.notEqual((await run(['-p', '-r', pending.sessionId, '--answers-file', file], { url: api.url, cwd })).code, 0);
+  await writeFile(file, ' '.repeat(70_000));
+  assert.notEqual((await run(['-p', '-r', pending.sessionId, '--answers-file', file], { url: api.url, cwd })).code, 0);
+  assert.equal(api.requests.length, 1);
+
+  await writeFile(file, JSON.stringify(answer));
+  const resumed = await run(['-p', '-r', pending.sessionId, '--answers-file', file, '--output-format', 'json'], { url: api.url, cwd });
+  assert.equal(resumed.code, 0, resumed.stderr);
+  assert.equal(JSON.parse(resumed.stdout).text, 'Finished after the refusal.');
+  assert.match(JSON.stringify(api.requests[1].messages), /Postgres/);
+  assert.equal(existsSync(join(cwd, 'answer-must-not-approve.txt')), false);
+  assert.match(JSON.stringify(api.requests[2].messages), /denied|rejected|declined/i);
+  const stale = await run(['-p', '-r', pending.sessionId, '--answers-file', file], { url: api.url, cwd });
+  assert.notEqual(stale.code, 0, 'a settled answer cannot be reused');
+  assert.equal(api.requests.length, 3);
+});
+
+test('D3.7.6: headless plan review accepts explicit approval and preserves headless tool denial', async () => {
+  const api = await provider([
+    tool('plan-one', 'exit_plan_mode', { plan: '1. Make a file.\n2. Check it.' }),
+    tool('write-one', 'bash', { command: 'touch plan-must-not-approve-tool.txt' }),
+    text('Plan acknowledged.'),
+  ]);
+  const cwd = await project();
+  const first = await run(['-p', '--mode', 'plan', 'Plan this', '--output-format', 'json'], { url: api.url, cwd });
+  assert.equal(first.code, 0, first.stderr);
+  const pending = JSON.parse(first.stdout);
+  const file = join(cwd, 'plan-answer.json');
+  await writeFile(file, JSON.stringify({ sessionId: pending.sessionId, userInputId: pending.questions[0].userInputId, response: { action: 'answer', answers: [{ questionId: 'q1', selectedLabel: 'Approve' }] } }));
+  const resumed = await run(['-p', '-r', pending.sessionId, '--answers-file', file, '--output-format', 'stream-json'], { url: api.url, cwd });
+  assert.equal(resumed.code, 0, resumed.stderr);
+  const events = resumed.stdout.trim().split('\n').map((line) => JSON.parse(line));
+  assert.equal(events.at(-1).type, 'result');
+  assert.equal(existsSync(join(cwd, 'plan-must-not-approve-tool.txt')), false);
+  assert.match(JSON.stringify(api.requests[2].messages), /denied|rejected|declined/i);
+});
+
+test('D3.7.6: headless answers support multiple questions and keep-planning without a model call', async () => {
+  const api = await provider([
+    tool('ask-many', 'ask_user', { questions: [
+      { header: 'Name', question: 'What name?', options: [] },
+      { header: 'Platforms', question: 'Which platforms?', options: [{ label: 'Mac' }, { label: 'Linux' }], multiSelect: true },
+    ] }),
+    text('Both selected.'),
+    tool('plan-review', 'exit_plan_mode', { plan: '1. Inspect.\n2. Implement.' }),
+  ]);
+  const cwd = await project();
+  const first = await run(['-p', 'Ask me', '--output-format', 'json'], { url: api.url, cwd });
+  const pending = JSON.parse(first.stdout);
+  const file = join(cwd, 'answer.json');
+  await writeFile(file, JSON.stringify({ sessionId: pending.sessionId, userInputId: pending.questions[0].userInputId, response: { action: 'answer', answers: [
+    { questionId: 'q1', freeText: 'Muse' }, { questionId: 'q2', selectedLabels: ['Mac', 'Linux'] },
+  ] } }));
+  const answered = await run(['-p', '--continue', '--answers-file', file, '--output-format', 'json'], { url: api.url, cwd });
+  assert.equal(answered.code, 0, answered.stderr);
+  assert.equal(JSON.parse(answered.stdout).text, 'Both selected.');
+  assert.match(JSON.stringify(api.requests[1].messages), /Muse/);
+  assert.match(JSON.stringify(api.requests[1].messages), /Mac, Linux/);
+
+  const plan = await run(['-p', '--mode', 'plan', 'Plan it', '--output-format', 'json'], { url: api.url, cwd });
+  const review = JSON.parse(plan.stdout);
+  await writeFile(file, JSON.stringify({ sessionId: review.sessionId, userInputId: review.questions[0].userInputId, response: { action: 'answer', answers: [{ questionId: 'q1', selectedLabel: 'Keep planning' }] } }));
+  const kept = await run(['-p', '-r', review.sessionId, '--answers-file', file, '--output-format', 'json'], { url: api.url, cwd });
+  assert.equal(kept.code, 0, kept.stderr);
+  assert.equal(JSON.parse(kept.stdout).outcome, 'completed');
+  assert.equal(api.requests.length, 3, 'keeping a plan does not start another turn');
+});
+
+test('D3.7.6: JSON question fields stay structured when sensitive text is redacted', async () => {
+  const api = await provider([tool('ask-secret', 'ask_user', { questions: [{ question: 'Is sk-ant-test the right value?', options: [] }] })]);
+  const cwd = await project();
+  const result = await run(['-p', 'Ask', '--output-format', 'json'], { url: api.url, cwd });
+  assert.equal(result.code, 0, result.stderr);
+  const parsed = JSON.parse(result.stdout);
+  assert.equal(parsed.questions[0].questions[0].id, 'q1');
+  assert.match(parsed.questions[0].questions[0].question, /redacted/);
+  assert.ok(parsed.questions[0].userInputId);
+  assert.doesNotMatch(result.stdout, /sk-ant-test/);
+});
+
+test('D3.7.6: stream-json remains valid and redacts provider secrets in event fields', async () => {
+  const secret = 'sk-ant-test';
+  const api = await provider([text('The secret is sk-ant-', 'test')]);
+  const cwd = await project();
+  const result = await run(['-p', 'Say hello', '--output-format', 'stream-json'], { url: api.url, cwd });
+  assert.equal(result.code, 0, result.stderr);
+  const events = result.stdout.trim().split('\n').map((line) => JSON.parse(line));
+  assert.equal(events.at(-1).type, 'result');
+  assert.equal(events.at(-1).outcome, 'completed');
+  const streamed = events.map((event) => event.type === 'delta' ? event.delta ?? '' : event.type === 'item' && event.item?.status === 'inProgress' && event.item.kind === 'agentMessage' ? event.item.text ?? '' : '').join('');
+  assert.ok(!streamed.includes(secret), 'split deltas cannot reconstruct a known credential');
+  assert.doesNotMatch(result.stdout, /sk-ant-test/);
+  assert.match(result.stdout, /redacted/);
+});
+
+test('D3.7.6: headless image and skill inputs use shared image validation and workspace trust', async () => {
+  const api = await provider([text('Inspected.')]);
+  const cwd = await project();
+  const image = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jQkYAAAAASUVORK5CYII=';
+  await writeFile(join(cwd, 'swatch.PNG'), Buffer.from(image, 'base64'));
+  await mkdir(join(cwd, '.agents', 'skills', 'inspect'), { recursive: true });
+  await writeFile(join(cwd, '.agents', 'skills', 'inspect', 'SKILL.md'), '---\nname: inspect\ndescription: Inspect an image\n---\nFollow INSPECT_SKILL_MARKER.\n');
+
+  const untrusted = await run(['-p', '--skill', 'inspect', '--image', 'swatch.PNG', 'Describe it'], { url: api.url, cwd });
+  assert.notEqual(untrusted.code, 0, 'project skills require workspace trust');
+  assert.equal(api.requests.length, 0);
+  const accepted = await run(['-p', '--trust', '--skill', 'inspect', '--image', 'swatch.PNG', 'Describe it', '--output-format', 'stream-json'], { url: api.url, cwd });
+  assert.equal(accepted.code, 0, accepted.stderr);
+  const events = accepted.stdout.trim().split('\n').map((line) => JSON.parse(line));
+  assert.equal(events.at(-1).outcome, 'completed');
+  const messages = JSON.stringify(api.requests[0].messages);
+  assert.match(messages, /INSPECT_SKILL_MARKER/);
+  assert.match(messages, /Describe it/);
+  assert.ok(messages.includes(image));
+  assert.ok(!accepted.stdout.includes(image), 'stream output does not echo image bytes');
+});
+
+test('D3.7.6: headless images fail before model calls when invalid or unsupported', async () => {
+  const api = await provider([]);
+  const cwd = await project();
+  await writeFile(join(cwd, 'bad.png'), 'not a PNG');
+  await writeFile(join(cwd, 'vector.svg'), '<svg/>');
+  const valid = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jQkYAAAAASUVORK5CYII=', 'base64');
+  await writeFile(join(cwd, 'valid.png'), valid);
+  await writeFile(join(cwd, 'huge.png'), Buffer.alloc(10 * 1024 * 1024 + 1));
+  for (const imageArgs of [
+    ['--image', 'bad.png'],
+    ['--image', 'vector.svg'],
+    ['--image', 'huge.png'],
+    Array.from({ length: 21 }, () => ['--image', 'valid.png']).flat(),
+  ]) {
+    const rejected = await run(['-p', ...imageArgs, 'Describe'], { url: api.url, cwd });
+    assert.notEqual(rejected.code, 0, imageArgs.join(' '));
+    assert.equal(api.requests.length, 0);
+  }
+  const directory = await mkdtemp(join(temporary, 'no-vision-'));
+  await writeFile(join(directory, 'models.json'), JSON.stringify([{ providerId: 'anthropic', model: 'claude-test', source: 'user', addedAt: '2026-01-01', images: false }]));
+  const unsupported = await run(['-p', '--image', 'valid.png', 'Describe'], { url: api.url, cwd, env: { GLITTER_HARNESS_DIR: directory } });
+  assert.notEqual(unsupported.code, 0);
+  assert.match(unsupported.stderr, /does not accept images/i);
+  assert.equal(api.requests.length, 0);
+});
+
 test('D3.7.2: a deny added while an approval waits reaches the final guard', async () => {
   const api = await provider([tool('tu_1', 'bash', { command: 'touch denied-while-waiting.txt' }), text('After the refusal.')]);
   const cwd = await project();
@@ -976,6 +1379,592 @@ test('a chat answers approvals and slash commands from its input', async () => {
   assert.match(result.stdout, /Permissions\s+ask/);
   assert.match(result.stdout, /Continue with: glitter -r h-/);
   assert.equal(existsSync(join(cwd, 'approved.txt')), true, 'the approved command ran');
+});
+
+test('D3.7.6: interactive /queue waits for the current turn and its required answer', async () => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const api = await provider([
+    async () => { await gate; return tool('choice', 'ask_user', { questions: [{ question: 'Which database?', options: [{ label: 'Postgres' }, { label: 'SQLite' }] }] }); },
+    text('Choice received.'),
+    text('Follow-up finished.'),
+  ]);
+  const cwd = await project();
+  const session = await spawnCli([], { url: api.url, cwd });
+  try {
+    session.child.stdin.write('Set up a database\n');
+    await waitForText(() => String(api.requests.length), /^1$/);
+    session.child.stdin.write('/queue Summarize the result\n');
+    await waitForText(() => session.state.stdout, /queued/i);
+    assert.equal(api.requests.length, 1, 'the follow-up is not sent during the current turn');
+    release();
+    await waitForText(() => session.state.stdout, /Which database\?/);
+    assert.equal(api.requests.length, 1, 'the follow-up waits for the required answer');
+    session.child.stdin.write('1\n');
+    await waitForText(() => session.state.stdout, /Follow-up finished\./);
+    assert.equal(api.requests.length, 3);
+    assert.match(JSON.stringify(api.requests[1].messages), /Postgres/);
+    assert.match(JSON.stringify(api.requests[2].messages), /Summarize the result/);
+    session.child.stdin.end('/exit\n');
+    assert.equal(await session.finish(), 0, session.state.stderr);
+  } finally {
+    release();
+    session.child.kill('SIGKILL');
+  }
+});
+
+test('D3.7.6: interactive /steer reaches the current turn at its next tool boundary', async () => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const api = await provider([
+    async () => { await gate; return tool('read', 'read_file', { path: 'hello.txt' }); },
+    text('Steer received.'),
+  ]);
+  const cwd = await project();
+  const session = await spawnCli([], { url: api.url, cwd });
+  try {
+    session.child.stdin.write('Inspect the project\n');
+    await waitForText(() => String(api.requests.length), /^1$/);
+    session.child.stdin.write('/steer Also check the date\n');
+    await waitForText(() => session.state.stdout, /steer/i);
+    release();
+    await waitForText(() => session.state.stdout, /Steer received\./);
+    const messages = api.requests[1].messages;
+    const assistant = messages.findIndex((message) => message.role === 'assistant');
+    assert.equal(messages[assistant + 1].content[0].type, 'tool_result');
+    assert.match(JSON.stringify(messages[assistant + 1]), /Also check the date/);
+    session.child.stdin.end('/exit\n');
+    assert.equal(await session.finish(), 0, session.state.stderr);
+  } finally {
+    release();
+    session.child.kill('SIGKILL');
+  }
+});
+
+test('D3.7.6: interactive /replace cancels an in-flight turn and tracks its replacement', async () => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const api = await provider([
+    async () => { await gate; return text('Old response.'); },
+    text('Replacement finished.'),
+  ]);
+  const cwd = await project();
+  const session = await spawnCli([], { url: api.url, cwd });
+  try {
+    session.child.stdin.write('Original task\n');
+    await waitForText(() => String(api.requests.length), /^1$/);
+    session.child.stdin.write('/replace New task\n');
+    await waitForText(() => session.state.stdout, /Replacement finished\./);
+    assert.equal(api.requests.length, 2);
+    assert.match(JSON.stringify(api.requests[1].messages), /New task/);
+    assert.doesNotMatch(session.state.stdout, /Old response\./);
+    session.child.stdin.end('/exit\n');
+    assert.equal(await session.finish(), 0, session.state.stderr);
+  } finally {
+    release();
+    session.child.kill('SIGKILL');
+  }
+});
+
+test('D3.7.6: replacing a turn during approval leaves the tool denied and input usable', async () => {
+  const api = await provider([
+    tool('write', 'bash', { command: 'touch must-not-run.txt' }),
+    text('Replacement finished.'),
+    text('Next message received.'),
+  ]);
+  const cwd = await project();
+  const session = await spawnCli([], { url: api.url, cwd });
+  try {
+    session.child.stdin.write('Make the file\n');
+    await waitForText(() => session.state.stdout, /Approval needed bash/);
+    session.child.stdin.write('/replace New task\n');
+    await waitForText(() => session.state.stdout, /Replacement finished\./);
+    assert.equal(existsSync(join(cwd, 'must-not-run.txt')), false);
+    session.child.stdin.write('Another message\n');
+    await waitForText(() => session.state.stdout, /Next message received\./);
+    assert.match(JSON.stringify(api.requests[2].messages), /Another message/);
+    session.child.stdin.end('/exit\n');
+    assert.equal(await session.finish(), 0, session.state.stderr);
+  } finally {
+    session.child.kill('SIGKILL');
+  }
+});
+
+test('D3.7.6: a queued follow-up can ask a question and continue', async () => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const api = await provider([
+    async () => { await gate; return text('First finished.'); },
+    tool('followup-question', 'ask_user', { questions: [{ question: 'Which format?', options: [{ label: 'JSON' }, { label: 'Text' }] }] }),
+    text('Follow-up answered.'),
+  ]);
+  const cwd = await project();
+  const session = await spawnCli([], { url: api.url, cwd });
+  try {
+    session.child.stdin.write('First\n');
+    await waitForText(() => String(api.requests.length), /^1$/);
+    session.child.stdin.write('/queue Follow-up\n');
+    await waitForText(() => session.state.stdout, /queued/i);
+    release();
+    await waitForText(() => session.state.stdout, /Which format\?/);
+    session.child.stdin.write('2\n');
+    await waitForText(() => session.state.stdout, /Follow-up answered\./);
+    assert.match(JSON.stringify(api.requests[2].messages), /Text/);
+    session.child.stdin.end('/exit\n');
+    assert.equal(await session.finish(), 0, session.state.stderr);
+  } finally {
+    release();
+    session.child.kill('SIGKILL');
+  }
+});
+
+test('D3.7.6: replacement runs ahead of earlier queued work and both finish', async () => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const api = await provider([
+    async () => { await gate; return text('Old response.'); },
+    text('Replacement finished.'),
+    text('Queued follow-up finished.'),
+  ]);
+  const cwd = await project();
+  const session = await spawnCli([], { url: api.url, cwd });
+  try {
+    session.child.stdin.write('Original task\n');
+    await waitForText(() => String(api.requests.length), /^1$/);
+    session.child.stdin.write('/queue Later task\n');
+    await waitForText(() => session.state.stdout, /queued/i);
+    session.child.stdin.write('/replace Replacement task\n');
+    await waitForText(() => session.state.stdout, /Queued follow-up finished\./);
+    assert.equal(api.requests.length, 3);
+    assert.match(JSON.stringify(api.requests[1].messages), /Replacement task/);
+    assert.match(JSON.stringify(api.requests[2].messages), /Later task/);
+    session.child.stdin.end('/exit\n');
+    assert.equal(await session.finish(), 0, session.state.stderr);
+  } finally {
+    release();
+    session.child.kill('SIGKILL');
+  }
+});
+
+test('D3.7.6: piped commands sent at startup are queued before EOF', async () => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const api = await provider([
+    async () => { await gate; return text('First finished.'); },
+    text('Piped follow-up finished.'),
+  ]);
+  const cwd = await project();
+  const session = await spawnCli([], { url: api.url, cwd });
+  try {
+    session.child.stdin.end('First\n/queue Second\n/exit\n');
+    await waitForText(() => session.state.stdout, /queued/i);
+    release();
+    assert.equal(await session.finish(), 0, session.state.stderr);
+    assert.match(session.state.stdout, /Piped follow-up finished\./);
+    assert.match(JSON.stringify(api.requests[1].messages), /Second/);
+  } finally {
+    release();
+    session.child.kill('SIGKILL');
+  }
+});
+
+test('D3.7.6: EOF leaves an unanswered question saved and discards blocked queued work', async () => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const api = await provider([
+    async () => { await gate; return tool('choice', 'ask_user', { questions: [{ question: 'Which one?', options: [{ label: 'A' }, { label: 'B' }] }] }); },
+  ]);
+  const cwd = await project();
+  const directory = await mkdtemp(join(temporary, 'queue-eof-'));
+  await writeFile(join(directory, 'models.json'), JSON.stringify([{ providerId: 'anthropic', model: 'claude-test', source: 'user', addedAt: '2026-01-01' }]));
+  const session = await spawnCli([], { url: api.url, cwd, env: { GLITTER_HARNESS_DIR: directory } });
+  try {
+    session.child.stdin.write('First\n');
+    await waitForText(() => String(api.requests.length), /^1$/);
+    session.child.stdin.write('/queue Do later\n');
+    await waitForText(() => session.state.stdout, /queued/i);
+    session.child.stdin.end();
+    release();
+    assert.equal(await session.finish(), 0, session.state.stderr);
+    assert.match(session.state.stdout, /queued follow-ups were removed/i);
+    assert.equal(api.requests.length, 1);
+    const store = new SessionStore(directory);
+    const [meta] = await store.list(cwd);
+    assert.equal((await store.read(meta.sessionId)).question.questions[0].question, 'Which one?');
+  } finally {
+    release();
+    session.child.kill('SIGKILL');
+  }
+});
+
+test('D3.7.6: EOF while a question is displayed does not answer it or run queued work', async () => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const api = await provider([
+    async () => { await gate; return tool('choice', 'ask_user', { questions: [{ question: 'Answer before leaving?', options: [{ label: 'A' }, { label: 'B' }] }] }); },
+  ]);
+  const cwd = await project();
+  const directory = await mkdtemp(join(temporary, 'queue-prompt-eof-'));
+  await writeFile(join(directory, 'models.json'), JSON.stringify([{ providerId: 'anthropic', model: 'claude-test', source: 'user', addedAt: '2026-01-01' }]));
+  const session = await spawnCli([], { url: api.url, cwd, env: { GLITTER_HARNESS_DIR: directory } });
+  try {
+    session.child.stdin.write('First\n');
+    await waitForText(() => String(api.requests.length), /^1$/);
+    session.child.stdin.write('/queue Do later\n');
+    await waitForText(() => session.state.stdout, /queued/i);
+    release();
+    await waitForText(() => session.state.stdout, /Answer before leaving\?/);
+    session.child.stdin.end();
+    assert.equal(await session.finish(), 0, session.state.stderr);
+    assert.match(session.state.stdout, /queued follow-ups were removed/i);
+    assert.equal(api.requests.length, 1);
+    const store = new SessionStore(directory);
+    const [meta] = await store.list(cwd);
+    assert.equal((await store.read(meta.sessionId)).question.questions[0].question, 'Answer before leaving?');
+  } finally {
+    release();
+    session.child.kill('SIGKILL');
+  }
+});
+
+test('D3.7.6: replayed history cannot make an idle resumed thread accept a busy command', async () => {
+  const api = await provider([]);
+  const cwd = await project();
+  const directory = await mkdtemp(join(temporary, 'queue-replay-'));
+  const history = savedTurn('turn-old', 'Earlier request', 'Earlier reply');
+  history.find((record) => record.type === 'item' && record.item.kind === 'userMessage').item.itemId = 'turn-old:user';
+  await seedThread(directory, cwd, 'h-idle-thread', history);
+  const result = await run(['-r', 'h-idle-thread'], { url: api.url, cwd, env: { GLITTER_HARNESS_DIR: directory }, input: '/queue must not run\n/exit\n' });
+  assert.equal(result.code, 0, result.stderr);
+  assert.match(result.stdout, /requires a running turn/i);
+  assert.equal(api.requests.length, 0);
+});
+
+test('D3.7.6: a resumed question can lead to another question before queued work starts', async () => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const api = await provider([
+    tool('first-question', 'ask_user', { questions: [{ question: 'First choice?', options: [{ label: 'A' }, { label: 'B' }] }] }),
+    async () => { await gate; return tool('second-question', 'ask_user', { questions: [{ question: 'Second choice?', options: [{ label: 'C' }, { label: 'D' }] }] }); },
+    text('Both choices received.'),
+    text('Queued work finished.'),
+  ]);
+  const cwd = await project();
+  const initial = await run(['-p', 'Ask a question', '--output-format', 'json'], { url: api.url, cwd });
+  assert.equal(initial.code, 0, initial.stderr);
+  const { sessionId } = JSON.parse(initial.stdout);
+  const session = await spawnCli(['-r', sessionId], { url: api.url, cwd });
+  try {
+    await waitForText(() => session.state.stdout, /First choice\?/);
+    session.child.stdin.write('1\n');
+    await waitForText(() => String(api.requests.length), /^2$/);
+    session.child.stdin.write('/queue Later task\n');
+    await waitForText(() => session.state.stdout, /queued/i);
+    release();
+    await waitForText(() => session.state.stdout, /Second choice\?/);
+    assert.equal(api.requests.length, 2, 'queued work waits for the second answer');
+    session.child.stdin.write('2\n');
+    await waitForText(() => session.state.stdout, /Queued work finished\./);
+    assert.match(JSON.stringify(api.requests[2].messages), /D/);
+    assert.match(JSON.stringify(api.requests[3].messages), /Later task/);
+    session.child.stdin.end('/exit\n');
+    assert.equal(await session.finish(), 0, session.state.stderr);
+  } finally {
+    release();
+    session.child.kill('SIGKILL');
+  }
+});
+
+test('D3.7.6: a terminal can queue and replace while an approval prompt is open', { skip: process.platform !== 'darwin' || !existsSync('/usr/bin/python3') }, async () => {
+  const api = await provider([
+    tool('write', 'bash', { command: 'touch tty-must-not-run.txt' }),
+    text('TTY replacement finished.'),
+    text('TTY queued follow-up finished.'),
+  ]);
+  const cwd = await project();
+  const session = await spawnTtyCli([], { url: api.url, cwd });
+  try {
+    await waitForText(() => session.state.stdout, /›/);
+    session.child.stdin.write('Make the file\n');
+    await waitForText(() => session.state.stdout, /Approval needed bash/);
+    session.child.stdin.write('/queue Later task\n');
+    await waitForText(() => session.state.stdout, /Follow-up queued\./);
+    session.child.stdin.write('/replace Replacement task\n');
+    await waitForText(() => session.state.stdout, /TTY queued follow-up finished\./);
+    await waitForText(() => session.state.stdout, /TTY queued follow-up finished\.[\s\S]*›/);
+    assert.equal(existsSync(join(cwd, 'tty-must-not-run.txt')), false);
+    assert.match(JSON.stringify(api.requests[1].messages), /Replacement task/);
+    assert.match(JSON.stringify(api.requests[2].messages), /Later task/);
+    session.child.stdin.write('/exit\n');
+    assert.equal(await session.closed, 0, session.state.stderr);
+  } finally {
+    session.kill();
+  }
+});
+
+test('D3.7.6: terminal input typed before an approval cannot approve it', { skip: process.platform !== 'darwin' || !existsSync('/usr/bin/python3') }, async () => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const api = await provider([
+    async () => { await gate; return tool('write', 'bash', { command: 'touch typed-ahead.txt' }); },
+    text('Decision handled.'),
+  ]);
+  const cwd = await project();
+  const session = await spawnTtyCli([], { url: api.url, cwd });
+  try {
+    await waitForText(() => session.state.stdout, /›/);
+    session.child.stdin.write('Make the file\n');
+    await waitForText(() => String(api.requests.length), /^1$/);
+    session.child.stdin.write('1\n');
+    release();
+    await waitForText(() => session.state.stdout, /Approval needed bash/);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(existsSync(join(cwd, 'typed-ahead.txt')), false, 'input sent before the prompt is not an approval');
+    assert.equal(api.requests.length, 1, 'the tool is still awaiting an explicit decision');
+    session.child.stdin.write('4\n');
+    await waitForText(() => session.state.stdout, /Decision handled\./);
+    await waitForText(() => session.state.stdout, /Decision handled\.[\s\S]*›/);
+    assert.equal(existsSync(join(cwd, 'typed-ahead.txt')), false);
+    session.child.stdin.write('/exit\n');
+    assert.equal(await session.closed, 0, session.state.stderr);
+  } finally {
+    release();
+    session.kill();
+  }
+});
+
+test('D3.7.6: unfinished terminal input from before an approval cannot approve it', { skip: process.platform !== 'darwin' || !existsSync('/usr/bin/python3') }, async () => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const api = await provider([
+    async () => { await gate; return tool('write', 'bash', { command: 'touch partial-typeahead.txt' }); },
+    text('Decision handled.'),
+  ]);
+  const cwd = await project();
+  const session = await spawnTtyCli([], { url: api.url, cwd });
+  try {
+    await waitForText(() => session.state.stdout, /›/);
+    session.child.stdin.write('Make the file\n');
+    await waitForText(() => String(api.requests.length), /^1$/);
+    const beforeTyped = session.state.stdout.length;
+    session.child.stdin.write('1');
+    await waitForText(() => session.state.stdout.slice(beforeTyped), /1/);
+    release();
+    await waitForText(() => session.state.stdout, /Choose 1-/);
+    session.child.stdin.write('\n');
+    await waitForText(() => session.state.stdout, /Input typed before the approval was ignored/i);
+    assert.equal(existsSync(join(cwd, 'partial-typeahead.txt')), false);
+    assert.equal(api.requests.length, 1, 'the approval still needs a fresh decision');
+    session.child.stdin.write('4\n');
+    await waitForText(() => session.state.stdout, /Decision handled\./);
+    assert.equal(existsSync(join(cwd, 'partial-typeahead.txt')), false, 'text entered before the prompt was not an approval');
+    await waitForText(() => session.state.stdout, /Decision handled\.[\s\S]*›/);
+    session.child.stdin.write('/exit\n');
+    assert.equal(await session.closed, 0, session.state.stderr);
+  } finally {
+    release();
+    session.kill();
+  }
+});
+
+test('D3.7.6: terminal Ctrl+C cancels the running turn and drops queued follow-ups', { skip: process.platform !== 'darwin' || !existsSync('/usr/bin/python3') }, async () => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const api = await provider([async () => { await gate; return text('Old response.'); }]);
+  const cwd = await project();
+  const session = await spawnTtyCli([], { url: api.url, cwd });
+  try {
+    await waitForText(() => session.state.stdout, /›/);
+    session.child.stdin.write('First task\n');
+    await waitForText(() => String(api.requests.length), /^1$/);
+    session.child.stdin.write('/queue Later task\n');
+    await waitForText(() => session.state.stdout, /Follow-up queued\./);
+    session.child.stdin.write('\u0003');
+    await waitForText(() => session.state.stdout, /Stopped\./);
+    await waitForText(() => session.state.stdout, /Stopped\.[\s\S]*›/);
+    session.child.stdin.write('/exit\n');
+    assert.equal(await session.closed, 0, session.state.stderr);
+    assert.equal(api.requests.length, 1);
+    assert.doesNotMatch(session.state.stdout, /Old response\./);
+  } finally {
+    release();
+    session.kill();
+  }
+});
+
+test('D3.7.6: a queued message superseding a plan review does not leave a stale prompt', async () => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const api = await provider([
+    async () => { await gate; return tool('plan-review', 'exit_plan_mode', { plan: '1. Inspect.\n2. Implement.' }); },
+    text('Queued plan feedback processed.'),
+    text('Next message processed.'),
+  ]);
+  const cwd = await project();
+  const session = await spawnCli(['--mode', 'plan'], { url: api.url, cwd });
+  try {
+    session.child.stdin.write('Prepare a plan\n');
+    await waitForText(() => String(api.requests.length), /^1$/);
+    session.child.stdin.write('/queue Please revise the plan\n');
+    await waitForText(() => session.state.stdout, /queued/i);
+    release();
+    await waitForText(() => session.state.stdout, /Queued plan feedback processed\./);
+    session.child.stdin.write('Another instruction\n');
+    await waitForText(() => session.state.stdout, /Next message processed\./);
+    assert.match(JSON.stringify(api.requests[2].messages), /Another instruction/);
+    assert.doesNotMatch(session.state.stdout, /no longer pending/i);
+    session.child.stdin.end('/exit\n');
+    assert.equal(await session.finish(), 0, session.state.stderr);
+  } finally {
+    release();
+    session.child.kill('SIGKILL');
+  }
+});
+
+test('D3.7.6: interactive and queued skill invocations use trusted structured skills', async () => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const api = await provider([
+    async () => { await gate; return text('Skill turn finished.'); },
+    text('Queued skill finished.'),
+  ]);
+  const cwd = await project();
+  await mkdir(join(cwd, '.agents', 'skills', 'inspect'), { recursive: true });
+  await writeFile(join(cwd, '.agents', 'skills', 'inspect', 'SKILL.md'), '---\nname: inspect\ndescription: Inspect a project\n---\nFollow INTERACTIVE_SKILL_MARKER.\n');
+  const untrusted = await run([], { url: api.url, cwd, input: '/skill inspect explain\n/exit\n' });
+  assert.match(untrusted.stdout, /not available|no longer available|not found/i);
+  assert.equal(api.requests.length, 0, 'an untrusted workspace cannot invoke its skill');
+  const session = await spawnCli(['--trust'], { url: api.url, cwd });
+  try {
+    session.child.stdin.write('/skill inspect Check the project\n');
+    await waitForText(() => String(api.requests.length), /^1$/);
+    assert.match(JSON.stringify(api.requests[0].messages), /INTERACTIVE_SKILL_MARKER/);
+    assert.match(JSON.stringify(api.requests[0].messages), /Check the project/);
+    session.child.stdin.write('/queue /skill inspect Review the tests\n');
+    await waitForText(() => session.state.stdout, /queued/i);
+    release();
+    await waitForText(() => session.state.stdout, /Queued skill finished\./);
+    assert.match(JSON.stringify(api.requests[1].messages), /INTERACTIVE_SKILL_MARKER/);
+    assert.match(JSON.stringify(api.requests[1].messages), /Review the tests/);
+    session.child.stdin.end('/exit\n');
+    assert.equal(await session.finish(), 0, session.state.stderr);
+  } finally {
+    release();
+    session.child.kill('SIGKILL');
+  }
+});
+
+test('D3.7.6: a queued turn can itself be steered', async () => {
+  let releaseFirst, releaseSecond;
+  const first = new Promise((resolve) => { releaseFirst = resolve; });
+  const second = new Promise((resolve) => { releaseSecond = resolve; });
+  const api = await provider([
+    async () => { await first; return text('First finished.'); },
+    async () => { await second; return tool('read', 'read_file', { path: 'hello.txt' }); },
+    text('Queued turn steered.'),
+  ]);
+  const cwd = await project();
+  const session = await spawnCli([], { url: api.url, cwd });
+  try {
+    session.child.stdin.write('First\n');
+    await waitForText(() => String(api.requests.length), /^1$/);
+    session.child.stdin.write('/queue Second\n');
+    await waitForText(() => session.state.stdout, /queued/i);
+    releaseFirst();
+    await waitForText(() => String(api.requests.length), /^2$/);
+    session.child.stdin.write('/steer Check the date\n');
+    await waitForText(() => session.state.stdout, /Steering sent\./);
+    releaseSecond();
+    await waitForText(() => session.state.stdout, /Queued turn steered\./);
+    assert.match(JSON.stringify(api.requests[2].messages), /Check the date/);
+    session.child.stdin.end('/exit\n');
+    assert.equal(await session.finish(), 0, session.state.stderr);
+  } finally {
+    releaseFirst();
+    releaseSecond();
+    session.child.kill('SIGKILL');
+  }
+});
+
+test('D3.7.6: queueing during an approval never consumes the approval answer', async () => {
+  const api = await provider([
+    tool('write', 'bash', { command: 'touch approved-with-queue.txt' }),
+    text('Approved task finished.'),
+    text('Queued follow-up finished.'),
+  ]);
+  const cwd = await project();
+  const session = await spawnCli([], { url: api.url, cwd });
+  try {
+    session.child.stdin.write('Make the file\n');
+    await waitForText(() => session.state.stdout, /Approval needed bash/);
+    session.child.stdin.write('/queue Check the file\n1\n');
+    await waitForText(() => session.state.stdout, /Queued follow-up finished\./);
+    assert.equal(existsSync(join(cwd, 'approved-with-queue.txt')), true);
+    assert.match(JSON.stringify(api.requests[2].messages), /Check the file/);
+    session.child.stdin.end('/exit\n');
+    assert.equal(await session.finish(), 0, session.state.stderr);
+  } finally {
+    session.child.kill('SIGKILL');
+  }
+});
+
+test('D3.7.6: simultaneous tool approvals are answered separately', async () => {
+  const twoTools = frames([
+    { type: 'message_start', message: { usage: { input_tokens: 10 } } },
+    { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'first', name: 'bash' } },
+    { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: JSON.stringify({ command: 'touch first-approved.txt' }) } },
+    { type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: 'second', name: 'bash' } },
+    { type: 'content_block_delta', index: 1, delta: { type: 'input_json_delta', partial_json: JSON.stringify({ command: 'touch second-denied.txt' }) } },
+    { type: 'message_delta', delta: { stop_reason: 'tool_use' } },
+  ]);
+  const api = await provider([twoTools, text('Both handled.')]);
+  const cwd = await project();
+  const session = await spawnCli([], { url: api.url, cwd });
+  try {
+    session.child.stdin.write('Make two files\n');
+    await waitForText(() => session.state.stdout, /Approval needed bash/);
+    session.child.stdin.write('1\n4\n');
+    await waitForText(() => session.state.stdout, /Both handled\./);
+    assert.equal(existsSync(join(cwd, 'first-approved.txt')), true);
+    assert.equal(existsSync(join(cwd, 'second-denied.txt')), false);
+    assert.equal((session.state.stdout.match(/Approval needed bash/g) ?? []).length, 2);
+    session.child.stdin.end('/exit\n');
+    assert.equal(await session.finish(), 0, session.state.stderr);
+  } finally {
+    session.child.kill('SIGKILL');
+  }
+});
+
+test('D3.7.6: an oversized interactive answer is retried before queued work runs', async () => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const api = await provider([
+    async () => { await gate; return tool('choice', 'ask_user', { questions: [{ question: 'Which option?', options: [{ label: 'A' }, { label: 'B' }] }] }); },
+    text('Answer received.'),
+    text('Queued work finished.'),
+  ]);
+  const cwd = await project();
+  const session = await spawnCli([], { url: api.url, cwd });
+  try {
+    session.child.stdin.write('First\n');
+    await waitForText(() => String(api.requests.length), /^1$/);
+    session.child.stdin.write('/queue Later\n');
+    await waitForText(() => session.state.stdout, /queued/i);
+    release();
+    await waitForText(() => session.state.stdout, /Which option\?/);
+    session.child.stdin.write(`${'x'.repeat(501)}\n`);
+    await waitForText(() => session.state.stdout, /500 characters/i);
+    await waitForText(() => String((session.state.stdout.match(/Answer \(/g) ?? []).length), /^2$/);
+    assert.equal(api.requests.length, 1, 'an invalid answer does not start work');
+    session.child.stdin.write('1\n');
+    await waitForText(() => session.state.stdout, /Queued work finished\./);
+    assert.match(JSON.stringify(api.requests[1].messages), /The user answered:/);
+    session.child.stdin.end('/exit\n');
+    assert.equal(await session.finish(), 0, session.state.stderr);
+  } finally {
+    release();
+    session.child.kill('SIGKILL');
+  }
 });
 
 test('glitter acp streams complete replies and stays usable after an unoffered approval choice', async () => {
@@ -1069,6 +2058,181 @@ test('glitter acp streams complete replies and stays usable after an unoffered a
     clearTimeout(timer);
   }
   assert.equal(await closed, 0, stderr);
+});
+
+test('D3.7.8: glitter acp reopens a saved thread with session/list and session/load replay', async () => {
+  const api = await provider([text('Saved answer.')]);
+  const cwd = await project();
+  const directory = join(temporary, 'chat-acp-reopen');
+  const home = join(temporary, 'home-acp-reopen');
+  await mkdir(home, { recursive: true });
+  const spawnAcp = () => {
+    const child = spawn(process.execPath, [cli, '--no-keychain', 'acp', '--permission-mode=ask', '-m', 'anthropic/claude-test'], {
+      cwd,
+      env: { PATH: process.env.PATH, HOME: home, NO_COLOR: '1', GLITTER_HARNESS_DIR: directory, ANTHROPIC_API_KEY: 'sk-ant-test', ANTHROPIC_BASE_URL: api.url },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    const stream = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+    let stderr = '';
+    child.stderr.setEncoding('utf8').on('data', (chunk) => { stderr += chunk; });
+    const send = (message) => child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);
+    const updates = [];
+    const waitFor = async (predicate) => {
+      for (;;) {
+        const next = await stream.next();
+        if (next.done) throw new Error(`ACP stdout closed before the expected frame. ${stderr}`);
+        const line = JSON.parse(next.value);
+        assert.equal(line.jsonrpc, '2.0');
+        if (line.method === 'session/update') updates.push(line.params);
+        if (predicate(line)) return line;
+      }
+    };
+    const closed = new Promise((done) => child.on('close', done));
+    return { child, send, waitFor, updates, closed, stderr: () => stderr };
+  };
+
+  // First process: create a thread and answer one prompt.
+  const first = spawnAcp();
+  const firstTimer = setTimeout(() => first.child.kill('SIGKILL'), 30_000);
+  let sessionId;
+  try {
+    first.send({ id: 1, method: 'initialize', params: { protocolVersion: 1 } });
+    await first.waitFor((line) => line.id === 1);
+    first.send({ id: 2, method: 'session/new', params: { cwd, mcpServers: [] } });
+    const opened = await first.waitFor((line) => line.id === 2);
+    sessionId = opened.result.sessionId;
+    assert.ok(sessionId);
+    assert.ok(opened.result.configOptions.some((option) => option.id === 'model'));
+    first.send({ id: 3, method: 'session/prompt', params: { sessionId, prompt: [{ type: 'text', text: 'Say something.' }] } });
+    const reply = await first.waitFor((line) => line.id === 3);
+    assert.deepEqual(reply.result, { stopReason: 'end_turn' });
+  } finally {
+    first.child.stdin.end();
+    await first.closed;
+    clearTimeout(firstTimer);
+  }
+  assert.equal(await first.closed, 0, first.stderr());
+
+  // Second process: list finds the saved thread, load replays it before replying.
+  const second = spawnAcp();
+  const secondTimer = setTimeout(() => second.child.kill('SIGKILL'), 30_000);
+  try {
+    second.send({ id: 1, method: 'initialize', params: { protocolVersion: 1 } });
+    const init = await second.waitFor((line) => line.id === 1);
+    assert.equal(init.result.agentCapabilities.loadSession, true);
+    second.send({ id: 2, method: 'session/list', params: { cwd } });
+    const listing = await second.waitFor((line) => line.id === 2);
+    assert.deepEqual(listing.result.sessions.map((row) => row.sessionId), [sessionId]);
+    assert.equal(listing.result.sessions[0].cwd, cwd);
+    second.send({ id: 3, method: 'session/list', params: { cwd: '/' } });
+    const refused = await second.waitFor((line) => line.id === 3);
+    assert.match(refused.error.message, /whole disk|filesystem root|never run in your home/i);
+    const replayStart = second.updates.length;
+    second.send({ id: 4, method: 'session/load', params: { sessionId, cwd } });
+    const loaded = await second.waitFor((line) => line.id === 4);
+    assert.ok(loaded.result.configOptions.some((option) => option.id === 'model'));
+    const replayed = second.updates.slice(replayStart).filter(({ update }) => update.sessionUpdate === 'agent_message_chunk').map(({ update }) => update.content.text).join('');
+    assert.match(replayed, /Saved answer\./);
+    // Cross-root load fails closed: the host refuses a thread bound to another workspace.
+    second.send({ id: 5, method: 'session/load', params: { sessionId, cwd: join(cwd, '..') } });
+    const wrongRoot = await second.waitFor((line) => line.id === 5);
+    assert.match(wrongRoot.error.message, /another workspace|filesystem root|home folder/i);
+  } finally {
+    second.child.stdin.end();
+    await second.closed;
+    clearTimeout(secondTimer);
+  }
+  assert.equal(await second.closed, 0, second.stderr());
+});
+
+test('D3.7.9: /side-chat opens a read-only copy, /close-side-chat deletes it and returns to the source', async () => {
+  const cwd = await project();
+  const directory = await mkdtemp(join(temporary, 'chat-side-chat-'));
+  const log = await seedThread(directory, cwd, 'h-side-source', savedTurn('turn-1', 'first question', 'first answer'), 'Side chat source');
+  const before = await readFile(log);
+  const scribble = join(cwd, 'side-scribble.txt');
+  const api = await provider([
+    text('Read from the side chat.'),
+    tool('toolu-side', 'write_file', { path: scribble, contents: 'should not land\n' }),
+    text('Write was refused in the side chat.'),
+  ]);
+  const result = await run([], {
+    cwd,
+    url: api.url,
+    env: { GLITTER_HARNESS_DIR: directory },
+    input: '/resume h-side-source\n/side-chat\n/status\nWhat does a side chat see?\nPlease write the file.\n/close-side-chat\n/status\nWhere am I?\n/exit\n',
+  });
+  assert.equal(result.code, 0, result.stderr);
+  assert.match(result.stdout, /Side chat (h-[a-z0-9-]+) of h-side-source: a temporary, read-only copy/);
+  assert.match(result.stdout, /Thread\s+h-[a-z0-9-]+ \(side chat of h-side-source\)/);
+  assert.match(result.stdout, /Read from the side chat/);
+  assert.match(result.stdout, /Write was refused in the side chat|side chat.*refused|refused.*side chat/is);
+  assert.equal(existsSync(scribble), false, 'a side chat cannot edit files');
+  const sideChat = result.stdout.match(/Side chat (h-[a-z0-9-]+) of h-side-source/)?.[1];
+  assert.ok(sideChat);
+  assert.match(result.stdout, new RegExp(`Closed side chat ${sideChat}\\. Back in h-side-source\\.`));
+  assert.match(result.stdout, /Thread\s+h-side-source\n/);
+  assert.match(result.stdout, /No more replies\./);
+  assert.equal(api.requests.length, 4, 'the source turn, the side-chat question and the refused write round trip, plus the final source prompt');
+  assert.deepEqual((await readFile(log)).subarray(0, before.length), before, 'the side chat left the source log untouched; only the final source prompt appends to it');
+  assert.equal(existsSync(join(directory, 'sessions', `${sideChat}.jsonl`)), false, 'closing deletes the side chat log');
+  const index = JSON.parse(await readFile(join(directory, 'index.json'), 'utf8'));
+  assert.equal(index.some((row) => row.sessionId === sideChat), false, 'closing removes the side chat from the index');
+  assert.equal(index.some((row) => row.sessionId === 'h-side-source'), true, 'the source thread survives');
+});
+
+test('D3.7.7: interactive /mcp adds, disables, enables and removes scoped servers without returning secrets', async () => {
+  const cwd = await project();
+  const directory = await mkdtemp(join(temporary, 'chat-mcp-'));
+  const api = await provider([text('MCP controls ready.')]);
+  const result = await run([], {
+    cwd,
+    url: api.url,
+    env: { GLITTER_HARNESS_DIR: directory },
+    input: '/model anthropic/claude-test\n/mcp add workspace demo stdio node server.mjs --flag\n/mcp list\n/mcp disable workspace demo\n/mcp status refresh\n/mcp enable workspace demo\n/mcp remove workspace demo\n/mcp list\nReady?\n/exit\n',
+  });
+  assert.equal(result.code, 0, result.stderr);
+  assert.match(result.stdout, /demo\s+workspace · stdio\s+node \(2 args\)/);
+  assert.match(result.stdout, /demo\s+workspace · stdio\s+node \(2 args\)\s+disabled/);
+  assert.match(result.stdout, /No MCP servers connected\./, 'status refresh honors the disabled marker without connecting the server');
+  assert.match(result.stdout, /No MCP servers configured\./);
+  assert.match(result.stdout, /MCP controls ready\./);
+  assert.deepEqual(JSON.parse(await readFile(join(cwd, '.glitter', 'mcp.json'), 'utf8')).mcpServers, {}, 'removing the only server leaves an empty scoped config document');
+  assert.equal(api.requests.length, 1);
+});
+
+test('D3.7.7: /orchestrator uses persisted defaults and restoring it returns the manual model', async () => {
+  const cwd = await project();
+  const home = await appSettings({
+    orchestratorEnabled: true,
+    orchestratorGoal: 'cost',
+    orchestratorModels: {
+      lead: { modelId: 'anthropic/claude-lead', providerId: 'anthropic' },
+      builder: { modelId: 'anthropic/claude-builder', providerId: 'anthropic' },
+    },
+  });
+  const directory = await mkdtemp(join(temporary, 'chat-orchestrator-'));
+  const api = await provider([text('Manual model restored.'), text('New default thread.')]);
+  const result = await run([], {
+    cwd,
+    url: api.url,
+    env: { HOME: home, GLITTER_HARNESS_DIR: directory },
+    input: '/status\n/model anthropic/claude-test\n/orchestrator off\n/model anthropic/claude-test\n/orchestrator on\n/status\nHow do you answer?\n/orchestrator off\n/status\n/new\n/status\n/exit\n',
+  });
+  assert.equal(result.code, 0, result.stderr);
+  assert.match(result.stdout, /Orchestrator on \(cost: lead anthropic\/claude-lead, builder anthropic\/claude-builder, small anthropic\/claude-builder, router anthropic\/claude-builder\)/);
+  assert.match(result.stdout, /Orchestrator off\. Manual model restored\./);
+  assert.match(result.stdout, /Manual model restored\./);
+  assert.match(result.stdout, /Orchestrator off\. Manual model restored\./);
+  const statuses = [...result.stdout.matchAll(/^Model\s+(.+)$/gm)].map((match) => match[1].trim());
+  assert.deepEqual(statuses, ['anthropic/claude-lead', 'anthropic/claude-lead', 'anthropic/claude-test', 'anthropic/claude-lead']);
+  assert.equal(api.requests.length > 1, true, 'the routed Orchestrator prompt reaches provider-backed role calls, while status/control lines themselves are local');
+  const index = JSON.parse(await readFile(join(directory, 'index.json'), 'utf8'));
+  assert.equal(index.length, 2, 'the toggled thread and its /new successor are both persisted');
+  assert.equal(index[0].orchestrator, undefined, 'switching off removes the stored Orchestrator block');
+  assert.equal(index[0].manual, undefined, 'switching off clears the stashed manual pick');
+  assert.equal(index[1].orchestrator.roles.lead.modelId, 'anthropic/claude-lead', 'a new thread starts from the persisted default');
+  assert.equal(index[1].orchestrator.goal, 'cost');
 });
 
 test('without a provider, or in the home folder, the CLI explains and stops', async () => {

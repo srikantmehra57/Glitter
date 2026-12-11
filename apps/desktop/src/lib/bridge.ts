@@ -926,10 +926,10 @@ export async function diagnosticsSnapshot(): Promise<DiagnosticsSnapshot> {
   return invoke<DiagnosticsSnapshot>("diagnostics_snapshot");
 }
 
-/** Open a workspace file in the system's default app, or in the editor chosen in Settings. */
-export async function openPath(path: string, grantId: string, editor: EditorChoice = "default") {
+/** Open a workspace file in the system's default app, or in the editor chosen in Settings. `line` (1-based) opens at that line for editors that support it. */
+export async function openPath(path: string, grantId: string, editor: EditorChoice = "default", line?: number) {
   if (!isTauri()) return;
-  await invoke("open_path", { path, grantId, editor });
+  await invoke("open_path", { path, grantId, editor, line: line ?? null });
 }
 
 export async function openUrl(url: string) {

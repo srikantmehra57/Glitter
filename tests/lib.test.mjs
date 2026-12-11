@@ -1066,13 +1066,14 @@ test('GitHub sources are read from every common spelling and anything else is re
 
 test('a plugin says what it installs and what the built-in agent will not run', () => {
   assert.equal(componentSummary({ skills: 6, commands: 1, servers: 2 }), '6 skills · 1 command · 2 MCP servers');
+  assert.equal(componentSummary({ skills: 0, commands: 0, servers: 0, agents: 2 }), '2 agents');
   assert.equal(componentSummary({ skills: 0, commands: 0, servers: 0 }), 'Nothing the built-in agent can run');
-  assert.equal(unsupportedSummary({ agents: [], hooks: false, lsp: false }), null);
-  assert.equal(unsupportedSummary({ agents: ['a', 'b'], hooks: true, lsp: true }), 'Its 2 agents, hooks and language servers are for Claude Code and are not used by the built-in agent.');
+  assert.equal(unsupportedSummary({ hooks: false, lsp: false }), null);
+  assert.equal(unsupportedSummary({ hooks: true, lsp: true }), 'Its hooks and language servers are for Claude Code and are not used by the built-in agent.');
   assert.equal(pluginTitle({ name: 'claude-plugins-official' }), 'Claude plugins official');
   assert.equal(pluginTitle({ name: 'x', displayName: 'Superpowers' }), 'Superpowers');
-  const analysis = { skills: [{ name: 'a' }], commands: [{ name: 'b' }], servers: [{ name: 'c' }] };
-  assert.deepEqual(selectableParts(analysis), ['a', 'b', 'c']);
+  const analysis = { skills: [{ name: 'a' }], commands: [{ name: 'b' }], servers: [{ name: 'c' }], agents: ['d'] };
+  assert.deepEqual(selectableParts(analysis), ['a', 'b', 'c', 'd']);
 });
 
 test('Discover merges the bundled store with every source, filtered by kind, source and search', () => {

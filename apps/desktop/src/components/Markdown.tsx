@@ -9,6 +9,7 @@ import { copyText } from "../lib/format";
 import { activeWorkspace, useAppStore } from "../lib/store";
 import { splitMarkdownBlocks } from "../lib/markdownBlocks";
 import { SyntaxCode } from "./SyntaxCode";
+import { MemoMermaidBlock as MermaidBlock } from "./MermaidBlock";
 
 function textOf(node: ReactNode): string {
   if (node == null || typeof node === "boolean") return "";
@@ -27,6 +28,13 @@ function CodeBlock({ children }: { children?: ReactNode }) {
   if (!code) return <pre>{children}</pre>;
   const lang = /language-(\S+)/.exec(code.className ?? "")?.[1];
   const text = textOf(code.children);
+  // A fenced diagram renders as SVG. While a reply is still streaming the
+  // fence is open and react-markdown emits a plain <pre> (no code element),
+  // so this branch only runs for closed fences — the source fallback inside
+  // MermaidBlock covers a half-written diagram up to the debounce.
+  if (lang?.toLowerCase() === "mermaid" && text.trim()) {
+    return <MermaidBlock source={text} />;
+  }
   const clean = text.replace(/\n$/, "");
   const lines = clean ? clean.split("\n").length : 0;
   const copy = () => {

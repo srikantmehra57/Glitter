@@ -577,6 +577,8 @@ type AppStore = Settings & {
   addWorkspace: (path: string, grantId?: string | null) => Promise<void>;
   removeWorkspace: (id: string) => void;
   renameThread: (sessionId: string, title: string) => void;
+  /** Set thread fields only the app keeps (handoff provenance, suggestion decisions) and save them with the thread list. */
+  setThreadLocal: (sessionId: string, patch: Partial<Pick<Thread, "handoffFrom" | "suggestionStates">>) => void;
   pinThread: (sessionId: string) => void;
   setThreadUnread: (sessionId: string, unread: boolean) => void;
   /** Swap sidebar positions with a neighbouring thread. */
@@ -641,6 +643,17 @@ type AppStore = Settings & {
   selectWorkspace: (id: string) => Promise<void>;
   loadWorkspaceThreads: (id: string) => Promise<void>;
   selectThread: (sessionId: string) => Promise<void>;
+  /**
+   * Split view (D4.18): the thread shown in the second pane and which side it
+   * is on. The focused pane is always the selected thread, so every shortcut,
+   * approval and slash command acts on it alone.
+   */
+  split: { sessionId: string; side: "left" | "right" } | null;
+  /** Open a thread beside the current one; it opens focused, on the right. */
+  openBeside: (sessionId: string) => Promise<void>;
+  /** Move focus to the other pane; both panes keep their places. */
+  focusSplit: () => Promise<void>;
+  closeSplit: () => void;
   /** Open the workspace draft; no session exists until the first send. */
   newThread: () => Promise<void>;
   /** Start a session for the workspace draft now. The first send calls this. */
@@ -930,6 +943,8 @@ async function persistMemory(state: AppStore) {
       lastStatus: thread.status,
       lastOutcome: thread.lastOutcome,
       forkedFrom: thread.forkedFrom ?? undefined,
+      handoffFrom: thread.handoffFrom ?? undefined,
+      suggestionStates: thread.suggestionStates,
       worktree: thread.worktree,
       deleted: undefined,
     };
@@ -1045,6 +1060,8 @@ function applyMeta(thread: Thread, meta?: ThreadMeta, sessionStatus?: string): T
     unread: meta.unread ?? thread.unread,
     lastOutcome: interrupted ? "interrupted" : meta.lastOutcome,
     forkedFrom: meta.forkedFrom ?? thread.forkedFrom,
+    handoffFrom: meta.handoffFrom ?? thread.handoffFrom,
+    suggestionStates: meta.suggestionStates ?? thread.suggestionStates,
     worktree: meta.worktree ?? thread.worktree,
   };
 }
@@ -1531,6 +1548,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   starting: false,
   submitting: false,
   pendingSend: null,
+  split: null,
   drafts: {},
   promptHistory: {},
   composer: "",
@@ -2183,6 +2201,11 @@ export const useAppStore = create<AppStore>((set, get) => ({
     });
   },
 
+  setThreadLocal: (sessionId, patch) => {
+    set({ threads: get().threads.map((thread) => thread.sessionId === sessionId ? { ...thread, ...patch } : thread) });
+    scheduleMemory(get);
+  },
+
   pinThread: (sessionId) => {
     const previous = get().threads.find((thread) => thread.sessionId === sessionId);
     if (!previous) return;
@@ -2233,12 +2256,16 @@ export const useAppStore = create<AppStore>((set, get) => ({
       // Archiving hides a thread from the sidebar but keeps it, so a live turn is
       // deliberately left running: it still streams into the transcript and its
       // approval cards stay answerable while the thread is restored.
+      const split = current.split;
       set({
         threads: get().threads.map((thread) => thread.sessionId === sessionId ? { ...thread, archived } : thread),
         ...(selected && archived ? switchDraft(get(), get().selectedWorkspaceId, null) : {}),
+        ...(archived && (split?.sessionId === sessionId || (selected && split)) ? { split: null } : {}),
       });
       scheduleMemory(get);
       rescope(get, set, scope);
+      // The other pane takes the whole view when the focused thread leaves it.
+      if (archived && selected && split && split.sessionId !== sessionId) void get().selectThread(split.sessionId);
     };
     void bridge("setSessionMetadata", { sessionId, archived }).then(apply).catch((error) => set({ error: describeError("Could not update the thread archive", error) }));
   },
@@ -2266,15 +2293,18 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const lineComments = { ...get().lineComments };
     delete lineComments[`thread:${sessionId}`];
     const next = selected ? switchDraft(get(), get().selectedWorkspaceId, null) : null;
+    const split = get().split;
     set({
       lineComments,
       threads: get().threads.filter((thread) => thread.sessionId !== sessionId),
       drafts,
       threadMeta: { ...get().threadMeta, [sessionId]: { ...get().threadMeta[sessionId], deleted: true, archived: true } },
       ...(next ?? {}),
+      ...(split?.sessionId === sessionId || (selected && split) ? { split: null } : {}),
     });
     scheduleMemory(get);
     rescope(get, set, scope);
+    if (selected && split && split.sessionId !== sessionId) void get().selectThread(split.sessionId);
   },
 
   forkThread: async (sessionId, options) => {
@@ -3143,11 +3173,32 @@ export const useAppStore = create<AppStore>((set, get) => ({
     await listWorkspaceThreads(get, set, workspace, () => get().workspaces.some((item) => item.id === id), true);
   },
 
+  openBeside: async (sessionId) => {
+    const current = get().selectedSessionId;
+    if (!current || current === sessionId) return;
+    if (!get().threads.some((item) => item.sessionId === sessionId)) return;
+    // The thread being left moves to the left pane; the chosen one opens focused.
+    await get().selectThread(sessionId);
+    if (get().selectedSessionId === sessionId) set({ split: { sessionId: current, side: "left" } });
+  },
+  focusSplit: async () => {
+    const split = get().split;
+    if (split) await get().selectThread(split.sessionId);
+  },
+  closeSplit: () => set({ split: null }),
+
   selectThread: async (sessionId) => {
     const thread = get().threads.find((item) => item.sessionId === sessionId);
     if (!thread) return;
     const workspace = get().workspaces.find((item) => item.path === thread.workspacePath);
     if (!workspace) return;
+    // Choosing the other pane's thread moves focus there and leaves both panes
+    // where they are; with no thread to hand back (a draft) the split closes.
+    const split = get().split;
+    if (split?.sessionId === sessionId) {
+      const previous = get().selectedSessionId;
+      set({ split: previous ? { sessionId: previous, side: split.side === "left" ? "right" : "left" } : null });
+    }
     const workspaceChanged = get().selectedWorkspaceId !== workspace.id;
     const viewChanged = get().selectedSessionId !== sessionId;
     const scope = activeWorkspace(get())?.grantId;

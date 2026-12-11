@@ -47,27 +47,27 @@ export function readGithubSource(input: string): { repo: string | null; problem:
 
 const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
 
-/** "6 skills · 1 command · 2 MCP servers", from what a plugin offers. */
-export function componentSummary(parts: { skills: number; commands: number; servers: number }): string {
+/** "6 skills · 1 command · 2 MCP servers · 1 agent", from what a plugin offers. */
+export function componentSummary(parts: { skills: number; commands: number; servers: number; agents?: number }): string {
   const out: string[] = [];
   if (parts.skills) out.push(plural(parts.skills, "skill"));
   if (parts.commands) out.push(plural(parts.commands, "command"));
   if (parts.servers) out.push(plural(parts.servers, "MCP server"));
+  if (parts.agents) out.push(plural(parts.agents, "agent"));
   return out.join(" · ") || "Nothing the built-in agent can run";
 }
 
 export function analysisSummary(plugin: PluginAnalysis): string {
-  return componentSummary({ skills: plugin.skills.length, commands: plugin.commands.length, servers: plugin.servers.length });
+  return componentSummary({ skills: plugin.skills.length, commands: plugin.commands.length, servers: plugin.servers.length, agents: plugin.agents.length });
 }
 
 export function installedSummary(plugin: InstalledPlugin): string {
-  return componentSummary({ skills: plugin.skills.length, commands: plugin.commands.length, servers: plugin.servers.length });
+  return componentSummary({ skills: plugin.skills.length, commands: plugin.commands.length, servers: plugin.servers.length, agents: plugin.enabled ? plugin.agents.length : 0 });
 }
 
 /** What the built-in agent will not run from a plugin, as one sentence, or null. */
-export function unsupportedSummary(plugin: { agents: string[]; hooks: boolean; lsp: boolean }): string | null {
+export function unsupportedSummary(plugin: { hooks: boolean; lsp: boolean }): string | null {
   const parts: string[] = [];
-  if (plugin.agents.length) parts.push(plural(plugin.agents.length, "agent"));
   if (plugin.hooks) parts.push("hooks");
   if (plugin.lsp) parts.push("language servers");
   if (!parts.length) return null;
@@ -75,9 +75,9 @@ export function unsupportedSummary(plugin: { agents: string[]; hooks: boolean; l
   return `Its ${list} are for Claude Code and are not used by the built-in agent.`;
 }
 
-/** Every name a preview offers for installation: skills, commands and servers. */
+/** Every name a preview offers for installation: skills, commands, servers and agents. */
 export function selectableParts(plugin: PluginAnalysis): string[] {
-  return [...plugin.skills.map((row) => row.name), ...plugin.commands.map((row) => row.name), ...plugin.servers.map((row) => row.name)];
+  return [...plugin.skills.map((row) => row.name), ...plugin.commands.map((row) => row.name), ...plugin.servers.map((row) => row.name), ...plugin.agents];
 }
 
 export const shortCommit = (sha: string) => sha.slice(0, 7);

@@ -2,7 +2,7 @@ import { normalizeLineComments, type LineComment } from "./lineComments";
 import { RECENT_COMMANDS_MAX } from "./palette";
 import { normalizeZoom } from "./zoom";
 import { normalizeDockWidth, normalizeSidebarWidth, DOCK_DEFAULT_WIDTH } from "./reviewLayout";
-import { SETTINGS_TABS, type ComposerImage, type ContextRef, type SessionConfig, type SettingsTab, type ThreadWorktree } from "./types";
+import { SETTINGS_TABS, type ComposerImage, type ContextRef, type HandoffSource, type SessionConfig, type SettingsTab, type SuggestionState, type ThreadWorktree } from "./types";
 
 export type Draft = {
   text: string;
@@ -99,6 +99,8 @@ export type ThreadMeta = {
   lastStatus?: "idle" | "running" | "error";
   lastOutcome?: "completed" | "failed" | "cancelled" | "interrupted";
   forkedFrom?: { sessionId: string; title: string; cutTurnId?: string; firstMessage?: boolean } | null;
+  handoffFrom?: HandoffSource | null;
+  suggestionStates?: Record<string, SuggestionState>;
   /** Kept here because the CLI lists a worktree session under the worktree's root, not the workspace's. */
   worktree?: ThreadWorktree;
 };

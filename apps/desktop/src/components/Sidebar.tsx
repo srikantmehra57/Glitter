@@ -1,11 +1,12 @@
 import { memo, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { Archive, Bug, Ellipsis, ChartColumn, ChevronRight, ChevronsUpDown, Copy, Download, ExternalLink, FileText, Folder, FolderOpen, GitBranch, GitFork, Keyboard, LoaderCircle, LogOut, Mail, MailOpen, MessagesSquare, Palette, Pencil, Pin, PinOff, RotateCcw, Settings, ShieldCheck, Trash2, X } from "lucide-react";
-import { ComposeGlyph, MeasureGlyph, PlusGlyph, SearchGlyph, SidebarGlyph, SettingsGlyph } from "./Glyph";
+import { Archive, Bug, Columns2, Ellipsis, ChartColumn, ChevronRight, ChevronsUpDown, Copy, Download, ExternalLink, FileText, Folder, FolderOpen, GitBranch, GitFork, Keyboard, LoaderCircle, LogOut, Mail, MailOpen, MessagesSquare, Palette, Pencil, Pin, PinOff, RotateCcw, Settings, ShieldCheck, Trash2, X } from "lucide-react";
+import { ComposeGlyph, HandoffGlyph, MeasureGlyph, PlusGlyph, SearchGlyph, SidebarGlyph, SettingsGlyph } from "./Glyph";
 import { formatTokens, isMacPlatform, needsAttention, relativeTime, threadMatches, worktreeRemovalNote } from "../lib/format";
 import { openPath } from "../lib/bridge";
 import { describeError } from "../lib/errors";
 import { shortcutText } from "../lib/commands";
+import { openHandoff } from "../lib/handoff";
 import { copyAppLogPath, copySessionId, copyThreadLogPath, copyThreadPath, exportThreadJson, exportThreadMarkdown, openAppConfig, openThreadFolder, reportThreadIssue } from "../lib/threadActions";
 import { activeWorkspace, currentWorkspace, readyAgents, useAppStore } from "../lib/store";
 import { threadChangeCounts } from "../lib/agent";
@@ -175,6 +176,8 @@ function menuKeys(event: ReactKeyboardEvent<HTMLElement>, close: () => void) {
 /** Everything a row can do. Created once, so a memoized row never re-renders because its handlers were rebuilt. */
 type ThreadActions = {
   open: (id: string) => void;
+  /** Split view: open the thread beside the one in view. */
+  openBeside: (id: string) => void;
   toggleMenu: (id: string) => void;
   showMenu: (id: string) => void;
   closeMenu: () => void;
@@ -193,6 +196,7 @@ type ThreadActions = {
   exportJson: (id: string) => void;
   fork: (id: string) => void;
   sideChat: (id: string) => void;
+  handoff: (id: string) => void;
   openConfig: () => void;
   viewTrajectory: (id: string) => void;
   reportIssue: (id: string) => void;
@@ -207,6 +211,10 @@ type ThreadActions = {
 type ThreadItemProps = {
   row: ThreadRow;
   active: boolean;
+  /** Shown in split view's other pane. */
+  beside: boolean;
+  /** A thread is in view, so this one can open beside it. */
+  canOpenBeside: boolean;
   menuOpen: boolean;
   renaming: boolean;
   dragging: boolean;
@@ -217,7 +225,7 @@ type ThreadItemProps = {
   actions: ThreadActions;
 };
 
-function ThreadItemView({ row, active, menuOpen, renaming, dragging, dropTarget, reorderable, preview, agentName, actions }: ThreadItemProps) {
+function ThreadItemView({ row, active, beside, canOpenBeside, menuOpen, renaming, dragging, dropTarget, reorderable, preview, agentName, actions }: ThreadItemProps) {
   const menu = usePresence(menuOpen, EXIT_FAST_MS);
   const menuRef = useRef<HTMLDivElement>(null);
   const moreRef = useRef<HTMLButtonElement>(null);
@@ -280,10 +288,11 @@ function ThreadItemView({ row, active, menuOpen, renaming, dragging, dropTarget,
       ) : (
         <>
           <button
-            className={`thread ${active ? "active" : ""} ${row.unread ? "unread" : ""}`}
-            title={`${row.title} · ${new Date(row.updatedAt).toLocaleString()}`}
+            className={`thread ${active ? "active" : ""} ${beside ? "beside" : ""} ${row.unread ? "unread" : ""}`}
+            title={`${row.title} · ${new Date(row.updatedAt).toLocaleString()}${canOpenBeside && !active ? " · ⌥-click to open beside" : ""}`}
             aria-current={active ? "page" : undefined}
-            onClick={() => actions.open(row.sessionId)}
+            // ⌥-click opens beside the thread in view, as editors open to the side.
+            onClick={(event) => (event.altKey && canOpenBeside && !active ? actions.openBeside(row.sessionId) : actions.open(row.sessionId))}
             // A clipped title rolls to its tail on hover; marking it lets the
             // stylesheet fade the edges the text slides under.
             onPointerEnter={(event) => {
@@ -323,11 +332,13 @@ function ThreadItemView({ row, active, menuOpen, renaming, dragging, dropTarget,
       )}
       {menu.mounted ? (
         <div ref={menuRef} className={`menu thread-menu${menuUp ? " up" : ""}${menu.closing ? " closing" : ""}`} role="menu" aria-label={`Actions for ${row.title}`} onKeyDown={(event) => menuKeys(event, closeMenu)}>
+          {canOpenBeside && !active && !beside ? <button type="button" role="menuitem" onClick={() => actions.openBeside(row.sessionId)}><Columns2 size={13} />Open beside</button> : null}
           <button type="button" role="menuitem" onClick={() => actions.startRename(row.sessionId)}><Pencil size={13} />Rename</button>
           <button type="button" role="menuitem" onClick={() => actions.pin(row.sessionId)}>{row.pinned ? <PinOff size={13} /> : <Pin size={13} />}{row.pinned ? "Unpin" : "Pin"}</button>
           <button type="button" role="menuitem" onClick={() => actions.archive(row.sessionId)}><Archive size={13} />Archive</button>
           <button type="button" role="menuitem" onClick={() => actions.fork(row.sessionId)}><GitFork size={13} />Fork</button>
           <button type="button" role="menuitem" onClick={() => actions.sideChat(row.sessionId)}><MessagesSquare size={13} />Side chat</button>
+          <button type="button" role="menuitem" onClick={() => actions.handoff(row.sessionId)}><HandoffGlyph size={13} />Hand off…</button>
           <button type="button" role="menuitem" onClick={() => actions.setUnread(row.sessionId, !row.unread)}>{row.unread ? <MailOpen size={13} /> : <Mail size={13} />}{row.unread ? "Mark as read" : "Mark as unread"}</button>
           <div className="menu-sep" />
           <button type="button" role="menuitem" onClick={() => actions.openFolder(row.sessionId)}><FolderOpen size={13} />Open in Finder</button>
@@ -481,6 +492,7 @@ export function Sidebar({ onOpenThreads }: { onOpenThreads?: () => void } = {}) 
     workspaces: state.workspaces,
     selectedWorkspaceId: state.selectedWorkspaceId,
     selectedSessionId: state.selectedSessionId,
+    splitSessionId: state.split?.sessionId ?? null,
     preview: state.preview,
     offline: state.offline,
     detection: state.detection,
@@ -671,6 +683,7 @@ export function Sidebar({ onOpenThreads }: { onOpenThreads?: () => void } = {}) 
     };
     return {
       open: (id) => { onOpenThreadsRef.current?.(); void store().selectThread(id); },
+      openBeside: (id) => { setMenu(null); onOpenThreadsRef.current?.(); void store().openBeside(id); },
       toggleMenu: (id) => { setWsMenu(null); setMenu((current) => current === id ? null : id); },
       showMenu: (id) => { setWsMenu(null); setMenu(id); },
       closeMenu: () => setMenu(null),
@@ -689,6 +702,7 @@ export function Sidebar({ onOpenThreads }: { onOpenThreads?: () => void } = {}) 
       exportJson: (id) => { setMenu(null); void exportThreadJson(id); },
       fork: (id) => { setMenu(null); void store().forkThread(id); },
       sideChat: (id: string) => { setMenu(null); void store().openSideChat(id); },
+      handoff: (id: string) => { setMenu(null); void openHandoff({ sessionId: id }); },
       openConfig: () => { setMenu(null); void openAppConfig(); },
       viewTrajectory: (id) => { setMenu(null); store().openThreadTrajectory(id); },
       reportIssue: (id) => { setMenu(null); void reportThreadIssue(id); },
@@ -764,6 +778,8 @@ export function Sidebar({ onOpenThreads }: { onOpenThreads?: () => void } = {}) 
       key={row.sessionId}
       row={row}
       active={row.sessionId === s.selectedSessionId}
+      beside={row.sessionId === s.splitSessionId}
+      canOpenBeside={Boolean(s.selectedSessionId)}
       menuOpen={menu === row.sessionId}
       renaming={renaming === row.sessionId}
       dragging={dragging === row.sessionId}

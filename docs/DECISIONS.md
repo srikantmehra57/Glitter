@@ -867,6 +867,145 @@ must respect. Don't log routine changes here; they belong in git history and
   not the full approval subject. A scripted client drives the
   deterministic tests; no live Zed/OpenHands round-trip has been run.
 
+### ACP editors can list, reopen and configure saved threads
+
+- **Date:** 2026-12-10
+- **Decision:** `glitter acp` advertises `loadSession` and the `list` session
+  capability. `session/list` runs through the same guarded cwd as
+  `session/new` (filesystem root and home folder refused) and returns only that
+  workspace's saved threads, paged by cursor. `session/load` claims the editor
+  slot before resuming so the host's replay reaches the editor, resumes under
+  the launch-bound approval mode with the CLI's bounded history page (200
+  items), and forwards completed saved items as full-text chunks before
+  replying. `session/new`/`session/load` return `configOptions` for model,
+  effort and mode; `session/set_config_option` maps model → `setModel` and
+  effort/mode → `setOption`, with the same value guards the host applies
+  (Orchestrator threads report mode only). Permission policy is reported as a
+  read-only option bound at launch; setting it from an editor is refused, so an
+  editor can never widen approval policy past the CLI-bound mode. Policy reloads
+  before resume/list/config changes exactly as before send/approval.
+- **Trust boundary:** No new authority: editor-supplied paths still pass the
+  CLI cwd guard and the host's workspace binding (a cross-root load fails
+  closed), writer leases still come from the store, and approval policy stays
+  launch-bound. Completed replay text is forwarded only while a load is in
+  flight, so live terminals still stream deltas without repeating full text.
+- **Residuals:** Prompt image support and ACP filesystem methods remain
+  separate protocol changes under D3.7.8. No live Zed round-trip has been run;
+  scripted protocol tests plus a two-process real-CLI reopen test cover the
+  contract.
+
+### Chat diagrams render as sanitized static SVG
+
+- **Date:** 2026-12-10
+- **Decision:** Fenced `mermaid` blocks in chat render as static SVG through a
+  lazily imported Mermaid (`lib/mermaid.ts`, `components/MermaidBlock.tsx`),
+  styled as the existing `.codeblock` surface with a Show source/Show diagram
+  toggle. Rendering uses `securityLevel: "strict"`, top-level
+  `htmlLabels: false` in Mermaid 12 (labels are SVG text, never HTML),
+  `suppressErrorRendering: true`, and the app's current light/dark theme. The
+  produced SVG is re-parsed before insertion: a script, iframe or
+  event-handler attribute fails the diagram to its fenced source, while
+  `<style>` and `<foreignObject>` nodes (which stock Mermaid emits for
+  theming labels) are removed and non-fragment links are neutralized. Pending
+  or oversized sources show the source immediately, so a half-written streamed
+  fence never flashes an error. The package loads only via dynamic import and
+  stays out of the startup chunk (`scripts/check-chunks.mjs` guards this).
+- **Trust boundary:** Model-supplied diagram text never becomes live HTML:
+  strict mode treats labels as plain text, and the sanitizer is the second
+  line if a future Mermaid build regresses. No new native commands or bridge
+  verbs; rendering is entirely webview-local and offline.
+- **Residuals:** A live-webview visual check is unrun (jsdom geometry stubs
+  cover the code path). Diagram size caps (64 KB source / 4 KB line) fall back
+  to source beyond them.
+
+### Open in editor goes through the native allowlist, at the line
+
+- **Date:** 2026-12-10
+- **Decision:** The native `open_path` command gains an optional 1-based
+  `line`. The editor id still resolves through the closed allowlist
+  (`default`, `vscode`, `cursor`, `zed`, `idea`) and the path is still
+  canonicalized and grant-checked before anything opens. For VS Code, Cursor
+  and Zed, at-line spawns `/usr/bin/open -a <App> --args <path>:<line>` with
+  argv construction — the app name comes only from the allowlist and the
+  target only from the canonical grant-checked path, never from a
+  renderer-supplied command. IntelliJ appends `--line N`. The Review dock's
+  diff lines carry an "Open in editor at this line" gutter button beside the
+  comment button. Xcode is deliberately not offered: it cannot open at a line
+  through this path, and a plain open would mislead.
+- **Trust boundary:** Unchanged from file-level open: no renderer string ever
+  names a program; directories refuse a line argument; line 0 is refused.
+- **Residuals:** Extra folders per thread (the other half of D4.22) and a
+  worktree-row hand-off remain open.
+
+### Custom agents narrow, never widen
+
+- **Date:** 2026-12-10
+- **Decision:** Claude Code-format definitions in
+  `<workspace>/.claude/agents/*.md` become named delegation profiles,
+  discovered bounded (≤32 definitions, ≤32 KB files, name-validated) and only
+  for trusted workspaces — the same trust gate as project skills. The `task`
+  tool lists them in a bounded catalog and accepts a `profile` name. The host
+  intersects the definition's tools with the parent's effective profile
+  (including depth rules for `task`), drops unknown tools, stamps the exact
+  list into the child's policy, prepends the definition prompt to the child
+  task, and uses its model only when the caller named none. Permission mode
+  is inherited unchanged, as for built-in profiles. Native plugin agents
+  follow once plugin import exposes an `agents/` directory in the same shape.
+- **Trust boundary:** A definition file is untrusted content in a trusted
+  folder: it can subtract tools and add instructions, never add capability.
+  An untrusted folder's definitions are neither listed nor runnable.
+- **Plugin agents (2026-12-11):** Installing or enabling a plugin copies its
+  `agents/*.md` (≤32, ≤32 KB each, plain files inside the plugin; a
+  selection limits them like any other part) into
+  `~/.glitter/agents/<plugin id>/`, staged and swapped in. The folder belongs
+  to the plugin alone: disabling or removing the plugin deletes it whole. The
+  harness reads these as user-level profiles in any workspace, as user skills
+  load: the user consented at install, and the definition still only narrows
+  its parent. A trusted workspace's own definition wins a name clash; a
+  plugin folder that resolves outside `~/.glitter/agents` is skipped.
+- **Residuals:** Hooks (after D3.2's pre-tool residual) and LSP servers (D4.5)
+  per D4.17's remainder.
+
+### Split view focuses one pane at a time
+
+- **Date:** 2026-12-11
+- **Decision:** Split view (D4.18) shows two threads, but only one is focused,
+  and the focused pane is the selected thread. Every surface that acts on "the
+  thread" — composer, approval cards and shortcuts, question cards, Find, slash
+  commands, the Changes dock, Browser and Terminal — keeps meaning the selected
+  thread, so none of the guards around them (F0.8's approval shortcut delay,
+  writer leases, the dock's git scope) needed a second code path. The other
+  pane renders its thread through a pane-scoped context with an inert
+  transcript; a click moves focus, which is a normal thread selection.
+- **Rejected:** fully independent panes with a composer, approvals and dock
+  each. That would parameterize roughly a hundred selected-thread reads in the
+  store and UI, and give every keyboard path two possible targets — the bug
+  class D4.18's acceptance exists to prevent.
+- **Review trigger:** D4.1/D6.5 parallel writers make answering two agents at
+  once routine, or users ask for two docks.
+
+### Notebooks are edited cell by cell
+
+- **Date:** 2026-12-10
+- **Decision:** A built-in `notebook` tool reads and edits Jupyter notebooks
+  (`.ipynb`) per cell instead of as JSON text: `read` returns a paged listing
+  (type, source, one-line output summaries), `insert`/`replace`/`delete`
+  touch exactly one cell. Every other cell, the replaced cell's outputs,
+  metadata and id, and all notebook-level metadata are preserved verbatim;
+  new sources are stored in exact nbformat line form and the file ends with a
+  newline. The tool is `kind: "edit"` with the standard path subject, so the
+  `.git` refusal, protected-path asks, confined writes and per-tool
+  checkpoints all apply unchanged; it is offered to `delegate` and
+  `delegate-leaf` children and mapped to the `edit` kind in ACP. Structural
+  validation (JSON object, cells list, known cell types, string-or-string-list
+  sources, bounded size/counts) refuses anything else before a byte is
+  written. The system prompt steers notebook work to this tool and away from
+  raw-JSON edits.
+- **Trust boundary:** No new authority: paths go through `confine`/
+  `writeConfined`, and a refused call leaves the file byte-identical.
+- **Residuals:** A live Jupyter open is unrun. Multi-cell batch operations
+  stay out — one cell per call keeps each approval and checkpoint legible.
+
 ### A thread opens on its newest transcript page
 
 - **Date:** 2026-11-16

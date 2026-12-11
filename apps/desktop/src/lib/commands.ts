@@ -1,4 +1,5 @@
 import { reviewPrompt } from "./composerText";
+import { enhanceDraft, openHandoff } from "./handoff";
 import { isMacPlatform, threadStatusLines } from "./format";
 import { bindingFor, chordLabel, type ShortcutId } from "./shortcuts";
 import { currentThread, useAppStore } from "./store";
@@ -49,6 +50,9 @@ export function runBuiltinCommand(name: string): string | undefined {
       break;
     case "mcp": case "skills": state.setSettingsOpen(true, "Extensions"); break;
     case "review": return reviewPrompt(state.reviewScope, state.reviewBase);
+    // The command itself is already gone from the draft; what is left is what gets enhanced.
+    case "enhance": void enhanceDraft(); break;
+    case "handoff": if (thread && !thread.sideChat) void openHandoff(); break;
   }
   return undefined;
 }

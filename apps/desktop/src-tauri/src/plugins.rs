@@ -5,8 +5,9 @@
 //! commit into a staging folder with git, and reads what is there:
 //!
 //! - a Claude Code plugin (`.claude-plugin/plugin.json`) or a Codex plugin
-//!   (`.codex-plugin/plugin.json`): skills, commands, MCP servers, and the
-//!   parts the built-in agent cannot run (agents, hooks, LSP servers);
+//!   (`.codex-plugin/plugin.json`): skills, commands, MCP servers, agents
+//!   (copied to `~/.glitter/agents/<id>` as delegation profiles), and the
+//!   parts the built-in agent cannot run (hooks, LSP servers);
 //! - a marketplace (`.claude-plugin/marketplace.json` or
 //!   `.agents/plugins/marketplace.json`) listing plugins in this or other
 //!   repositories;
@@ -35,6 +36,12 @@ const MARKETPLACES_DIR: [&str; 2] = [".glitter", "marketplaces"];
 const STAGING_DIR: [&str; 3] = [".glitter", "cache", "github"];
 /// GitHub avatars of the owners whose repositories a source's listings point at.
 const AVATARS_DIR: [&str; 3] = [".glitter", "cache", "avatars"];
+/// Agents imported from plugins: `~/.glitter/agents/<plugin id>/*.md`, read
+/// by the harness as user-level delegation profiles (D4.17).
+const AGENTS_DIR: [&str; 2] = [".glitter", "agents"];
+/// The harness reads at most 32 definitions of at most 32 KB each.
+const MAX_AGENTS: usize = 32;
+const MAX_AGENT_BYTES: u64 = 32 * 1024;
 /// A failed avatar fetch is not retried for a week.
 const AVATAR_RETRY: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const MAX_LISTING_AVATARS: usize = 400;
@@ -518,11 +525,14 @@ pub struct PluginAnalysis {
     pub notes: Vec<String>,
     #[serde(skip)]
     pub icon: Option<PathBuf>,
+    /// Each agent's file, relative to the plugin root, in `agents` order.
+    #[serde(skip)]
+    pub agent_files: Vec<String>,
 }
 
 impl PluginAnalysis {
     fn usable(&self) -> bool {
-        !self.skills.is_empty() || !self.commands.is_empty() || !self.servers.is_empty()
+        !self.skills.is_empty() || !self.commands.is_empty() || !self.servers.is_empty() || !self.agents.is_empty()
     }
 }
 
@@ -851,22 +861,40 @@ pub fn analyze_plugin(root: &Path, entry: Option<&Value>, fallback_name: &str, i
     }
     analysis.servers = servers;
 
-    // What the built-in agent cannot run, reported rather than dropped.
-    let mut agents = Vec::new();
+    // Agent definitions become delegation profiles the built-in agent can
+    // choose; each one only narrows the tools of the thread that starts it.
+    let mut agents: Vec<String> = Vec::new();
+    let mut agent_files = Vec::new();
     let mut agent_paths: Vec<String> = sources.iter().flat_map(|value| string_list(value.get("agents"))).collect();
     if agent_paths.is_empty() {
         agent_paths.push("agents".into());
     }
-    for path in agent_paths {
-        if let Some(dir) = inside(root, &path).filter(|dir| is_plain_dir(dir)) {
-            for child in sorted_children(&dir) {
-                if let Some(stem) = child.file_name().and_then(|name| name.to_str()).and_then(|name| name.strip_suffix(".md")) {
-                    agents.push(stem.to_string());
-                }
+    'paths: for path in agent_paths {
+        let Ok(path) = clean_path(&path) else { continue };
+        let Some(dir) = inside(root, &path).filter(|dir| is_plain_dir(dir)) else { continue };
+        for child in sorted_children(&dir) {
+            let Some(file_name) = child.file_name().and_then(|name| name.to_str()).map(str::to_string) else { continue };
+            let Some(stem) = file_name.strip_suffix(".md") else { continue };
+            if !is_plain_file(&child) {
+                continue;
             }
+            let name = read_text(&child, MAX_AGENT_BYTES)
+                .and_then(|text| frontmatter(&text).0.get("name").and_then(Value::as_str).map(str::to_string))
+                .filter(|name| valid_name(name))
+                .unwrap_or_else(|| stem.to_string());
+            if agents.iter().any(|known| known.eq_ignore_ascii_case(&name)) {
+                continue;
+            }
+            if agents.len() >= MAX_AGENTS {
+                notes.push(format!("Only the first {MAX_AGENTS} agents are offered."));
+                break 'paths;
+            }
+            agents.push(name);
+            agent_files.push(if path.is_empty() { file_name } else { format!("{path}/{file_name}") });
         }
     }
     analysis.agents = agents;
+    analysis.agent_files = agent_files;
     analysis.hooks = is_plain_file(&root.join("hooks/hooks.json"))
         || sources.iter().any(|value| match value.get("hooks") {
             Some(Value::Object(map)) => !map.is_empty(),
@@ -1266,10 +1294,7 @@ fn inspect_into(home: &Path, dir: &Path, token: &str, request: SourceRequest, pl
     let install_root = plugins_root(home).join(&id).join("source");
     let analysis = analyze_plugin(&folder, entry.as_ref(), &fallback, &install_root.to_string_lossy())?;
     if !analysis.usable() {
-        let mut parts = Vec::new();
-        if !analysis.agents.is_empty() {
-            parts.push(format!("{} agent{}", analysis.agents.len(), if analysis.agents.len() == 1 { "" } else { "s" }));
-        }
+        let mut parts: Vec<String> = Vec::new();
         if analysis.hooks {
             parts.push("hooks".into());
         }
@@ -1341,6 +1366,7 @@ pub struct InstallOutcome {
     pub skills: Vec<String>,
     pub commands: Vec<String>,
     pub servers: Vec<String>,
+    pub agents: Vec<String>,
     pub problems: Vec<String>,
 }
 
@@ -1636,13 +1662,60 @@ fn apply(home: &Path, record: &mut PluginRecord, analysis: &PluginAnalysis, sour
             Err(problem) => outcome.problems.push(problem),
         }
     }
+    let agents: Vec<(&String, &String)> = analysis.agents.iter().zip(analysis.agent_files.iter()).filter(|(name, _)| wanted(name)).collect();
+    if !agents.is_empty() {
+        match write_agents(home, &record.id, source, &agents) {
+            Ok(installed) => outcome.agents = installed,
+            Err(problem) => outcome.problems.push(problem),
+        }
+    }
     outcome
+}
+
+fn agents_root(home: &Path) -> PathBuf {
+    join(home, &AGENTS_DIR)
+}
+
+/// Copy a plugin's agent files into its own folder under `~/.glitter/agents`,
+/// staged and swapped in so a failed copy leaves nothing half-written. The
+/// folder belongs to the plugin alone, so `withdraw` removes it whole.
+fn write_agents(home: &Path, id: &str, source: &Path, agents: &[(&String, &String)]) -> Result<Vec<String>, String> {
+    let root = agents_root(home);
+    fs::create_dir_all(&root).map_err(|error| format!("Could not create {}: {error}", root.display()))?;
+    let folder = root.join(id);
+    let staging = root.join(format!(".{id}.{}.tmp", uuid::Uuid::new_v4().simple()));
+    let result = (|| {
+        fs::create_dir_all(&staging).map_err(|error| error.to_string())?;
+        let mut installed = Vec::new();
+        for (name, file) in agents {
+            let Some(from) = inside(source, file).filter(|path| is_plain_file(path)) else { continue };
+            let Some(text) = read_text(&from, MAX_AGENT_BYTES) else { continue };
+            let Some(file_name) = from.file_name() else { continue };
+            fs::write(staging.join(file_name), text).map_err(|error| format!("Could not write the agent {name}: {error}"))?;
+            installed.push((*name).clone());
+        }
+        if folder.exists() {
+            fs::remove_dir_all(&folder).map_err(|error| format!("Could not replace {}: {error}", folder.display()))?;
+        }
+        fs::rename(&staging, &folder).map_err(|error| format!("Could not install the agents: {error}"))?;
+        Ok(installed)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_dir_all(&staging);
+    }
+    result
 }
 
 /// Take back what `apply` installed: owned skill folders and server entries
 /// that still hold exactly what was written.
 fn withdraw(home: &Path, record: &mut PluginRecord) -> Vec<String> {
     let mut problems = Vec::new();
+    let agents = agents_root(home).join(&record.id);
+    if agents.exists() {
+        if let Err(error) = fs::remove_dir_all(&agents) {
+            problems.push(format!("Could not remove {}: {error}", agents.display()));
+        }
+    }
     for name in record.skills.iter().chain(record.commands.iter()) {
         let folder = skills_root(home).join(name);
         if folder.exists() && owned_by(home, name, &record.id) {
@@ -2307,8 +2380,13 @@ mod tests {
         assert_eq!(listed.plugins[0].origin.commit, SHA);
         assert_eq!(listed.plugins[0].agents, vec!["helper"]);
 
+        assert_eq!(outcome.agents, vec!["helper"]);
+        let agent = home.0.join(".glitter/agents/review-kit/helper.md");
+        assert_eq!(fs::read_to_string(&agent).unwrap(), "---\nname: helper\n---\n", "the agent file is copied as written");
+
         set_enabled(&home.0, "review-kit", false).unwrap();
         assert!(!skill.exists());
+        assert!(!agent.exists(), "turning the plugin off takes its agents back");
         let config: Value = serde_json::from_str(&fs::read_to_string(home.0.join(".glitter/mcp.json")).unwrap()).unwrap();
         assert!(config["mcpServers"].get("docs").is_none());
         assert_eq!(config["mcpServers"]["mine"]["command"], "x");
@@ -2316,7 +2394,8 @@ mod tests {
 
         let back = set_enabled(&home.0, "review-kit", true).unwrap();
         assert_eq!(back.skills, vec!["review"]);
-        assert!(skill.join("SKILL.md").is_file());
+        assert_eq!(back.agents, vec!["helper"]);
+        assert!(skill.join("SKILL.md").is_file() && agent.is_file());
 
         // A server the user edited after install is kept on removal.
         let mut config: Value = serde_json::from_str(&fs::read_to_string(home.0.join(".glitter/mcp.json")).unwrap()).unwrap();
@@ -2326,6 +2405,7 @@ mod tests {
         assert!(problems.iter().any(|problem| problem.contains("remote")));
         assert!(!skill.exists());
         assert!(!home.0.join(".glitter/plugins/review-kit").exists());
+        assert!(!home.0.join(".glitter/agents/review-kit").exists(), "removal takes the agents folder too");
         let config: Value = serde_json::from_str(&fs::read_to_string(home.0.join(".glitter/mcp.json")).unwrap()).unwrap();
         assert!(config["mcpServers"].get("docs").is_none());
         assert_eq!(config["mcpServers"]["remote"]["url"], "https://changed.example/mcp");
@@ -2343,6 +2423,30 @@ mod tests {
         let outcome = install(&home.0, &preview.token, Some(vec!["b".into()])).unwrap();
         assert_eq!(outcome.skills, vec!["b"]);
         assert!(!home.0.join(".agents/skills/a").exists());
+    }
+
+    #[test]
+    fn a_plugin_of_only_agents_installs_them_as_delegation_profiles() {
+        let home = TempDir::new("agents-home");
+        let fixtures = TempDir::new("agents-fixtures");
+        let root = fixtures.0.join("o_crew");
+        write(&root, ".claude-plugin/plugin.json", r#"{"name":"crew"}"#);
+        write(&root, "agents/auditor.md", "---\nname: code-auditor\ndescription: Audits\n---\nAudit only.\n");
+        write(&root, "agents/tester.md", "---\nname: tester\n---\nTest only.\n");
+        write(&root, "agents/notes.txt", "not an agent");
+        let git = fake_git(fixtures.0.clone());
+        let preview = inspect(&home.0, "o/crew", None, &git, &no_avatar).unwrap();
+        let plugin = preview.plugin.as_ref().unwrap();
+        assert_eq!(plugin.agents, vec!["code-auditor", "tester"], "the frontmatter name is the profile name");
+
+        let outcome = install(&home.0, &preview.token, Some(vec!["code-auditor".into()])).unwrap();
+        assert_eq!(outcome.agents, vec!["code-auditor"], "a selection limits agents like any other part");
+        let folder = home.0.join(".glitter/agents/crew");
+        assert_eq!(fs::read_to_string(folder.join("auditor.md")).unwrap(), "---\nname: code-auditor\ndescription: Audits\n---\nAudit only.\n");
+        assert!(!folder.join("tester.md").exists() && !folder.join("notes.txt").exists());
+        assert!(fs::read_dir(home.0.join(".glitter/agents")).unwrap().all(|entry| !entry.unwrap().file_name().to_string_lossy().starts_with('.')), "no staging folder is left behind");
+        remove(&home.0, "crew").unwrap();
+        assert!(!folder.exists());
     }
 
     #[test]

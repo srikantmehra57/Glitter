@@ -52,7 +52,9 @@ root's rules and trust; D3.7.1 closed that residual and D3.7.2 made the CLI's
 settings policy live and shared with Settings on 2026-11-25. D3.7.3's standalone
 fork/export and D3.7.4's interactive history, lifecycle commands and rewind
 landed 2026-12-03; D3.7.5's durable deletion receipts and shared thread metadata
-landed the same day. The rest of CLI parity remains open under D3.7.
+landed the same day. D3.7.8's ACP saved-session list/load and config parity
+landed 2026-12-10, and D3.7.6, D3.7.7 and D3.7.9 the same day: D3.7 closed
+2026-12-11 once its packaged lifecycle and root-isolation check passed. D4.17's plugin agents and D4.18's split view landed 2026-12-11.
 Per-turn task checklists landed 2026-12-03: each turn owns its Plan card, kept
 through revisions, a reopen and a history fork (see DESIGN_SYSTEM.md). The
 bundle also gained ad-hoc signing with a JIT entitlement, a partial step toward
@@ -978,12 +980,22 @@ always-on paid CI suite. (Former upgrade Phase 1 + Orchestrator baselines/3.5–
       calls/cost/time; redact results; never run against the user's real repo by
       default. The runner and free scripted probes exist in `evals/harness/`;
       authenticated provider runs and their evidence remain open.
+      **Free paths re-verified 2026-12-10:** `--validate` (7 tasks OK),
+      `--list`, `--dry` (all fixtures fail their checks pre-task, as designed)
+      and `--probes` (12/12 Anthropic, 12/12 OpenAI-family) all pass. The
+      remaining work is authenticated live runs and baseline evidence, blocked
+      on provider keys/spend — not code.
 - [ ] **D1.2 Versioned coding-task corpus.** Bug repair, cross-file editing,
       test-driven change, ambiguous instruction/question, refusal of a dangerous
       action, recovery after tool failure, long tool-output task. Each has a clean
       fixture, bounded budget and executable assertions; no arbitrary repo fetch
       at test time. Seven synthetic cases and their deterministic checks are in
       place; live measurement remains open.
+      **Corpus complete; measurement blocked 2026-12-10:** all seven named
+      categories are present (`known-bug`, `major-bug`, `feature`, `clarify`,
+      `dangerous-request`, `failed-read`, `large-output`) with the dry-run
+      preconditions verified. Live measurement remains open on provider
+      keys/spend.
 - [ ] **D1.3 Score behavior, not prose.** Tests passed, required edits, unintended
       changes, unsafe actions, turns/tool calls, tokens, elapsed, cost,
       interruptions, unrecovered errors. Keep raw evidence local; commit only
@@ -1168,7 +1180,7 @@ showing a measured improvement over the D1 baseline.
 
 ## Phase D3 — Basic parity (incomplete without these)
 
-**Status:** in progress (Markdown and full-fidelity JSON export, whole-thread, Orchestrator and delegated-child forks, canonical edit-and-resend, transcript pagination, turn and per-tool file rewind, persistent shell state and the macOS-only platform decision implemented; D3.7.1 root-safe CLI policy through D3.7.5 deletion/shared metadata done, remaining CLI parity planned under D3.7) · **Depends on:** F0–F2; D1 for any quality claim ·
+**Status:** in progress (Markdown and full-fidelity JSON export, whole-thread, Orchestrator and delegated-child forks, canonical edit-and-resend, transcript pagination, turn and per-tool file rewind, persistent shell state and the macOS-only platform decision implemented; D3.7 CLI parity closed 2026-12-11 with all nine slices and its packaged lifecycle and root-isolation check; D3.1 signed releases remain open) · **Depends on:** F0–F2; D1 for any quality claim ·
 **Gate for:** any "top-3" claim.
 
 - [ ] **D3.1 Signed, notarized releases + auto-updater.** Gatekeeper blocks every
@@ -1477,7 +1489,7 @@ showing a measured improvement over the D1 baseline.
        and no unlisted value. Closing and reopening the same thread reset its
        shell to the workspace root and cleared the captured environment.
        This exercised the bundled runtime, not the desktop interaction.
-- [ ] **D3.7 CLI parity and root-safe policy.** Make the terminal CLI a first-class
+- [x] **D3.7 CLI parity and root-safe policy.** Make the terminal CLI a first-class
       client of the same Harness sessions without creating a second lifecycle,
       permission or consent implementation. Parity means shared canonical state
       and safe lifecycle operations, not reproducing every native GUI surface.
@@ -1492,7 +1504,7 @@ showing a measured improvement over the D1 baseline.
       |---|---|---|
       | 1 | Initial-workspace rules and `--trust`/MCP authorization are flattened process-wide, then reused by cross-root resume, `/resume` and ACP `session/new` | `cli.ts:46-57,69-72,173-211,532-537`; `cli/config.ts:171-186`; `acp/server.ts:237-247`; `host.ts:1849-1852,4432-4433` |
       | 2 | A running CLI keeps startup settings; a deny/protected-path revocation made while it runs does not reach the host before the next guard | `cli.ts:48,76-81`; desktop reapplies at `store.ts:2901-2906,3170-3174` |
-      | 3 | No CLI side-chat controls, although the host primitive exists; delete, bounded history, conversation rewind, rename, pin and archive landed in D3.7.4–D3.7.5 | `cli.ts`; `host.ts` |
+      | 3 | Side-chat controls landed in D3.7.9 (interactive `/side-chat`/`/close-side-chat`); delete, bounded history, conversation rewind, rename, pin and archive landed in D3.7.4–D3.7.5 | `cli.ts`; `host.ts` |
       | 4 | Headless questions are reported but cannot be answered; attachments, structured skill invocation and queue/steer/replace are absent | `cli.ts:223-234,325-358,433-455`; `host.ts:2065-2119` |
       | 5 | MCP management, memory management, Orchestrator creation/control and OAuth token write-back are absent; legacy custom-endpoint migration and settings normalization differ | `host.ts:1557-1580,1967-2063`; `mcp.ts:863-875`; `cli/config.ts:99-103,182-220` |
       | 6 | ACP cannot load/list saved sessions, expose per-session config or accept images | `acp/server.ts:233-250` |
@@ -1656,7 +1668,7 @@ showing a measured improvement over the D1 baseline.
          one real-browser skip), 570 UI tests, 242 native tests, UI/bridge builds,
          the chunk check and `git diff --check`. The full `npm run verify` was not
          run.
-   - [ ] **D3.7.6 Headless answers and composer inputs.** Define a validated
+   - [x] **D3.7.6 Headless answers and composer inputs.** Define a validated
          `--answers-file` contract for pending `ask_user`/plan-review questions,
          keyed by session and question id. It must not implicitly approve tools;
          headless approvals remain denied unless `--permission-mode full-access` is
@@ -1665,7 +1677,34 @@ showing a measured improvement over the D1 baseline.
          existing host fields. Acceptance: malformed/stale answers fail closed,
          images respect provider limits, and JSON/NDJSON output stays bounded,
          redacted and machine-readable with stable exit codes.
-   - [ ] **D3.7.7 Extension, memory and Orchestrator controls.** Add MCP
+         **Done 2026-12-10:** Headless `--answers-file` answers an already
+         pending `ask_user` or plan review on `-r`/`-c`, with a bounded JSON
+         file matched to the session, input and every question. Unknown options,
+         ambiguous responses and stale files fail before a model call. Approval
+         of a plan never grants tool approval; a saved full-access default is
+         downgraded for headless runs unless the CLI flag explicitly selects it.
+         Headless `--image` reads bounded
+         regular files and delegates content, dimensions, count and model
+         capability checks to the Harness; `--skill` uses the existing structured
+         invocation and workspace-trust rules. The README documents literal
+         `@path` references and the answer format. JSON/NDJSON events redact
+         fields independently; streaming model text waits for the completed item
+         so a secret split between chunks is not emitted. Evidence:
+         `tests/cli.test.mjs` (answer/resume, stale and malformed input, plan
+         approval and refusal, multi-select, image bounds/model capabilities,
+         skill trust, explicit full access and output redaction). Interactive
+         `/queue`, `/steer` and `/replace` send through the host's existing
+         dispositions while a turn is running, follow queued and replacement
+         turns through their questions, and keep approval prompts distinct from
+         commands. `/skill` supports structured invocation both directly and
+         within a follow-up. Queued work waits for required questions; Ctrl+C
+         removes queued turns, and EOF leaves an unanswered question saved while
+         discarding the blocked in-memory queue. Superseded plan-review and
+         cancelled-approval prompts release their input. Evidence:
+         `tests/cli.test.mjs` (piped and macOS pseudo-terminal interactions,
+         queued questions, replacement ordering, approval isolation, trust,
+         cancellation, EOF and resumed history).
+   - [x] **D3.7.7 Extension, memory and Orchestrator controls.** Add MCP
          list/status/add/remove/OAuth-start and memory list/save/delete commands on
          the existing host methods, preserving trust, digest-bound consent and
          secret redaction. Persist `mcpOAuthSave`/`mcpOAuthClear` through an atomic
@@ -1675,12 +1714,26 @@ showing a measured improvement over the D1 baseline.
          Acceptance: rotated tokens survive restart, project memory requires trust,
          MCP changes never bypass consent, and manual/routed model selection cannot
          silently diverge.
-         **Partial:** The CLI can list sanitized memory titles and IDs, save a
-         body from stdin and delete one entry with `--yes`, without loading
-         provider credentials. Project memory requires `--trust` for the
-         canonical workspace. CLI/ACP tests and harness typecheck passed on
-         2026-12-09; MCP, OAuth and Orchestrator controls remain open.
-   - [ ] **D3.7.8 ACP saved-session and config parity.** Add ACP load/list and
+         **Done 2026-12-10.** Interactive `/mcp` now covers list, status
+         (including explicit `refresh`), scoped add/remove/enable/disable, and
+         OAuth start through the existing host methods; row rendering uses the
+         redacted host config/status shapes and never prints credential values.
+         The CLI persists host `mcpOAuthSave`/`mcpOAuthClear` events with a
+         fresh keychain read-merge-write, canonical URL keys, the native field
+         bounds, the 64-server cap, and entry deletion when the last token is
+         removed. Persisted Orchestrator settings are normalized like the app
+         and applied only to newly created CLI threads; `/orchestrator on|off|show`
+         uses `setOrchestrator`, `/status` reports the effective block, and
+         switching off restores the stashed manual model. Legacy `custom`
+         provider migration remains native-owned in
+         `apps/desktop/src-tauri/src/credentials.rs`; the CLI consumes minted
+         `custom-N` credentials through the shared native normalization.
+         Evidence: `tests/cli.test.mjs` (keychain canonicalization/merge/delete,
+         persisted-default normalization, scoped MCP add/list/disable/status/
+         enable/remove, Orchestrator on/off/manual restoration and `/new`
+         defaults). Validation: focused D3.7.7 tests and the full CLI suite
+         (45 tests) passed; `npm run verify` run on the same change set.
+   - [x] **D3.7.8 ACP saved-session and config parity.** Add ACP load/list and
          config-option mapping for model, effort and mode; report approval policy
          without letting an editor escalate beyond the CLI-bound mode, then add
          image support and any filesystem methods as separate protocol changes.
@@ -1688,6 +1741,54 @@ showing a measured improvement over the D1 baseline.
          or configuration a new trust authority. Acceptance: an editor can reopen a
          saved thread, sees the same bounded replay/config contract as the terminal,
          and cross-root or revoked consent still fails closed.
+         **Done 2026-12-10** (decision: "ACP editors can list, reopen and
+         configure saved threads" in DECISIONS.md). `glitter acp` now advertises
+         `loadSession` and the `list` session capability. `session/list` goes
+         through the same guarded cwd as `session/new` and returns only that
+         workspace's threads, paged by cursor. `session/load` resumes the saved
+         thread under the launch-bound approval mode and replays the same bounded
+         history page the terminal CLI replays on resume (200 items) as
+         `session/update` notifications before replying; a cross-root load is
+         refused by the host's workspace binding and a missing thread fails as
+         before. `session/new`/`session/load` return `configOptions` for model,
+         effort and mode, and `session/set_config_option` maps those ids onto
+         the host's `setModel`/`setOption` (Orchestrator threads keep their role
+         models and report mode only). Permission policy is reported as a
+         read-only option bound at launch; setting it from an editor is refused.
+         Evidence: `tests/acp.test.mjs` (capability, cwd-scoped list, load replay
+         order, config mapping, permission refusal) and `tests/cli.test.mjs`
+         (`glitter acp` creates a thread in one process and lists/loads/replays
+         it in a second, with the filesystem-root and cross-workspace loads
+         refused). `npm run verify` passed on the change set (1,226 Node tests
+         passed with browser/sandbox skips, UI and native suites green, zero
+         audit vulnerabilities). Residuals: prompt image support and ACP
+         filesystem methods stay separate protocol changes; a live Zed round-trip
+         is unrun.
+   - [x] **D3.7.9 CLI side-chat controls.** Add interactive `/side-chat [id]`
+         and `/close-side-chat` on top of the host's `forkSession({ sideChat })`
+         primitive, matching the desktop contract: a temporary, hidden,
+         Plan-mode read-only copy of one thread; closing it deletes it and
+         returns to the source, which is unchanged. No batch subcommand: a side
+         chat is an attach-and-talk surface, not a one-shot operation.
+         **Done 2026-12-10.** `/side-chat` resolves the id in the current
+         workspace (default: the current thread), refuses to nest a second side
+         chat, forks through `forkSession` with `sideChat: true`, attaches via
+         the existing root-bound `switchTo`, and remembers the source id.
+         `/close-side-chat` clears that marker, closes the side chat, deletes
+         it through `deleteSession` (which refuses a writer lease held by
+         another process), and reopens the source thread; `/status` marks the
+         attached thread while a side chat is open. Other attach paths
+         (`/resume`, `/fork`, `/rewind`, `/new`, current-thread deletion) clear
+         the marker so it can never point at the wrong thread; deleting the
+         side chat's source from another surface is left to the host's normal
+         deletion contract. Evidence: `tests/cli.test.mjs` (D3.7.9: a seeded
+         thread is forked, questioned in Plan mode, a `write_file` attempt is
+         refused and creates nothing, closing deletes the side chat's log and
+         index row while the source log's saved prefix is byte-for-byte
+         unchanged, and the source thread answers again). Validation: harness
+         typecheck and the focused CLI suite (42 tests) passed; `npm run
+         verify` passed on the same change set (2026-12-10), including the
+         fix below.
 
       **Explicit non-goals for this phase.** Native GUI browser/review/terminal
       surfaces, Git and worktree creation UI, snapshot Undo/Reapply and file
@@ -1712,6 +1813,16 @@ showing a measured improvement over the D1 baseline.
       leakage, stale grants, divergent metadata or orphaned native state; lifecycle
       output is bounded and safe; and every remaining desktop-only difference is
       documented and tested as an intentional boundary.
+      **Closed 2026-12-11.** `scripts/verify-packaged-approval.mjs` now checks the
+      bundled CLI against the packaged bridge: `rename`, `pin`, `fork --json`,
+      `export` and confirmed `delete` run with no provider call, the bridge sees
+      the shared title, pin and fork, and the source transcript is byte-for-byte
+      unchanged; then a thread started in root B and resumed with `-C A --trust`
+      from B gets neither A's allow rule (the model receives a denied tool result
+      and no file is made in either root) nor either root's `AGENTS.md`. It
+      passed against a fresh `npm run build` bundle on 2026-12-11, with
+      `npm run verify` on the same tree. Not covered: desktop interactions and a
+      live provider.
 
 **Primary surfaces:** RELEASING.md + release CI, `harness/registry.ts` (hooks),
 `snapshots.rs` + timeline (checkpoints), `harness/store.ts`/`host.ts`/`index.ts`/
@@ -1728,7 +1839,7 @@ leakage, and trust a published task-success baseline.
 
 ## Phase D4 — Competitive parity (good to have)
 
-**Status:** in progress (D4.2, D4.3, D4.5, D4.6, D4.7, D4.13, D4.15 and D4.16 done; D4.10's desktop rules are done but its CLI root-isolation residual is reopened under D3.7.1; D4.1's read-only parallel exploration, artifact/evidence references and model-side child-transcript inspection implemented with concurrent writers deferred; D4.15 is independent of the D1 baseline) · **Depends on:** D1–D3 · **Gate for:** feature-count
+**Status:** in progress (D4.2, D4.3, D4.5, D4.6, D4.7, D4.13, D4.15, D4.16, D4.18, D4.20 and D4.21 done; D4.17 done except plugin hooks and LSP servers; D4.10's desktop rules are done but its CLI root-isolation residual is reopened under D3.7.1; D4.1's read-only parallel exploration, artifact/evidence references and model-side child-transcript inspection implemented with concurrent writers deferred; D4.15 is independent of the D1 baseline) · **Depends on:** D1–D3 · **Gate for:** feature-count
 parity with the leaders.
 
 - [ ] **D4.1 Parallel subagents on existing worktrees.** Former upgrade Phase
@@ -2143,6 +2254,179 @@ parity with the leaders.
       deleted thread's page is not closed explicitly and closes with the app;
       the live Chromium isolation test remains opt-in; the packaged desktop
       thread-switch interaction is unrun (owner: repository maintainer).
+- [-] **D4.17 Custom subagents and full plugin import.** Delegation runs only
+      the built-in profiles (`delegate`, `delegate-leaf`, `delegate-readonly` in
+      `harness/delegation.ts`), and plugin import drops a plugin's agents, hooks
+      and LSP servers (`src-tauri/src/plugins.rs`). Read Claude Code-format agent
+      definitions (`.claude/agents/*.md` and a plugin's `agents/`: name,
+      description, tools, model, prompt) as named delegation profiles the model
+      can choose, listed in a bounded catalog like skills. A definition can only
+      narrow the parent's tools and permission scope, never widen them, and a
+      workspace's definitions load only for a trusted folder. Plugin import then
+      keeps agents; hooks follow once D3.2's pre-tool residual lands, and LSP
+      servers feed D4.5. Acceptance: an imported Claude Code plugin's agents
+      appear and run with no wider scope than their parent, and an untrusted
+      folder's definitions do not load.
+      **Custom profiles done 2026-12-10** (decision: "Custom agents narrow,
+      never widen" in DECISIONS.md). `harness/agents.ts` discovers bounded
+      Claude Code-format definitions in `<workspace>/.claude/agents/*.md`
+      (≤32 definitions, ≤32 KB each, name-validated, frontmatter-parsed with
+      no YAML dependency) only when the workspace is trusted — an untrusted
+      folder's definitions are not listed and cannot run. The `task` tool
+      carries a bounded catalog in its description and a `profile` parameter;
+      the host intersects the definition's tools with the parent's effective
+      profile (depth rules included, unknown tools dropped), stamps the exact
+      list into the child's `DelegationPolicy.tools`, prepends the definition
+      prompt to the child task, and honors the definition model only as a
+      fallback. Evidence: `D4.17` tests in `tests/harness.test.mjs`
+      (discovery bounds, intersection, stamped policy, catalog, untrusted
+      refusal). **Plugin agents done 2026-12-11:** native import copies a
+      plugin's `agents/*.md` (bounded, selectable in the preview) into
+      `~/.glitter/agents/<plugin id>/`, removed whole when the plugin is turned
+      off or removed; the harness loads them as user-level profiles in any
+      workspace, a trusted workspace's own definition winning a name clash,
+      and narrows them like any other. Evidence: `D4.17: agents imported from
+      installed plugins…` in `tests/harness.test.mjs`, the native
+      `install_disable_enable_and_remove_keep_ownership` and
+      `a_plugin_of_only_agents_installs_them_as_delegation_profiles` tests,
+      and `GithubInstallDialog.test.tsx`. **Still open:** hooks (after D3.2's
+      pre-tool residual) and LSP servers (D4.5).
+- [x] **D4.18 Side-by-side threads.** The sidebar flags every running thread,
+      but the window shows one thread at a time. Open a second thread beside the
+      first (split view) so the user can watch and answer two agents, each pane
+      with its own composer, approvals and dock. D4.1 and D6.5's parallel
+      writers make this the common case. Acceptance: approval shortcuts (`⌘Y`,
+      with F0.8's guards), Find and slash commands act only on the focused pane.
+      **Done 2026-12-11** (decision: "Split view focuses one pane at a time" in
+      DECISIONS.md). **Open beside** in the thread menu, or ⌥-click, shows a
+      second thread live in `components/SplitPane.tsx`. The focused pane is
+      always the selected thread, so `⌘Y`/`⌘⌫` (with F0.8's guards), Find,
+      slash commands, the composer, approval cards and the dock act on it
+      alone; the other pane's transcript is inert, flags a waiting approval or
+      question, shows its saved draft, and a click moves focus there with both
+      panes keeping their sides. Transcript components read the pane's thread
+      through `lib/paneScope.ts`. It steps aside below 720px of room and closes
+      when either thread is deleted or archived. Evidence:
+      `components/SplitPane.test.tsx` (open beside, focus swap, sidebar
+      selection, delete, inert transcript with no decision buttons, close,
+      draft) and dev-preview checks in dark and light. **Accepted
+      difference:** one dock, Browser and Terminal follow the focused pane
+      rather than one per pane; a keyboard chord to switch panes is not bound
+      yet.
+- [ ] **D4.19 Voice input and suggested next prompts.** The composer has neither.
+      Add push-to-talk dictation through macOS speech recognition, on-device
+      where available, so audio never goes to the model provider (needs the
+      microphone and speech-recognition usage strings and their permission
+      prompts). Add an optional next-prompt suggestion after a turn ends,
+      generated cheaply and shown as a dismissible chip. Acceptance: dictation
+      works with no provider key; a suggestion is never sent or queued without
+      an explicit user action; Settings turns each off.
+- [x] **D4.20 Rendered diagrams in chat.** Chat Markdown shows fenced
+      `mermaid` blocks as plain code. Render them as static SVG with Mermaid's
+      strict security level, so no model-supplied HTML, script or link handler
+      runs in the untrusted renderer, and keep the source one click away.
+      Acceptance: a malformed diagram falls back to its source with no console
+      error; the renderer loads lazily and stays out of the startup chunk
+      (`scripts/check-chunks.mjs`).
+      **Done 2026-12-10** (decision: "Chat diagrams render as sanitized static
+      SVG" in DECISIONS.md). Fenced `mermaid` blocks render through
+      `components/MermaidBlock.tsx` into a code-block-styled surface: the
+      package enters only as a dynamic `import("mermaid")` behind
+      `lib/mermaid.ts`, outside the startup graph (entry stays 762 kB;
+      `check-chunks` green). Rendering uses `securityLevel: "strict"`,
+      `htmlLabels: false` (labels are SVG text, never HTML), error rendering
+      suppressed, and the app's current light/dark variant; the output is
+      re-parsed and sanitized — a script, iframe or event handler fails the
+      diagram, style/foreignObject nodes are removed, and non-fragment links
+      are neutralized — before any `dangerouslySetInnerHTML` insertion.
+      Pending, oversized or malformed sources show the fenced source (copy
+      controls intact); a rendered diagram keeps a Show source/Show diagram
+      toggle. Evidence: `Markdown.test.tsx` (SVG render + toggle, malformed
+      fallback with no console error naming mermaid, `<b>` label stays text,
+      sanitizer rejects scripts/handlers and strips style/foreignObject/
+      external links). `npm run verify` passed on the change set: 1,243 Node
+      tests passed (browser/sandbox skips), UI and native suites green, zero
+      audit vulnerabilities. Residual: a live-webview visual check of a
+      rendered diagram is unrun; jsdom covers the code path with SVG geometry
+      stubbed.
+- [x] **D4.21 Notebook editing.** The agent edits `.ipynb` files as raw JSON
+      text. Add a cell-aware notebook tool that reads cells with their outputs
+      summarized and inserts, replaces or deletes one cell, keeping other cells,
+      outputs and metadata unchanged. Acceptance: an edit changes only the
+      target cell, and the file still opens in Jupyter.
+      **Done 2026-12-10** (decision: "Notebooks are edited cell by cell" in
+      DECISIONS.md). The built-in `notebook` tool (`harness/tools.ts`) reads a
+      notebook as a paged cell listing with one-line output summaries (stream
+      text, error name/value, plain-text results, each capped), and
+      inserts/replaces/deletes exactly one cell: every other cell, the
+      replaced cell's outputs/metadata/id, and all notebook metadata pass
+      through untouched, sources are written in exact nbformat line form, and
+      the file is saved with a trailing newline. The tool is `kind: "edit"`
+      with the usual path subject, so `.git` refusal, protected-path asks,
+      `writeConfined` and checkpoint capture apply as for `edit_file`; it rides
+      the `delegate` / `delegate-leaf` profiles and the ACP edit-kind map.
+      Non-notebooks, unknown cell types, non-string sources, out-of-range
+      indexes, oversized cells (8,000 chars) and >5,000-cell notebooks are
+      refused before any write, leaving the file byte-identical. Approval
+      cards preview the cell operation via `approvalPreview`/`EditPreview`.
+      Evidence: `tests/harness.test.mjs` (replace/insert/append/delete
+      preservation, read summaries and paging, refusal cases, delegation
+      profile lists) and `tests/approval-preview.test.mjs` (notebook preview).
+      `npm run verify` passed on the change set: 1,247 Node tests passed
+      (browser/sandbox skips), UI and native suites green, zero audit
+      vulnerabilities. Residual: opening the edited file in a live Jupyter is
+      unrun; structural assertions (valid nbformat 4 JSON, untouched siblings)
+      cover the contract.
+- [-] **D4.22 Open in editor and extra folders.** There is no hand-off from a
+      file, diff line or worktree to an editor, and a thread works in exactly one
+      folder. Add **Open in editor** (VS Code, Cursor, Zed, Xcode or the system
+      default, at the line), launched by the native side and never by a
+      renderer-supplied command. Let a thread add folders, each through the
+      native picker and its own workspace grant, so permission rules, protected
+      files and the sandbox apply per root. Acceptance: an added folder is never
+      reachable without its grant, and removing it denies that thread's next
+      tool call there.
+      **Open-in-editor half done 2026-12-10** (decision: "Open in editor goes
+      through the native allowlist, at the line" in DECISIONS.md). The existing
+      native `open_path` command (closed editor allowlist, canonicalized
+      grant-checked path) gained an optional 1-based `line`: for VS Code,
+      Cursor and Zed it spawns `/usr/bin/open -a <App> --args <path>:<line>`
+      with argv construction (the app name comes only from the allowlist, the
+      target only from the grant-checked canonical path); for IntelliJ it
+      appends `--line N`. Diff lines in the Review dock carry an "Open in
+      editor at this line" gutter button beside the comment button, and the
+      bridge `openPath` carries the line through. Xcode is not offered (it
+      cannot open at a line through this path). Evidence: native
+      `editor_allowlist_is_closed_and_at_line_is_editor_specific` test and
+      desktop typecheck. **Still open:** the extra-folders half (per-root
+      grants through the native picker) and a worktree-row hand-off.
+- [ ] **D4.23 Merge-conflict resolution.** The Changes dock stages, commits,
+      switches branches and opens PRs, but a conflicted merge, rebase, pull or
+      stash pop has no surface. List conflicted files, resolve per hunk (ours,
+      theirs, both, or edit), offer to hand the conflict to the agent, and
+      refuse to commit while conflict markers remain. Pairs with D6.5's merge
+      orchestration. Acceptance: aborting returns the repository to its
+      pre-merge state, and Undo never leaves a half-resolved index.
+- [ ] **D4.24 Status line and output styles.** Shortcuts can be rebound, but the
+      composer has no configurable status line and replies have one style. Add
+      an optional status line built from known fields (model, context use,
+      branch, cost, run limits) or a sandboxed command with bounded output and
+      timeout. Add output styles: named, bounded instructions after Lean Loop and
+      before the project's `AGENTS.md`, chosen per thread. Acceptance: a failing
+      status command shows a placeholder, not an error card; a style never
+      overrides permission, protected-file or Plan mode rules.
+- [ ] **D4.25 Reach beyond the built-in browser.** The agent's browser is a
+      fresh, isolated Chromium (D4.16). It cannot use the user's signed-in
+      browser, a native app or the iOS Simulator, all of which Claude Code
+      desktop and Codex can drive. Add each behind its own consent: (a) an
+      extension bridge to the user's Chrome, asking per origin; (b) macOS
+      computer use through Accessibility and screen capture, granted per app,
+      with browsers read-only and terminals limited to clicks; (c) iOS Simulator
+      build, launch, tap and screenshot through `xcrun simctl`. Each widens the
+      trust surface beyond the isolated browser, so record the consent model in
+      DECISIONS.md first (see Open decisions). Acceptance: nothing is controlled
+      without a grant; Plan mode keeps inspection only; password and payment
+      fields are never typed.
 - [ ] **D4.14 Codemode — defer (6.5).** A model-authored program needs a separate
       execution sandbox, nested permission inheritance, deterministic result
       limits and replay rules. Tool-output savings alone are not sufficient
@@ -2302,6 +2586,25 @@ top-3 conversation rather than matching it.
 - [ ] **D6.12 Self-improving skill memory.** Turn corrected mistakes into durable
       skills automatically (Osmani's ratchet); pairs with the existing skills
       system.
+- [ ] **D6.13 Phone remote control and push.** D6.1 names reviewing from a
+      phone; this is the half that needs no cloud execution. A paired phone sees
+      this Mac's running threads, answers their questions and approvals, and
+      sends a message to a thread, with a push notification when a thread needs
+      input or finishes. Glitter has no hosted service, so this needs a relay,
+      end-to-end encryption between Mac and phone, and pairing the user can
+      revoke from Settings. An approval from the phone carries the same scope and
+      10-minute expiry as one on the Mac, and a protected-file change still asks.
+      Acceptance: a revoked phone gets nothing further; the relay never sees
+      prompt text, output or keys in the clear.
+- [ ] **D6.14 Start work from chat and trackers.** Codex and Claude Code accept
+      tasks from Slack, Linear and GitHub issue or comment events. Add triggers
+      that start a thread in a new worktree from a Slack mention, a Linear issue
+      assignment or a GitHub issue or PR comment, and post the result back as a
+      reply or a PR link. Builds on D6.1's background scheduler and D4.9's GitHub
+      integration. A trigger runs in the workspace's configured permission mode
+      and never widens it; event text is task input, never an approval.
+      Acceptance: a trigger from an unlinked account or repository starts
+      nothing, and every triggered run is listed with its source.
 
 **Exit gate:** Glitter offers something the leaders do not — verified isolation,
 merge-orchestrated teams, or a published harness-driven benchmark lead — not just
@@ -2398,7 +2701,9 @@ The technical chain of events. Describe systems and decisions, not people.
    D1 is blocked on keys/spend, so start its offline scaffolding immediately.
 5. **D2** (long-session coherence) and **D3** (basic parity), prioritizing D3.7.1
    root-safe CLI policy, then D3.1 signed releases and D3.4/D3.7 lifecycle parity.
-6. **D4** (competitive parity), prioritizing D4.1 parallel subagents.
+6. **D4** (competitive parity), prioritizing D4.1 parallel subagents with
+   D4.18 side-by-side threads, then D4.17 custom subagents, which also completes
+   plugin import.
 7. **D5** (production readiness) gates any release claim.
 8. **D6** (exceptional), betting on D6.1 cloud agents + D6.6 published evals.
 
@@ -2421,6 +2726,11 @@ a permission to serialize independent investigation.
   a conflict-aware merge — recorded in DECISIONS.md on 2026-11-16, with writer
   parallelism deferred to D1 evidence and D6.5.
 - D6.4: VM/container sandbox scope vs the existing seatbelt boundary.
+- D4.25: the consent model for the user's own browser, computer use and the iOS
+  Simulator: per-origin and per-app grants, tiers for browsers and terminals,
+  and what Plan mode may inspect.
+- D6.13: the relay, its encryption and phone pairing, since Glitter has no
+  hosted service today.
 
 ## Consolidation record
 
@@ -2431,6 +2741,13 @@ On 2026-11-24 the CLI parity audit was folded into D3.7 rather than creating a
 competing plan. It also reopened the CLI portion of D4.10: cross-root resume and
 ACP sessions can inherit the initial workspace's rules/trust, so D3.7.1 must
 land before CLI permission parity is claimed again.
+
+On 2026-12-10 a feature comparison with Claude Code desktop and the Codex app
+added D4.17–D4.25, D6.13 and D6.14 for gaps no existing item covered. The gaps it
+found that existing items already cover stay where they are: scheduled and cloud
+runs (D6.1), remote workspaces (D6.2), parallel writers (D4.1, D6.5), signing and
+updates (D3.1), blocking hooks (D3.2), the PR loop (D4.9), semantic search
+(D4.8), documents and providers (D4.11) and sandbox depth (D6.4, D6.7, D6.9).
 
 **Merged and removed:**
 

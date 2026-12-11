@@ -14,25 +14,8 @@ async function bundle(entry) {
   return import(pathToFileURL(outfile).href);
 }
 
-const { dockedChecklist, showTerminalReceipt, groupAgentRuns, hasVisibleReply, estimateTurnTokens, priorWork, trailingWork, describeLive, stepFromItem: toStep, agentCounts, backgroundAgents, describeAgents, computeVirtualWindow, estimateRunHeight, stabilizeRuns, withoutSupersededChecklists, editedPaths, activitySummary, activityTitle } = await bundle('apps/desktop/src/lib/agent.ts');
+const { showTerminalReceipt, groupAgentRuns, estimateTurnTokens, trailingWork, describeLive, stepFromItem: toStep, agentCounts, backgroundAgents, describeAgents, computeVirtualWindow, estimateRunHeight, stabilizeRuns, withoutSupersededChecklists, editedPaths, activitySummary, activityTitle } = await bundle('apps/desktop/src/lib/agent.ts');
 const { formatTokens, formatDuration, formatBytes } = await bundle('apps/desktop/src/lib/format.ts');
-
-test('only an unfinished checklist belonging to the active turn docks', () => {
-  const checklist = { itemId: 't1:checklist', kind: 'taskChecklist', turnId: 't1', status: 'inProgress', plan: [{ id: 'p', text: 'Inspect', status: 'pending' }] };
-  const thread = { status: 'running', activeTurnId: 't1', items: [checklist] };
-  assert.equal(dockedChecklist(thread), checklist);
-  assert.equal(dockedChecklist({ ...thread, activeTurnId: 't2' }), undefined);
-  assert.equal(dockedChecklist({ ...thread, status: 'idle' }), undefined);
-  assert.equal(dockedChecklist({ ...thread, items: [{ ...checklist, plan: [] }] }), undefined);
-});
-
-test('a question that ended its turn keeps that turn\'s open checklist docked until the answer continues it', () => {
-  const checklist = { itemId: 't1:checklist', kind: 'taskChecklist', turnId: 't1', status: 'completed', plan: [{ id: 'p', text: 'Inspect', status: 'pending' }] };
-  const waiting = { status: 'idle', activeTurnId: null, items: [checklist], userInputs: [{ turnId: 't1', userInputId: 'q' }] };
-  assert.equal(dockedChecklist(waiting), checklist);
-  assert.equal(dockedChecklist({ ...waiting, userInputs: [] }), undefined);
-  assert.equal(dockedChecklist({ ...waiting, items: [{ ...checklist, plan: [{ id: 'p', text: 'Inspect', status: 'completed' }] }] }), undefined);
-});
 
 test('a continued task replaces its stale unfinished checklist but finished plans stay', () => {
   const plan = (status) => [{ id: 'p', text: 'Inspect', status }];
@@ -94,20 +77,6 @@ test('a failed step still fails the run without an authoritative outcome', () =>
   assert.equal(runs[0].status, 'failed');
 });
 
-test('the thinking row yields only when visible reply content reaches the current turn', () => {
-  const oldReply = { itemId: 'a1', kind: 'agentMessage', status: 'completed', text: 'Old answer' };
-  const prompt = { itemId: 'u2', kind: 'userMessage', status: 'completed', text: 'Next question' };
-  const emptyReply = { itemId: 'a2', kind: 'agentMessage', status: 'inProgress', text: '' };
-  const visibleReply = { ...emptyReply, text: 'The answer starts here' };
-  const reminder = { itemId: 'r2', kind: 'reminderChild', status: 'running' };
-  const resumedWork = { itemId: 't2', kind: 'toolCall', status: 'inProgress', tool: 'bash' };
-  assert.equal(hasVisibleReply([oldReply, prompt]), false);
-  assert.equal(hasVisibleReply([oldReply, prompt, emptyReply]), false);
-  assert.equal(hasVisibleReply([oldReply, prompt, visibleReply]), true);
-  assert.equal(hasVisibleReply([oldReply, prompt, visibleReply, reminder]), true);
-  assert.equal(hasVisibleReply([oldReply, prompt, visibleReply, resumedWork]), false);
-});
-
 test('token counts are compact and locale-neutral', () => {
   assert.equal(formatTokens(912), '912');
   assert.equal(formatTokens(20448), '20.4K');
@@ -145,21 +114,18 @@ test('live status holds only the work after the last message, in order', () => {
     { itemId: 'r1', kind: 'reasoning', status: 'inProgress', text: 'hmm' },
   ];
   assert.deepEqual(trailingWork(items).map((step) => step.id), ['t2', 'r1']);
-  assert.deepEqual(priorWork(items).map((step) => step.id), ['t1', 'a1']);
 });
 
-test('priorWork folds earlier routine steps and notes while skipping loose cards and blank messages', () => {
+test('live status holds only the steps since the last update, never a card or the update itself', () => {
   const items = [
     { itemId: 'u1', kind: 'userMessage', status: 'completed', text: 'go' },
     { itemId: 't1', kind: 'toolCall', status: 'completed', tool: 'read_file' },
     { itemId: 'sub', kind: 'subagent', status: 'inProgress', objective: 'Audit' },
-    { itemId: 'blank', kind: 'agentMessage', status: 'completed', text: '  \n' },
-    { itemId: 'k1', kind: 'compaction', status: 'completed' },
     { itemId: 'a1', kind: 'agentMessage', status: 'completed', text: 'Checking tests.' },
     { itemId: 't2', kind: 'toolCall', status: 'inProgress', tool: 'bash' },
   ];
-  assert.deepEqual(priorWork(items).map((step) => step.id), ['t1', 'a1']);
   assert.deepEqual(trailingWork(items).map((step) => step.id), ['t2']);
+  assert.deepEqual(trailingWork([...items, { itemId: 'a2', kind: 'agentMessage', status: 'inProgress', text: 'Found' }]), []);
 });
 
 test('live status says what the agent is doing', () => {

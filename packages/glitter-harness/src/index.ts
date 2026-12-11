@@ -50,8 +50,9 @@ function waitForSnapshot(sessionId: string, turnId: string, itemId: string, sign
     emit("snapshotBarrier", { sessionId, turnId, itemId, barrierId });
   });
 }
+// The desktop app draws suggested-thread cards, so its agent may offer new threads.
 const harness = new HarnessHost((event, payload) => emit(event, payload), undefined, undefined,
-  process.env.GLITTER_SNAPSHOT_BARRIER === "1" ? { snapshotBarrier: waitForSnapshot } : undefined,
+  { threadChannel: true, ...(process.env.GLITTER_SNAPSHOT_BARRIER === "1" ? { snapshotBarrier: waitForSnapshot } : {}) },
   (sessionId) => harnessAuthorizations.get(sessionId));
 const chatGptNativeWaiters = new Map<string, (params: Record<string, unknown>) => void>();
 

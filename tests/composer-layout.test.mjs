@@ -20,23 +20,18 @@ test("the composer preserves its 16px clear buffer", () => {
   }
 });
 
-test("the ongoing Plan floats centered over the composer's edge instead of taking a row", () => {
+test("the task checklist renders inline in chat with no floating pill over the composer", () => {
   const css = parse(stylesheet);
-  const floatDecls = {};
-  css.walkRules(".plan-float", (rule) => rule.walkDecls((declaration) => { floatDecls[declaration.prop] = declaration.value; }));
-  assert.equal(floatDecls.position, "absolute");
-  assert.equal(floatDecls.left, "50%");
-  assert.equal(floatDecls.bottom, "calc(100% + 8px)");
-  assert.equal(floatDecls.transform, "translateX(-50%)");
-  assert.equal(floatDecls.margin, undefined);
+  let hasFloat = false;
+  css.walkRules(".plan-float", () => { hasFloat = true; });
+  assert.equal(hasFloat, false, "no floating plan pill over the composer");
 
-  const panelDecls = {};
-  css.walkRules(".plan-panel", (rule) => rule.walkDecls((declaration) => { panelDecls[declaration.prop] = declaration.value; }));
-  assert.equal(panelDecls.left, "50%");
-  assert.equal(panelDecls.translate, "-50% 0");
-  assert.equal(panelDecls["transform-origin"], "bottom center");
+  const cardDecls = {};
+  css.walkRules(".card.plan", (rule) => rule.walkDecls((declaration) => { cardDecls[declaration.prop] = declaration.value; }));
+  assert.equal(cardDecls.background, "var(--table-bg)");
+  assert.equal(cardDecls["border-radius"], "var(--r-lg)");
 
   const jumpDecls = {};
-  css.walkRules(".composer-wrap:has(.plan-float) .jump-latest-row", (rule) => rule.walkDecls((declaration) => { jumpDecls[declaration.prop] = declaration.value; }));
-  assert.equal(jumpDecls.bottom, "calc(100% + 46px)");
+  css.walkRules(".jump-latest-row", (rule) => rule.walkDecls((declaration) => { jumpDecls[declaration.prop] = declaration.value; }));
+  assert.equal(jumpDecls.bottom, "calc(100% + 8px)");
 });

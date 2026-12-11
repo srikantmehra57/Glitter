@@ -1,3 +1,5 @@
+import { MAX_IMAGE_COUNT } from "../harness/images.js";
+
 /**
  * Command-line arguments for `glitter`. Pure: no I/O, so it is tested directly.
  */
@@ -17,6 +19,11 @@ export type CliArgs = {
   permission?: PermissionName;
   cwd?: string;
   resume?: string;
+  /** Answer a question already pending in the resumed headless thread. */
+  answersFile?: string;
+  /** Image files and an optional skill for a headless prompt. */
+  images?: string[];
+  skill?: string;
   continueLast: boolean;
   /** Start the MCP servers configured for this folder and in the home folder. Implies `trust`. */
   mcp: boolean;
@@ -62,6 +69,9 @@ const VALUE_FLAGS: Record<string, keyof CliArgs> = {
   "--permission-mode": "permission", "--permissions": "permission",
   "-C": "cwd", "--cwd": "cwd",
   "-r": "resume", "--resume": "resume",
+  "--answers-file": "answersFile",
+  "--image": "images",
+  "--skill": "skill",
   "--output-format": "outputFormat",
   "--format": "format",
   "--output": "output",
@@ -140,6 +150,10 @@ export function parseArgs(argv: readonly string[]): CliArgs {
   }
   args.prompt = words.join(" ").trim();
   if (args.resume && args.continueLast) throw new UsageError("Use --resume or --continue, not both.");
+  if (args.answersFile && (!args.print || args.command !== "chat" || (!args.resume && !args.continueLast) || args.prompt || args.mode || args.model || args.effort || args.images?.length || args.skill)) {
+    throw new UsageError("--answers-file requires -p and --resume or --continue, without a prompt, image, skill, model, mode or effort override.");
+  }
+  if ((args.images?.length || args.skill) && (!args.print || args.command !== "chat")) throw new UsageError("--image and --skill apply only to a headless -p prompt.");
   if (args.outputFormat !== "text" && !args.print) throw new UsageError("--output-format applies only with -p.");
   if (args.json && args.command !== "fork") throw new UsageError("--json applies only to glitter fork.");
   if ((args.format || args.output || args.force) && args.command !== "export") throw new UsageError("--format, --output and --force apply only to glitter export.");
@@ -151,7 +165,13 @@ export function parseArgs(argv: readonly string[]): CliArgs {
 function setValue(args: CliArgs, key: keyof CliArgs, flag: string, value: string) {
   const trimmed = value.trim();
   if (!trimmed) throw new UsageError(`${flag} needs a value.`);
-  if (key === "mode") {
+  if (key === "images") {
+    (args.images ??= []).push(value);
+    if (args.images.length > MAX_IMAGE_COUNT) throw new UsageError(`A request can include at most ${MAX_IMAGE_COUNT} images.`);
+  } else if (key === "skill") {
+    if (!/^\/?[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(trimmed)) throw new UsageError("--skill needs a skill name.");
+    args.skill = trimmed.replace(/^\//, "");
+  } else if (key === "mode") {
     if (trimmed !== "build" && trimmed !== "plan") throw new UsageError("--mode must be build or plan.");
     args.mode = trimmed;
   } else if (key === "permission") {
@@ -189,6 +209,9 @@ Usage
 Options
   -p, --print                 Run headless. Reads the prompt from stdin when none is given.
       --output-format <fmt>   text (default), json or stream-json. Only with -p.
+      --answers-file <path>   Answer a pending question in a resumed headless thread.
+      --image <path>          Attach a PNG, JPEG, GIF or WebP to a headless prompt; repeatable.
+      --skill <name>          Invoke an enabled skill for a headless prompt.
   -m, --model <provider/id>   Model to use, for example anthropic/claude-sonnet-5-5.
       --effort <level>        Reasoning effort: none, minimal, low, medium, high, xhigh or max.
       --mode <build|plan>     Plan reads and plans without editing. Default: build.

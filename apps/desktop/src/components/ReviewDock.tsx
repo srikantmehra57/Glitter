@@ -545,6 +545,11 @@ export function ReviewDock() {
             <DiffLines lines={group.lines} mode={splitReady ? "split" : "unified"} path={activeTab?.path} onComment={activeTab ? (line) => {
               const target = commentTarget(line);
               if (target) setCommenting({ path: activeTab.path, ...target, context: commentContext(group.header.text, group.lines, line), text: "" });
+            } : undefined} onOpenInEditor={activeTab && workspace ? (line) => {
+              const target = commentTarget(line);
+              if (!target || target.removed) return;
+              if (!workspace.grantId && isTauri()) { setError("This folder is not granted. Re-open it to restore access."); return; }
+              void openPath(`${workspace.path}/${activeTab.path}`, workspace.grantId ?? "preview", useAppStore.getState().editor, target.line).catch((cause) => setError(describeError(`Could not open ${activeTab.path}`, cause)));
             } : undefined} />
           </div>
         ))}

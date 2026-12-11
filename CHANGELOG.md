@@ -15,6 +15,16 @@ superseded, including the retired Muse and ACP integrations.
 
 ### Added
 
+- **Split view.** Choose Open beside in a thread's menu, or ⌥-click it, to
+  watch a second thread next to the one you're in. The other pane shows its
+  thread live and flags when it needs your approval or answer; click it to
+  focus it. Shortcuts and approvals always act on the focused pane.
+
+- **Plugin agents.** Installing a Claude Code plugin now keeps its agents: each
+  becomes a subagent profile the agent can delegate to, with no more tools than
+  the thread that starts it. Turning the plugin off or removing it takes them
+  back.
+
 - **CLI memory commands.** List saved titles and IDs, save a body from stdin,
   or delete one entry with `--yes`, without connecting to a model provider.
   Add `--trust` to access project memory for the selected folder.

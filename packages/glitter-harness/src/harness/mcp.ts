@@ -1941,6 +1941,7 @@ export class McpManager {
   private readonly syncing = new Map<string, Promise<void>>();
   private readonly refreshing = new Set<string>();
   /** `tools/list_changed` notices that arrived before the session's generation existed. */
+  private readonly earlyNotices = new Set<string>();
   // (list_changed notices before a server connects are moot: nothing lists
   // its tools until the first search connects it and reads them fresh.)
   private readonly errors = new Map<string, string>();
@@ -2070,6 +2071,11 @@ export class McpManager {
     generation.definitions = [...byName.values()].map((row) => row.definition);
     this.errors.delete(sessionId);
     this.authRequired.delete(sessionId);
+    for (const connection of kept) {
+      if (this.earlyNotices.delete(`${sessionId}\u0000${connection.config.name}`)) {
+        void this.refreshServerTools(sessionId, connection.config.name);
+      }
+    }
     if (connected.length) this.notice({ sessionId, level: "info", message: `MCP is ready: ${kept.length} server${kept.length === 1 ? "" : "s"}, ${generation.definitions.length} tool${generation.definitions.length === 1 ? "" : "s"}.` }, false);
   }
 
@@ -2145,6 +2151,7 @@ export class McpManager {
     if (!previous) return;
     this.generations.delete(sessionId);
     const prefix = `${sessionId}\u0000`;
+    for (const key of [...this.earlyNotices]) if (key.startsWith(prefix)) this.earlyNotices.delete(key);
     previous.retired = true;
     this.retired.add(previous);
     if (previous.refs === 0) void this.closeGeneration(previous);
@@ -2158,12 +2165,12 @@ export class McpManager {
    * names collide is refused whole, leaving the previous tools.
    */
   private async refreshServerTools(sessionId: string, serverName: string) {
+    const generation = this.generations.get(sessionId);
     const key = `${sessionId}\u0000${serverName}`;
     if (this.refreshing.has(key)) return;
-    const generation = this.generations.get(sessionId);
-    if (!generation) return;
+    if (!generation) { this.earlyNotices.add(key); return; }
     const connection = generation.servers.find((row) => row.config.name === serverName);
-    if (!connection || generation.retired) return;
+    if (!connection || generation.retired) { this.earlyNotices.add(key); return; }
     this.refreshing.add(key);
     try {
       const skippedTools: string[] = [];

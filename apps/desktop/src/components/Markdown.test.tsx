@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { Markdown } from "./Markdown";
 import { loadSyntaxHighlighter } from "../lib/syntax";
+import { sanitizeDiagramSvg } from "../lib/mermaid";
 
 const hoisted = vi.hoisted(() => ({ real: undefined as unknown as typeof import("../lib/syntax").loadSyntaxHighlighter }));
 vi.mock("../lib/syntax", async (importOriginal) => {
@@ -10,6 +11,23 @@ vi.mock("../lib/syntax", async (importOriginal) => {
   return { ...actual, loadSyntaxHighlighter: vi.fn(actual.loadSyntaxHighlighter) };
 });
 const loader = vi.mocked(loadSyntaxHighlighter);
+
+// jsdom has no SVG layout: Mermaid measures text with getBBox/getComputedTextLength,
+// which a real webview provides. Stub fixed geometry so the diagram path runs here.
+{
+  const box = () => ({ x: 0, y: 0, width: 80, height: 24, top: 0, left: 0, right: 80, bottom: 24, toJSON: () => ({}) });
+  const patch = (proto: object | undefined) => {
+    if (!proto) return;
+    const record = proto as Record<string, unknown>;
+    record.getBBox ??= box;
+    record.getComputedTextLength ??= () => 80;
+    record.getScreenCTM ??= () => null;
+    record.getCTM ??= () => null;
+  };
+  patch((globalThis as unknown as { SVGElement?: { prototype?: object } }).SVGElement?.prototype);
+  patch((globalThis as unknown as { SVGTextContentElement?: { prototype?: object } }).SVGTextContentElement?.prototype);
+  patch((globalThis as unknown as { SVGGraphicsElement?: { prototype?: object } }).SVGGraphicsElement?.prototype);
+}
 
 beforeEach(() => { loader.mockReset(); loader.mockImplementation(hoisted.real); });
 afterEach(() => { vi.useRealTimers(); });
@@ -61,6 +79,54 @@ describe("Markdown code blocks", () => {
     expect(container.querySelector("img")).toBeNull();
     expect(container.querySelector("script")).toBeNull();
     expect(container.querySelector(".codeblock code")?.textContent).toBe(`${source}\n`);
+  });
+});
+
+describe("Markdown mermaid diagrams (D4.20)", () => {
+  const diagram = "graph TD\n  A[Start] --> B[Done]";
+
+  it("renders a fenced mermaid block as SVG and keeps the source one click away", async () => {
+    const { container } = render(<Markdown>{`\`\`\`mermaid\n${diagram}\n\`\`\``}</Markdown>);
+    await waitFor(() => expect(container.querySelector(".mermaid-diagram svg")).not.toBeNull(), { timeout: 10000 });
+    expect(container.querySelector(".codeblock-lang")?.textContent).toBe("Mermaid");
+    expect(container.querySelector(".mermaid-diagram")?.textContent).toContain("Start");
+    fireEvent.click(screen.getByRole("button", { name: "Show source" }));
+    expect(container.querySelector(".mermaid-block pre")?.textContent).toContain("graph TD");
+    fireEvent.click(screen.getByRole("button", { name: "Show diagram" }));
+    expect(container.querySelector(".mermaid-diagram svg")).not.toBeNull();
+  }, 30000);
+
+  it("falls back to the fenced source for a malformed diagram, with no console error", async () => {
+    const bad = "graph TD\n  A[Start] -->>>\n  ???";
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { container } = render(<Markdown>{`\`\`\`mermaid\n${bad}\n\`\`\``}</Markdown>);
+      await waitFor(() => expect(container.querySelector(".mermaid-block pre")?.textContent).toContain(">>>"), { timeout: 10000 });
+      expect(container.querySelector(".mermaid-diagram")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Show source" })).toBeNull();
+      const errors = error.mock.calls.map((args) => args.map(String).join(" ")).join("\n");
+      expect(errors).not.toMatch(/mermaid/i);
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it("does not parse diagrams to HTML — labels stay text under strict security", async () => {
+    const { container } = render(<Markdown>{"```mermaid\ngraph TD\n  A[<b>bold</b>] --> B\n```"}</Markdown>);
+    await waitFor(() => expect(container.querySelector(".mermaid-diagram svg")).not.toBeNull(), { timeout: 10000 });
+    expect(container.querySelector(".mermaid-block b")).toBeNull();
+    expect(container.querySelector(".mermaid-block [onclick], .mermaid-block script")).toBeNull();
+  }, 30000);
+
+  it("rejects scripts and handlers, and strips style, foreignObject and external links", () => {
+    expect(sanitizeDiagramSvg('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>')).toBeNull();
+    expect(sanitizeDiagramSvg('<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"></svg>')).toBeNull();
+    const stripped = sanitizeDiagramSvg('<svg xmlns="http://www.w3.org/2000/svg"><style>.x{}</style><foreignObject><body>x</body></foreignObject><a href="https://example.com"><text>ok</text></a></svg>');
+    expect(stripped).not.toBeNull();
+    expect(stripped).not.toMatch(/<style|<foreignObject|example\.com/i);
+    expect(stripped).toContain("<text>ok</text>");
+    expect(sanitizeDiagramSvg('<svg xmlns="http://www.w3.org/2000/svg"><text>ok</text></svg>')).toContain("<text>ok</text>");
+    expect(sanitizeDiagramSvg("<div>not a diagram</div>")).toBeNull();
   });
 });
 

@@ -4350,8 +4350,15 @@ fn default_open_would_execute(path: &Path) -> bool {
     false
 }
 
+/// Whether an allowlisted editor understands a `path:line` target argument.
+/// VS Code, Cursor and Zed do; IntelliJ takes `path --line N` instead, which
+/// the opener cannot pass, so at-line is formatted natively below.
+fn editor_supports_line(program: Option<&str>) -> bool {
+    matches!(program, Some("Visual Studio Code" | "Cursor" | "Zed"))
+}
+
 #[tauri::command]
-fn open_path(app: AppHandle, state: State<AppState>, path: String, grant_id: String, editor: Option<String>) -> Result<(), String> {
+fn open_path(app: AppHandle, state: State<AppState>, path: String, grant_id: String, editor: Option<String>, line: Option<u32>) -> Result<(), String> {
     let program = editor_program(editor.as_deref())?;
     grant_root(&state, &grant_id)?;
     let Ok(canon) = PathBuf::from(&path).canonicalize() else {
@@ -4360,11 +4367,35 @@ fn open_path(app: AppHandle, state: State<AppState>, path: String, grant_id: Str
     if !path_within_grant(&state, &grant_id, &canon)? {
         return Err("Opening files is limited to the current workspace.".into());
     }
+    if canon.is_dir() && line.is_some() {
+        return Err("A line number only applies to a file.".into());
+    }
     // With no editor chosen the file goes to LaunchServices, which would run
     // these types — one click on workspace content
     // must not execute it. The canonical name is what the OS handler sees.
     if program.is_none() && default_open_would_execute(&canon) {
         return Err("This file type opens in an executable handler — use a text editor or open it from Finder.".into());
+    }
+    // At-line: native argv spawn of `/usr/bin/open -a <App> --args <target>`.
+    // The app name comes from the closed allowlist above and the target is the
+    // canonicalized, grant-checked path — never a renderer-supplied command.
+    if let (Some(name), Some(line_no)) = (program, line) {
+        if line_no == 0 {
+            return Err("Line numbers start at 1.".into());
+        }
+        let mut target = canon.to_string_lossy().into_owned();
+        if editor_supports_line(program) {
+            target.push(':');
+            target.push_str(&line_no.to_string());
+        }
+        let mut cmd = std::process::Command::new("/usr/bin/open");
+        cmd.arg("-a").arg(name).arg("--args").arg(&target);
+        if name == "IntelliJ IDEA" {
+            cmd.arg("--line").arg(line_no.to_string());
+        }
+        return cmd.spawn().map(|mut child| {
+            let _ = child.wait();
+        }).map_err(|err| format!("Could not open the file in {name}. Check that it is installed, or choose another editor in Settings. ({err})"));
     }
     // Open exactly what was authorized, closing any swap window on the original string.
     app.opener().open_path(canon.to_string_lossy(), program).map_err(|err| match program {
@@ -5383,6 +5414,25 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn editor_allowlist_is_closed_and_at_line_is_editor_specific() {
+        // The renderer names an id from the closed list, never a program.
+        assert_eq!(editor_program(None).unwrap(), None);
+        assert_eq!(editor_program(Some("default")).unwrap(), None);
+        assert_eq!(editor_program(Some("vscode")).unwrap(), Some("Visual Studio Code"));
+        assert_eq!(editor_program(Some("cursor")).unwrap(), Some("Cursor"));
+        assert_eq!(editor_program(Some("zed")).unwrap(), Some("Zed"));
+        assert_eq!(editor_program(Some("idea")).unwrap(), Some("IntelliJ IDEA"));
+        assert!(editor_program(Some("/bin/sh")).is_err());
+        assert!(editor_program(Some("xcode")).is_err(), "Xcode is not offered: it cannot open at a line through this path");
+        // At-line argv targets: path:line for VS Code/Cursor/Zed; IntelliJ via --line.
+        assert!(editor_supports_line(Some("Visual Studio Code")));
+        assert!(editor_supports_line(Some("Cursor")));
+        assert!(editor_supports_line(Some("Zed")));
+        assert!(!editor_supports_line(Some("IntelliJ IDEA")));
+        assert!(!editor_supports_line(None));
+    }
 
     #[test]
     fn managed_browser_cache_prefers_newer_revisions_and_full_chromium() {

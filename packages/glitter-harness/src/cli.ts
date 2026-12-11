@@ -5,15 +5,19 @@ import { createInterface, type Interface } from "node:readline";
 import { AcpServer, type AcpHost } from "./acp/server.js";
 import { HarnessHost, type HarnessModel } from "./harness/host.js";
 import { mcpConfigFingerprints } from "./harness/mcp-config.js";
-import type { McpAuthorization } from "./harness/mcp.js";
+import type { McpAuthorization, McpConfig, McpScope, McpServerInput, McpStatus } from "./harness/mcp.js";
+import { normalizeOrchestratorSettings } from "./harness/orchestrator/settings.js";
+import type { McpOAuthCredential } from "./harness/mcp-oauth.js";
 import { configuredProviders } from "./harness/providers.js";
 import { SessionStore } from "./harness/store.js";
 import { modelLibraryExclusions } from "./model-library-migration.js";
 import { diagnostics } from "./redaction.js";
 import type { UserInputRequest, UserInputResponse } from "./protocol.js";
+import { answerForRequest, readAnswersFile } from "./cli/answers.js";
 import { HELP, PERMISSIONS, UsageError, parseArgs, type CliArgs, type PermissionName } from "./cli/args.js";
-import { appDefaults, harnessDataDir, keychainMcpOAuthTokens, loadCredentials } from "./cli/config.js";
+import { appDefaults, harnessDataDir, keychainMcpOAuthTokens, loadCredentials, removeKeychainMcpOAuthToken, saveKeychainMcpOAuthToken, type AppDefaults } from "./cli/config.js";
 import { writeExportFile } from "./cli/export-file.js";
+import { readImages } from "./cli/images.js";
 import { CliRootPolicy } from "./cli/policy.js";
 import { Renderer, paint, safeText } from "./cli/render.js";
 
@@ -22,17 +26,35 @@ const VERSION = typeof __GLITTER_VERSION__ === "string" ? __GLITTER_VERSION__ : 
 
 type Json = Record<string, unknown>;
 type TurnEnd = { turnId: string; outcome: Json; text: string; questions: UserInputRequest[] };
+type CliSkillInvocation = { selector: string; arguments?: string };
 type ApprovalEvent = { approvalId: string; sessionId: string; toolName: string; rawArgs?: string; subject?: { kind?: string; path?: string; risk?: string }; availableChoices?: Array<{ choiceId: string; label: string; scopeLabel?: string; decision?: string }> };
 const CLI_HISTORY_PAGE_SIZE = 20;
 
 const PERMISSION_OF: Record<string, PermissionName> = Object.fromEntries(Object.entries(PERMISSIONS).map(([name, mode]) => [mode, name as PermissionName]));
+
+/** Persist an OAuth token change emitted by the host, without ever rendering its credential fields. */
+function persistMcpOAuthEvent(event: string, payload: Json, args: CliArgs): void {
+  try {
+    const serverUrl = typeof payload.serverUrl === "string" ? payload.serverUrl : "";
+    if (!serverUrl) return;
+    if (event === "mcpOAuthSave") {
+      const credential = payload.credential as McpOAuthCredential | undefined;
+      if (!credential) throw new Error("The MCP OAuth credential was incomplete.");
+      saveKeychainMcpOAuthToken(serverUrl, credential, { keychain: args.keychain });
+    } else {
+      removeKeychainMcpOAuthToken(serverUrl, { keychain: args.keychain });
+    }
+  } catch (error) {
+    process.stderr.write(`glitter: could not save the MCP OAuth token: ${diagnostics.text(error instanceof Error ? error.message : String(error))}\n`);
+  }
+}
 
 /**
  * `glitter`: the Harness agent in a terminal. It runs the same engine as the
  * app in this process, reads the app's provider keys and writes the app's
  * thread store, so a thread can move between the two.
  */
-async function main(argv: string[]): Promise<number> {
+export async function main(argv: string[]): Promise<number> {
   let args: CliArgs;
   try {
     args = parseArgs(argv);
@@ -75,10 +97,15 @@ async function main(argv: string[]): Promise<number> {
   let host: HarnessHost;
   let session: Session;
   let policy: CliRootPolicy | undefined;
-  host = new HarnessHost((event, payload) => {
+  const onHostEvent = (event: string, payload: unknown) => {
+    if (event === "mcpOAuthSave" || event === "mcpOAuthClear") {
+      persistMcpOAuthEvent(event, payload as Json, args);
+      return;
+    }
     if (isAcp) acpServer?.onHostEvent(event, payload as Json);
     else session.event(event, payload as Json);
-  }, new SessionStore(dataDir), fetch, { questionChannel: !isAcp }, (sessionId, root) => policy?.authorization(sessionId, root));
+  };
+  host = new HarnessHost(onHostEvent, new SessionStore(dataDir), fetch, { questionChannel: !isAcp }, (sessionId, root) => policy?.authorization(sessionId, root));
   const reportProblems = (problems: string[]) => {
     if (problems.length && !args.print) renderer.notice(`Some saved permission rules were skipped: ${problems.join(" ")}`);
   };
@@ -124,6 +151,11 @@ async function main(argv: string[]): Promise<number> {
       // operation that reaches policy, including the final approval guard.
       const acpHost: AcpHost = {
         startSession: async (options) => { await livePolicy.reloadIfChanged(); return host.startSession(options); },
+        resumeSession: async (options) => { await livePolicy.reloadIfChanged(); return host.resumeSession(options); },
+        listSessions: async (workspaceRoot) => { await livePolicy.reloadIfChanged(); return host.listSessions(workspaceRoot); },
+        listModels: (sessionId) => host.listModels(sessionId),
+        setModel: async (options) => { await livePolicy.reloadIfChanged(); return host.setModel(options); },
+        setOption: async (options) => { await livePolicy.reloadIfChanged(); return host.setOption(options.sessionId, options.option, options.value); },
         sendTurn: async (options) => { await livePolicy.reloadIfChanged(); return host.sendTurn(options); },
         cancelTurn: (options) => host.cancelTurn(options),
         decideApproval: (options) => livePolicy.reloadIfChanged().then(() => host.decideApproval(options)),
@@ -142,8 +174,19 @@ async function main(argv: string[]): Promise<number> {
       return 0;
     }
 
-    const approvalMode = args.permission ? PERMISSIONS[args.permission] : defaults.approvalMode ?? "onRequest";
-    const opened = await session.open({ workspaceRoot, approvalMode, modelId: args.model ?? (args.resume || args.continueLast ? undefined : defaults.modelId), effort: args.effort ?? defaults.effort });
+    const configuredMode = args.permission ? PERMISSIONS[args.permission] : defaults.approvalMode ?? "onRequest";
+    // An app-wide default is not explicit consent to an unattended CLI run.
+    const approvalMode = args.print && configuredMode === "allowAll" && args.permission !== "full-access" ? "onRequest" : configuredMode;
+    const opened = await session.open({
+      workspaceRoot,
+      approvalMode,
+      modelId: args.model ?? (args.resume || args.continueLast ? undefined : defaults.modelId),
+      effort: args.effort ?? defaults.effort,
+      // A persisted Orchestrator default applies only when this run creates a
+      // thread. Passing it through resume would silently diverge from the
+      // stored thread state the user sees in the app.
+      ...(args.resume || args.continueLast || args.model ? {} : defaults.orchestrator ? { orchestrator: defaults.orchestrator } : {}),
+    });
     if (!opened) return 1;
     if (args.print) return await headless(session, args);
     return await interactive(session, args, workspaceRoot);
@@ -309,22 +352,40 @@ async function archiveThread(host: HarnessHost, workspaceRoot: string, args: Cli
 }
 
 /** One open thread: sends turns and turns the Harness's events into output and prompts. */
-class Session {
+export class Session {
   host!: HarnessHost;
   sessionId = "";
   workspaceRoot = "";
   modelId = "";
   mode = "build";
   approvalMode = "onRequest";
+  /** The live thread's Orchestrator block, mirrored from host config events. */
+  orchestrator: Json | null = null;
   /** A message restored by /rewind, sent when the user submits an empty prompt. */
   draft: string | null = null;
   /** The backward cursor for /history older. */
   history: { sessionId: string; before?: string; exhausted: boolean } | null = null;
+  /** Set while attached to a side chat: the source thread to return to on close. */
+  sideChatOf: string | null = null;
   private waiting: { turnId: string | null; resolve: (end: TurnEnd) => void } | null = null;
   private questions: UserInputRequest[] = [];
-  private turnText = "";
+  private turnText = new Map<string, string>();
+  private activeTurnId: string | null = null;
+  private startReady: Promise<void> | null = null;
+  private followUps = new Set<string>();
+  private followUpEnds = new Map<string, TurnEnd>();
+  private followUpPending = 0;
+  private followUpChanged: Array<() => void> = [];
+  private followUpOperations = new Set<Promise<unknown>>();
+  private cancelGeneration = 0;
+  private stopping = false;
+  private approvalControllers = new Map<string, AbortController>();
+  private questionController: { id: string; controller: AbortController } | null = null;
+  private retiredQuestions = new Set<string>();
+  /** Called when a turn can accept messages sent while it is running. */
+  onRunning: () => void = () => {};
   /** Answers approvals in a chat; headless runs deny them. */
-  approve: (approval: ApprovalEvent) => Promise<string> = async () => "deny";
+  approve: (approval: ApprovalEvent, signal: AbortSignal) => Promise<string> = async () => "deny";
 
   constructor(private readonly renderer: Renderer, private readonly args: CliArgs, readonly policy: CliRootPolicy) {}
 
@@ -333,7 +394,7 @@ class Session {
   /** Drops events while a resumed thread replays its history in a headless run. */
   private muted = false;
 
-  async open(options: { workspaceRoot: string; approvalMode: string; modelId?: string; effort?: string }): Promise<boolean> {
+  async open(options: { workspaceRoot: string; approvalMode: string; modelId?: string; effort?: string; orchestrator?: AppDefaults["orchestrator"] }): Promise<boolean> {
     await this.policy.reloadIfChanged();
     this.approvalMode = options.approvalMode;
     this.workspaceRoot = options.workspaceRoot;
@@ -372,6 +433,7 @@ class Session {
       effort: options.effort,
       mode: this.args.mode,
       approvalMode: options.approvalMode,
+      ...(options.orchestrator ? { orchestrator: options.orchestrator } : {}),
     }) as Json;
     this.sessionId = String(started.sessionId);
     this.adopt(started);
@@ -404,42 +466,64 @@ class Session {
     this.questions = [];
     this.history = null;
     this.draft = null;
+    this.sideChatOf = null;
     if (previous && previous !== sessionId) await this.host.closeSession({ sessionId: previous });
   }
 
-  private adopt(result: Json) {
+  adopt(result: Json) {
     const config = (result.config ?? result.agentConfig ?? {}) as Json;
     if (typeof config.modelId === "string") this.modelId = config.modelId;
     if (typeof config.mode === "string") this.mode = config.mode;
+    if ("orchestrator" in config) this.orchestrator = (config.orchestrator as Json | null) ?? null;
   }
 
   get permission(): string { return PERMISSION_OF[this.approvalMode] ?? this.approvalMode; }
 
   /** Send a prompt and wait for its turn, and any turn its answers start, to end. */
-  async run(text: string): Promise<TurnEnd> {
-    await this.policy.reloadIfChanged();
+  async run(text: string, options: { images?: Array<{ mediaType: string; base64Data: string }>; skill?: CliSkillInvocation } = {}): Promise<TurnEnd> {
+    const generation = this.cancelGeneration;
     this.questions = [];
-    this.turnText = "";
     const ended = this.nextEnd(null);
+    let releaseStart!: () => void;
+    const startReady = new Promise<void>((resolveStart) => { releaseStart = resolveStart; });
+    this.startReady = startReady;
     try {
-      const sent = await this.host.sendTurn({ sessionId: this.sessionId, text }) as Json;
-      if (this.waiting && typeof sent.turnId === "string") this.waiting.turnId = sent.turnId;
+      await this.policy.reloadIfChanged();
+      if (generation !== this.cancelGeneration) {
+        this.waiting = null;
+        return { turnId: "", outcome: { kind: "completed", params: { terminal: "cancelled" } }, text: "", questions: [] };
+      }
+      const sent = await this.host.sendTurn({ sessionId: this.sessionId, text, ...options }) as Json;
+      if (typeof sent.turnId === "string") this.bindEnd(sent.turnId);
     } catch (error) {
       this.waiting = null;
       throw error;
+    } finally {
+      if (this.startReady === startReady) this.startReady = null;
+      releaseStart();
     }
     return ended;
   }
 
   /** Continue after the user answered the question a turn ended with. */
   async answer(request: UserInputRequest, response: UserInputResponse): Promise<TurnEnd | null> {
-    await this.policy.reloadIfChanged();
-    this.questions = [];
-    this.turnText = "";
+    const generation = this.cancelGeneration;
     const ended = this.nextEnd(null);
-    const result = await this.host.respondUserInput({ sessionId: this.sessionId, userInputId: request.userInputId, response }) as Json;
+    let result: Json;
+    try {
+      await this.policy.reloadIfChanged();
+      if (generation !== this.cancelGeneration) {
+        this.waiting = null;
+        return { turnId: request.turnId, outcome: { kind: "completed", params: { terminal: "cancelled" } }, text: "", questions: [request] };
+      }
+      this.questions = [];
+      result = await this.host.respondUserInput({ sessionId: this.sessionId, userInputId: request.userInputId, response }) as Json;
+    } catch (error) {
+      this.waiting = null;
+      throw error;
+    }
     if (typeof result.turnId !== "string") { this.waiting = null; return null; }
-    if (this.waiting) this.waiting.turnId = result.turnId;
+    this.bindEnd(result.turnId);
     return ended;
   }
 
@@ -447,19 +531,116 @@ class Session {
     return new Promise((resolveEnd) => { this.waiting = { turnId, resolve: resolveEnd }; });
   }
 
-  async cancel() {
-    await this.host.cancelTurn({ sessionId: this.sessionId }).catch(() => {});
+  private bindEnd(turnId: string) {
+    const waiting = this.waiting;
+    if (!waiting) return;
+    waiting.turnId = turnId;
+    const end = this.followUpEnds.get(turnId);
+    if (!end) return;
+    this.followUpEnds.delete(turnId);
+    this.waiting = null;
+    waiting.resolve(end);
   }
 
-  get busy() { return this.waiting !== null; }
+  get acceptingFollowUps() { return !this.stopping && (this.startReady !== null || this.activeTurnId !== null); }
+
+  /** An unanswered prompt must release its input if a queued message supersedes it. */
+  questionSignal(request: UserInputRequest): AbortSignal {
+    if (this.retiredQuestions.has(request.userInputId)) return AbortSignal.abort();
+    if (this.questionController?.id !== request.userInputId) {
+      this.questionController?.controller.abort();
+      this.questionController = { id: request.userInputId, controller: new AbortController() };
+    }
+    return this.questionController.controller.signal;
+  }
+
+  /** Send during a running turn without displacing the current completion waiter. */
+  async followUp(text: string, ifBusy: "queue" | "steer" | "replace", skill?: CliSkillInvocation) {
+    const generation = this.cancelGeneration;
+    this.followUpPending += 1;
+    this.notifyFollowUps();
+    const operation = (async () => {
+      await this.startReady;
+      await this.policy.reloadIfChanged();
+      if (generation !== this.cancelGeneration || !this.activeTurnId) throw new Error("There is no running turn. Send a new message instead.");
+      const sent = await this.host.sendTurn({ sessionId: this.sessionId, text, ifBusy, ...(skill ? { skill } : {}) });
+      if (sent.disposition !== "steered") this.followUps.add(sent.turnId);
+      this.notifyFollowUps();
+      return sent;
+    })();
+    this.followUpOperations.add(operation);
+    try { return await operation; }
+    finally { this.followUpOperations.delete(operation); this.followUpPending -= 1; this.notifyFollowUps(); }
+  }
+
+  private notifyFollowUps() {
+    for (const resolveChange of this.followUpChanged.splice(0)) resolveChange();
+  }
+
+  /** Completed follow-ups are consumed in completion order, including replacements. */
+  async nextFollowUp(): Promise<TurnEnd | null> {
+    for (;;) {
+      for (const [turnId, end] of this.followUpEnds) {
+        if (!this.followUps.has(turnId)) continue;
+        this.followUpEnds.delete(turnId);
+        this.followUps.delete(turnId);
+        return end;
+      }
+      if (!this.followUps.size && !this.followUpPending) return null;
+      await new Promise<void>((resolveChange) => { this.followUpChanged.push(resolveChange); });
+    }
+  }
+
+  /** A queued turn is in memory only; remove it when no answer can be read or a run is stopped. */
+  get hasFollowUps() { return this.followUps.size > 0 || this.followUpPending > 0; }
+
+  private dropQueuedNow() {
+    for (const turnId of this.followUps) {
+      try { this.host.unqueueTurn({ sessionId: this.sessionId, turnId }); } catch { /* already running or completed */ }
+    }
+  }
+
+  async dropQueuedFollowUps() {
+    await Promise.allSettled([...this.followUpOperations]);
+    this.dropQueuedNow();
+  }
+
+  async cancel() {
+    this.stopping = true;
+    this.cancelGeneration += 1;
+    this.dropQueuedNow();
+    try {
+      await this.host.cancelTurn({ sessionId: this.sessionId }).catch(() => {});
+      await this.dropQueuedFollowUps();
+    } finally {
+      this.stopping = false;
+    }
+  }
+
+  get busy() { return this.waiting !== null || this.followUps.size > 0 || this.followUpPending > 0; }
 
   event(event: string, payload: Json) {
     if (this.muted || (payload.sessionId !== undefined && payload.sessionId !== this.sessionId)) return;
-    if (this.args.print && this.args.outputFormat === "stream-json") process.stdout.write(`${JSON.stringify({ type: event, ...diagnosticSafe(payload) })}\n`);
+    if (this.args.print && this.args.outputFormat === "stream-json" && event !== "delta") {
+      // A credential can be split across provider chunks. Do not expose partial
+      // model text before the completed item can be redacted as a whole.
+      const item = event === "item" ? payload.item as Json | undefined : undefined;
+      const partial = item?.status === "inProgress" && (item.kind === "agentMessage" || item.kind === "reasoning");
+      const output = partial ? { ...payload, item: { ...item, text: "" } } : payload;
+      process.stdout.write(`${JSON.stringify({ type: event, ...diagnosticSafe(output) })}\n`);
+    }
     switch (event) {
       case "item": {
         const item = payload.item as Json;
-        if (item.kind === "agentMessage" && item.status === "completed" && typeof item.text === "string") this.turnText = this.turnText ? `${this.turnText}\n\n${item.text}` : item.text;
+        const turnId = typeof item.turnId === "string" ? item.turnId : "";
+        if (!this.renderer.replaying && turnId && item.kind === "userMessage" && item.itemId === `${turnId}:user`) {
+          this.activeTurnId = turnId;
+          this.onRunning();
+        }
+        if (turnId && item.kind === "agentMessage" && item.status === "completed" && typeof item.text === "string") {
+          const prior = this.turnText.get(turnId);
+          this.turnText.set(turnId, prior ? `${prior}\n\n${item.text}` : item.text);
+        }
         this.renderer.item(item);
         break;
       }
@@ -477,32 +658,62 @@ class Session {
         break;
       case "approval":
         // `decide` already denies when asking fails; the failure itself has nowhere to go.
-        void this.decide(payload as unknown as ApprovalEvent).catch(() => undefined);
+        {
+          const approval = payload as unknown as ApprovalEvent;
+          const controller = new AbortController();
+          this.approvalControllers.set(approval.approvalId, controller);
+          void this.decide(approval, controller).catch(() => undefined);
+        }
+        break;
+      case "approvalResolved":
+        if (typeof payload.approvalId === "string") this.approvalControllers.get(payload.approvalId)?.abort();
+        break;
+      case "turnStarted":
+        if (typeof payload.turnId === "string") {
+          this.activeTurnId = payload.turnId;
+          this.onRunning();
+        }
         break;
       case "userInputs": {
         const requests = Array.isArray(payload.requests) ? payload.requests as UserInputRequest[] : [];
+        if (this.questionController && !requests.some((request) => request.userInputId === this.questionController?.id)) {
+          this.retiredQuestions.add(this.questionController.id);
+          if (this.retiredQuestions.size > 128) this.retiredQuestions.delete(this.retiredQuestions.values().next().value!);
+          this.questionController.controller.abort();
+          this.questionController = null;
+        }
         this.questions = requests;
+        if (requests[0]) this.questionSignal(requests[0]);
         break;
       }
       case "turnCompleted": {
+        const turnId = String(payload.turnId);
+        if (this.activeTurnId === turnId) this.activeTurnId = null;
         const waiting = this.waiting;
-        if (!waiting || (waiting.turnId && waiting.turnId !== payload.turnId)) break;
         this.renderer.endTurn();
         // The question a turn ends with arrives just after it; read it on the next tick.
         setImmediate(() => {
-          this.waiting = null;
-          waiting.resolve({ turnId: String(payload.turnId), outcome: (payload.outcome ?? {}) as Json, text: this.turnText, questions: this.questions });
+          const end = { turnId, outcome: (payload.outcome ?? {}) as Json, text: this.turnText.get(turnId) ?? "", questions: this.questions.filter((request) => request.turnId === turnId) };
+          this.turnText.delete(turnId);
+          if (waiting && waiting.turnId === turnId && this.waiting === waiting) {
+            this.waiting = null;
+            waiting.resolve(end);
+          } else {
+            this.followUpEnds.set(turnId, end);
+            this.notifyFollowUps();
+          }
         });
         break;
       }
     }
   }
 
-  private async decide(approval: ApprovalEvent) {
+  private async decide(approval: ApprovalEvent, controller: AbortController) {
     let choiceId = "deny";
     try {
-      choiceId = await this.approve(approval);
+      choiceId = await this.approve(approval, controller.signal);
     } finally {
+      this.approvalControllers.delete(approval.approvalId);
       // A deny added while the card was visible must reach the final guard.
       await this.policy.reloadIfChanged();
       try { this.host.decideApproval({ approvalId: approval.approvalId, choiceId }); } catch { /* expired or already settled */ }
@@ -511,7 +722,7 @@ class Session {
 }
 
 function diagnosticSafe(payload: Json): Json {
-  return JSON.parse(diagnostics.text(JSON.stringify(payload))) as Json;
+  return diagnostics.value(payload) as Json;
 }
 
 /** Outcome of a turn: `completed`, `cancelled` or `failed`, and the error when it failed. */
@@ -528,17 +739,27 @@ async function headless(session: Session, args: CliArgs): Promise<number> {
     const piped = (await readStdin()).trim();
     prompt = [prompt, piped].filter(Boolean).join("\n\n");
   }
-  if (!prompt) { process.stderr.write("glitter: -p needs a prompt, as an argument or on stdin.\n"); return 2; }
+  if (args.answersFile && prompt) throw new UsageError("--answers-file cannot be combined with a prompt on stdin.");
+  if (!args.answersFile && !prompt && !args.skill) { process.stderr.write("glitter: -p needs a prompt, as an argument or on stdin.\n"); return 2; }
   session.approve = async (approval) => {
     if (args.outputFormat === "text") process.stderr.write(`${paint.yellow("Denied")} ${safeText(approval.toolName)}: it needs approval. Run with --permission-mode full-access to allow it.\n`);
     return "deny";
   };
   let cancelled = false;
   process.once("SIGINT", () => { cancelled = true; void session.cancel(); });
-  const end = await session.run(prompt);
+  let end: TurnEnd;
+  if (args.answersFile) {
+    const request = session.pending[0];
+    const response = answerForRequest(await readAnswersFile(args.answersFile), session.sessionId, request);
+    const continued = await session.answer(request, response);
+    end = continued ?? { turnId: request.turnId, outcome: { params: { terminal: "completed" } }, text: "", questions: [] };
+  } else {
+    const images = args.images?.length ? await readImages(args.images, session.workspaceRoot) : undefined;
+    end = await session.run(prompt, { ...(images ? { images } : {}), ...(args.skill ? { skill: { selector: args.skill } } : {}) });
+  }
   const { terminal, error } = outcomeOf(end);
   if (args.outputFormat === "json") {
-    process.stdout.write(`${JSON.stringify({
+    process.stdout.write(`${JSON.stringify(diagnosticSafe({
       type: "result",
       sessionId: session.sessionId,
       turnId: end.turnId,
@@ -546,7 +767,7 @@ async function headless(session: Session, args: CliArgs): Promise<number> {
       text: diagnostics.text(end.text),
       ...(error ? { error } : {}),
       ...(end.questions.length ? { questions: end.questions.map((request) => ({ userInputId: request.userInputId, questions: request.questions })) } : {}),
-    })}\n`);
+    }))}\n`);
   } else if (args.outputFormat === "stream-json") {
     process.stdout.write(`${JSON.stringify({ type: "result", sessionId: session.sessionId, turnId: end.turnId, outcome: terminal, ...(error ? { error } : {}) })}\n`);
   } else {
@@ -567,13 +788,64 @@ function readStdin(): Promise<string> {
   });
 }
 
+function orchestratorSummary(orchestrator: Json | null): string {
+  if (!orchestrator) return "off";
+  const models = (orchestrator.models ?? {}) as Json;
+  const role = (name: string) => {
+    const value = models[name] as Json | undefined;
+    return typeof value?.modelId === "string" ? safeText(value.modelId) : "—";
+  };
+  return `on (${safeText(typeof orchestrator.goal === "string" ? orchestrator.goal : "balanced")}: lead ${role("lead")}, builder ${role("builder")}, small ${role("small")}, router ${role("router")})`;
+}
+
+function mcpScopeOf(parts: string[]): { scope: McpScope; rest: string[] } | null {
+  const at = parts.findIndex((part) => part === "workspace" || part === "home");
+  if (at < 0) return null;
+  return { scope: parts[at] as McpScope, rest: [...parts.slice(0, at), ...parts.slice(at + 1)] };
+}
+
+function mcpConfigRows(config: McpConfig): string {
+  if (config.error) return `MCP config error: ${safeText(config.error)}\n`;
+  if (!config.servers.length) return "No MCP servers configured.\n";
+  return config.servers.map((server) => {
+    const detail = server.transport === "http"
+      ? safeText(server.url ?? "no URL")
+      : `${safeText(server.command ?? "no command")}${server.args ? ` (${server.args} args)` : ""}`;
+    const extras = [
+      ...(server.disabled ? ["disabled"] : []),
+      ...(server.oauthConfigured ? ["oauth"] : []),
+      ...(server.envKeys.length ? [`env: ${server.envKeys.map(safeText).join(", ")}`] : []),
+      ...(server.headerKeys.length ? [`headers: ${server.headerKeys.map(safeText).join(", ")}`] : []),
+      ...(server.error ? [`error: ${safeText(server.error)}`] : []),
+    ].join("; ");
+    return `  ${safeText(server.name)}  ${paint.dim(`${server.source} · ${server.transport}`)}  ${detail}${extras ? `  ${paint.dim(extras)}` : ""}`;
+  }).join("\n") + "\n";
+}
+
+function mcpStatusRows(status: McpStatus): string {
+  const lines = status.servers.map((server) => {
+    const state = server.disabled ? "disabled" : server.skipped ? "not trusted" : `${server.tools} tools`;
+    const reason = server.reason ? ` — ${safeText(server.reason)}` : "";
+    return `  ${safeText(server.name)}  ${paint.dim(`${server.transport} · ${state}`)}${reason}`;
+  });
+  if (status.authRequired?.length) lines.push(`  Sign-in required: ${status.authRequired.map(safeText).join(", ")}`);
+  if (status.error) lines.push(`  ${safeText(status.error)}`);
+  return lines.length ? `${lines.join("\n")}\n` : "No MCP servers connected.\n";
+}
+
 const CHAT_HELP = `Commands
   /new                 Start a new thread in this folder
   /model [id]          Show or set the model (see /models)
   /models              List available models
   /effort <level>      Set reasoning effort
   /mode <build|plan>   Plan reads and plans without editing
+  /orchestrator [on|off|show] Show or switch Orchestrator on this thread
+  /mcp [list|status|add|remove|enable|disable|oauth] Manage MCP servers
   /permissions [mode]  Show or set: read-only, ask, auto, full-access
+  /skill <name> [instructions] Invoke an enabled skill
+  /queue <message>     Run a follow-up after the current turn
+  /steer <message>     Add guidance to the running turn
+  /replace <message>   Stop the running turn and start this message
   /compact             Summarize the history to free context
   /sessions            List this folder's threads
   /history [id]        Show one saved page; /history older goes back
@@ -581,6 +853,8 @@ const CHAT_HELP = `Commands
   /fork [id]           Fork a thread and switch to the copy
   /export <id> [opts]  Export saved messages (--format, --output, --force)
   /rewind <id>          Fork before a turn/message and restore it to the prompt
+  /side-chat [id]       Open a read-only side chat of a thread
+  /close-side-chat      Delete the side chat and return to its thread
   /rename <id> <title>  Set a thread's shared title
   /pin [id] [on|off]    Pin or unpin a thread
   /archive [id] [on|off] Archive or restore a thread
@@ -588,35 +862,104 @@ const CHAT_HELP = `Commands
   /status              Show the thread, model and folder
   /exit                Quit`;
 
+function skillCommand(text: string): CliSkillInvocation | null {
+  const match = /^\/skill\s+([A-Za-z0-9][A-Za-z0-9._-]{0,63})(?:\s+([\s\S]*))?$/.exec(text);
+  if (!match) return null;
+  const argumentsText = match[2]?.trim();
+  return { selector: match[1], ...(argumentsText ? { arguments: argumentsText } : {}) };
+}
+
 async function interactive(session: Session, args: CliArgs, workspaceRoot: string): Promise<number> {
   const out = process.stdout;
   const rl = createInterface({ input: process.stdin, output: out, terminal: Boolean(process.stdin.isTTY), historySize: 200 });
   let closed = false;
   const pipedLines: string[] = [];
   let pipedWaiter: ((answer: string | null) => void) | null = null;
-  if (!process.stdin.isTTY) rl.on("line", (line) => {
+  const busyCommand = (line: string): boolean => {
+    const match = /^\/(queue|steer|replace)(?:\s+([\s\S]*))?\s*$/.exec(line.trim());
+    if (!match || !session.acceptingFollowUps) return false;
+    const disposition = match[1] as "queue" | "steer" | "replace";
+    const message = (match[2] ?? "").trim();
+    if (!message) {
+      out.write(`Usage: /${disposition} <message>\n`);
+      return true;
+    }
+    const skill = skillCommand(message);
+    if (/^\/skill(?:\s|$)/.test(message) && !skill) {
+      out.write("Usage: /skill <name> [instructions]\n");
+      return true;
+    }
+    void session.followUp(skill ? "" : message, disposition, skill ?? undefined).then((result) => {
+      const label = result.disposition === "steered" ? "Steering sent." : result.disposition === "queued" ? "Follow-up queued." : "Replacing the running turn.";
+      out.write(`${paint.dim(label)}\n`);
+    }).catch((error: unknown) => {
+      out.write(`${paint.red("Error:")} ${safeText(diagnostics.text(error instanceof Error ? error.message : String(error)))}\n`);
+    });
+    return true;
+  };
+  const flushBusyLines = () => {
+    while (pipedLines.length && busyCommand(pipedLines[0])) pipedLines.shift();
+  };
+  session.onRunning = flushBusyLines;
+  rl.on("line", (line) => {
     if (pipedWaiter) { const resolveAnswer = pipedWaiter; pipedWaiter = null; resolveAnswer(line); }
-    else pipedLines.push(line);
+    else if (process.stdin.isTTY) {
+      // An unsolicited terminal line must never become a later approval answer.
+      if (!busyCommand(line) && line.trim()) out.write(`${paint.dim("Input was not sent. Wait for a prompt, or use /queue, /steer or /replace while working.")}\n`);
+    }
+    else if (pipedLines.length || !busyCommand(line)) pipedLines.push(line);
   });
   rl.on("close", () => {
     closed = true;
     if (pipedWaiter) { const resolveAnswer = pipedWaiter; pipedWaiter = null; resolveAnswer(null); }
   });
-  const ask = (query: string, fallback?: string) => new Promise<string | null>((resolveAnswer) => {
-    const answered = (answer: string) => answer.trim() ? answer : fallback ?? answer;
-    if (!process.stdin.isTTY) {
-      if (pipedLines.length) { out.write(query); resolveAnswer(answered(pipedLines.shift()!)); }
-      else if (closed) resolveAnswer(null);
-      else { out.write(query); pipedWaiter = (answer) => resolveAnswer(answer === null ? null : answered(answer)); }
-      return;
-    }
-    if (closed) return resolveAnswer(null);
-    const onClose = () => resolveAnswer(null);
+  const readAnswer = (query: string, fallback?: string, signal?: AbortSignal) => new Promise<string | null>((resolveAnswer) => {
+    let settled = false;
+    const finish = (answer: string | null) => {
+      if (settled) return;
+      settled = true;
+      if (pipedWaiter === finish) pipedWaiter = null;
+      signal?.removeEventListener("abort", onAbort);
+      rl.off("close", onClose);
+      resolveAnswer(answer === null ? null : answer.trim() ? answer : fallback ?? answer);
+    };
+    const onAbort = () => finish(null);
+    const onClose = () => finish(null);
+    if (signal?.aborted) return finish(null);
+    if (pipedLines.length) { out.write(query); return finish(pipedLines.shift()!); }
+    if (closed) return finish(null);
+    signal?.addEventListener("abort", onAbort, { once: true });
     rl.once("close", onClose);
-    rl.question(query, (answer) => { rl.off("close", onClose); resolveAnswer(answered(answer)); });
+    if (!process.stdin.isTTY) { out.write(query); pipedWaiter = finish; }
+    else rl.question(query, signal ? { signal } : {}, finish);
   });
+  const ask = async (query: string, fallback?: string, signal?: AbortSignal): Promise<string | null> => {
+    for (;;) {
+      const answer = await readAnswer(query, fallback, signal);
+      if (answer === null || !busyCommand(answer)) return answer;
+    }
+  };
 
-  session.approve = async (approval) => approvalPrompt(approval, ask);
+  // Parallel tool calls can request approval together; only one prompt owns
+  // input at a time, and a cancelled approval gives that input back.
+  let approvalQueue: Promise<void> = Promise.resolve();
+  session.approve = (approval, signal) => {
+    const response = approvalQueue.then(() => {
+      if (signal.aborted) return "deny";
+      let discardTypeahead = Boolean(process.stdin.isTTY && rl.line);
+      return approvalPrompt(approval, async (query) => {
+        const answer = await ask(query, undefined, signal);
+        if (!discardTypeahead || answer === null) return answer;
+        // Readline's edit buffer is read-only. Discard the first completed line
+        // when it already contained text before this approval was displayed.
+        discardTypeahead = false;
+        out.write(`${paint.dim("Input typed before the approval was ignored; choose again.")}\n`);
+        return ask(query, undefined, signal);
+      });
+    });
+    approvalQueue = response.then(() => {}, () => {});
+    return response;
+  };
   let interrupts = 0;
   rl.on("SIGINT", () => {
     if (session.busy) {
@@ -630,14 +973,46 @@ async function interactive(session: Session, args: CliArgs, workspaceRoot: strin
     rl.prompt();
   });
 
+  const leaveUnanswered = async () => {
+    if (session.hasFollowUps) out.write(`${paint.dim("Queued follow-ups were removed because the question was not answered.")}\n`);
+    await session.dropQueuedFollowUps();
+  };
+  const finishTurns = async (first: TurnEnd | null) => {
+    let end = first;
+    for (;;) {
+      if (end) {
+        const { error, terminal } = outcomeOf(end);
+        if (error) out.write(`${paint.red("Error:")} ${safeText(error.message)}${error.code ? paint.dim(` (${error.code})`) : ""}\n`);
+        if (terminal === "cancelled") out.write(`${paint.dim("Stopped.")}\n`);
+        const request = end.questions[0];
+        if (request) {
+          if (closed && !pipedLines.length) {
+            await leaveUnanswered();
+          } else {
+            const signal = session.questionSignal(request);
+            const response = await questionPrompt(request, (query) => ask(query, undefined, signal));
+            if (signal.aborted) { end = null; continue; }
+            if (response === null) { await leaveUnanswered(); end = null; continue; }
+            try {
+              end = await session.answer(request, response);
+            } catch (error) {
+              if (!signal.aborted || !(error instanceof Error) || !/no longer pending/i.test(error.message)) throw error;
+              end = null;
+            }
+            flushBusyLines();
+            continue;
+          }
+        }
+      }
+      end = await session.nextFollowUp();
+      if (!end) break;
+    }
+  };
+
   banner(session, workspaceRoot);
   for (const request of session.pending.splice(0)) {
     process.stdout.write(`${paint.yellow("This thread is waiting for your answer.")}\n`);
-    const end = await session.answer(request, await questionPrompt(request, ask)).catch(() => null);
-    if (end) {
-      const { error } = outcomeOf(end);
-      if (error) process.stdout.write(`${paint.red("Error:")} ${safeText(error.message)}\n`);
-    }
+    await finishTurns({ turnId: request.turnId, outcome: { params: { terminal: "completed" } }, text: "", questions: [request] });
   }
   let next: string | null = args.prompt || null;
   while (true) {
@@ -651,23 +1026,21 @@ async function interactive(session: Session, args: CliArgs, workspaceRoot: strin
     interrupts = 0;
     const text = line.trim();
     if (!text) continue;
-    if (text.startsWith("/")) {
+    const skill = skillCommand(text);
+    if (/^\/skill(?:\s|$)/.test(text) && !skill) {
+      out.write("Usage: /skill <name> [instructions]\n");
+      continue;
+    }
+    if (text.startsWith("/") && !skill) {
       const keepGoing = await command(text, session, ask);
       if (!keepGoing) break;
       continue;
     }
     session.draft = null;
     try {
-      let end: TurnEnd | null = await session.run(text);
-      while (end) {
-        const { error, terminal } = outcomeOf(end);
-        if (error) out.write(`${paint.red("Error:")} ${safeText(error.message)}${error.code ? paint.dim(` (${error.code})`) : ""}\n`);
-        if (terminal === "cancelled") out.write(`${paint.dim("Stopped.")}\n`);
-        const request = end.questions[0];
-        if (!request || (closed && !pipedLines.length)) break;
-        const response = await questionPrompt(request, ask);
-        end = await session.answer(request, response);
-      }
+      const running = session.run(skill ? "" : text, skill ? { skill } : {});
+      flushBusyLines();
+      await finishTurns(await running);
     } catch (error) {
       out.write(`${paint.red("Error:")} ${safeText(diagnostics.text(error instanceof Error ? error.message : String(error)))}\n`);
     }
@@ -760,16 +1133,30 @@ async function command(text: string, session: Session, ask: (query: string) => P
     switch (name) {
       case "exit": case "quit": case "q":
         return false;
+      case "queue": case "steer": case "replace":
+        out.write(`/${name} requires a running turn.\n`);
+        return true;
       case "help": case "?":
         out.write(`${CHAT_HELP}\n`);
         return true;
       case "new": {
         await session.policy.reloadIfChanged();
-        const started = await host.startSession({ workspaceRoot: session.workspaceRoot, permissionWorkspaceRoot: session.policy.canonicalRoot(session.workspaceRoot), modelId: session.modelId || undefined, mode: session.mode, approvalMode: session.approvalMode }) as Json;
+        const newDefaults = appDefaults(undefined, session.workspaceRoot);
+        const started = await host.startSession({
+          workspaceRoot: session.workspaceRoot,
+          permissionWorkspaceRoot: session.policy.canonicalRoot(session.workspaceRoot),
+          // A new thread follows the app's saved start block. Process model
+          // flags belonged to the thread this run opened, not this successor.
+          ...(newDefaults.orchestrator ? { orchestrator: newDefaults.orchestrator } : { modelId: session.modelId || undefined }),
+          mode: session.mode,
+          approvalMode: session.approvalMode,
+        }) as Json;
         const previous = session.sessionId;
         session.sessionId = String(started.sessionId);
+        session.adopt(started);
         session.history = null;
         session.draft = null;
+        session.sideChatOf = null;
         if (previous) await host.closeSession({ sessionId: previous });
         out.write(`${paint.dim(`New thread ${session.sessionId}`)}\n`);
         return true;
@@ -796,6 +1183,82 @@ async function command(text: string, session: Session, ask: (query: string) => P
         session.mode = value;
         out.write(`${paint.dim(`Mode: ${value}`)}\n`);
         return true;
+      case "orchestrator": {
+        const action = (value || "show").toLowerCase();
+        if (action === "show") {
+          out.write(`Orchestrator: ${orchestratorSummary(session.orchestrator)}\n`);
+          return true;
+        }
+        if (action === "off") {
+          await host.setOrchestrator({ sessionId: session.sessionId, orchestrator: null });
+          session.orchestrator = null;
+          out.write(`${paint.dim("Orchestrator off. Manual model restored.")}\n`);
+          return true;
+        }
+        if (action === "on") {
+          const defaults = appDefaults(undefined, session.workspaceRoot);
+          if (!defaults.orchestrator) {
+            out.write("No complete Orchestrator defaults are saved in Settings → Models → Orchestrator.\n");
+            return true;
+          }
+          await host.setOrchestrator({ sessionId: session.sessionId, orchestrator: defaults.orchestrator });
+          out.write(`${paint.dim(`Orchestrator ${orchestratorSummary(session.orchestrator)}`)}\n`);
+          return true;
+        }
+        out.write("Usage: /orchestrator [on|off|show]\n");
+        return true;
+      }
+      case "mcp": {
+        const parts = value.split(/\s+/).filter(Boolean);
+        const [action = "list", ...actionRest] = parts;
+        if (action === "list") {
+          out.write(mcpConfigRows(await host.mcpConfig({ sessionId: session.sessionId })));
+          return true;
+        }
+        if (action === "status") {
+          out.write(mcpStatusRows(await host.mcpStatus({ sessionId: session.sessionId, refresh: actionRest.includes("refresh") })));
+          return true;
+        }
+        if (action === "oauth") {
+          if (actionRest.length !== 1) { out.write("Usage: /mcp oauth <server>\n"); return true; }
+          const started = await host.startMcpOAuth({ sessionId: session.sessionId, serverName: actionRest[0] }) as Json;
+          out.write(`${paint.dim(`Open this URL to sign in to ${safeText(actionRest[0])}:`)}\n${safeText(String(started.authorizeUrl ?? ""))}\n`);
+          return true;
+        }
+        if (action === "remove") {
+          const scoped = mcpScopeOf(actionRest);
+          if (!scoped || scoped.rest.length !== 1) { out.write("Usage: /mcp remove <workspace|home> <server>\n"); return true; }
+          const config = await host.removeMcpServer({ sessionId: session.sessionId, scope: scoped.scope, name: scoped.rest[0] });
+          out.write(mcpConfigRows(config));
+          return true;
+        }
+        if (action === "enable" || action === "disable") {
+          const scoped = mcpScopeOf(actionRest);
+          if (!scoped || scoped.rest.length !== 1) { out.write(`Usage: /mcp ${action} <workspace|home> <server>\n`); return true; }
+          const config = await host.setMcpServerDisabled({ sessionId: session.sessionId, scope: scoped.scope, name: scoped.rest[0], disabled: action === "disable" });
+          out.write(mcpConfigRows(config));
+          return true;
+        }
+        if (action === "add") {
+          const scoped = mcpScopeOf(actionRest);
+          if (!scoped || scoped.rest.length < 2) {
+            out.write("Usage: /mcp add <workspace|home> <name> stdio <command> [args...]\n       /mcp add <workspace|home> <name> http <url>\n");
+            return true;
+          }
+          const [name, transport, ...target] = scoped.rest;
+          const server: McpServerInput = transport === "http"
+            ? { name, transport, url: target.join(" ") }
+            : transport === "stdio"
+              ? { name, transport, command: target[0], args: target.slice(1) }
+              : null as unknown as McpServerInput;
+          if (!server) { out.write("Usage: /mcp add <workspace|home> <name> stdio <command> [args...] | http <url>\n"); return true; }
+          const config = await host.addMcpServer({ sessionId: session.sessionId, scope: scoped.scope, server });
+          out.write(mcpConfigRows(config));
+          return true;
+        }
+        out.write("Usage: /mcp [list|status [refresh]|add|remove|enable|disable|oauth]\n");
+        return true;
+      }
       case "permissions": {
         if (!value) { out.write(`${session.permission}\n`); return true; }
         const mode = PERMISSIONS[value as PermissionName];
@@ -862,6 +1325,31 @@ async function command(text: string, session: Session, ask: (query: string) => P
         out.write(`${paint.dim("The message is back in the prompt; submit an empty line to send it.")}\n`);
         return true;
       }
+      case "side-chat": {
+        if (session.sideChatOf) { out.write("Already in a side chat. Use /close-side-chat first.\n"); return true; }
+        const sourceId = value || session.sessionId;
+        if (/\s/.test(sourceId)) { out.write("Usage: /side-chat [id]\n"); return true; }
+        const meta = await findThread(host, sourceId);
+        if (!meta) throw new Error(`No thread ${sourceId}. Run /sessions to list them.`);
+        if (meta.workspaceRoot !== session.workspaceRoot) throw new Error("That thread belongs to another workspace.");
+        const sideChat = await host.forkSession({ sessionId: sourceId, workspaceRoot: session.workspaceRoot, sideChat: true }) as Json;
+        const sideChatId = String(sideChat.sessionId);
+        await session.switchTo(sideChatId, meta.workspaceRoot);
+        session.sideChatOf = sourceId;
+        out.write(`${paint.dim(`Side chat ${sideChatId} of ${sourceId}: a temporary, read-only copy. Closing it deletes the side chat; the original thread is unchanged.`)}\n`);
+        return true;
+      }
+      case "close-side-chat": {
+        if (!session.sideChatOf) { out.write("Not in a side chat.\n"); return true; }
+        const sideChatId = session.sessionId;
+        const sourceId = session.sideChatOf;
+        session.sideChatOf = null;
+        await host.closeSession({ sessionId: sideChatId });
+        await host.deleteSession({ sessionId: sideChatId, workspaceRoot: session.workspaceRoot });
+        await session.switchTo(sourceId, session.workspaceRoot);
+        out.write(`${paint.dim(`Closed side chat ${sideChatId}. Back in ${sourceId}.`)}\n`);
+        return true;
+      }
       case "rename": {
         const sessionId = rest[0];
         const title = rest.slice(1).join(" ").trim();
@@ -895,13 +1383,14 @@ async function command(text: string, session: Session, ask: (query: string) => P
           session.sessionId = String(started.sessionId);
           session.history = null;
           session.draft = null;
+          session.sideChatOf = null;
           session.pending = [];
           out.write(`${paint.dim(`New thread ${session.sessionId}`)}\n`);
         }
         return true;
       }
       case "status":
-        out.write(`Thread       ${session.sessionId}\nModel        ${session.modelId || "default"}\nMode         ${session.mode}\nPermissions  ${session.permission}\nFolder       ${session.workspaceRoot}\n`);
+        out.write(`Thread       ${session.sessionId}${session.sideChatOf ? ` (side chat of ${session.sideChatOf})` : ""}\nModel        ${session.modelId || "default"}\nMode         ${session.mode}\nOrchestrator ${orchestratorSummary(session.orchestrator)}\nPermissions  ${session.permission}\nFolder       ${session.workspaceRoot}\n`);
         return true;
       default:
         out.write(`Unknown command /${name}. Type /help.\n`);
@@ -941,7 +1430,7 @@ function approvalSummary(approval: ApprovalEvent): string {
   return approval.rawArgs ? paint.dim(safeText(approval.rawArgs).slice(0, 200)) : "";
 }
 
-async function questionPrompt(request: UserInputRequest, ask: (query: string) => Promise<string | null>): Promise<UserInputResponse> {
+async function questionPrompt(request: UserInputRequest, ask: (query: string) => Promise<string | null>): Promise<UserInputResponse | null> {
   const out = process.stdout;
   if (request.intent?.kind === "planReview") out.write(`\n${paint.bold("Plan")}\n${safeText(request.intent.plan)}\n`);
   const answers: Array<{ questionId: string; selectedLabel?: string; selectedLabels?: string[]; freeText?: string }> = [];
@@ -950,26 +1439,21 @@ async function questionPrompt(request: UserInputRequest, ask: (query: string) =>
     question.options.forEach((option, at) => out.write(`  ${at + 1}. ${safeText(option.label)}${option.description ? paint.dim(` — ${safeText(option.description)}`) : ""}\n`));
     const multiple = question.selection.mode === "multiple";
     const hint = question.options.length ? (multiple ? "numbers separated by commas, or your own answer" : "a number, or your own answer") : "your answer";
-    const answer = await ask(paint.accent(`Answer (${hint}; empty to cancel) › `));
-    if (answer === null || !answer.trim()) return { action: "cancel" };
-    const picks = answer.split(",").map((part) => Number(part.trim()));
-    const labels = picks.every((pick) => Number.isInteger(pick) && pick >= 1 && pick <= question.options.length) ? picks.map((pick) => question.options[pick - 1].label) : [];
-    if (labels.length && multiple) answers.push({ questionId: question.id, selectedLabels: labels });
-    else if (labels.length === 1) answers.push({ questionId: question.id, selectedLabel: labels[0] });
-    else answers.push({ questionId: question.id, freeText: answer.trim() });
+    for (;;) {
+      const answer = await ask(paint.accent(`Answer (${hint}; empty to cancel) › `));
+      if (answer === null) return null;
+      if (!answer.trim()) return { action: "cancel" };
+      const picks = answer.split(",").map((part) => Number(part.trim()));
+      const labels = picks.every((pick) => Number.isInteger(pick) && pick >= 1 && pick <= question.options.length) ? picks.map((pick) => question.options[pick - 1].label) : [];
+      if (labels.length && multiple) answers.push({ questionId: question.id, selectedLabels: labels });
+      else if (labels.length === 1) answers.push({ questionId: question.id, selectedLabel: labels[0] });
+      else {
+        const max = request.intent?.kind === "planReview" ? 4000 : 500;
+        if (answer.trim().length > max) { out.write(`Answer must be at most ${max} characters.\n`); continue; }
+        answers.push({ questionId: question.id, freeText: answer.trim() });
+      }
+      break;
+    }
   }
   return { action: "answer", answers };
 }
-
-main(process.argv.slice(2)).then((code) => {
-  process.exitCode = code;
-  // MCP servers and timers may hold the loop open after the last turn.
-  setTimeout(() => process.exit(code), 100).unref();
-}, (error: unknown) => {
-  if (error instanceof UsageError) {
-    process.stderr.write(`glitter: ${error.message}\n`);
-    process.exit(2);
-  }
-  process.stderr.write(`glitter: ${diagnostics.text(error instanceof Error ? error.message : String(error))}\n`);
-  process.exit(1);
-});

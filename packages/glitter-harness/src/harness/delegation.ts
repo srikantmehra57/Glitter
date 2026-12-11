@@ -1,3 +1,5 @@
+import type { AgentDefinition } from "./agents.js";
+import { agentCatalog } from "./agents.js";
 import type { Extension, TurnContext } from "./registry.js";
 import type { ToolDefinition } from "./tools.js";
 
@@ -21,7 +23,13 @@ export const DELEGATE_READONLY_PROFILE = "delegate-readonly";
 /** Bounds one fan-out call, independently of the host's live-child cap. */
 export const MAX_PARALLEL_TASKS = 6;
 
-export type DelegationRequest = { description: string; prompt: string; model?: string };
+export type DelegationRequest = {
+  description: string;
+  prompt: string;
+  model?: string;
+  /** A custom agent definition name (D4.17): narrows tools, adds its prompt. */
+  profile?: string;
+};
 export type ParallelTask = DelegationRequest;
 export type ParallelDelegationResult = {
   description: string;
@@ -48,6 +56,8 @@ export type DelegationResult = {
 export interface Delegator {
   canDelegate(context: TurnContext): boolean;
   delegate(context: TurnContext, request: DelegationRequest, signal?: AbortSignal): Promise<DelegationResult>;
+  /** Custom agent definitions for this workspace (D4.17), trusted folders only. */
+  listAgents?(context: TurnContext): AgentDefinition[];
   /** Inspect an existing delegated child's transcript without starting a new child. */
   inspectChild?(context: TurnContext, childSessionId: string): Promise<string>;
   /** Optional so a custom delegator can serve only the single-task contract. */
@@ -97,16 +107,19 @@ export function delegationExtension(delegator: Delegator): Extension {
 }
 
 function taskTool(delegator: Delegator, context: TurnContext): ToolDefinition {
+  const agents = delegator.listAgents?.(context) ?? [];
+  const catalog = agentCatalog(agents);
   return {
     schema: {
       name: "task",
-      description: "Delegate a self-contained task to a child agent and wait for its result, or pass child_session_id to read an existing delegated child session's transcript. The child works in the same workspace with a narrowed tool set, a step limit and no ability to ask the user. It cannot see this conversation, so include every fact it needs.",
+      description: `Delegate a self-contained task to a child agent and wait for its result, or pass child_session_id to read an existing delegated child session's transcript. The child works in the same workspace with a narrowed tool set, a step limit and no ability to ask the user. It cannot see this conversation, so include every fact it needs.${catalog ? `\n${catalog}\nPass a listed name as profile to run that custom agent: it only ever narrows the child's tools, never widens them.` : ""}`,
       parameters: {
         type: "object",
         properties: {
           description: { type: "string", description: "A short label for the task, up to 120 characters." },
           prompt: { type: "string", description: "The full task for the child, with any context it needs." },
           model: { type: "string", description: "Optional model id from the model list, for the child only." },
+          profile: { type: "string", description: "Optional custom agent name from the catalog above. The child gets that agent's prompt and only the tools it shares with this thread's profile." },
           child_session_id: { type: "string", description: "Read an existing delegated child session's transcript instead of starting a new child." },
         },
         additionalProperties: false,
@@ -129,6 +142,7 @@ function taskTool(delegator: Delegator, context: TurnContext): ToolDefinition {
       if (!prompt) return "The task prompt is required.";
       if (prompt.length > MAX_PROMPT) return `The task prompt is limited to ${MAX_PROMPT.toLocaleString("en-US")} characters.`;
       if (input.model !== undefined && (typeof input.model !== "string" || !input.model.trim())) return "The model must be a model id from the list.";
+      if (input.profile !== undefined && (typeof input.profile !== "string" || !input.profile.trim())) return "profile must be a custom agent name from the catalog.";
       return undefined;
     },
     run: async (_root, input, signal) => {
@@ -141,7 +155,8 @@ function taskTool(delegator: Delegator, context: TurnContext): ToolDefinition {
       const description = String(input.description).trim();
       const prompt = String(input.prompt).trim();
       const model = typeof input.model === "string" && input.model.trim() ? input.model.trim() : undefined;
-      const result = await delegator.delegate(context, { description, prompt, ...(model ? { model } : {}) }, signal);
+      const profile = typeof input.profile === "string" && input.profile.trim() ? input.profile.trim() : undefined;
+      const result = await delegator.delegate(context, { description, prompt, ...(model ? { model } : {}), ...(profile ? { profile } : {}) }, signal);
       const text = result.text.trim().slice(0, MAX_RESULT);
       const refs = formatRefs(result.artifactRefs, result.evidenceRefs);
       const head = result.stopped ? "The delegated task stopped." : result.failed ? "The delegated task failed." : result.capped ? "The delegated task is incomplete." : "The delegated task finished.";

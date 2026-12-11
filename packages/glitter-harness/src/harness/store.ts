@@ -79,6 +79,12 @@ export type DelegationPolicy = {
   depth: number;
   /** The tool profile the child was created with. */
   profile: string;
+  /**
+   * A custom agent's narrowed tool list (D4.17), stamped at creation after
+   * intersecting the definition with the parent profile. Absent for the
+   * built-in profiles, which resolve by name.
+   */
+  tools?: readonly string[];
   /** The permission mode it inherited, fixed for its life. */
   approvalMode: ApprovalMode;
   /** A child of a Plan-mode thread stays in Plan mode. */

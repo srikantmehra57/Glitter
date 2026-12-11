@@ -271,7 +271,7 @@ export type GithubPreview = {
   installed: boolean;
   conflicts: string[];
 };
-export type PluginInstallOutcome = { id: string; skills: string[]; commands: string[]; servers: string[]; problems: string[] };
+export type PluginInstallOutcome = { id: string; skills: string[]; commands: string[]; servers: string[]; agents?: string[]; problems: string[] };
 export type InstalledPlugin = Omit<PluginAnalysis, "skills" | "commands" | "servers" | "notes"> & {
   id: string;
   icon: string | null;
@@ -619,6 +619,11 @@ export type TokenSpeed = {
   lastAt: number;
 };
 
+/** The thread a handoff came from. */
+export type HandoffSource = { sessionId: string; title: string };
+/** A suggested thread the user started (with the thread it became) or dismissed. */
+export type SuggestionState = { state: "started"; sessionId: string } | { state: "dismissed" };
+
 export type Thread = {
   /** Native checkpoints; content is retained only in the native snapshot store. */
   snapshots?: Record<string, TurnSnapshot>;
@@ -640,6 +645,10 @@ export type Thread = {
   notice?: { level: "info" | "warning"; message: string; key?: string } | null;
   /** Fork provenance: the source thread this one branched from. */
   forkedFrom?: { sessionId: string; title: string; cutTurnId?: string; firstMessage?: boolean } | null;
+  /** Handoff provenance: the thread whose brief started this one. */
+  handoffFrom?: HandoffSource | null;
+  /** What the user did with the agent's suggested threads here, by the suggestion's item id. */
+  suggestionStates?: Record<string, SuggestionState>;
   /** A temporary, read-only side chat; hidden from the sidebar and deleted when closed. */
   sideChat?: boolean;
   /** The thread a side chat was opened from, so closing it returns there. */

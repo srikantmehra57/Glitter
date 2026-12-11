@@ -1,57 +1,32 @@
-import { useEffect, useMemo, useRef, useState, type ComponentType } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import {
-  ChevronRight,
-  Clock3,
-  Cpu,
-  FilePenLine,
-  FileText,
-  FolderGit2,
-  Globe,
-  RefreshCw,
-  Search,
-  Terminal,
-  Trash2,
-  Wrench,
-  X,
-} from "lucide-react";
+import { ChartColumn, Check, ChevronRight, FolderGit2, RefreshCw, Trash2, X } from "lucide-react";
 import { builtInPrice, mergeModelCost } from "../../../../packages/glitter-harness/src/harness/pricing";
+import { CHATGPT_PROVIDER_ID } from "../../../../packages/glitter-harness/src/chatgpt-plan";
 import { estimateCallCost, formatCost } from "../lib/cost";
 import { formatDuration, humanizeStopReason } from "../lib/format";
 import { mockUsageLedger } from "../lib/mock";
 import { ORCHESTRATOR_USAGE_ROLE_LABELS } from "../lib/orchestrator";
 import { motionReduced } from "../lib/presence";
 import { PROVIDERS, customProviders } from "../lib/providers";
-import { CHATGPT_PROVIDER_ID } from "../../../../packages/glitter-harness/src/chatgpt-plan";
-import { ChatGptUsageLink } from "./ChatGptPlan";
 import { useAppStore } from "../lib/store";
-import { SelectMenu } from "./SelectMenu";
-import type { Model, ModelCall } from "../lib/types";
-import {
-  buildModelSkyline,
-  buildToolSymphony,
-  computeTokenEconomy,
-  filterSlicesByRange,
-  formatCount,
-  peakTokens,
-  sliceWorkspaceKey,
-  streakStats,
-  workspaceLabelFor,
-  type TelemetryRange,
-} from "../lib/usageChart";
+import type { EstimatedCost, Model, ModelCall } from "../lib/types";
+import { addDays, computeTokenEconomy, filterSlicesByRange, formatCount, workspaceLabelFor, type TelemetryRange } from "../lib/usageChart";
 import { groupUsage, ledgerSlices, type UsageSlice } from "../lib/usageLedger";
+import { ChatGptUsageLink } from "./ChatGptPlan";
+import { SelectMenu } from "./SelectMenu";
+import { UsageActivity, usageAmount, type UsageMetric } from "./UsageActivity";
 
-const RANGES: Array<{ id: TelemetryRange; label: string }> = [
+const RANGES: { id: TelemetryRange; label: string }[] = [
   { id: 7, label: "7 days" },
   { id: 30, label: "30 days" },
   { id: 90, label: "90 days" },
-  { id: 365, label: "All year" },
+  { id: 365, label: "1 year" },
 ];
 
-const COLOR_SLOTS = 5;
-const TRAJECTORY_TURNS = 8;
 const tokensOf = (entry: { inputTokens: number; outputTokens: number }) => entry.inputTokens + entry.outputTokens;
 const plural = (count: number, word: string) => `${count.toLocaleString()} ${word}${count === 1 ? "" : "s"}`;
+const turnModelKey = (slice: UsageSlice) => JSON.stringify([slice.providerId, slice.modelId ?? ""]);
 
 const PROVIDER_NAMES: Record<string, string> = {
   ...Object.fromEntries(PROVIDERS.map((provider) => [provider.id, provider.name])),
@@ -60,77 +35,10 @@ const PROVIDER_NAMES: Record<string, string> = {
   opencode: "OpenCode Zen",
 };
 
-export const providerName = (id: string, customs: ReadonlyArray<{ id: string; name: string }> = []) =>
-  PROVIDER_NAMES[id] ?? customs.find((row) => row.id === id)?.name ?? (id === "harness" ? "Harness" : (id ? id[0].toUpperCase() + id.slice(1) : "Unknown"));
+const providerName = (id: string, customs: ReadonlyArray<{ id: string; name: string }> = []) =>
+  PROVIDER_NAMES[id] ?? customs.find((row) => row.id === id)?.name ?? (id === "harness" ? "Built-in agent" : (id ? id[0].toUpperCase() + id.slice(1) : "Unknown"));
 
-const modelLabel = (modelId: string) => (modelId === "other" ? "Other" : modelId.includes("/") ? modelId.slice(modelId.indexOf("/") + 1) : modelId);
-
-const TOOL_ICONS: Record<string, ComponentType<{ size?: number; "aria-hidden"?: boolean }>> = {
-  bash: Terminal,
-  shell: Terminal,
-  codebase_search: Search,
-  grep: Search,
-  read_file: FileText,
-  edit_file: FilePenLine,
-  web_search: Globe,
-  web_fetch: Globe,
-};
-
-function Count({ value, format = formatCount }: { value: number; format?: (value: number) => string }) {
-  const reduceMotion = useAppStore((state) => state.reduceMotion);
-  const [shown, setShown] = useState(() => (motionReduced() ? value : 0));
-  const latest = useRef(shown);
-  latest.current = shown;
-  useEffect(() => {
-    if (reduceMotion || motionReduced() || latest.current === value) { setShown(value); return; }
-    const from = latest.current;
-    const started = performance.now();
-    let frame = 0;
-    const tick = (at: number) => {
-      const progress = Math.min(1, (at - started) / 650);
-      setShown(Math.round(from + (value - from) * (1 - (1 - progress) ** 3)));
-      if (progress < 1) frame = requestAnimationFrame(tick);
-    };
-    frame = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(frame);
-  }, [value, reduceMotion]);
-  return <>{format(shown)}</>;
-}
-
-type UsageTip = { text: string; x: number; y: number; below: boolean };
-
-function useUsageTip() {
-  const [tip, setTip] = useState<UsageTip | null>(null);
-  const open = tip !== null;
-  useEffect(() => {
-    if (!open) return;
-    const hide = () => setTip(null);
-    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") hide(); };
-    window.addEventListener("scroll", hide, true);
-    window.addEventListener("blur", hide);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      window.removeEventListener("scroll", hide, true);
-      window.removeEventListener("blur", hide);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [open]);
-  return {
-    tip,
-    show: (target: Element, text: string) => {
-      const rect = target.getBoundingClientRect();
-      const below = rect.top < 56;
-      const margin = Math.min(120, window.innerWidth / 2);
-      setTip({
-        text,
-        x: Math.min(Math.max(rect.left + rect.width / 2, margin), window.innerWidth - margin),
-        y: below ? rect.bottom : rect.top,
-        below,
-      });
-    },
-    hide: () => setTip(null),
-  };
-}
+const modelLabel = (modelId?: string) => modelId?.replace(/^[^/]+\//, "") || "Unknown model";
 
 function resolveModelCost(modelId: string | undefined, providerId: string, catalog: readonly Model[]) {
   const hit = modelId ? catalog.find((model) => model.modelId === modelId) : undefined;
@@ -140,56 +48,61 @@ function resolveModelCost(modelId: string | undefined, providerId: string, catal
 
 function summarizeWindowSpend(slices: readonly UsageSlice[], catalog: readonly Model[]) {
   const currencies = new Map<string, number>();
+  const modelTotals = new Map<string, { modelId: string; amount: number; currency: string }>();
   let partial = false;
-  let pricedAny = false;
+
+  function addEstimate(cost: EstimatedCost | undefined, tokens: number, providerId: string, modelId?: string) {
+    if (!cost) {
+      partial ||= tokens > 0;
+      return;
+    }
+    partial ||= cost.partial;
+    currencies.set(cost.currency, (currencies.get(cost.currency) ?? 0) + cost.amount);
+    const id = JSON.stringify([cost.currency, providerId, modelId]);
+    const total = modelTotals.get(id) ?? { modelId: modelId ?? "", amount: 0, currency: cost.currency };
+    total.amount += cost.amount;
+    modelTotals.set(id, total);
+  }
 
   for (const slice of slices) {
     if (slice.calls?.length) {
       for (const call of slice.calls) {
+        if (call.providerId === CHATGPT_PROVIDER_ID) continue;
         const cost = call.estimatedCost ?? estimateCallCost(call, resolveModelCost(call.modelId, call.providerId, catalog));
-        if (!cost) { partial = true; continue; }
-        currencies.set(cost.currency, (currencies.get(cost.currency) ?? 0) + cost.amount);
-        partial = partial || cost.partial;
-        pricedAny = true;
+        addEstimate(cost, tokensOf(call), call.providerId, call.modelId);
       }
       continue;
     }
+    if (slice.providerId === CHATGPT_PROVIDER_ID) continue;
     const cost = estimateCallCost(
       { inputTokens: slice.inputTokens, cachedTokens: slice.cachedTokens, outputTokens: slice.outputTokens },
       resolveModelCost(slice.modelId, slice.providerId, catalog),
     );
-    if (!cost) { if (tokensOf(slice) > 0) partial = true; continue; }
-    currencies.set(cost.currency, (currencies.get(cost.currency) ?? 0) + cost.amount);
-    partial = partial || cost.partial;
-    pricedAny = true;
+    addEstimate(cost, tokensOf(slice), slice.providerId, slice.modelId);
   }
 
   const list = [...currencies.entries()].map(([currency, amount]) => ({ currency, amount })).sort((a, b) => a.currency.localeCompare(b.currency));
-  return { list, partial, pricedAny };
+  const highest = list.length === 1 && modelTotals.size > 1
+    ? [...modelTotals.values()].sort((a, b) => b.amount - a.amount)[0]
+    : null;
+  return { list, partial, highest: highest && highest.amount > 0 ? highest : null };
 }
 
 const callTokens = (call: ModelCall) => `${call.inputTokens.toLocaleString()} input${call.cachedTokens ? `, ${call.cachedTokens.toLocaleString()} of it cached` : ""} · ${call.outputTokens.toLocaleString()} output tokens`;
 
-/** Turn Seismograph & Call Waterfall: scaled timeline bars showing context ramp and cache hits. */
 function Trajectory({
   turns,
   slots,
   modelSlots,
-  emptyText = "Harness turns list every call here. Other agents report totals only.",
+  emptyText,
 }: {
   turns: UsageSlice[];
   slots: Map<string, number>;
   modelSlots: Map<string, number>;
-  emptyText?: string;
+  emptyText: string;
 }) {
   return (
-    <section className="usage-trajectory" aria-labelledby="usage-trajectory-title">
-      <div className="usage-section-head">
-        <div>
-          <h2 id="usage-trajectory-title">Recent turns</h2>
-          <p>Open a turn to see each model call it made: tokens, cache reads, why it stopped and how long it took.</p>
-        </div>
-      </div>
+    <>
       {turns.length ? (
         <ol className="usage-call-turns">
           {turns.map((slice) => {
@@ -205,24 +118,15 @@ function Trajectory({
                   <summary>
                     <i className="usage-swatch" data-slot={slots.get(slice.providerId) ?? 0} aria-hidden="true" />
                     <ChevronRight size={13} className="usage-call-chevron" aria-hidden="true" />
-                    <strong>{modelLabel(slice.modelId ?? "")}</strong>
+                    <strong>{modelLabel(slice.modelId)}</strong>
                     {slice.workspace ? <span className="usage-call-ws">{workspaceLabelFor(slice.workspace)}</span> : null}
-                    <span className="usage-call-spark" aria-hidden="true">
-                      {calls.map((call, idx) => (
-                        <i
-                          key={`${call.at}:${idx}`}
-                          data-slot={modelSlots.get(call.modelId) ?? slots.get(call.providerId) ?? 1}
-                          style={{ flexGrow: Math.max(1, call.durationMs) }}
-                        />
-                      ))}
-                    </span>
                     <span className="usage-call-when">{at.toLocaleDateString([], { month: "short", day: "numeric" })} · {at.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</span>
                     <span className="usage-call-sum">{plural(calls.length, "call")} · {formatCount(tokensOf(slice))} tokens · {formatDuration(slice.durationMs)}</span>
                   </summary>
                   <ol className="usage-call-list">
                     {calls.map((call, position) => {
                       const leftPct = (offsetCursor / totalDuration) * 100;
-                      const widthPct = Math.max(3, (Math.max(1, call.durationMs) / totalDuration) * 100);
+                      const widthPct = (Math.max(1, call.durationMs) / totalDuration) * 100;
                       offsetCursor += Math.max(1, call.durationMs);
                       const callTok = call.inputTokens + call.outputTokens;
                       const cachedShare = call.inputTokens > 0 ? Math.min(1, call.cachedTokens / call.inputTokens) : 0;
@@ -262,8 +166,131 @@ function Trajectory({
           })}
         </ol>
       ) : <p className="usage-empty">{emptyText}</p>}
+    </>
+  );
+}
+
+type Breakdown = "models" | "workspaces";
+
+function UsageBreakdown({ modelBase, workspaceBase, metric, customs, labels, modelFilter, workspaceFilter, onModel, onWorkspace }: {
+  modelBase: UsageSlice[];
+  workspaceBase: UsageSlice[];
+  metric: UsageMetric;
+  customs: ReturnType<typeof customProviders>;
+  labels: ReadonlyMap<string, string>;
+  modelFilter: string | null;
+  workspaceFilter: string | null;
+  onModel: (key: string | null) => void;
+  onWorkspace: (key: string | null) => void;
+}) {
+  const [grouping, setGrouping] = useState<Breakdown>("models");
+  const [showAll, setShowAll] = useState(false);
+  const byWorkspace = grouping === "workspaces";
+  const base = byWorkspace ? workspaceBase : modelBase;
+  const count = metric === "turns" ? (slice: { turns: number }) => slice.turns : tokensOf;
+  const total = base.reduce((sum, slice) => sum + count(slice), 0);
+  const grouped = groupUsage(base, byWorkspace ? (slice) => slice.workspace : turnModelKey)
+    .filter((group) => count(group) > 0)
+    .sort((a, b) => count(b) - count(a));
+  const rows = showAll ? grouped : grouped.slice(0, 5);
+  const attributed = byWorkspace ? grouped.reduce((sum, group) => sum + count(group), 0) : total;
+
+  function chooseGrouping(next: Breakdown) {
+    if (next === grouping) return;
+    setGrouping(next);
+    setShowAll(false);
+  }
+
+  return (
+    <section className="usage-card usage-breakdown" aria-labelledby="usage-breakdown-title">
+      <div className="usage-section-head">
+        <h2 id="usage-breakdown-title">Usage breakdown</h2>
+        <div className="usage-segments" role="group" aria-label="Group usage by">
+          <button type="button" aria-pressed={!byWorkspace} onClick={() => chooseGrouping("models")}>Models</button>
+          <button type="button" aria-pressed={byWorkspace} onClick={() => chooseGrouping("workspaces")}>Workspaces</button>
+        </div>
+      </div>
+      {rows.length ? (
+        <ol className="usage-ranking" role="list">
+          {rows.map((group) => {
+            const id = group.id;
+            const [providerId, modelId] = byWorkspace ? ["", ""] : JSON.parse(id) as [string, string];
+            const name = byWorkspace ? workspaceLabelFor(id) : labels.get(modelId) ?? modelLabel(modelId);
+            const filtered = byWorkspace ? workspaceFilter === id : modelFilter === id;
+            const amount = count(group);
+            const share = amount / total * 100;
+            const percent = share < 1 ? "<1%" : share > 99 && amount < total ? ">99%" : `${Math.round(share)}%`;
+            return (
+              <li key={id}>
+                <button type="button" aria-pressed={filtered} title={byWorkspace ? id : undefined}
+                  onClick={() => (byWorkspace ? onWorkspace : onModel)(filtered ? null : id)}>
+                  <span className="usage-rank-label">
+                    <strong>{name}</strong>
+                    {!byWorkspace ? <small>{providerName(providerId, customs)}</small> : null}
+                  </span>
+                  <span className="usage-rank-measure">
+                    <span className="usage-rank-track" aria-hidden="true"><i style={{ width: `${share}%` }} /></span>
+                    <span className="usage-rank-count">{usageAmount(amount, metric, group.estimatedTurns > 0)}</span>
+                    <span className="usage-rank-share">{percent}</span>
+                  </span>
+                  {filtered ? <Check className="usage-rank-mark" size={14} aria-hidden="true" /> :
+                    <ChevronRight className="usage-rank-mark" size={14} aria-hidden="true" />}
+                </button>
+              </li>
+            );
+          })}
+        </ol>
+      ) : <p className="usage-help">{byWorkspace ? "No workspace breakdown is available for this selection." : "No model breakdown is available for this selection."}</p>}
+      {grouped.length > 5 ? <button type="button" className="text-btn usage-show-all" aria-expanded={showAll}
+        onClick={() => setShowAll(!showAll)}>{showAll ? "Show top 5" : `Show all ${grouped.length} ${grouping}`}</button> : null}
+      {byWorkspace && attributed < total ? (
+        <p className="usage-help usage-breakdown-note">
+          Workspace recorded for {metric === "turns" ? attributed.toLocaleString() : formatCount(attributed)} of {usageAmount(total, metric)}.
+          Older daily totals have no workspace.
+        </p>
+      ) : null}
+      {!byWorkspace && rows.length ? <p className="usage-help usage-breakdown-note">Grouped by the model recorded on each turn. A turn can call several models.</p> : null}
     </section>
   );
+}
+
+function UsageSpend({ spend, hasPlan, estimatedTurns, labels }: {
+  spend: ReturnType<typeof summarizeWindowSpend>;
+  hasPlan: boolean;
+  estimatedTurns: number;
+  labels: ReadonlyMap<string, string>;
+}) {
+  return (
+    <section className="usage-card usage-spend" aria-labelledby="usage-spend-title">
+      <div className="usage-section-head"><h2 id="usage-spend-title">Estimated spend</h2></div>
+      {spend.list.length ? (
+        <>
+          <ul className="usage-spend-amounts" role="list">
+            {spend.list.map(({ amount, currency }) => <li key={currency} className="usage-figure">{formatCost(amount, currency)}</li>)}
+          </ul>
+          <p className="usage-help">{spend.partial ? "Partial estimate. Some tokens have no known rate." : "Calculated from recorded tokens and model rates."}</p>
+          {estimatedTurns ? <p className="usage-help">Some token counts are estimated.</p> : null}
+        </>
+      ) : (
+        <>
+          <p className="usage-spend-unavailable">No estimate available</p>
+          <p className="usage-help">{spend.partial ? "Model rates are missing for this usage." : "An estimate needs priced usage."}</p>
+        </>
+      )}
+      {spend.highest ? (
+        <dl className="usage-spend-driver">
+          <dt>Largest priced share</dt>
+          <dd><span>{labels.get(spend.highest.modelId) ?? modelLabel(spend.highest.modelId)}</span>
+            <strong>{formatCost(spend.highest.amount, spend.highest.currency)}</strong></dd>
+        </dl>
+      ) : null}
+      {hasPlan ? <PlanUsage /> : null}
+    </section>
+  );
+}
+
+function PlanUsage() {
+  return <div className="usage-plan-link"><span>ChatGPT plan limits</span><ChatGptUsageLink /></div>;
 }
 
 export function UsageView({ embedded = false, actionsHost }: { embedded?: boolean; actionsHost?: HTMLElement | null } = {}) {
@@ -276,359 +303,157 @@ export function UsageView({ embedded = false, actionsHost }: { embedded?: boolea
   const preview = useAppStore((state) => state.preview);
   const confirm = useAppStore((state) => state.confirm);
   const clearUsageHistory = useAppStore((state) => state.clearUsageHistory);
-  const { tip, show: showTip, hide: hideTip } = useUsageTip();
+  const providerStatus = useAppStore((state) => state.providerStatus);
+  const reduceMotion = useAppStore((state) => state.reduceMotion);
 
   const [range, setRange] = useState<TelemetryRange>(30);
+  const [metric, setMetric] = useState<UsageMetric>("turns");
   const [workspaceFilter, setWorkspaceFilter] = useState<string | null>(null);
   const [modelFilter, setModelFilter] = useState<string | null>(null);
-  const [refreshing, setRefreshing] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const trajectoryRef = useRef<HTMLDetailsElement>(null);
+  const trajectoryTitleRef = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), 60_000);
     return () => window.clearInterval(timer);
   }, []);
   useEffect(() => {
-    if (!trajectoryThreadId) return;
-    const frame = requestAnimationFrame(() => document.getElementById("usage-trajectory-title")?.scrollIntoView({ block: "start", behavior: motionReduced() ? "auto" : "smooth" }));
+    if (!trajectoryThreadId || !trajectoryRef.current) return;
+    trajectoryRef.current.open = true;
+    const frame = requestAnimationFrame(() => {
+      trajectoryTitleRef.current?.scrollIntoView({ block: "start", behavior: reduceMotion || motionReduced() ? "auto" : "smooth" });
+    });
     return () => cancelAnimationFrame(frame);
-  }, [trajectoryThreadId]);
+  }, [trajectoryThreadId, reduceMotion]);
 
-  const now = useMemo(() => new Date(nowMs), [nowMs]);
-  const previewDay = preview ? startOfPreview(now) : 0;
-  const ledger = useMemo(() => preview ? mockUsageLedger() : stored, [preview, previewDay, stored]);
+  // A ledger update can arrive between clock ticks.
+  const now = useMemo(() => new Date(Math.max(nowMs, Date.now())), [nowMs, stored]);
+  const previewThrough = preview ? addDays(now, 1).getTime() - 1 : 0;
+  const ledger = useMemo(() => preview ? mockUsageLedger(previewThrough) : stored, [preview, previewThrough, stored]);
   const all = useMemo(() => ledgerSlices(ledger), [ledger]);
-  const rawSlices = useMemo(() => all.filter((slice) => slice.at <= nowMs), [all, nowMs]);
-
-  // Consistent color slots by all-time usage so colors stay stable across range & filter toggles.
-  const slots = useMemo(
-    () => new Map(groupUsage(all, (slice) => slice.providerId).map((group, index) => [group.id, index < COLOR_SLOTS ? index + 1 : 0])),
-    [all],
-  );
-  const allRankedModels = useMemo(() => groupUsage(rawSlices, (slice) => slice.modelId), [rawSlices]);
-  const modelSlots = useMemo(
-    () => new Map(allRankedModels.map((group, index) => [group.id, index < COLOR_SLOTS ? index + 1 : 0])),
-    [allRankedModels],
-  );
-  const knownModels = useMemo(() => new Set(allRankedModels.slice(0, COLOR_SLOTS).map((g) => g.id)), [allRankedModels]);
-
-  // Distinct workspaces available in the selected time range
+  const rawSlices = useMemo(() => all.filter((slice) => slice.at <= now.getTime()), [all, now]);
   const rangeSlices = useMemo(() => filterSlicesByRange(rawSlices, now, range), [rawSlices, now, range]);
-  const workspaceOptions = useMemo(() => {
-    const groups = groupUsage(rangeSlices, sliceWorkspaceKey);
-    return groups.map((group) => ({ key: group.id, label: workspaceLabelFor(group.id), tokens: tokensOf(group) }));
-  }, [rangeSlices]);
-
-  const activeWorkspaceFilter = workspaceFilter && workspaceOptions.some((w) => w.key === workspaceFilter) ? workspaceFilter : null;
-  const slices = useMemo(
-    () => filterSlicesByRange(rawSlices, now, range, { workspace: activeWorkspaceFilter, modelId: modelFilter, knownModels }),
-    [rawSlices, now, range, activeWorkspaceFilter, modelFilter, knownModels],
-  );
-
+  const workspaceBase = useMemo(() => modelFilter === null ? rangeSlices : rangeSlices.filter((slice) => turnModelKey(slice) === modelFilter), [rangeSlices, modelFilter]);
+  const modelBase = useMemo(() => workspaceFilter === null ? rangeSlices : rangeSlices.filter((slice) => slice.workspace === workspaceFilter), [rangeSlices, workspaceFilter]);
+  const slices = useMemo(() => workspaceFilter === null ? workspaceBase : workspaceBase.filter((slice) => slice.workspace === workspaceFilter), [workspaceBase, workspaceFilter]);
   const economy = useMemo(() => computeTokenEconomy(slices), [slices]);
   const spend = useMemo(() => summarizeWindowSpend(slices, catalog), [slices, catalog]);
-  const streaks = useMemo(() => streakStats(rawSlices, now), [rawSlices, now]);
-  const peak = useMemo(() => peakTokens(slices, now), [slices, now]);
-
-  const skyline = useMemo(
-    () => buildModelSkyline(slices, now, range, modelSlots, modelLabel),
-    [slices, now, range, modelSlots],
-  );
-  const symphony = useMemo(() => buildToolSymphony(slices), [slices]);
-  const individual = useMemo(() => slices.filter((slice) => !slice.wholeDay), [slices]);
-  const trajectory = useMemo(
-    () => (trajectoryThreadId ? rawSlices : slices)
-      .filter((slice) => !slice.wholeDay && slice.calls?.length && (!trajectoryThreadId || slice.threadId === trajectoryThreadId))
-      .sort((a, b) => b.at - a.at)
-      .slice(0, TRAJECTORY_TURNS),
-    [rawSlices, slices, trajectoryThreadId],
-  );
-
-  const approx = economy.estimatedTurns ? "≈" : "";
-  const economyTotal = Math.max(1, economy.totalTokens);
-  const cachedPct = economy.totalTokens ? Math.round((economy.cachedTokens / economyTotal) * 100) : 0;
-  const freshPct = economy.totalTokens ? Math.round((economy.freshInputTokens / economyTotal) * 100) : 0;
-  const outputPct = economy.totalTokens ? Math.max(0, 100 - cachedPct - freshPct) : 0;
-
-  const providerStatus = useAppStore((state) => state.providerStatus);
+  const labels = useMemo(() => new Map(catalog.map((model) => [model.modelId, model.displayLabel || modelLabel(model.modelId)])), [catalog]);
   const customs = useMemo(() => customProviders(providerStatus ?? []), [providerStatus]);
-  const modelRows = useMemo(() => groupUsage(slices, (slice) => slice.modelId ?? "").filter((group) => tokensOf(group) > 0).map((group) => {
-    const own = slices.filter((slice) => (slice.modelId ?? "") === group.id);
-    const cost = summarizeWindowSpend(own, catalog);
-    const first = cost.list[0];
-    const provider = own[0]?.providerId ?? "";
-    return {
-      id: group.id,
-      label: group.id ? modelLabel(group.id) : "Unknown model",
-      provider: providerName(provider, customs),
-      slot: modelSlots.get(group.id) ?? 0,
-      turns: group.turns,
-      tokens: tokensOf(group),
-      approx: group.estimatedTurns > 0,
-      share: economy.totalTokens ? tokensOf(group) / economy.totalTokens : 0,
-      spend: first ? `${cost.partial ? "≈" : ""}${formatCost(first.amount, first.currency)}` : "—",
-    };
-  }), [slices, catalog, customs, modelSlots, economy.totalTokens]);
-  const workspaceRows = useMemo(() => {
-    const groups = groupUsage(slices, sliceWorkspaceKey);
-    const total = Math.max(1, groups.reduce((sum, group) => sum + tokensOf(group), 0));
-    return groups.slice(0, 6).map((group) => ({ key: group.id, label: workspaceLabelFor(group.id), tokens: tokensOf(group), share: tokensOf(group) / total }));
-  }, [slices]);
+  const workspaceOptions = useMemo(() => [...new Set(rawSlices.flatMap((slice) => slice.workspace ? [slice.workspace] : []))]
+    .map((path) => ({ value: path, label: workspaceLabelFor(path), description: path }))
+    .sort((a, b) => a.label.localeCompare(b.label) || a.value.localeCompare(b.value)), [rawSlices]);
+
+  const trajectory = useMemo(() => (trajectoryThreadId ? rawSlices : slices)
+    .filter((slice) => slice.calls?.length && (!trajectoryThreadId || slice.threadId === trajectoryThreadId))
+    .sort((a, b) => b.at - a.at)
+    .slice(0, 8), [rawSlices, slices, trajectoryThreadId]);
+
+  const slots = useMemo(() => new Map(groupUsage(all, (slice) => slice.providerId).slice(0, 5)
+    .map((group, index) => [group.id, index + 1])), [all]);
+  const modelSlots = useMemo(() => new Map(groupUsage(all, (slice) => slice.modelId).slice(0, 5)
+    .map((group, index) => [group.id, index + 1])), [all]);
+
+  const hasPlan = hasChatGptAccount || all.some((slice) => slice.providerId === CHATGPT_PROVIDER_ID || slice.calls?.some((call) => call.providerId === CHATGPT_PROVIDER_ID));
+  const modelFilterId = modelFilter === null ? null : (JSON.parse(modelFilter) as [string, string])[1];
+  const modelFilterLabel = modelFilterId === null ? "" : labels.get(modelFilterId) ?? modelLabel(modelFilterId);
+  const workspaceScoped = workspaceFilter !== null;
+
+  function resetFilters() {
+    setWorkspaceFilter(null);
+    setModelFilter(null);
+  }
 
   const clearHistory = async () => {
     const ok = await confirm({ title: "Clear usage history?", body: "Every recorded turn and daily total is removed from this Mac.", confirmLabel: "Clear history", danger: true });
-    if (ok) clearUsageHistory();
+    if (ok) {
+      clearUsageHistory();
+      resetFilters();
+    }
   };
 
-  const refreshPage = async () => {
-    if (refreshing) return;
-    setRefreshing(true);
-    setNowMs(Date.now());
-    await new Promise((resolve) => setTimeout(resolve, 250));
-    setRefreshing(false);
-  };
-
-  const refresh = (
-    <button type="button" className="secondary small" aria-label="Refresh usage" disabled={refreshing} onClick={() => void refreshPage()}>
-      <RefreshCw size={13} className={refreshing ? "spin" : undefined} aria-hidden="true" />
-      {refreshing ? "Refreshing…" : "Refresh"}
+  const actions = <>
+    <button type="button" className="secondary small" aria-label="Refresh usage" onClick={() => setNowMs(Date.now())}>
+      <RefreshCw size={13} aria-hidden="true" />Refresh
     </button>
-  );
-
-  const clear = (
     <button type="button" className="secondary small usage-clear" disabled={preview || !(stored.turns.length || stored.days.length)} onClick={() => void clearHistory()}>
       <Trash2 size={13} aria-hidden="true" />Clear history
     </button>
-  );
+  </>;
 
   const Shell = embedded ? "div" : "main";
   const shellProps = embedded
     ? { className: "usage-embed" }
     : { id: "main-content", tabIndex: -1, className: "main usage-main solo" };
 
-  const primarySpend = spend.list[0];
-
   return (
     <Shell {...shellProps}>
-      {embedded && actionsHost ? createPortal(<>{refresh}{clear}</>, actionsHost) : null}
-      {embedded ? null : (
-        <header className="topbar usage-topbar" data-tauri-drag-region>
-          <div className="usage-page-title">
-            <h1>Usage stats</h1>
-            <span className="usage-scope">App usage</span>
-          </div>
-          <span className="grow" />
-          {refresh}
-          {clear}
-        </header>
-      )}
-
+      {embedded && actionsHost ? createPortal(actions, actionsHost) : null}
+      {!embedded ? <header className="topbar usage-topbar" data-tauri-drag-region><h1>Usage stats</h1><span className="grow" />{actions}</header> : null}
       <div className="usage-scroll">
-        {embedded && actionsHost === undefined ? <div className="usage-head-actions">{refresh}{clear}</div> : null}
-
-        <div className="usage-lens" role="region" aria-label="Usage filters">
-          <div className="usage-periods" role="tablist" aria-label="Time window">
-            {RANGES.map((item) => (
-              <button key={item.id} type="button" role="tab" aria-selected={range === item.id} onClick={() => setRange(item.id)}>
-                {item.label}
-              </button>
-            ))}
-          </div>
-          {workspaceOptions.length > 1 ? (
-            <div className="usage-ws-select">
-              <SelectMenu
-                id="usage-workspace"
-                ariaLabel="Workspace"
-                icon={<FolderGit2 size={13} aria-hidden="true" />}
-                value={activeWorkspaceFilter ?? ""}
-                placeholder="All workspaces"
-                options={[
-                  { value: "", label: "All workspaces", description: `${formatCount(workspaceOptions.reduce((sum, ws) => sum + ws.tokens, 0))} tokens` },
-                  ...workspaceOptions.map((ws) => ({ value: ws.key, label: ws.label, description: `${formatCount(ws.tokens)} tokens` })),
-                ]}
-                onChange={(value) => setWorkspaceFilter(value || null)}
-              />
+        {embedded && actionsHost === undefined ? <div className="usage-head-actions">{actions}</div> : null}
+        {rawSlices.length ? (
+          <div className="usage-lens" role="region" aria-label="Usage filters">
+            <div className="usage-segments" role="group" aria-label="Time window">
+              {RANGES.map((item) => <button key={item.id} type="button" aria-pressed={range === item.id} onClick={() => setRange(item.id)}>{item.label}</button>)}
             </div>
-          ) : null}
-          {modelFilter ? (
-            <button type="button" className="usage-filter-chip" onClick={() => setModelFilter(null)}>
-              <Cpu size={11} aria-hidden="true" />
-              <span>Model: {modelFilter === "other" ? "Other" : modelLabel(modelFilter)}</span>
-              <X size={11} aria-hidden="true" />
-            </button>
-          ) : null}
-        </div>
-
-        <section className="usage-summary-card" aria-label="Usage summary">
-          <dl className="usage-kpis">
-            <div className="lead">
-              <dt>Tokens used</dt>
-              <dd><strong>{approx}<Count value={economy.totalTokens} /></strong><span>{plural(economy.turns, "turn")}</span></dd>
+            <div className="usage-scope-controls">
+              {modelFilterId !== null ? (
+                <button type="button" className="usage-filter-chip" aria-label={`Remove model filter for ${modelFilterLabel}`} onClick={() => setModelFilter(null)}>
+                  <span>{modelFilterLabel}</span><X size={12} aria-hidden="true" />
+                </button>
+              ) : null}
+              {workspaceOptions.length || workspaceScoped ? (
+                <SelectMenu id="usage-workspace" ariaLabel="Workspace" icon={<FolderGit2 size={13} aria-hidden="true" />}
+                  value={workspaceFilter ?? ""} placeholder={workspaceFilter ? workspaceLabelFor(workspaceFilter) : "All workspaces"}
+                  options={[
+                    { value: "", label: "All workspaces" },
+                    ...workspaceOptions,
+                  ]}
+                  onChange={(value) => setWorkspaceFilter(value || null)}
+                />
+              ) : null}
             </div>
-            <div>
-              <dt>Estimated spend</dt>
-              <dd>
-                <strong>{primarySpend ? `${spend.partial ? "≈" : ""}${formatCost(primarySpend.amount, primarySpend.currency)}` : economy.totalTokens ? "Unpriced" : "$0.00"}</strong>
-                <span>{spend.list.length > 1 ? `+${spend.list.length - 1} more currencies` : spend.partial ? "Some models have no price" : "From model prices"}</span>
-              </dd>
-            </div>
-            <div>
-              <dt>Read from cache</dt>
-              <dd><strong>{economy.inputTokens ? `${Math.round(economy.cacheHitRate * 100)}%` : "0%"}</strong><span>of input tokens</span></dd>
-            </div>
-            <div>
-              <dt>Streak</dt>
-              <dd><strong aria-label={plural(streaks.current, "day")}><Count value={streaks.current} format={(count) => plural(count, "day")} /></strong><span>Busiest day {formatCount(peak)}</span></dd>
-            </div>
-          </dl>
-          {hasChatGptAccount || all.some((slice) => slice.providerId === CHATGPT_PROVIDER_ID) ? <div className="usage-mix">ChatGPT plan <ChatGptUsageLink /></div> : null}
-          <div className="usage-mix">
-            <div
-              className="usage-mix-bar"
-              role="img"
-              aria-label={economy.totalTokens
-                ? `Token breakdown: ${cachedPct}% cached input, ${freshPct}% fresh input, ${outputPct}% output`
-                : "No token breakdown yet"}
-            >
-              {economy.totalTokens ? (
-                <>
-                  {economy.cachedTokens > 0 ? <span className="seg-cached" style={{ flexGrow: economy.cachedTokens }} /> : null}
-                  {economy.freshInputTokens > 0 ? <span className="seg-fresh" style={{ flexGrow: economy.freshInputTokens }} /> : null}
-                  {economy.outputTokens > 0 ? <span className="seg-output" style={{ flexGrow: economy.outputTokens }} /> : null}
-                </>
-              ) : <span className="seg-empty" />}
-            </div>
-            <ul className="usage-mix-legend">
-              <li><i className="dot-cached" aria-hidden="true" /><span><strong>Cached input</strong> {formatCount(economy.cachedTokens)} · {cachedPct}%</span><small>Context the provider reused; billed at a discount</small></li>
-              <li><i className="dot-fresh" aria-hidden="true" /><span><strong>Fresh input</strong> {formatCount(economy.freshInputTokens)} · {freshPct}%</span><small>New prompt, files and tool results</small></li>
-              <li><i className="dot-output" aria-hidden="true" /><span><strong>Output</strong> {formatCount(economy.outputTokens)} · {outputPct}%</span><small>What the model wrote, including tool calls</small></li>
-            </ul>
-          </div>
-        </section>
-
-        <section className="usage-card usage-daily" aria-labelledby="usage-daily-title">
-          <div className="usage-section-head">
-            <div>
-              <h2 id="usage-daily-title">Tokens per {skyline.unit}</h2>
-              <p>{skyline.unit === "week" ? "Each bar is one week of the last year" : `Each bar is one day of the last ${range} days`}, split by model.</p>
-            </div>
-          </div>
-          {economy.totalTokens ? (
-            <>
-              <div className="usage-days" role="img" aria-label={`Tokens per ${skyline.unit} across ${plural(skyline.bars.length, skyline.unit)}`} onPointerLeave={hideTip}>
-                {skyline.bars.map((bar) => (
-                  <span
-                    key={bar.key}
-                    className="usage-day"
-                    onPointerEnter={(event) => bar.totalTokens ? showTip(event.currentTarget, bar.label) : hideTip()}
-                  >
-                    <span className="usage-day-fill" style={{ height: `${bar.totalTokens ? Math.max(3, (bar.totalTokens / skyline.maxTokens) * 100) : 0}%` }}>
-                      {bar.stacks.map((stack) => <i key={stack.modelId} data-slot={stack.slot} style={{ flexGrow: stack.tokens }} />)}
-                    </span>
-                  </span>
-                ))}
-              </div>
-              <div className="usage-days-axis" aria-hidden="true">
-                <span>{skyline.bars[0]?.shortLabel}</span>
-                <span>{skyline.bars[Math.floor(skyline.bars.length / 2)]?.shortLabel}</span>
-                <span>{skyline.unit === "day" ? "Today" : skyline.bars[skyline.bars.length - 1]?.shortLabel}</span>
-              </div>
-            </>
-          ) : <p className="usage-empty">Daily activity appears after your first turn.</p>}
-        </section>
-
-        <section className="usage-card usage-models" aria-labelledby="usage-models-title">
-          <div className="usage-section-head">
-            <div>
-              <h2 id="usage-models-title">By model</h2>
-              <p>Select a model to filter the page to it.</p>
-            </div>
-          </div>
-          {modelRows.length ? (
-            <table className="usage-table">
-              <thead>
-                <tr><th scope="col">Model</th><th scope="col">Turns</th><th scope="col">Tokens</th><th scope="col" className="share">Share</th><th scope="col">Spend</th></tr>
-              </thead>
-              <tbody>
-                {modelRows.map((row) => (
-                  <tr key={row.id} className={modelFilter === row.id ? "on" : undefined}>
-                    <th scope="row">
-                      <button type="button" aria-pressed={modelFilter === row.id} onClick={() => setModelFilter((current) => current === row.id ? null : row.id)}>
-                        <i className="usage-swatch" data-slot={row.slot} aria-hidden="true" />
-                        <span><strong>{row.label}</strong><small>{row.provider}</small></span>
-                      </button>
-                    </th>
-                    <td>{row.turns.toLocaleString()}</td>
-                    <td>{row.approx ? "≈" : ""}{formatCount(row.tokens)}</td>
-                    <td className="share"><span className="usage-share-cell"><span className="usage-share-track"><span data-slot={row.slot} style={{ width: `${Math.max(2, Math.round(row.share * 100))}%` }} /></span><em>{Math.round(row.share * 100)}%</em></span></td>
-                    <td>{row.spend}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          ) : <p className="usage-empty">Each model’s share appears here after your first turn.</p>}
-        </section>
-
-        {workspaceRows.length > 1 || symphony.totalRuns ? (
-          <div className="usage-pair">
-            {workspaceRows.length > 1 ? (
-              <section className="usage-card" aria-labelledby="usage-ws-title">
-                <div className="usage-section-head"><div><h2 id="usage-ws-title">By workspace</h2><p>Where the tokens went</p></div></div>
-                <ol className="usage-ranking">
-                  {workspaceRows.map((row) => (
-                    <li key={row.key}>
-                      <span className="usage-rank-name"><FolderGit2 size={13} aria-hidden="true" />{row.label}</span>
-                      <span className="usage-share-track"><span data-slot={1} style={{ width: `${Math.max(2, Math.round(row.share * 100))}%` }} /></span>
-                      <strong>{formatCount(row.tokens)}</strong>
-                    </li>
-                  ))}
-                </ol>
-              </section>
-            ) : null}
-            {symphony.totalRuns ? (
-              <section className="usage-card usage-tools" aria-labelledby="usage-tools-title">
-                <div className="usage-section-head"><div><h2 id="usage-tools-title">Tools used</h2><p>{plural(symphony.totalRuns, "tool call")} in this window</p></div></div>
-                <ol className="usage-ranking">
-                  {symphony.topTools.map((tool) => {
-                    const Icon = TOOL_ICONS[tool.name] ?? Wrench;
-                    return (
-                      <li key={tool.name}>
-                        <span className="usage-rank-name"><Icon size={13} aria-hidden />{tool.name.replace(/_/g, " ")}</span>
-                        <span className="usage-share-track"><span data-slot={2} style={{ width: `${Math.max(2, Math.round((tool.count / Math.max(1, symphony.topTools[0]?.count ?? 1)) * 100))}%` }} /></span>
-                        <strong>{plural(tool.count, "run")}</strong>
-                      </li>
-                    );
-                  })}
-                </ol>
-              </section>
-            ) : null}
           </div>
         ) : null}
 
-        {trajectoryThreadId ? (
-          <div className="usage-thread-filter">
-            <span>Model calls for <strong>{trajectoryThreadTitle ?? "this thread"}</strong></span>
-            <button type="button" className="text-btn" onClick={clearTrajectory}>View all threads</button>
+        {slices.length ? (
+          <div className="usage-overview">
+            <UsageActivity slices={slices} now={now} range={range} economy={economy} metric={metric} onMetric={setMetric} />
+            <UsageSpend spend={spend} hasPlan={hasPlan} estimatedTurns={economy.estimatedTurns} labels={labels} />
           </div>
-        ) : null}
-        <Trajectory
-          turns={trajectory}
-          slots={slots}
-          modelSlots={modelSlots}
-          emptyText={trajectoryThreadId ? "No recent model calls are recorded for this thread. Older turns and other agents may report totals only." : undefined}
-        />
+        ) : (
+          <div className="usage-card usage-empty-state">
+            <ChartColumn size={22} aria-hidden="true" />
+            <div>
+              <h2>{rawSlices.length ? "No usage in this view" : "No usage recorded yet"}</h2>
+              <p className="usage-help">{rawSlices.length ? "Try a longer time window or clear a filter." : "Usage appears here after your first recorded turn."}</p>
+              {rawSlices.length && (workspaceScoped || modelFilter !== null)
+                ? <button type="button" className="text-btn" onClick={resetFilters}>Clear filters</button> : null}
+              {hasPlan ? <PlanUsage /> : null}
+            </div>
+          </div>
+        )}
 
-        <p className="usage-note">
-          <Clock3 size={12} aria-hidden />
-          <span>
-            Counted on this Mac from provider-reported tokens as each turn finishes, across {plural(individual.length, "recent turn")}.
-            {economy.estimatedTurns ? ` ≈ marks ${plural(economy.estimatedTurns, "turn")} whose agent reported no counts; those are estimated from the reply.` : ""}
-          </span>
-        </p>
+        {rangeSlices.length ? <UsageBreakdown modelBase={modelBase} workspaceBase={workspaceBase} metric={metric}
+          customs={customs} labels={labels} modelFilter={modelFilter} workspaceFilter={workspaceFilter}
+          onModel={setModelFilter} onWorkspace={setWorkspaceFilter} /> : null}
+
+        {rawSlices.length || trajectoryThreadId ? (
+          <section className="usage-card usage-trajectory" aria-labelledby="usage-trajectory-title">
+            <details ref={trajectoryRef}>
+              <summary><ChevronRight size={15} className="usage-call-chevron" aria-hidden="true" /><h2 ref={trajectoryTitleRef} id="usage-trajectory-title">Recent turns</h2></summary>
+              {trajectoryThreadId ? <div className="usage-thread-filter">
+                <span>Model calls for <strong>{trajectoryThreadTitle ?? "this thread"}</strong></span>
+                <button type="button" className="text-btn" onClick={clearTrajectory}>View all threads</button>
+              </div> : null}
+              <Trajectory turns={trajectory} slots={slots} modelSlots={modelSlots}
+                emptyText={trajectoryThreadId ? "No recent model calls are recorded for this thread." : "No recent model calls are recorded for this selection."} />
+            </details>
+          </section>
+        ) : null}
       </div>
-      {tip ? <div className={`usage-tip${tip.below ? " below" : ""}`} role="tooltip" style={{ left: tip.x, top: tip.y }}>{tip.text}</div> : null}
     </Shell>
   );
 }
-
-const startOfPreview = (now: Date) => new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();

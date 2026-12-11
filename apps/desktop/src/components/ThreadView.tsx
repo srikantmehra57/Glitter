@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { ACTIVITY_KINDS, backgroundAgents, describeAgents, describeLive, describeProgress, dockedChecklist, estimateTurnTokens, hasVisibleReply, priorWork, trailingWork } from "../lib/agent";
+import { backgroundAgents, describeAgents, describeLive, estimateTurnTokens, trailingWork } from "../lib/agent";
 import { GitFork, MessagesSquare, ArrowDown, ArrowUpRight, TriangleAlert, Bug, CircleAlert, FlaskConical, FolderOpen, GitCompareArrows, LoaderCircle, Pencil, ScanSearch, WifiOff, X } from "lucide-react";
 import { BrowserGlyph, FolderGlyph, PanelGlyph, SearchGlyph, TerminalGlyph } from "./Glyph";
 import { SelectMenu } from "./SelectMenu";
@@ -19,13 +19,15 @@ import { currentThread, currentWorkspace, needsGrant, needsWorkspace, turnTokens
 import { formatDuration, formatTokens } from "../lib/format";
 import { formatTokenSpeed, readTokenSpeed } from "../lib/tokenSpeed";
 import type { Thread } from "../lib/types";
-import { AgentTimeline, PlanMenu, WorkingIndicator } from "./AgentTimeline";
+import { AgentTimeline, WorkingIndicator } from "./AgentTimeline";
 import { PendingMessage } from "./ThreadMessage";
 import { ReviewDock } from "./ReviewDock";
 import { defaultTier, isPeak, modelFor, tiersFor } from "../lib/effort";
 import { orchestratorRouteFloor, orchestratorRouteLabel } from "../lib/orchestrator";
 import { ApprovalCard } from "./ApprovalCard";
 import { Composer } from "./Composer";
+import { SplitPane } from "./SplitPane";
+import { HandoffSourceChip } from "./HandoffDialog";
 import { UserInputCards } from "./UserInputCards";
 import { AGENT_LABELS, type AgentId } from "../lib/types";
 
@@ -44,13 +46,12 @@ function Activity({ thread, closing = false }: { thread: Thread; closing?: boole
   const route = thread.activeTurnId ? thread.routes?.[thread.activeTurnId] : undefined;
   const routeFloor = route ? orchestratorRouteFloor(route) : undefined;
   const live = useMemo(() => trailingWork(thread.items), [thread.items]);
-  const prior = useMemo(() => priorWork(thread.items), [thread.items]);
-  const priorStepCount = useMemo(() => prior.filter((step) => ACTIVITY_KINDS.has(step.kind)).length, [prior]);
   const liveAction = useMemo(() => describeLive(live), [live]);
-  const progress = thread.config?.mode !== "plan" && thread.activeTurnId && live.length ? describeProgress(thread.items, thread.activeTurnId) : undefined;
-  const label = thread.userInputs?.length ? "Waiting for your answer" : thread.pendingApproval ? "Waiting for approval" : thread.cancelRequested ? "Stopping…" : progress ?? liveAction ?? describeAgents(backgroundAgents(thread.items)) ?? thread.goal?.currentWork ?? "Working";
-  const toolNote = progress && liveAction && liveAction !== progress ? liveAction : "";
-  const meta = [toolNote, priorStepCount ? `${priorStepCount} ${priorStepCount === 1 ? "step" : "steps"}` : "", formatDuration(now - (thread.turnStartedAt ?? seen)), route ? `${orchestratorRouteLabel(route)} route${routeFloor ? " · floor" : ""}` : "", tokens, speed].filter(Boolean).join(" · ");
+  // The agent's updates are in the transcript above; this line names what is happening now.
+  const newest = thread.items[thread.items.length - 1];
+  const writing = !live.length && newest?.kind === "agentMessage" && newest.status !== "completed";
+  const label = thread.userInputs?.length ? "Waiting for your answer" : thread.pendingApproval ? "Waiting for approval" : thread.cancelRequested ? "Stopping…" : liveAction ?? (writing ? "Responding" : undefined) ?? describeAgents(backgroundAgents(thread.items)) ?? thread.goal?.currentWork ?? "Working";
+  const meta = [formatDuration(now - (thread.turnStartedAt ?? seen)), route ? `${orchestratorRouteLabel(route)} route${routeFloor ? " · floor" : ""}` : "", tokens, speed].filter(Boolean).join(" · ");
   const models = useAppStore((state) => state.models);
   const model = modelFor(models, thread.config ?? {});
   const tiers = tiersFor(model);
@@ -62,7 +63,7 @@ function Activity({ thread, closing = false }: { thread: Thread; closing?: boole
   const stop = useAppStore((state) => state.stopTurn);
   return (
     <>
-      <WorkingIndicator label={/retrying/i.test(thread.notice?.message ?? "") ? "Retrying" : thread.notice?.level === "warning" ? "Couldn't complete" : label} paused={waiting || thread.cancelRequested} peak={peak} meta={meta} live={live} prior={prior} agentId={agentId} agentName={agentName} closing={closing} />
+      <WorkingIndicator label={/retrying/i.test(thread.notice?.message ?? "") ? "Retrying" : thread.notice?.level === "warning" ? "Couldn't complete" : label} paused={waiting || thread.cancelRequested} peak={peak} meta={meta} live={live} agentId={agentId} agentName={agentName} closing={closing} />
       {retry ? (
         <div className="agent-notice info retry-notice" role="status">
           <LoaderCircle size={13} className="spin" aria-hidden="true" />
@@ -94,6 +95,10 @@ const SUGGESTIONS = [
   { icon: FlaskConical, title: "Add missing tests", prompt: "Find the most important untested code in this codebase and write tests for it." },
   { icon: GitCompareArrows, title: "Review my changes", prompt: "Review my uncommitted changes for bugs, edge cases, and anything I should clean up before committing." },
 ];
+
+function SplitFrame({ split, children }: { split: boolean; children: ReactNode }) {
+  return split ? <div className="split-panes">{children}</div> : <>{children}</>;
+}
 
 export function ThreadView() {
   const thread = useAppStore(currentThread);
@@ -129,13 +134,17 @@ export function ThreadView() {
     fileIndex: state.fileIndex,
     closeSideChat: state.closeSideChat,
   })));
-  // Active plans float above the composer by default; completed plans return to their place in the thread.
-  const checklist = dockedChecklist(thread);
   const findOpen = useAppStore((state) => state.findOpen);
   const setFindOpen = useAppStore((state) => state.setFindOpen);
   const terminalOpen = useAppStore((state) => state.terminalOpen);
   const setTerminalOpen = useAppStore((state) => state.setTerminalOpen);
   const browserOpen = useAppStore((state) => state.browserOpen);
+  // Split view puts a second thread beside this one; this pane stays the focused
+  // one. The other pane stays mounted for one exit after it closes.
+  const liveSplit = useAppStore((state) => (state.split && state.threads.some((item) => item.sessionId === state.split!.sessionId) ? state.split : null));
+  const splitPresence = usePresence(Boolean(liveSplit));
+  const shownSplit = useRetained(liveSplit);
+  const splitSide = splitPresence.mounted && shownSplit ? shownSplit.side : null;
   const setBrowserOpen = useAppStore((state) => state.setBrowserOpen);
   const [editingTitle, setEditingTitle] = useState(false);
   const titleEditRequest = useAppStore((state) => state.titleEditRequest);
@@ -181,7 +190,9 @@ export function ThreadView() {
   const find = usePresence(Boolean(findOpen && thread && workspace && !newThreadView), EXIT_FAST_MS);
   // The live cards leave on the shared `closing` convention: presence keeps them
   // mounted for one rise-out exit instead of dropping them on the same frame.
-  const workingThread = thread?.status === "running" && !hasVisibleReply(thread.items) ? thread : undefined;
+  // The status line stays for the whole running turn, under the work as it lands,
+  // so an update the agent writes mid-turn never swaps it out and back.
+  const workingThread = thread?.status === "running" ? thread : undefined;
   const lastWorkingThread = useRetained(workingThread);
   const activity = usePresence(Boolean(workingThread));
   const background = usePresence(Boolean(thread && thread.status !== "running" && describeAgents(backgroundAgents(thread.items))));
@@ -215,7 +226,6 @@ export function ThreadView() {
   };
   const sessionId = thread?.sessionId;
   const aboveComposer = useMemo(() => {
-    const planMenu = checklist?.plan ? <PlanMenu key={checklist.itemId} items={checklist.plan} /> : null;
     const isRunning = thread?.status === "running";
     const jumpRow = latest.mounted ? (
       <div className="jump-latest-row">
@@ -227,8 +237,8 @@ export function ThreadView() {
       </div>
     ) : null;
     const questionDock = sessionId ? <div className="question-dock"><UserInputCards filter="questions" /></div> : null;
-    return planMenu || jumpRow || questionDock ? <>{planMenu}{jumpRow}{questionDock}</> : undefined;
-  }, [latest.mounted, latest.closing, jump, jumpButton, checklist, thread?.status, sessionId]);
+    return jumpRow || questionDock ? <>{jumpRow}{questionDock}</> : undefined;
+  }, [latest.mounted, latest.closing, jump, jumpButton, thread?.status, sessionId]);
   const belowComposer = useMemo(() => {
     if (!starters.mounted || !workspace) return undefined;
     const predicted = s.suggestionsEnabled && s.suggestions?.workspaceId === workspace.id ? s.suggestions : null;
@@ -288,6 +298,7 @@ export function ThreadView() {
             <h1 title={thread ? `${topTitle} — double-click to rename` : topTitle} onDoubleClick={() => thread && setEditingTitle(true)}>{thread ? topTitle : workspace ? "New thread" : "Welcome"}</h1>
             {thread ? <button className="icon-btn title-rename" aria-label="Rename thread" data-tooltip="Rename" onClick={() => setEditingTitle(true)}><Pencil size={12} /></button> : null}
             {thread?.forkedFrom ? <span className="fork-chip" title={thread.forkedFrom.firstMessage ? `Started from an edited first message in ${thread.forkedFrom.title}; no earlier history` : `Branched from ${thread.forkedFrom.title}`}><GitFork size={11} aria-hidden="true" />{thread.forkedFrom.firstMessage ? "Edited from" : "Fork of"} {thread.forkedFrom.title}</span> : null}
+            {thread?.handoffFrom && !thread.forkedFrom ? <HandoffSourceChip source={thread.handoffFrom} /> : null}
           </>
         )}
         {thread?.status === "running" ? <span className="live-pill"><i aria-hidden="true" />Running</span> : null}
@@ -323,7 +334,11 @@ export function ThreadView() {
     <Collapse open={Boolean(thread?.viewHealth)}>{() => <div className="banner warn" role="status"><TriangleAlert size={14} aria-hidden="true" /><span>Live updates unavailable{viewHealth?.noneReason ? ` (${viewHealth.noneReason})` : ""}. Reconnect to restore them.</span>{thread && <button className="ghost-btn small" onClick={() => void s.selectThread(thread.sessionId)}>Reconnect</button>}</div>}</Collapse>
     <Collapse open={Boolean(thread?.sideChat)}>{() => <div className="banner info" role="status"><MessagesSquare size={14} aria-hidden="true" /><span>Side chat — a temporary, read-only copy of this thread’s conversation. Closing it deletes the side chat; the original thread is unchanged.</span>{thread ? <button className="ghost-btn small" onClick={() => void s.closeSideChat(thread.sessionId)}>Close side chat</button> : null}</div>}</Collapse>
     <div className={`review-layout${s.dockOpen ? " docked" : ""}${s.dockExpanded && s.dockOpen ? " expanded" : ""}${browserOpen ? " browser-docked" : ""}`}>
-    <div className={`thread-main${home ? " home" : ""}`}>
+    {/* In split view both threads share one container, so the other pane can
+        step aside when the room beside the side panels runs short. */}
+    <SplitFrame split={Boolean(splitSide)}>
+    {splitSide === "left" && shownSplit ? <SplitPane split={shownSplit} closing={splitPresence.closing} /> : null}
+    <div className={`thread-main${home ? " home" : ""}${splitSide ? ` split-focused ${splitSide === "left" ? "right" : "left"}` : ""}`}>
     <div className="thread-transcript">
     {thread && workspace && !newThreadView ? <TurnRail key={thread.sessionId} thread={thread} scroller={scroller} onNavigate={pauseFollowing} /> : null}
     {find.mounted && thread ? <FindBar key={`find-${thread.sessionId}`} thread={thread} scroller={scroller} closing={find.closing} onNavigate={pauseFollowing} /> : null}
@@ -353,7 +368,7 @@ export function ThreadView() {
         </div>
       ) : null
     ) : <div className="conversation" ref={scroller} role="region" aria-label="Thread messages" tabIndex={0} {...scrollerProps}><div className="conversation-inner" ref={content} role="log" aria-label="Thread transcript" aria-live="off">
-        {thread ? <AgentTimeline key={`timeline-${thread.sessionId}`} thread={thread} scrollContainerRef={scroller} dockedChecklistId={checklist?.itemId} hideActiveTrace={Boolean(workingThread)} /> : null}
+        {thread ? <AgentTimeline key={`timeline-${thread.sessionId}`} thread={thread} scrollContainerRef={scroller} hideActiveTrace={Boolean(workingThread)} /> : null}
         <ApprovalCard />
         <UserInputCards filter="planReview" />
         {activity.mounted && lastWorkingThread && lastWorkingThread.sessionId === thread?.sessionId ? <Activity key={`activity-${thread.sessionId}`} thread={lastWorkingThread} closing={activity.closing} /> : null}
@@ -363,6 +378,8 @@ export function ThreadView() {
     </div>
     <Composer above={aboveComposer} below={belowComposer} />
     </div>
+    {splitSide === "right" && shownSplit ? <SplitPane split={shownSplit} closing={splitPresence.closing} /> : null}
+    </SplitFrame>
     {workspace ? <BrowserPane /> : null}
     {workspace ? <TerminalPane /> : null}
     <ReviewDock />

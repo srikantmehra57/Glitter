@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { ExternalLink } from "lucide-react";
 import { splitDiffLines, type DiffLine, type TextRange } from "../lib/diff";
 import { commentTarget } from "../lib/lineComments";
 import { syntaxLanguage, syntaxLines, type SyntaxSpan } from "../lib/syntax";
@@ -20,10 +21,18 @@ function CommentButton({ line, onComment }: { line?: DiffLine; onComment?: (line
   return <button type="button" className="dl-comment" aria-label={`Comment on ${target.removed ? "removed " : ""}line ${target.line}`} title="Comment on this line" onClick={() => onComment(line)}>+</button>;
 }
 
-function Cell({ line, marks, spans, lineNo, numbered, onComment }: { line?: DiffLine; marks?: TextRange[]; spans?: readonly SyntaxSpan[]; lineNo?: number; numbered: boolean; onComment?: (line: DiffLine) => void }) {
+/** The gutter button that opens this line in the user's editor (D4.22). Present only where the caller can resolve the file. */
+function OpenInEditorButton({ line, onOpenInEditor }: { line?: DiffLine; onOpenInEditor?: (line: DiffLine) => void }) {
+  const target = line && onOpenInEditor ? commentTarget(line) : null;
+  if (!line || !onOpenInEditor || !target || target.removed) return null;
+  return <button type="button" className="dl-comment dl-open" aria-label={`Open line ${target.line} in editor`} title="Open in editor at this line" onClick={() => onOpenInEditor(line)}><ExternalLink size={11} aria-hidden /></button>;
+}
+
+function Cell({ line, marks, spans, lineNo, numbered, onComment, onOpenInEditor }: { line?: DiffLine; marks?: TextRange[]; spans?: readonly SyntaxSpan[]; lineNo?: number; numbered: boolean; onComment?: (line: DiffLine) => void; onOpenInEditor?: (line: DiffLine) => void }) {
   return (
     <div className={`dl-cell ${line ? `dl-${line.type}` : "dl-empty"}`}>
       <CommentButton line={line} onComment={onComment} />
+      <OpenInEditorButton line={line} onOpenInEditor={onOpenInEditor} />
       {numbered ? <span className="dl-no" aria-hidden="true">{lineNo ?? ""}</span> : null}
       <span className="dl-sign" aria-hidden="true">{line ? SIGN[line.type] : ""}</span>
       <span className="dl-code">{line ? <CodeText text={codeText(line)} spans={spans} marks={marks} /> : null}</span>
@@ -40,7 +49,7 @@ function Cell({ line, marks, spans, lineNo, numbered, onComment }: { line?: Diff
  * lexical state (e.g. an unclosed comment) never bleeds across omitted
  * sections. Metadata renders verbatim.
  */
-export function DiffLines(props: { lines: readonly DiffLine[]; mode?: "unified" | "split"; numbered?: boolean; path?: string; onComment?: (line: DiffLine) => void }) {
+export function DiffLines(props: { lines: readonly DiffLine[]; mode?: "unified" | "split"; numbered?: boolean; path?: string; onComment?: (line: DiffLine) => void; onOpenInEditor?: (line: DiffLine) => void }) {
   const chunks = useMemo(() => {
     const out: DiffLine[][] = [];
     let current: DiffLine[] = [];
@@ -55,7 +64,7 @@ export function DiffLines(props: { lines: readonly DiffLine[]; mode?: "unified" 
   return <>{chunks.map((chunk, index) => <DiffLinesChunk key={index} {...props} lines={chunk} />)}</>;
 }
 
-function DiffLinesChunk({ lines, mode = "unified", numbered = true, path, onComment }: { lines: readonly DiffLine[]; mode?: "unified" | "split"; numbered?: boolean; path?: string; onComment?: (line: DiffLine) => void }) {
+function DiffLinesChunk({ lines, mode = "unified", numbered = true, path, onComment, onOpenInEditor }: { lines: readonly DiffLine[]; mode?: "unified" | "split"; numbered?: boolean; path?: string; onComment?: (line: DiffLine) => void; onOpenInEditor?: (line: DiffLine) => void }) {
   const rows = useMemo(() => mode === "split" ? splitDiffLines(lines) : null, [lines, mode]);
   // Unified order is the raw line order; pairing still supplies word marks.
   const marks = useMemo(() => {
@@ -102,8 +111,8 @@ function DiffLinesChunk({ lines, mode = "unified", numbered = true, path, onComm
         {rows.map((row, index) => row.meta
           ? <div key={index} className={`dl dl-${row.meta.type}`}><span className="dl-code">{row.meta.text}</span></div>
           : <div key={index} className="dl dl-pair">
-              <Cell line={row.left} marks={row.leftChanges} spans={row.left && spansFor(row.left, "before")} lineNo={row.left?.oldLine} numbered={numbered} onComment={onComment} />
-              <Cell line={row.right} marks={row.rightChanges} spans={row.right && spansFor(row.right, "after")} lineNo={row.right?.newLine} numbered={numbered} onComment={onComment} />
+              <Cell line={row.left} marks={row.leftChanges} spans={row.left && spansFor(row.left, "before")} lineNo={row.left?.oldLine} numbered={numbered} onComment={onComment} onOpenInEditor={onOpenInEditor} />
+              <Cell line={row.right} marks={row.rightChanges} spans={row.right && spansFor(row.right, "after")} lineNo={row.right?.newLine} numbered={numbered} onComment={onComment} onOpenInEditor={onOpenInEditor} />
             </div>)}
       </div>
     );
@@ -113,6 +122,7 @@ function DiffLinesChunk({ lines, mode = "unified", numbered = true, path, onComm
       {lines.map((line, index) => (
         <div key={index} className={`dl dl-${line.type}`}>
           <CommentButton line={line} onComment={onComment} />
+          <OpenInEditorButton line={line} onOpenInEditor={onOpenInEditor} />
           {numbered ? <>
             <span className="dl-no" aria-hidden="true">{line.oldLine ?? ""}</span>
             <span className="dl-no" aria-hidden="true">{line.newLine ?? ""}</span>

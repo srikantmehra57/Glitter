@@ -603,21 +603,6 @@ html[data-settings="open"] .select-menu-overlay .select-option[aria-selected="tr
 .settings-dialog .plugins-tabs { flex-wrap: wrap; padding: 2px; border-radius: var(--r-md); background: var(--settings-control-bg); }
 .settings-dialog .plugins-tabs button[aria-selected="true"] { background: var(--settings-thumb-bg); box-shadow: var(--shadow-sm); }
 .settings-dialog .permission-note.extension-empty { border-radius: var(--r-sm); }
-.settings-dialog .usage-periods { flex-wrap: wrap; gap: 2px; padding: 2px; border: 0; border-radius: var(--r-md); background: var(--settings-control-bg); }
-.settings-dialog .usage-periods button { min-height: 26px; border-radius: calc(var(--r-md) - 2px); transition: color var(--dur-1) var(--ease), background-color var(--dur-1) var(--ease); }
-.settings-dialog .usage-periods button:hover { color: var(--ink); }
-.settings-dialog .usage-periods button[aria-selected="true"] { background: var(--settings-thumb-bg); box-shadow: none; }
-.settings-dialog .usage-scope { height: 24px; padding: 0 8px; border-radius: var(--r-sm); background: var(--settings-control-bg); font-size: var(--text-xs); }
-.settings-dialog :is(.usage-summary-card, .usage-card, .usage-trajectory, .usage-thread-filter) { min-width: 0; border: 0; border-radius: var(--r-lg); background: var(--settings-card-bg); box-shadow: none; }
-.settings-dialog .usage-kpis { gap: 16px; }
-.settings-dialog .usage-kpis > div { padding: 0; }
-.settings-dialog .usage-kpis > div::before { content: none; }
-.settings-dialog .usage-mix { border-top: 0; }
-.settings-dialog .usage-call-turns > li + li { border-color: var(--chat-fill-band); }
-.settings-dialog .usage-call-list { background: var(--chat-fill-band); border-radius: var(--r-md); padding-top: 8px; }
-.settings-dialog .usage-pair { grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); }
-.settings-dialog .usage-scroll { gap: 16px; }
-
 /* The model dialog opens inside Settings: its field groups keep their own air
    (Settings' compact .field reset would otherwise stack them flush). */
 .settings-dialog .model-studio-form .field { margin: 0 0 18px; }
@@ -654,8 +639,6 @@ html[data-settings="open"] .select-menu-overlay .select-option[aria-selected="tr
   .setting-control { max-width: 100%; margin-left: auto; }
   .settings-form-grid { grid-template-columns: minmax(0, 1fr); }
   .orb-gallery { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .settings-dialog .usage-details { grid-template-columns: minmax(0, 1fr); }
-  .settings-dialog .usage-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .setting-control:has(.select-menu), .orchestrator-role-control, .orchestrator-role-line { min-width: 0; }
 }
 @media (max-width: 480px) {
@@ -668,25 +651,6 @@ html[data-settings="open"] .select-menu-overlay .select-option[aria-selected="tr
   .settings-dialog :is(.setting-control, .orchestrator-role-line) .select-menu,
   .settings-dialog .orchestrator-role-control { width: 100%; }
   .theme-choices { grid-template-columns: minmax(0, 1fr); }
-  .settings-dialog .usage-mix-legend { grid-template-columns: 1fr; }
-  .settings-dialog .usage-days { gap: 1px; }
-  .settings-dialog .usage-call-turns { grid-template-columns: minmax(0, 1fr); }
-  .settings-dialog .usage-call-turns summary {
-    display: grid;
-    grid-template-columns: auto auto minmax(0, 1fr);
-    gap: 4px 8px;
-    padding: 8px 0;
-  }
-  .settings-dialog .usage-call-turns summary :is(.usage-call-ws, .usage-call-sum) { grid-column: 3; white-space: normal; }
-  .settings-dialog .usage-call-spark { display: none; }
-  .settings-dialog .usage-call-list { gap: 8px; padding: 8px; }
-  .settings-dialog .usage-call-list li {
-    grid-template-columns: 18px minmax(0, 1fr) auto;
-    gap: 4px 8px;
-  }
-  .settings-dialog .usage-call-list :is(.usage-call-what, .usage-waterfall-track, .usage-call-tokens) { grid-column: 2 / -1; }
-  .settings-dialog .usage-call-list :is(.usage-call-what, .usage-call-tokens, .usage-call-stop) { white-space: normal; overflow-wrap: anywhere; }
-  .settings-dialog .usage-call-stop { grid-column: 2; }
   .fallback-row { flex-wrap: wrap; }
 }
 

@@ -221,9 +221,55 @@ Environment variables such as `ANTHROPIC_API_KEY` override saved keys, and
 http on this machine). Permission modes are `read-only`, `ask` (default),
 `auto` and `full-access`. A `-p` run has no one to ask, so a step that needs
 approval is denied unless `--permission-mode full-access` is set; a change to a
-protected file always needs approval, so `-p` refuses it. A folder's own
+protected file always needs approval, so `-p` refuses it. A saved full-access
+default also requires that explicit flag for a headless run. A folder's own
 `AGENTS.md`, `CLAUDE.md` and skills load only with `--trust` (the app asks
 first), and its MCP servers start only with `--mcp`, which implies `--trust`.
+
+Headless prompts can attach images with `--image <path>` (repeat for up to 20
+PNG, JPEG, GIF or WebP files, each at most 10 MB). Relative image paths resolve
+against the thread's workspace. The model must support images. Use
+`--skill <name>` to invoke an enabled skill; project skills require `--trust`.
+An `@path` in a CLI prompt is sent as text, so the agent can read that path with
+its normal tools and workspace permissions; it is not an automatic attachment.
+
+In an interactive chat, type `/skill <name> [instructions]` to invoke a skill.
+While the agent is working, `/queue <message>` sends a follow-up after the
+current turn, `/steer <message>` adds guidance to the running turn, and
+`/replace <message>` stops it and starts the new message. A follow-up can use
+`/skill`, for example `/queue /skill review Check the tests`. Required
+questions hold queued work until answered. Ctrl+C stops the current turn and
+removes queued follow-ups; those follow-ups are held in memory, not saved.
+
+When a headless run asks a question, `--output-format json` returns its
+`sessionId`, `userInputId`, question IDs and options. To answer it, write a
+UTF-8 JSON file and resume the same thread without another prompt:
+
+```json
+{
+  "sessionId": "h-example",
+  "userInputId": "question-id-from-output",
+  "response": {
+    "action": "answer",
+    "answers": [{ "questionId": "q1", "selectedLabel": "Postgres" }]
+  }
+}
+```
+
+```bash
+glitter -p -r h-example --answers-file answer.json --output-format json
+```
+
+Answer every question once, using an offered `selectedLabel`, an array of
+offered `selectedLabels` for multiple selection, or `freeText`; an optional
+`note` may accompany an answer. Alternatively, use `{"action":"clarify",
+"text":"..."}` or `{"action":"cancel"}` as the response. For a plan review,
+select `Approve` explicitly to leave Plan mode, or `Keep planning` to stay.
+The file is limited to 64 KiB and must match the currently pending session and
+question. Invalid or stale files fail without answering. Answering a question
+does not grant tool approval. Stream-JSON reports lifecycle events as they
+happen, but holds model text until an item completes so it can redact secrets
+that span provider chunks.
 
 **Build an unsigned bundle:**
 

@@ -43,16 +43,17 @@ describe("GithubInstallDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "Fetch" }));
     await screen.findByText("Review Kit");
     expect(native.inspect).toHaveBeenCalledWith("https://github.com/acme/kit", undefined);
-    expect(screen.getByText("2 skills · 1 command · 1 MCP server")).toBeInTheDocument();
+    expect(screen.getByText("2 skills · 1 command · 1 MCP server · 1 agent")).toBeInTheDocument();
     expect(screen.getByText("npx docs-server")).toBeInTheDocument();
     expect(screen.getByText("Needs DOCS_TOKEN")).toBeInTheDocument();
-    expect(screen.getByText(/Its 1 agent and hooks are for Claude Code/)).toBeInTheDocument();
+    expect(screen.getByText(/Its hooks are for Claude Code/)).toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: /helper/ })).toBeChecked();
     expect(screen.getByText(/ship is already in/)).toBeInTheDocument();
     expect(screen.getByText("0123456")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("checkbox", { name: /triage/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Install 3" }));
-    await waitFor(() => expect(install).toHaveBeenCalledWith("a".repeat(32), ["review", "ship", "docs"], undefined));
+    fireEvent.click(screen.getByRole("button", { name: "Install 4" }));
+    await waitFor(() => expect(install).toHaveBeenCalledWith("a".repeat(32), ["review", "ship", "docs", "helper"], undefined));
     expect(await screen.findByText("Review Kit is installed")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Done" })).toBeInTheDocument();
   });

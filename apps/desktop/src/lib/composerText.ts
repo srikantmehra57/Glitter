@@ -222,6 +222,8 @@ export const BUILTIN_COMMANDS: BuiltinCommand[] = [
   { name: "mcp", hint: "MCP servers in Settings" },
   { name: "skills", hint: "Skills in Settings" },
   { name: "review", hint: "Review the changes in view" },
+  { name: "enhance", hint: "Rewrite this draft as a detailed prompt" },
+  { name: "handoff", hint: "Continue in another thread from a brief of this one", needs: "thread" },
 ];
 
 /** The built-ins that apply to what is open. Commands that could do nothing are left out, not disabled. */

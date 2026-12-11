@@ -62,6 +62,12 @@ test('mcp-prefixed and differently-cased write tools are recognized', () => {
   assert.equal(approvalPreview('mcp__foo__bash', JSON.stringify({ command: 'ls' })), null);
 });
 
+test('approvalPreview describes a notebook cell edit (D4.21)', () => {
+  const args = JSON.stringify({ path: 'analysis.ipynb', operation: 'replace', index: 2, cell_type: 'code', source: 'x = 1' });
+  assert.deepEqual(approvalPreview('notebook', args), { kind: 'notebook', path: 'analysis.ipynb', operation: 'replace', index: 2, cellType: 'code', source: 'x = 1' });
+  assert.deepEqual(approvalPreview('notebook', JSON.stringify({ path: 'a.ipynb', operation: 'read' })), { kind: 'notebook', path: 'a.ipynb', operation: 'read', index: undefined, cellType: undefined, source: '' });
+});
+
 test('describeApprovalScope explains each known scope and stays quiet otherwise', () => {
   for (const scope of ['once', 'session', 'localPersistent']) {
     assert.notEqual(describeApprovalScope(scope), '', scope);

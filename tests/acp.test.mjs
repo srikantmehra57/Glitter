@@ -14,15 +14,35 @@ const { AcpServer } = await import(pathToFileURL(outfile).href);
 
 function stubHost() {
   const calls = [];
-  return {
+  const host = {
     calls,
-    async startSession(options) { calls.push(['startSession', options]); return { sessionId: 's1' }; },
+    config: { modelId: 'anthropic/claude-sonnet', effort: 'high', mode: 'build', modes: [{ value: 'build', name: 'Build' }, { value: 'plan', name: 'Plan' }] },
+    async startSession(options) { calls.push(['startSession', options]); return { sessionId: 's1', agentConfig: host.config }; },
+    async resumeSession(options) { calls.push(['resumeSession', options]); return { sessionId: options.sessionId, agentConfig: host.config }; },
+    async listSessions(workspaceRoot) {
+      calls.push(['listSessions', workspaceRoot]);
+      const rows = [
+        { sessionId: 's1', title: 'First thread', updatedAt: '2026-12-10T00:00:00.000Z', workspaceRoot: '/work/project', status: 'idle' },
+        { sessionId: 's2', title: 'Other project thread', updatedAt: '2026-12-09T00:00:00.000Z', workspaceRoot: '/work/other', status: 'idle' },
+      ];
+      return { sessions: workspaceRoot ? rows.filter((row) => row.workspaceRoot === workspaceRoot) : rows };
+    },
+    async listModels(sessionId) {
+      calls.push(['listModels', sessionId]);
+      return { models: [
+        { modelId: 'anthropic/claude-sonnet', name: 'Claude Sonnet', providerId: 'anthropic', efforts: ['low', 'medium', 'high'] },
+        { modelId: 'openai/gpt-5', name: 'GPT 5', providerId: 'openai', efforts: ['none', 'low', 'medium', 'high'] },
+      ], modes: host.config.modes, defaultMode: 'build' };
+    },
+    async setModel(options) { calls.push(['setModel', options]); host.config = { ...host.config, modelId: options.modelId }; return { agentConfig: host.config }; },
+    async setOption(options) { calls.push(['setOption', options]); host.config = { ...host.config, [options.option]: options.value }; return { agentConfig: host.config }; },
     async sendTurn(options) { calls.push(['sendTurn', options]); return { turnId: 't1', disposition: 'started' }; },
     async cancelTurn(options) { calls.push(['cancelTurn', options]); return { status: 'stopping' }; },
     async decideApproval(options) { calls.push(['decideApproval', options]); return {}; },
     async closeSession(options) { calls.push(['closeSession', options]); return {}; },
     async stop() { calls.push(['stop']); },
   };
+  return host;
 }
 
 function peer(host, options = {}) {
@@ -65,17 +85,87 @@ const approval = (overrides = {}) => ({
 
 const selected = (optionId) => ({ outcome: { outcome: 'selected', optionId } });
 
-test('D4.7: initialize negotiates ACP v1 without advertising unimplemented session listing', async () => {
-  const { send, waitFor, input } = peer(stubHost());
+test('D4.7/D3.7.8: initialize advertises load and list; session/new returns config options', async () => {
+  const host = stubHost();
+  const { send, waitFor, input } = peer(host);
   send({ id: 1, method: 'initialize', params: { protocolVersion: 1, clientInfo: { name: 'scripted' } } });
   const reply = await waitFor((line) => line.id === 1);
-  send({ id: 2, method: 'session/list', params: {} });
-  const listing = await waitFor((line) => line.id === 2);
-  input.end();
   assert.equal(reply.result.protocolVersion, 1);
-  assert.equal(reply.result.agentCapabilities.loadSession, false);
-  assert.deepEqual(reply.result.agentCapabilities.sessionCapabilities, { close: {} });
-  assert.equal(listing.error.code, -32601);
+  assert.equal(reply.result.agentCapabilities.loadSession, true);
+  assert.deepEqual(reply.result.agentCapabilities.sessionCapabilities, { close: {}, list: {}, nestedAgent: {} });
+  send({ id: 2, method: 'session/new', params: { cwd: '/work/project' } });
+  const opened = await waitFor((line) => line.id === 2);
+  assert.equal(opened.result.sessionId, 's1');
+  const byId = Object.fromEntries(opened.result.configOptions.map((option) => [option.id, option]));
+  assert.equal(byId.model.currentValue, 'anthropic/claude-sonnet');
+  assert.deepEqual(byId.model.options.map((option) => option.value), ['anthropic/claude-sonnet', 'openai/gpt-5']);
+  assert.equal(byId.effort.currentValue, 'high');
+  assert.equal(byId.mode.currentValue, 'build');
+  assert.equal(byId.permission.currentValue, 'onRequest');
+  input.end();
+});
+
+test('D3.7.8: session/list stays in the guarded cwd and fails closed across roots', async () => {
+  const host = stubHost();
+  const { send, waitFor, input } = peer(host, { validateWorkspace: (cwd) => cwd === '/' ? 'Refusing the filesystem root as a workspace.' : null });
+  send({ id: 1, method: 'session/list', params: { cwd: '/work/project' } });
+  const listing = await waitFor((line) => line.id === 1);
+  assert.deepEqual(listing.result.sessions.map((row) => row.sessionId), ['s1']);
+  assert.equal(listing.result.sessions[0].cwd, '/work/project');
+  assert.equal(listing.result.sessions[0].title, 'First thread');
+  send({ id: 2, method: 'session/list', params: { cwd: '/' } });
+  const refused = await waitFor((line) => line.id === 2);
+  assert.match(refused.error.message, /filesystem root/);
+  assert.deepEqual(host.calls.filter(([name]) => name === 'listSessions').map(([, root]) => root), ['/work/project']);
+  input.end();
+});
+
+test('D3.7.8: session/load reopens a saved thread with bounded replay and cross-root fails closed', async () => {
+  const host = stubHost();
+  let serverRef = null;
+  const originalResume = host.resumeSession.bind(host);
+  host.resumeSession = async (options) => {
+    const result = await originalResume(options);
+    // The host replays its bounded history page through onHostEvent, as resumeSession does live.
+    serverRef?.onHostEvent('item', { sessionId: options.sessionId, item: { itemId: 'saved-1', kind: 'agentMessage', status: 'completed', text: 'Saved answer.' } });
+    return result;
+  };
+  const peered = peer(host, { validateWorkspace: (cwd) => cwd === '/' ? 'Refusing the filesystem root as a workspace.' : null });
+  serverRef = peered.server;
+  const { send, waitFor, input, lines } = peered;
+  // Cross-root load: the guard refuses `/` before the host is consulted.
+  send({ id: 1, method: 'session/load', params: { sessionId: 's1', cwd: '/' } });
+  const refused = await waitFor((line) => line.id === 1);
+  assert.match(refused.error.message, /filesystem root/);
+  assert.equal(host.calls.filter(([name]) => name === 'resumeSession').length, 0);
+  // Successful load: host resume emits items, which the adapter forwards before replying.
+  send({ id: 2, method: 'session/load', params: { sessionId: 's1', cwd: '/work/project' } });
+  const loaded = await waitFor((line) => line.id === 2);
+  const resume = host.calls.find(([name]) => name === 'resumeSession');
+  assert.equal(resume[1].historyLimit, 200);
+  assert.equal(loaded.result.configOptions.find((option) => option.id === 'model').currentValue, 'anthropic/claude-sonnet');
+  const replayIndex = lines.findIndex((line) => line.method === 'session/update' && line.params.update?.content?.text === 'Saved answer.');
+  const loadIndex = lines.findIndex((line) => line.id === 2);
+  assert.ok(replayIndex >= 0 && loadIndex > replayIndex, 'replayed history arrives before the load reply');
+  input.end();
+});
+
+test('D3.7.8: set_config_option maps model/effort/mode and refuses permission escalation', async () => {
+  const host = stubHost();
+  const { send, waitFor, input } = peer(host);
+  send({ id: 1, method: 'session/new', params: { cwd: '/work/project' } });
+  await waitFor((line) => line.id === 1);
+  send({ id: 2, method: 'session/set_config_option', params: { sessionId: 's1', configId: 'model', value: 'openai/gpt-5' } });
+  const modelSet = await waitFor((line) => line.id === 2);
+  assert.equal(modelSet.result.configOptions.find((option) => option.id === 'model').currentValue, 'openai/gpt-5');
+  send({ id: 3, method: 'session/set_config_option', params: { sessionId: 's1', configId: 'mode', value: 'plan' } });
+  const modeSet = await waitFor((line) => line.id === 3);
+  assert.equal(modeSet.result.configOptions.find((option) => option.id === 'mode').currentValue, 'plan');
+  send({ id: 4, method: 'session/set_config_option', params: { sessionId: 's1', configId: 'permission', value: 'allowAll' } });
+  const refused = await waitFor((line) => line.id === 4);
+  assert.match(refused.error.message, /cannot be changed from the editor/);
+  assert.equal(host.calls.filter(([name]) => name === 'setModel' || name === 'setOption').length, 2);
+  input.end();
 });
 
 test('D4.7: session/new opens a real harness session and refuses an unsafe cwd', async () => {

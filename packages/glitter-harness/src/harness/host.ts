@@ -27,9 +27,11 @@ import { TRANSCRIPT_PAGE_MAX, TRANSCRIPT_PAGE_SIZE } from "../protocol.js";
 import { EXPORT_LOG_LIMIT, exportSecretValues, renderThreadJson, renderThreadMarkdown } from "./export.js";
 import { excludedFromModelImports, normalizeModelLibraryImport, type ModelLibraryImport } from "../model-library-migration.js";
 import { BUILTIN_EXTENSION, BUILTIN_TOOLS, canonicalize, confine, executeTool, executionMode, prepareTool, repeatReminder, scheduleToolCalls, spawnShell, type PresentationMeta, type ShellState, type ToolDefinition, type ToolKind } from "./tools.js";
+import { discoverAgents, type AgentDefinition } from "./agents.js";
 import { builtInPrice, mergeModelCost, type ModelPrice } from "./pricing.js";
 import { stopAllShells, stopSessionShells } from "./shells.js";
 import { webExtension } from "./web.js";
+import { threadSuggestionsExtension } from "./threads.js";
 import { CACHE_WARM_MS, COMPACT_AT, COMPACTION_TIMEOUT_MS, SUMMARY_IN_THREAD, SUMMARY_SYSTEM, compactable, compactedHistory, lastUserContent, summaryCharLimit, summaryRequest } from "./compaction.js";
 import { compileRules, type CompiledRules, type PermissionRule } from "./permission/rules.js";
 import { compileProtectedPaths, DEFAULT_PROTECTED_PATHS, type ProtectedPaths } from "./permission/protected.js";
@@ -517,6 +519,8 @@ type HostLimits = {
   approvalChannel?: boolean;
   /** False when the client can handle permission prompts but has no question UI. */
   questionChannel?: boolean;
+  /** True when the client draws a suggested-thread card (the desktop app); only then is `suggest_thread` offered. */
+  threadChannel?: boolean;
   /** Test seam: the folder user skills load from. Production uses the OS home folder. */
   homeDir?: string;
   /** Internal Orchestrator tuning for the evaluator and tests; never exposed in Settings. */
@@ -637,6 +641,8 @@ export class HarnessHost {
       tools: [ASK_USER_TOOL, (context) => (context.mode === "plan" ? EXIT_PLAN_TOOL : undefined)],
       prompt: [{ placement: "volatile", text: (context) => (context.mode === "plan" && context.delegationDepth === 0 ? "When the plan is ready, present it with exit_plan_mode. Build mode starts only when the user approves it there." : undefined) }],
     });
+    // A suggested thread is a card someone has to start, so it needs a client that draws one.
+    if (this.limits.threadChannel === true) this.registry.register(threadSuggestionsExtension);
   }
 
   /** Provider keys and the active ChatGPT authorization are supplied by the desktop bridge. */
@@ -1722,7 +1728,7 @@ export class HarnessHost {
     if (!provider) return false;
     const listed = await this.listedFor(modelId);
     const window = this.windowFor(provider.id, model, listed?.contextLimit);
-    const turn = this.registry.snapshot({ sessionId: live.meta.sessionId, turnId: live.turnId ?? "", workspaceRoot: live.meta.workspaceRoot, mode: live.meta.mode === "plan" ? "plan" : "build", delegationDepth: live.meta.delegation?.depth ?? 0, workspaceTrusted: this.workspaceTrusted(live) }, live.meta.delegation?.profile);
+    const turn = this.registry.snapshot({ sessionId: live.meta.sessionId, turnId: live.turnId ?? "", workspaceRoot: live.meta.workspaceRoot, mode: live.meta.mode === "plan" ? "plan" : "build", delegationDepth: live.meta.delegation?.depth ?? 0, workspaceTrusted: this.workspaceTrusted(live) }, live.meta.delegation?.profile, live.meta.delegation?.tools);
     const system = await this.systemPrompt(live, turn);
     const active = live.activatedTools;
     const schemas = turn.schemas.filter((schema) => !turn.tools.get(schema.name)?.deferred || active.has(schema.name));
@@ -1937,6 +1943,33 @@ export class HarnessHost {
     return policy?.profile !== DELEGATE_READONLY_PROFILE && Math.max(context.delegationDepth ?? 0, policy?.depth ?? 0) < MAX_DELEGATION_DEPTH;
   }
 
+  /**
+   * Custom agent definitions for the parent (D4.17): the workspace's own only
+   * when it is trusted, plus agents imported from installed plugins.
+   */
+  listAgents(context: TurnContext): AgentDefinition[] {
+    const live = this.sessions.get(context.sessionId);
+    if (!live) return [];
+    return discoverAgents(live.meta.workspaceRoot, this.workspaceTrusted(live), this.homeDir);
+  }
+
+  /**
+   * Resolve a requested custom profile against the parent's effective tools.
+   * The definition can only narrow: its tools are intersected with the
+   * parent's (optional `?` markers and the depth rule for `task` included),
+   * and its model never overrides an explicit request model.
+   */
+  private resolveCustomProfile(parent: Live, depth: number, name: string): { definition: AgentDefinition; tools: string[]; profile: string } {
+    const definitions = this.listAgents({ sessionId: parent.meta.sessionId, turnId: "", workspaceRoot: parent.meta.workspaceRoot, mode: parent.meta.mode === "plan" ? "plan" : "build", delegationDepth: parent.meta.delegation?.depth ?? 0, workspaceTrusted: this.workspaceTrusted(parent) });
+    const definition = definitions.find((row) => row.name.toLowerCase() === name.trim().toLowerCase());
+    if (!definition) throw new Error(`No custom agent named ${name} in this workspace. Available: ${definitions.map((row) => row.name).join(", ") || "none"}.`);
+    const parentProfile = parent.meta.delegation?.profile ?? (depth >= MAX_DELEGATION_DEPTH ? DELEGATE_LEAF_PROFILE : DELEGATE_PROFILE);
+    const parentTools = parent.meta.delegation?.tools ?? BUILTIN_EXTENSION.profiles?.[parentProfile] ?? BUILTIN_EXTENSION.profiles?.[DELEGATE_PROFILE] ?? [];
+    const wanted = definition.tools && definition.tools.length ? definition.tools.map((tool) => tool.replace(/\?$/, "")) : parentTools.map((tool) => tool.replace(/\?$/, ""));
+    const tools = parentTools.map((tool) => tool.replace(/\?$/, "")).filter((tool) => wanted.includes(tool) && (tool !== "task" || depth < MAX_DELEGATION_DEPTH));
+    return { definition, tools, profile: `custom:${definition.name}` };
+  }
+
   private async runDelegate(context: TurnContext, request: DelegationRequest, signal?: AbortSignal, profileOverride?: string): Promise<DelegationResult> {
     const parent = this.requireLive(context.sessionId);
     if (!this.canDelegate(context)) throw new Error("This agent cannot delegate any further.");
@@ -1945,7 +1978,8 @@ export class HarnessHost {
     const liveChildren = new Set([...this.delegating.keys(), ...[...this.sessions.values()].filter((live) => live.meta.delegation).map((live) => live.meta.sessionId)]);
     if (liveChildren.size >= (this.limits.maxParallelChildren ?? 4)) throw new Error("Not started: the delegated child limit was reached. Retry after another child finishes.");
     const depth = Math.max(context.delegationDepth ?? 0, parent.meta.delegation?.depth ?? 0) + 1;
-    const profile = profileOverride ?? (depth >= MAX_DELEGATION_DEPTH ? DELEGATE_LEAF_PROFILE : DELEGATE_PROFILE);
+    const custom = !profileOverride && request.profile ? this.resolveCustomProfile(parent, depth, request.profile) : undefined;
+    const profile = profileOverride ?? custom?.profile ?? (depth >= MAX_DELEGATION_DEPTH ? DELEGATE_LEAF_PROFILE : DELEGATE_PROFILE);
     const planMode = parent.meta.mode === "plan";
     const now = new Date().toISOString();
     const childSessionId = `h-${randomUUID()}`;
@@ -1956,8 +1990,8 @@ export class HarnessHost {
     else parentSignal?.addEventListener("abort", abort, { once: true });
     // Reserve before storage awaits, including children still being admitted in other threads.
     this.delegating.set(childSessionId, { parentId: parent.meta.sessionId, controller });
-    const delegation: DelegationPolicy = { parentSessionId: parent.meta.sessionId, depth, profile, approvalMode: parent.approvalMode, planMode };
-    const modelId = request.model ?? parent.activeModelId ?? parent.meta.modelId;
+    const delegation: DelegationPolicy = { parentSessionId: parent.meta.sessionId, depth, profile, ...(custom ? { tools: custom.tools } : {}), approvalMode: parent.approvalMode, planMode };
+    const modelId = request.model ?? custom?.definition.model ?? parent.activeModelId ?? parent.meta.modelId;
     const meta: SessionMeta = {
       sessionId: childSessionId,
       workspaceRoot: parent.meta.workspaceRoot,
@@ -1982,7 +2016,8 @@ export class HarnessHost {
       const turnId = this.mintTurnId();
       this.emitItem(parent, { ...base, status: "inProgress", controlStatus: "running" }, true);
       announced = true;
-      const user: ChatMessage = { role: "user", content: this.userContent(request.prompt) };
+      const taskText = custom ? `${custom.definition.prompt}\n\n---\n\n${request.prompt}` : request.prompt;
+      const user: ChatMessage = { role: "user", content: this.userContent(taskText) };
       child.messages.push(user);
       child.turnId = turnId;
       await this.store.append(childSessionId, [{ type: "message", message: user }, { type: "checkpoint", checkpoint: { kind: "turn", turnId, state: "open" } }]);
@@ -2476,6 +2511,9 @@ export class HarnessHost {
   /** Start one turn. `prompting` is set before the first await so a second send cannot slip in. */
   private async beginTurn(live: Live, request: TurnRequest, fromQueue: boolean) {
     live.prompting = true;
+    // Stop and replace must work even while the durable turn and MCP setup are starting.
+    const startup = new AbortController();
+    live.controller = startup;
     let durable = false;
     const restores = (request.workspaceRestores ?? []).filter((restore) => !live.workspaceRestoreIds?.has(restore.id));
     const text = restores.length ? `Workspace file state updates from Glitter:\n${restores.map((restore) => restore.text).join("\n\n")}\n\nUser request:\n${request.text}` : request.text;
@@ -2514,21 +2552,26 @@ export class HarnessHost {
       if (plan) this.updateChecklist(live, plan.rows);
       // Sync before the snapshot, so this turn sees the config as it is now. A
       // broken config reports and retires the previous generation for future turns.
-      if (live.meta.mode !== "plan") {
+      if (live.meta.mode !== "plan" && !startup.signal.aborted) {
         await this.mcp.ensure(live.meta.workspaceRoot, this.mcpAuthorization(live), live.meta.sessionId);
         // A thread that already activated MCP tools (including a resumed one)
         // is offered them from its snapshot's first step; a queued generation
         // has no definitions to offer until the first search, so connect now.
         // A thread that never searched pays nothing — that is the lazy case.
-        if (live.activatedTools.size) await this.mcp.connectSession(live.meta.sessionId);
+        if (!startup.signal.aborted && live.activatedTools.size) await this.mcp.connectSession(live.meta.sessionId);
       }
-      this.guardTurn(live, request.turnId, this.runTurn(live, request.turnId, { prompt: request.display ?? request.text, continuedChecklist: plan !== undefined, ...(request.forcedShape ? { forcedShape: request.forcedShape } : {}) }));
+      this.guardTurn(live, request.turnId, this.runTurn(live, request.turnId, { signal: startup.signal, prompt: request.display ?? request.text, continuedChecklist: plan !== undefined, ...(request.forcedShape ? { forcedShape: request.forcedShape } : {}) }));
     } catch (error) {
       if (!durable) {
         const tail = live.messages.at(-1);
         if (tail === user) live.messages.pop();
         live.prompting = false;
+        live.controller = null;
         throw error;
+      }
+      if (startup.signal.aborted) {
+        this.guardTurn(live, request.turnId, this.runTurn(live, request.turnId, { signal: startup.signal }));
+        return;
       }
       // The message is saved but the turn could not start. Settle it, or the
       // thread stays busy with nothing running and every later send is refused.
@@ -2553,7 +2596,7 @@ export class HarnessHost {
    */
   async cancelTurn(options: { sessionId: string }) {
     const live = this.sessions.get(options.sessionId);
-    if (live) this.stopInFlight(live);
+    if (live) { live.replacing = false; this.stopInFlight(live); }
     const patience = this.limits.cancelWaitMs ?? 3000;
     for (let waited = 0; live?.prompting && waited < patience; waited += 50) await new Promise((resolve) => setTimeout(resolve, 50));
     return { status: live?.prompting ? "stopping" as const : "terminal" as const };
@@ -3221,12 +3264,15 @@ export class HarnessHost {
     let activeRoute: TurnRoute | undefined;
     let routeAssessment: RouterAssessment | undefined;
     try {
+      controller.signal.throwIfAborted();
       // Before the first await, so a registry change made during this turn waits for the next one.
-      turn = this.registry.snapshot({ sessionId, turnId, workspaceRoot: live.meta.workspaceRoot, mode: live.meta.mode === "plan" ? "plan" : "build", delegationDepth: live.meta.delegation?.depth ?? 0, workspaceTrusted: this.workspaceTrusted(live) }, live.meta.delegation?.profile ?? options.profileId);
+      turn = this.registry.snapshot({ sessionId, turnId, workspaceRoot: live.meta.workspaceRoot, mode: live.meta.mode === "plan" ? "plan" : "build", delegationDepth: live.meta.delegation?.depth ?? 0, workspaceTrusted: this.workspaceTrusted(live) }, live.meta.delegation?.profile ?? options.profileId, live.meta.delegation?.tools);
       const contributions = turn;
       await this.hook(contributions, "turnStarted", { context: contributions.context });
+      controller.signal.throwIfAborted();
       // Once per turn: a mid-turn edit of AGENTS.md must not change the cached prefix.
       const baseSystem = await this.systemPrompt(live, contributions);
+      controller.signal.throwIfAborted();
       const system = options.continuedChecklist && live.checklist
         ? this.stageSystem(baseSystem, checklistContinuation(live.checklist.plan))
         : baseSystem;
@@ -3376,7 +3422,7 @@ export class HarnessHost {
     const askUser = ASK_USER_TOOL.schema.name;
     const buildConversation = contributions.context.mode === "build" && contributions.context.delegationDepth === 0 && input.emitText !== false;
     const system = buildConversation ? this.stageSystem(input.system, [
-      "During multi-step work, give the user a brief progress update before your first tool call and again when you have a meaningful finding, start making changes, or move into verification. Stream each update as normal assistant text with the tool call so work continues. Keep updates specific to the task. Answer simple questions directly.",
+      "During multi-step work, give the user a brief progress update before your first tool call and again when you have a meaningful finding, start making changes, finish a checklist step, or move into verification. Stream each update as normal assistant text with the tool call so work continues. Keep updates specific to the task. Answer simple questions directly.",
       "Use read-only inspection to resolve uncertainty before editing. If materially different approaches remain and the user's request or project rules leave the choice open, stop before making any changes. Follow choices the user already made or delegated, and handle routine implementation details yourself.",
       contributions.tools.has(askUser)
         ? "For that decision, use ask_user before choosing or making changes. Present the viable approaches as options with short trade-offs and identify your recommendation. Call ask_user on its own. Wait for the user's answer, and ask again if their reply leaves the required decision open."
@@ -5136,6 +5182,8 @@ export class HarnessHost {
     let prompt = "Continue the current task.";
     // Claimed before the first await, so a message sent meanwhile queues behind this turn.
     live.prompting = true;
+    const startup = new AbortController();
+    live.controller = startup;
     let turnId: string | undefined;
     let carried: ReturnType<typeof checklistRows> | undefined;
     try {
@@ -5164,12 +5212,16 @@ export class HarnessHost {
       }
     } catch (error) {
       live.prompting = false;
+      live.controller = null;
       throw error;
     }
     if (!turnId) {
       // Declining a required choice or keeping a plan without feedback does not resume its task.
       live.prompting = false;
-      this.pump(live);
+      live.controller = null;
+      const startNext = live.replacing || !startup.signal.aborted;
+      live.replacing = false;
+      if (startNext) this.pump(live);
       return { status: "accepted" as const, userInputId: options.userInputId };
     }
     this.resetRepeat(live);
@@ -5177,11 +5229,12 @@ export class HarnessHost {
       await this.store.append(live.meta.sessionId, [{ type: "checkpoint", checkpoint: { kind: "turn", turnId, state: "open" } }]);
     } catch (error) {
       live.prompting = false;
+      live.controller = null;
       throw error;
     }
     this.emit("turnStarted", { sessionId: live.meta.sessionId, turnId, cause: "userInput" });
     if (carried?.length) this.updateChecklist(live, carried);
-    this.guardTurn(live, turnId, this.runTurn(live, turnId, { prompt, ...(openTask ? { openTask } : {}) }));
+    this.guardTurn(live, turnId, this.runTurn(live, turnId, { signal: startup.signal, prompt, ...(openTask ? { openTask } : {}) }));
     return { status: "accepted" as const, userInputId: options.userInputId, turnId };
   }
 

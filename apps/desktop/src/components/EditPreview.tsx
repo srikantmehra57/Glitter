@@ -37,6 +37,10 @@ export function EditPreview({ preview, completed = false }: { preview: NonNullab
       truncated ||= before.length > half || after.length > half;
       lines.push(...before.slice(0, half).map((text): DiffLine => ({ type: "del", text: `- ${text}` })),
         ...after.slice(0, half).map((text): DiffLine => ({ type: "add", text: `+ ${text}` })));
+    } else if (preview.kind === "notebook") {
+      const header = `${preview.operation}${preview.index !== undefined ? ` cell ${preview.index}` : ""}${preview.cellType ? ` (${preview.cellType})` : ""}`;
+      lines.push({ type: "meta", text: header });
+      lines.push(...bounded(preview.source).split("\n").map((text): DiffLine => ({ type: "add", text: `+ ${text}` })));
     } else {
       lines.push(...bounded(preview.content).split("\n").map((text): DiffLine => ({ type: "add", text: `+ ${text}` })));
     }

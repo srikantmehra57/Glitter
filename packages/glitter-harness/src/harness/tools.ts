@@ -49,6 +49,10 @@ export type ToolValue =
   | { kind: "browser"; path: string; text: string }
   /** A fetched page or a search, as text the model reads. */
   | { kind: "web"; url: string; status: number; text: string }
+  /** A separate task offered to the user as a new thread; nothing ran. */
+  | { kind: "thread"; title: string }
+  /** A notebook cell read or edit (D4.21): the cell index it touched, if any. */
+  | { kind: "notebook"; path: string; operation: string; cell?: number; cells: number; text?: string }
   | { kind: "error"; message: string };
 
 /** Replayable card state. Pure: no I/O, no clock, no session. */
@@ -61,6 +65,9 @@ export type PresentationMeta = {
   exitCode?: number;
   truncated?: boolean;
   artifactPath?: string;
+  /** Notebook cell index + operation, for timeline cards (D4.21). */
+  cellIndex?: number;
+  operation?: string;
 };
 
 export type ContinuationHint = { tool: string; preserveArgs: Record<string, unknown>; instruction: string };
@@ -104,6 +111,11 @@ export type ToolOutcome = {
 
 const READ_LIMIT_LINES = 2000;
 const READ_BUDGET = 24 * 1024;
+/** Notebook bounds (D4.21): a read pages cells, a write touches one cell. */
+const NOTEBOOK_MAX_CELLS = 5000;
+const NOTEBOOK_READ_LIMIT = 100;
+const NOTEBOOK_OUTPUT_CHARS = 500;
+const NOTEBOOK_SOURCE_CHARS = 8000;
 const OUTPUT_LIMIT = 30_000;
 const LIST_LIMIT = 500;
 const GREP_LIMIT = 200;
@@ -285,6 +297,17 @@ export const BUILTIN_TOOLS: readonly ToolDefinition[] = [
   },
   {
     schema: {
+      name: "notebook",
+      description: "Read or edit a Jupyter notebook (.ipynb) cell by cell, so other cells, outputs and metadata stay unchanged. operation read returns each cell's type, source and a summary of its outputs (use offset/limit to page through cells). insert adds one cell at index (omit index or -1 to append); replace swaps the source of the cell at index; delete removes the cell at index. cell_type is code, markdown or raw (default code). Do not edit notebooks as raw JSON with edit_file or write_file.",
+      parameters: { type: "object", properties: { path: { type: "string" }, operation: { type: "string", enum: ["read", "insert", "replace", "delete"] }, index: { type: "integer" }, cell_type: { type: "string", enum: ["code", "markdown", "raw"] }, source: { type: "string" }, offset: { type: "integer" }, limit: { type: "integer" } }, required: ["path", "operation"] },
+    },
+    kind: "edit",
+    subject: (root, input) => editSubject(root, input),
+    validate: (root, input) => validateNotebook(root, input),
+    run: (root, input) => notebookTool(root, input),
+  },
+  {
+    schema: {
       name: "bash",
       description: "Run a shell command. The working directory and toolchain environment (PATH, virtualenv, pyenv, nvm, cargo and similar roots) persist between calls in this thread; file tools still resolve from the workspace root. Writes outside the workspace and temp are blocked. The command runs without internet access unless you set network: true, which the user may be asked to approve; set it only for commands that must go online (installing packages, fetching, git push or pull). Set run_in_background: true for a command that keeps running, such as a dev server or a watcher: it returns a shell id at once, and bash_output reads what it has printed.",
       parameters: {
@@ -351,8 +374,8 @@ export const BUILTIN_EXTENSION: Extension = {
   // extensions a child must not touch: skills, MCP, questions and plan review.
   // `delegate` can still hand off once more; the leaf profile cannot.
   profiles: {
-    delegate: ["read_file", "list_files", "grep", "write_file", "edit_file", "multi_edit", "bash", "bash_output", "kill_shell", "web_fetch?", "web_search?", "browser?", "todo_write", "task"],
-    "delegate-leaf": ["read_file", "list_files", "grep", "write_file", "edit_file", "multi_edit", "bash", "bash_output", "kill_shell", "web_fetch?", "web_search?", "browser?", "todo_write"],
+    delegate: ["read_file", "list_files", "grep", "write_file", "edit_file", "multi_edit", "notebook", "bash", "bash_output", "kill_shell", "web_fetch?", "web_search?", "browser?", "todo_write", "task"],
+    "delegate-leaf": ["read_file", "list_files", "grep", "write_file", "edit_file", "multi_edit", "notebook", "bash", "bash_output", "kill_shell", "web_fetch?", "web_search?", "browser?", "todo_write"],
     // Parallel exploration can share the parent's workspace because it cannot
     // write: no shell, edits, MCP, questions or further delegation.
     "delegate-readonly": ["read_file", "list_files", "grep", "todo_write"],
@@ -360,7 +383,7 @@ export const BUILTIN_EXTENSION: Extension = {
   guards: [dangerGuard, gitControlGuard],
   prompt: [{
     placement: "stable",
-    text: "Work methodically: look before you change anything (list_files, grep, read_file), keep edits minimal and in the project's existing style, and verify with the project's own build or tests (bash) when that is practical. Use edit_file for changes to existing files and write_file only for new files or full rewrites. For a task with several steps, keep a checklist with todo_write.",
+    text: "Work methodically: look before you change anything (list_files, grep, read_file), keep edits minimal and in the project's existing style, and verify with the project's own build or tests (bash) when that is practical. Use edit_file for changes to existing files and write_file only for new files or full rewrites; edit notebooks (.ipynb) with the notebook tool, never as raw JSON. For a task with several steps, keep a checklist with todo_write.",
   }],
 };
 
@@ -540,6 +563,14 @@ export function render(value: ToolValue, continuation?: Continuation): string {
     case "web":
       text = value.text;
       break;
+    case "thread":
+      text = `Offered the user a new thread: ${JSON.stringify(value.title)}. It has not started; the user decides whether to start it. Do not do that task here unless the user asks.`;
+      break;
+    case "notebook":
+      text = value.operation === "read"
+        ? value.text ?? `${value.cells} cells.`
+        : `${value.operation === "insert" ? "Inserted" : value.operation === "replace" ? "Replaced" : "Deleted"} cell ${value.cell} in ${value.path}; ${value.cells} cells now.`;
+      break;
     case "process": {
       const status = value.running ? `Shell ${value.shellId} is running.` : `Shell ${value.shellId} exited with code ${value.exitCode ?? 1}.`;
       if (value.started) {
@@ -590,6 +621,10 @@ export function presentationMeta(value: ToolValue): PresentationMeta {
       return { kind: "browser", path: value.path };
     case "web":
       return { kind: "web", path: value.url };
+    case "notebook":
+      return { kind: "notebook", path: value.path, ...(value.cell !== undefined ? { cellIndex: value.cell } : {}), ...(value.operation !== undefined ? { operation: value.operation } : {}) };
+    case "thread":
+      return { kind: "thread" };
     case "error":
       return { kind: "error" };
   }
@@ -1143,6 +1178,174 @@ async function multiEditTool(root: string, input: Readonly<Record<string, unknow
   return { value: { kind: "diff", path: display(root, plan.path), oldText: plan.before!, newText: plan.after!, replacements: plan.count } };
 }
 
+type NotebookCell = { cell_type?: unknown; source?: unknown; metadata?: unknown; outputs?: unknown; execution_count?: unknown; id?: unknown; [key: string]: unknown };
+type NotebookDocument = { cells: NotebookCell[]; metadata?: unknown; nbformat?: unknown; nbformat_minor?: unknown; [key: string]: unknown };
+
+function notebookProblem(rawPath: string, text: string): string | undefined {
+  let parsed: unknown;
+  try { parsed = JSON.parse(text); } catch { return `${rawPath} is not valid JSON, so it is not a notebook this tool can edit safely. Leave it to read_file or bash.`; }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return `${rawPath} is not a notebook (expected a JSON object with a cells list).`;
+  const doc = parsed as NotebookDocument;
+  if (!Array.isArray(doc.cells)) return `${rawPath} is not a notebook (no cells list).`;
+  if (doc.cells.length > NOTEBOOK_MAX_CELLS) return `${rawPath} has ${doc.cells.length} cells, over the ${NOTEBOOK_MAX_CELLS} this tool loads at once.`;
+  for (const [index, cell] of doc.cells.entries()) {
+    if (!cell || typeof cell !== "object" || Array.isArray(cell)) return `${rawPath} cell ${index} is not an object, so the notebook is left unchanged.`;
+    const type = cell.cell_type;
+    if (type !== "code" && type !== "markdown" && type !== "raw") return `${rawPath} cell ${index} has an unknown cell_type, so the notebook is left unchanged.`;
+    const source = cell.source;
+    if (!(typeof source === "string" || (Array.isArray(source) && source.every((part) => typeof part === "string")))) return `${rawPath} cell ${index} source is neither a string nor a list of strings, so the notebook is left unchanged.`;
+  }
+  return undefined;
+}
+
+async function loadNotebook(root: string, input: Readonly<Record<string, unknown>>): Promise<{ problem?: string; path: string; label: string; text?: string; doc?: NotebookDocument }> {
+  const rawPath = str(input.path);
+  if (!rawPath.trim()) return { problem: "A path is required.", path: "", label: rawPath };
+  const path = confine(root, rawPath);
+  const loaded = await loadEditable(path, rawPath);
+  if (!loaded) return { problem: `${rawPath} does not exist. Use write_file to create it, or check the path.`, path, label: rawPath };
+  if ("problem" in loaded) return { problem: loaded.problem, path, label: rawPath };
+  const problem = notebookProblem(rawPath, loaded.text);
+  if (problem) return { problem, path, label: rawPath };
+  return { path, label: rawPath, text: loaded.text, doc: JSON.parse(loaded.text) as NotebookDocument };
+}
+
+function cellText(cell: NotebookCell): string {
+  return Array.isArray(cell.source) ? cell.source.join("") : typeof cell.source === "string" ? cell.source : "";
+}
+
+function toSourceLines(source: string): string[] {
+  if (!source) return [];
+  // nbformat line form: lines split after each "\n", so joining reproduces
+  // the source exactly and a trailing newline adds no empty element.
+  const lines: string[] = [];
+  let at = 0;
+  while (at < source.length) {
+    const end = source.indexOf("\n", at);
+    if (end === -1) { lines.push(source.slice(at)); break; }
+    lines.push(source.slice(at, end + 1));
+    at = end + 1;
+  }
+  return lines;
+}
+
+function summarizeOutputs(cell: NotebookCell): string {
+  if (cell.cell_type !== "code" || !Array.isArray(cell.outputs) || !cell.outputs.length) return "";
+  const parts: string[] = [];
+  for (const entry of cell.outputs as Array<Record<string, unknown>>) {
+    if (!entry || typeof entry !== "object") continue;
+    const type = typeof entry.output_type === "string" ? entry.output_type : "output";
+    let body = "";
+    if (type === "stream") body = Array.isArray(entry.text) ? entry.text.join("") : typeof entry.text === "string" ? entry.text : "";
+    else if (type === "error") body = [entry.ename, entry.evalue].filter((part) => typeof part === "string" && part).join(": ");
+    else {
+      const data = entry.data && typeof entry.data === "object" ? entry.data as Record<string, unknown> : null;
+      const candidate = data?.["text/plain"];
+      body = Array.isArray(candidate) ? candidate.join("") : typeof candidate === "string" ? candidate : "";
+    }
+    body = body.replace(/\s+/g, " ").trim().slice(0, NOTEBOOK_OUTPUT_CHARS);
+    parts.push(body ? `${type}: ${body}` : type);
+  }
+  return parts.length ? ` outputs: ${parts.join("; ")}` : "";
+}
+
+function newCell(cellType: string, source: string): NotebookCell {
+  const cell: NotebookCell = { cell_type: cellType, metadata: {}, source: toSourceLines(source) };
+  if (cellType === "code") { cell.outputs = []; cell.execution_count = null; }
+  return cell;
+}
+
+function notebookIndex(input: Readonly<Record<string, unknown>>): number | undefined {
+  const value = input.index;
+  return typeof value === "number" && Number.isInteger(value) ? value : undefined;
+}
+
+function notebookReadPage(doc: NotebookDocument, input: Readonly<Record<string, unknown>>): string {
+  const total = doc.cells.length;
+  const offsetRaw = typeof input.offset === "number" && Number.isInteger(input.offset) ? input.offset : 0;
+  const offset = Math.min(Math.max(offsetRaw, 0), total);
+  const limitRaw = typeof input.limit === "number" && Number.isInteger(input.limit) ? input.limit : NOTEBOOK_READ_LIMIT;
+  const limit = Math.min(Math.max(limitRaw, 1), NOTEBOOK_READ_LIMIT);
+  const end = Math.min(total, offset + limit);
+  const lines: string[] = [`${total} cells (showing ${offset}..${end - 1})`];
+  for (let index = offset; index < end; index += 1) {
+    const cell = doc.cells[index];
+    const type = typeof cell.cell_type === "string" ? cell.cell_type : "unknown";
+    const source = cellText(cell);
+    lines.push(``, `[cell ${index} · ${type}]`);
+    lines.push(source ? source.replace(/\n$/, "") : "(empty)");
+    const summary = summarizeOutputs(cell);
+    if (summary) lines.push(summary.trim());
+  }
+  if (end < total) lines.push("", `… ${total - end} more cells; re-run notebook with operation read, offset ${end}.`);
+  return lines.join("\n");
+}
+
+async function validateNotebook(root: string, input: Readonly<Record<string, unknown>>): Promise<string | undefined> {
+  const operation = str(input.operation);
+  if (!["read", "insert", "replace", "delete"].includes(operation)) return "operation must be read, insert, replace or delete.";
+  const loaded = await loadNotebook(root, input);
+  if (loaded.problem) return loaded.problem;
+  const doc = loaded.doc!;
+  const index = notebookIndex(input);
+  if (operation === "replace" || operation === "delete") {
+    if (index === undefined) return `${operation} needs an integer index.`;
+    if (index < 0 || index >= doc.cells.length) return `Cell index ${index} is out of range; the notebook has ${doc.cells.length} cells (0..${doc.cells.length - 1}).`;
+  }
+  if (operation === "insert" && index !== undefined && index !== -1 && (index < 0 || index > doc.cells.length)) {
+    return `Insert index ${index} is out of range; use 0..${doc.cells.length}, or -1 to append.`;
+  }
+  if (operation === "insert" || operation === "replace") {
+    if (typeof input.source !== "string") return `${operation} needs a source string.`;
+    if (input.source.length > NOTEBOOK_SOURCE_CHARS) return `Cell source is ${input.source.length} characters, over the ${NOTEBOOK_SOURCE_CHARS} this tool accepts. Split it across cells.`;
+    const cellType = input.cell_type === undefined ? "code" : str(input.cell_type);
+    if (!["code", "markdown", "raw"].includes(cellType)) return "cell_type must be code, markdown or raw.";
+  }
+  return undefined;
+}
+
+async function notebookTool(root: string, input: Readonly<Record<string, unknown>>): Promise<{ value: ToolValue }> {
+  const operation = str(input.operation);
+  const loaded = await loadNotebook(root, input);
+  if (loaded.problem || !loaded.doc) throw new ToolError(loaded.problem ?? "The notebook could not be loaded.");
+  const doc = loaded.doc;
+  const label = display(root, loaded.path);
+  if (operation === "read") {
+    return { value: { kind: "notebook", path: label, operation, cells: doc.cells.length, text: notebookReadPage(doc, input) } };
+  }
+  // Re-derive the plan from the same guards validate used, so run never lands
+  // an edit validate would have refused.
+  const problem = await validateNotebook(root, input);
+  if (problem) throw new ToolError(problem);
+  const index = notebookIndex(input);
+  let cell: number | undefined;
+  if (operation === "insert") {
+    const at = index === undefined || index === -1 ? doc.cells.length : index;
+    doc.cells.splice(at, 0, newCell(input.cell_type === undefined ? "code" : str(input.cell_type), str(input.source)));
+    cell = at;
+  } else if (operation === "replace") {
+    const target = doc.cells[index!];
+    const keepType = typeof input.cell_type === "string" && input.cell_type ? str(input.cell_type) : typeof target.cell_type === "string" ? target.cell_type : "code";
+    const replaced = newCell(keepType, str(input.source));
+    // A replace changes source only: the cell keeps its identity, metadata and
+    // (for code) its outputs and execution count.
+    if (typeof target.id === "string") replaced.id = target.id;
+    if (target.metadata && typeof target.metadata === "object") replaced.metadata = target.metadata;
+    if (keepType === "code") {
+      replaced.outputs = Array.isArray(target.outputs) ? target.outputs : [];
+      replaced.execution_count = typeof target.execution_count === "number" ? target.execution_count : null;
+    }
+    doc.cells[index!] = replaced;
+    cell = index;
+  } else if (operation === "delete") {
+    doc.cells.splice(index!, 1);
+    cell = index;
+  }
+  const after = `${JSON.stringify(doc, null, 1)}\n`;
+  await writeConfined(root, str(input.path), loaded.path, after);
+  return { value: { kind: "notebook", path: label, operation, cell, cells: doc.cells.length } };
+}
+
 async function editTool(root: string, input: Record<string, unknown>): Promise<{ value: ToolValue }> {
   const rawPath = str(input.path);
   const path = confine(root, rawPath);
@@ -1353,7 +1556,7 @@ function pack(produced: ToolProduced): ToolOutcome {
       if (value.exitCode !== 0 && !value.stopped) outcome.isError = true;
     }
   } else if (value.kind === "web") outcome.path = value.url;
-  else if (value.kind !== "error") outcome.path = value.path;
+  else if (value.kind !== "error" && value.kind !== "thread") outcome.path = value.path;
   return outcome;
 }
 

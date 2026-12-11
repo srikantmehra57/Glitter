@@ -45,7 +45,7 @@ export type AgentRun = {
 };
 
 const READ = /^(read_file|read|cat|get_file|view)$/i;
-const EDIT = /^(edit_file|multi_edit|write_file|write|str_replace|apply_patch|create_file)$/i;
+const EDIT = /^(edit_file|multi_edit|write_file|write|str_replace|apply_patch|create_file|notebook)$/i;
 const SEARCH = /^(grep|search|codebase_search|glob|find|list_files)$/i;
 const SHELL = /^(bash|bash_output|kill_shell|shell|userShell)$/i;
 const WEB = /^(web_search|web_fetch|web_lookup|fetch|browser)$/i;
@@ -260,26 +260,11 @@ export function messageRewindBoundary(thread: Thread, itemId: string): { turnId:
   return { turnId: item.turnId };
 }
 
-/**
- * True once the visible reply is in but background-only work (hidden reminder
- * children) still holds the turn open — the timeline should stop pretending
- * the answer is being written and show a calm tail state instead.
- */
 /** Items of the turn in progress: everything after the latest user message. */
 export function currentTurnItems(items: TranscriptItem[]): TranscriptItem[] {
   let start = items.length;
   while (start > 0 && items[start - 1].kind !== "userMessage") start -= 1;
   return items.slice(start);
-}
-
-export function hasVisibleReply(items: TranscriptItem[]): boolean {
-  for (let index = items.length - 1; index >= 0; index -= 1) {
-    const item = items[index];
-    if (item.kind === "userMessage") return false;
-    if (item.kind === "reminderChild" || item.kind === "taskChecklist") continue;
-    return item.kind === "agentMessage" && Boolean((item.text || item.fallbackText)?.trim());
-  }
-  return false;
 }
 
 // Subagents and workflows stay visible outside the folded activity groups.
@@ -395,7 +380,7 @@ export function backgroundAgents(items: TranscriptItem[]): TranscriptItem[] {
 
 /**
  * The live run's work since its last message, in order: what the status line's dropdown shows
- * (and the timeline holds back) while the turn runs. Placeholder reminder children are skipped.
+ * (and the timeline holds back) while the turn runs; everything before it stays in the timeline. Placeholder reminder children are skipped.
  */
 export function trailingWork(items: TranscriptItem[]): AgentStep[] {
   const steps = currentTurnItems(items).filter((item) => item.kind !== "taskChecklist").map(stepFromItem);
@@ -404,36 +389,9 @@ export function trailingWork(items: TranscriptItem[]): AgentStep[] {
   return steps.slice(start).filter((step) => !(step.kind === "reminder" && !step.item.text?.trim()));
 }
 
-/**
- * Routine steps and updates from the current turn before `trailingWork`: folded
- * into the single live status line while the turn runs, so there is never a
- * second Activity row competing with the live working indicator.
- */
-export function priorWork(items: TranscriptItem[]): AgentStep[] {
-  const steps = currentTurnItems(items).filter((item) => item.kind !== "taskChecklist" && item.kind !== "reminderChild").map(stepFromItem);
-  let start = steps.length;
-  while (start > 0 && ACTIVITY_KINDS.has(steps[start - 1].kind)) start -= 1;
-  return steps.slice(0, start).filter((step) => {
-    if (step.kind === "compaction") return false;
-    if (ACTIVITY_KINDS.has(step.kind)) return !(step.kind === "reminder" && !step.item.text?.trim());
-    return step.kind === "message" && Boolean(step.detail?.trim());
-  });
-}
-
 function clip(text: string, max: number) {
   const flat = text.replace(/\s+/g, " ").trim();
   return flat.length > max ? `${flat.slice(0, max - 1).trimEnd()}…` : flat;
-}
-
-/** Show the latest completed update from this turn while its tools run. */
-export function describeProgress(items: TranscriptItem[], turnId: string): string | undefined {
-  for (let index = items.length - 1; index >= 0; index -= 1) {
-    const item = items[index];
-    if (item.turnId !== turnId || item.kind !== "agentMessage" || item.status !== "completed") continue;
-    const line = item.text?.replace(/[#*_`>]/g, "").split("\n").find((part) => part.trim());
-    if (line) return clip(line, 96);
-  }
-  return undefined;
 }
 
 /** The buckets the activity summary bar draws, in draw order. */
@@ -636,22 +594,6 @@ export function openPlanSteps(run: AgentRun): number {
     if (plan?.length) return plan.filter((row) => row.status === "pending" || row.status === "inProgress").length;
   }
   return 0;
-}
-
-export function dockedChecklist(thread: Thread | undefined) {
-  if (!thread) return undefined;
-  const running = thread.status === "running" && Boolean(thread.activeTurnId);
-  // A question can end its turn; answering continues the same task in a new
-  // turn that carries the checklist over. While it waits, the open checklist of
-  // the turn that asked stays docked, so it does not drop into the transcript
-  // and jump back above the composer once the answer is sent.
-  const asking = running ? undefined : thread.userInputs?.[0]?.turnId;
-  const turnId = running ? thread.activeTurnId : asking;
-  if (!turnId) return undefined;
-  const item = thread.items.find((entry) => entry.kind === "taskChecklist" && entry.turnId === turnId);
-  const open = item?.plan?.some((row) => row.status === "pending" || row.status === "inProgress");
-  if (!item || !open) return undefined;
-  return running ? (item.status === "inProgress" ? item : undefined) : item;
 }
 
 /** Continuing a stopped task starts a new turn with a fresh checklist, so the
