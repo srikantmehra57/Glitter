@@ -396,6 +396,8 @@ test('D3.7.2: Settings and the CLI normalize the same fixture identically', () =
     harnessFallbacks: [' a/b ', 'a/b', 7, 'b'.repeat(201), 'c/d'],
     protectedPaths: ['.env', ' .env ', 'bad\u0001path', '/absolute'],
     harnessLimits: { maxSteps: 12, approvalTtlMs: 'bad', retryElapsedMs: 999_999 },
+    outputStyles: [{ name: ' Concise ', instructions: ' Keep answers short. ' }, { name: 'concise', instructions: 'A duplicate name is dropped.' }, { name: '', instructions: 'Unnamed is dropped.' }, { name: 'Long', instructions: 'x'.repeat(4001) }],
+    outputStyleId: 'CONCISE',
   };
   const shared = normalizeSettingsPolicy(fixture);
   const desktop = settingsFields(fixture);
@@ -405,6 +407,10 @@ test('D3.7.2: Settings and the CLI normalize the same fixture identically', () =
   assert.deepEqual(desktop.harnessDiagnostics, shared.diagnostics);
   assert.deepEqual(desktop.harnessFallbacks, shared.fallbacks);
   assert.deepEqual(desktop.harnessLimits, shared.limits);
+  assert.deepEqual(desktop.outputStyles, shared.outputStyles);
+  assert.equal(desktop.outputStyleId, shared.outputStyleId);
+  assert.deepEqual(shared.outputStyles, [{ name: 'Concise', instructions: 'Keep answers short.' }], 'output styles normalize once');
+  assert.equal(shared.outputStyleId, 'Concise', 'the chosen style matches case-insensitively');
   assert.deepEqual(desktop.protectedPaths, normalizeProtectedPaths(fixture.protectedPaths));
   assert.ok(shared.rules.length === 1 && shared.hooks.length === 1 && shared.fallbacks.length === 2, 'invalid and duplicate entries are dropped once');
 });

@@ -76,7 +76,7 @@ const replacements = {
     export const setMenuShortcuts=async(map)=>{(globalThis.menuShortcutCalls??=[]).push(map);};
     export const mockWorktree=(base)=>({grantId:'preview-worktree',path:'/preview/worktree',branch:'muse/preview',base:base||'main'});
     export const gitInit=async()=>({});
-    export const gitStage=async()=>({});export const gitCommit=async()=>({});
+    export const gitStage=async()=>({});export const gitCommit=async()=>({});export const gitAbortOperation=async()=>({});export const gitResolveConflict=async()=>({});
     export const trustPreview=async()=>({ skills: [], rules: null });
     export const setWorkspaceTrust=async()=>{};
     export const listWorkspaceFiles=async()=>[];

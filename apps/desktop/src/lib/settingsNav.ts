@@ -68,6 +68,7 @@ export const SETTINGS_SUBPAGES: Record<string, { tab: SettingsTab; title: string
   protected: { tab: "Permissions", title: "Protected files", description: "Edits to these always ask first, in every mode, and the agent’s commands can’t change them." },
   rules: { tab: "Permissions", title: "Allow & deny rules", description: "Skip the question for tools you trust, or refuse the ones you never want." },
   "lean-loop": { tab: "Agent", title: "Lean Loop", description: "One working style for every model: start from the goal, check the finished work once, and use the whole step budget.", place: "style" },
+  "output-styles": { tab: "Agent", title: "Output styles", description: "Named instructions added to every reply after Lean Loop, such as keeping answers short.", place: "style" },
   limits: { tab: "Agent", title: "Run limits", description: "How far a run goes before it hands back to you." },
   memory: { tab: "Agent", title: "Memory", description: "What the agent keeps between threads." },
   hooks: { tab: "Agent", title: "Hooks", description: "Run a command after a tool finishes, such as a formatter." },
@@ -111,6 +112,7 @@ export const SETTINGS_OUTLINE: Partial<Record<SettingsTab, readonly SettingsPlac
   ],
   Agent: [
     { id: "style", title: "Working style", section: "style" },
+    { id: "output-styles", title: "Output styles", page: "output-styles" },
     { id: "limits-group", title: "Spend cap", section: "limits" },
     { id: "limits", title: "Run limits", page: "limits" },
     { id: "memory", title: "Memory", page: "memory" },
@@ -221,6 +223,7 @@ export const SETTINGS_INDEX: readonly SettingsSearchEntry[] = [
   // Agent
   { id: "lean-loop", tab: "Agent", target: "lean-loop", title: "Lean Loop", keywords: "lean loop working style instructions system prompt reasoning verify double-check delegate sub-agent pace token budget all models providers" },
   { id: "lean-loop-effect", tab: "Agent", stack: ["lean-loop"], target: "lean-loop-effect", title: "Lean Loop effect", keywords: "lean loop effect impact measured compare with without steps tokens time" },
+  { id: "output-styles", tab: "Agent", stack: ["output-styles"], title: "Output styles", keywords: "output style styles concise brief verbose teaching tone reply format instructions" },
   { id: "spend-cap", tab: "Agent", title: "Spend cap per thread", keywords: "spend cap limit budget usd cost money dollars" },
   { id: "limits", tab: "Agent", stack: ["limits"], title: "Run limits", keywords: "limits run long unattended" },
   { id: "limit-steps", tab: "Agent", stack: ["limits"], target: "limit-steps", title: "Steps per turn", keywords: "run limits max steps round trips turn" },

@@ -118,7 +118,7 @@ export async function main(argv: string[]): Promise<number> {
       host.setHooks(next.hooks);
       host.setDiagnostics(next.diagnostics);
       host.setFallbacks(next.fallbacks);
-      host.setWorkingStyle({ leanLoop: next.leanLoop });
+      host.setWorkingStyle({ leanLoop: next.leanLoop, outputStyles: next.outputStyles, outputStyleId: next.outputStyleId });
     },
     applyWorkspaceRules: (root, rules) => reportProblems(host.setPermissionRules(rules, undefined, root).problems),
     notice: (message) => renderer.notice(message),

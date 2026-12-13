@@ -189,12 +189,14 @@ export function probePassed(store: ProbeStore, target: ProbeTarget): boolean {
   return findProbe(store, target)?.status === "passed";
 }
 
-/** Replace the record for this role and model; other models keep their results. */
+/** Newest probe records kept (D5.1): the store persists on disk, so its growth is bounded too. */
+export const PROBE_STORE_LIMIT = 256;
+
+/** Replace the record for this role and model; other models keep their results. Oldest records are dropped past the limit. */
 export function recordProbe(store: ProbeStore, result: ProbeResult): ProbeStore {
-  return {
-    version: 1,
-    results: [...store.results.filter((existing) => !sameTarget(existing, { role: result.role, providerId: result.providerId, modelId: result.modelId })), result],
-  };
+  const kept = [...store.results.filter((existing) => !sameTarget(existing, { role: result.role, providerId: result.providerId, modelId: result.modelId })), result];
+  kept.sort((a, b) => a.checkedAt - b.checkedAt);
+  return { version: 1, results: kept.slice(-PROBE_STORE_LIMIT) };
 }
 
 /**

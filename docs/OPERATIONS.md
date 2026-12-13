@@ -23,6 +23,40 @@ behavior from live provider behavior:
   actually observed. The repeatable live baseline is still tracked in
   [D1](REMEDIATION_PLAN.md#phase-d1--live-evidence-and-quality-baseline).
 
+## Composer features shipped in D4.19/D4.24
+
+- **Dictation** (Settings → General → Composer → Dictation, on by default):
+  the microphone button appears only where the webview offers speech
+  recognition; where it does not, no button is shown. Turning the setting
+  off hides it everywhere. Audio never goes to a model provider. First use
+  prompts for macOS microphone and speech-recognition permission (the
+  packaged app declares both usage strings); denying either leaves the
+  composer usable, the button simply starts nothing.
+- **Suggested next prompt**: after a turn completes, one dismissible chip
+  offers the natural follow-up. It is derived locally from the finished
+  turn — no extra model call, no spend — and clicking only fills the draft.
+  It is never sent or queued for you; dismiss it per turn.
+- **Status line** (Settings → General → Composer → Status line): chosen
+  known fields (model, context use, branch, thread cost, run limits) shown
+  in the composer's status row. A field with no value yet shows a dash —
+  that is a placeholder, not an error. No command is run for it.
+- **Output styles** (Settings → Agent → Output styles, plus the per-thread
+  picker in the composer): named instructions added to every prompt after
+  Lean Loop and before the project's `AGENTS.md`. A style shapes the reply
+  only; it cannot change permissions, protected files, or Plan mode. If a
+  style stops applying, Settings shows the sync error and a retry.
+
+## Merge conflicts in the Changes dock (D4.23)
+
+A conflicted merge, rebase, cherry-pick, or revert shows the operation name
+and its conflicted files at the top of Changes. Open a file to pick
+ours/theirs/both per conflict hunk; a fully resolved file is staged for you.
+"Resolve with the agent" fills the composer with the conflicted paths (it
+never sends). Abort (confirmed first) runs git's own abort and restores the
+pre-operation state. Commits are refused while conflict markers remain, so
+a refusal never leaves a half-resolved index. Bisect is reported but has no
+abort here.
+
 ## Recover a stopped session
 
 1. If the agent stops or live updates disconnect, select the thread again.

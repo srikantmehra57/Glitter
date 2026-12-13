@@ -12,6 +12,7 @@ import { normalizeHarnessLimits } from "./harnessLimits";
 import { normalizeHarnessHooks } from "./harnessHooks";
 import { normalizeHarnessDiagnostics } from "./harnessDiagnostics";
 import { normalizeHarnessFallbacks } from "./harnessFallbacks";
+import { normalizeOutputStyleId, normalizeOutputStyles } from "./outputStyles";
 import { composeLineComments, LINE_COMMENT_LIMIT, type LineComment } from "./lineComments";
 import { rememberCommand } from "./palette";
 import { menuAccelerators } from "./shortcuts";
@@ -20,7 +21,7 @@ import { stepZoom } from "./zoom";
 import { asLedger, compact, EMPTY_LEDGER, recordTurn, turnEntry, type UsageLedger } from "./usageLedger";
 import { formatCost, usageSpendUsd } from "./cost";
 import { persistableDrafts, rememberPrompt, NewerSessionMemoryError, SessionMemoryPersistence, SESSION_MEMORY_VERSION, type Draft, type SessionMemory, type ThreadMeta } from "./sessionMemory";
-import { bridge, catalogInstall, catalogList, catalogRemove, githubInstall, libraryCheckUpdates, libraryList, libraryRemove, librarySetEnabled, marketplaceAdd, marketplaceAvatars, marketplaceRefresh, marketplaceRemove, gitCommit, gitDiscardAll, gitDiscardFiles, gitDiscardHunk, gitGraph as readGitGraph, gitInit, gitReview, gitBranches, gitPull, gitPullRequest, gitPush, gitSnapshot, gitStage, gitSwitch, gitWorktreeCreate, gitWorktreeHandoff, gitWorktreeRemove, turnSnapshots, restoreTurnSnapshot, rewindSnapshotStep, listSessionsNative, listWorkspaceFiles, listProviderModels, mcpOAuthDisconnect, mcpOAuthStatus as readMcpOAuthStatus, modelLibraryList, modelLibraryPut, modelLibraryRemove, MOCK_FILES, mockThreads, mockWorkspaceFile, mockWorktree, openUrl, providerKeysGet, readWorkspaceFile, onBridgeEvent, onWindowCloseRequested, persistStoreDocument, preserveLegacyMuseKey, pickFolder, readDroppedPaths, removeGrant, repairStoreDocument, setInterfaceZoom, setWindowAppearance, setMenuShortcuts, setWorkspaceTrust, trustPreview, verifyGrants, type BridgeEventPayloads } from "./bridge";
+import { bridge, catalogInstall, catalogList, catalogRemove, githubInstall, libraryCheckUpdates, libraryList, libraryRemove, librarySetEnabled, marketplaceAdd, marketplaceAvatars, marketplaceRefresh, marketplaceRemove, gitCommit, gitAbortOperation, gitResolveConflict, gitDiscardAll, gitDiscardFiles, gitDiscardHunk, gitGraph as readGitGraph, gitInit, gitReview, gitBranches, gitPull, gitPullRequest, gitPush, gitSnapshot, gitStage, gitSwitch, gitWorktreeCreate, gitWorktreeHandoff, gitWorktreeRemove, turnSnapshots, restoreTurnSnapshot, rewindSnapshotStep, listSessionsNative, listWorkspaceFiles, listProviderModels, mcpOAuthDisconnect, mcpOAuthStatus as readMcpOAuthStatus, modelLibraryList, modelLibraryPut, modelLibraryRemove, MOCK_FILES, mockThreads, mockWorkspaceFile, mockWorktree, openUrl, providerKeysGet, readWorkspaceFile, onBridgeEvent, onWindowCloseRequested, persistStoreDocument, preserveLegacyMuseKey, pickFolder, readDroppedPaths, removeGrant, repairStoreDocument, setInterfaceZoom, setWindowAppearance, setMenuShortcuts, setWorkspaceTrust, trustPreview, verifyGrants, type BridgeEventPayloads } from "./bridge";
 import { MOCK_AGENTS, MOCK_GIT, MOCK_GIT_GRAPH, mockGitReview } from "./mock";
 import { isCustomProviderId, KEYED_PROVIDER_IDS, withChatGptProvider, type ProviderStatus } from "./providers";
 import { clampTier, modelFor, tiersFor } from "./effort";
@@ -325,6 +326,8 @@ function switchDraft(state: AppStore, workspaceId: string | null, sessionId: str
   return { drafts, selectedWorkspaceId: workspaceId, selectedSessionId: sessionId, composer: drafts[target]?.text ?? "", images: drafts[target]?.images ?? [], contextRefs: drafts[target]?.refs ?? [] };
 }
 
+type WorkspaceDetails = Partial<Pick<Workspace, "name" | "icon" | "status">>;
+
 type AppStore = Settings & {
   ready: boolean;
   /**
@@ -573,8 +576,13 @@ type AppStore = Settings & {
   applyHarnessWorkingStyle: (force?: boolean) => Promise<void>;
   refreshDetection: () => Promise<void>;
   startHost: (restart?: boolean) => Promise<void>;
-  chooseProject: () => Promise<void>;
-  addWorkspace: (path: string, grantId?: string | null) => Promise<void>;
+  /** With a `workspaceId` the dialog edits that workspace; without one it opens a new folder. */
+  workspaceDialog: { picking: boolean; error?: string; workspaceId?: string } | null;
+  setWorkspaceDialogOpen: (open: boolean, workspaceId?: string) => void;
+  pickWorkspaceFolder: (details?: WorkspaceDetails) => Promise<void>;
+  addWorkspace: (path: string, grantId?: string | null, details?: WorkspaceDetails) => Promise<void>;
+  /** Replace a workspace's display settings. A blank name returns to the folder's; an absent status clears it. */
+  updateWorkspace: (id: string, details: WorkspaceDetails) => Promise<void>;
   removeWorkspace: (id: string) => void;
   renameThread: (sessionId: string, title: string) => void;
   /** Set thread fields only the app keeps (handoff provenance, suggestion decisions) and save them with the thread list. */
@@ -684,6 +692,10 @@ type AppStore = Settings & {
   discardAllGit: () => Promise<void>;
   stageGitFiles: (paths: string[], stage: boolean) => Promise<void>;
   commitGit: (message: string, includeUnstaged?: boolean) => Promise<void>;
+  /** Abort the in-progress merge/rebase/cherry-pick/revert in the active workspace. */
+  abortGitOperation: () => Promise<void>;
+  /** Resolve one conflict hunk of a conflicted file in the active workspace. */
+  resolveGitConflict: (path: string, hunk: number, choice: "ours" | "theirs" | "both") => Promise<void>;
   /** Diff line comments not yet sent, per thread (or per workspace draft). Saved with session memory. */
   lineComments: Record<string, LineComment[]>;
   addLineComment: (comment: Omit<LineComment, "id">) => void;
@@ -1086,7 +1098,7 @@ async function reconcileGrants(workspaces: Workspace[]): Promise<{ workspaces: W
   const next = workspaces.map((workspace) => {
     if (!workspace.grantId) return workspace;
     const verdict = byId.get(workspace.grantId);
-    if (verdict?.ok) return verdict.path && verdict.path !== workspace.path ? { ...workspace, path: verdict.path, name: workspaceName(verdict.path) } : workspace;
+    if (verdict?.ok) return verdict.path && verdict.path !== workspace.path ? { ...workspace, path: verdict.path } : workspace;
     dropped += 1;
     return { ...workspace, grantId: null };
   });
@@ -1426,6 +1438,7 @@ async function applyThreadConfig(get: () => AppStore, set: (patch: Partial<AppSt
       }
       if (patch.effort !== undefined) applied = (await bridge<{ agentConfig?: AgentSessionConfig }>("setSessionOption", { agentId, sessionId, option: "effort", value: patch.effort })).agentConfig ?? applied;
       if (patch.mode !== undefined) applied = (await bridge<{ agentConfig?: AgentSessionConfig }>("setSessionOption", { agentId, sessionId, option: "mode", value: patch.mode })).agentConfig ?? applied;
+      if (patch.outputStyleId !== undefined) applied = (await bridge<{ agentConfig?: AgentSessionConfig }>("setSessionOption", { agentId, sessionId, option: "outputStyle", value: patch.outputStyleId ?? "" })).agentConfig ?? applied;
     }
     // The Harness enforces the app's permission modes itself.
     if (patch.approvalMode !== undefined) patch = { ...patch, approvalMode: (await bridge<{ effectiveMode?: { mode: SessionConfig["approvalMode"] } }>("setApprovalMode", { agentId, sessionId, mode: approvalModeForAgent(agentId, patch.approvalMode) })).effectiveMode?.mode ?? approvalModeForAgent(agentId, patch.approvalMode) };
@@ -1713,7 +1726,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const hooksUpdate = "harnessHooks" in patch ? get().applyHarnessHooks(true) : null;
     const diagnosticsUpdate = "harnessDiagnostics" in patch ? get().applyHarnessDiagnostics(true) : null;
     const fallbacksUpdate = "harnessFallbacks" in patch ? get().applyHarnessFallbacks(true) : null;
-    const workingStyleUpdate = "leanLoop" in patch ? get().applyHarnessWorkingStyle(true) : null;
+    const workingStyleUpdate = "leanLoop" in patch || "outputStyles" in patch || "outputStyleId" in patch ? get().applyHarnessWorkingStyle(true) : null;
     const settings = settingsFields(get());
     applyTheme(settings);
     // A failed write must not reject into a `void` call site (which would leave
@@ -1898,12 +1911,14 @@ export const useAppStore = create<AppStore>((set, get) => ({
         for (;;) {
           const generation = harnessRulesGeneration;
           const leanLoop = get().leanLoop !== false;
-          const signature = String(leanLoop);
+          const outputStyles = normalizeOutputStyles(get().outputStyles);
+          const outputStyleId = normalizeOutputStyleId(get().outputStyleId, outputStyles);
+          const signature = JSON.stringify({ leanLoop, outputStyles, outputStyleId: outputStyleId ?? null });
           if (harnessWorkingStyleApplied === signature) return;
-          await bridge("harnessWorkingStyle", { agentId: "harness", leanLoop });
+          await bridge("harnessWorkingStyle", { agentId: "harness", leanLoop, outputStyles, outputStyleId });
           if (generation !== harnessRulesGeneration) throw new Error("The agent connection restarted while applying the working style.");
           harnessWorkingStyleApplied = signature;
-          if (String(get().leanLoop !== false) !== signature) continue;
+          if (JSON.stringify({ leanLoop: get().leanLoop !== false, outputStyles: normalizeOutputStyles(get().outputStyles), outputStyleId: normalizeOutputStyleId(get().outputStyleId, normalizeOutputStyles(get().outputStyles)) ?? null }) !== signature) continue;
           set({ harnessWorkingStyleError: null });
           return;
         }
@@ -2025,17 +2040,25 @@ export const useAppStore = create<AppStore>((set, get) => ({
     }
   },
 
-  chooseProject: async () => {
+  workspaceDialog: null,
+  setWorkspaceDialogOpen: (open, workspaceId) => set({ workspaceDialog: open ? { picking: false, workspaceId } : null }),
+  pickWorkspaceFolder: async (details) => {
+    if (get().workspaceDialog?.picking) return;
+    if (get().workspaceDialog) set({ workspaceDialog: { picking: true } });
     try {
-      set({ error: null });
       const picked = await pickFolder();
-      if (!picked) return;
-      await get().addWorkspace(picked.path, picked.grantId);
+      if (!picked) {
+        if (get().workspaceDialog) set({ workspaceDialog: { picking: false } });
+        return;
+      }
+      set({ workspaceDialog: null, error: null });
+      await get().addWorkspace(picked.path, picked.grantId, details);
       // A grant that never reached the keyring dies with the process; say so
       // now rather than letting the folder go ungranted at the next launch.
       if (picked.warning) set({ error: `Access to this folder could not be saved: ${picked.warning}` });
-    } catch (error) {
-      set({ error: describeError("Could not open the folder", error) });
+    } catch (cause) {
+      const error = describeError("Could not open the folder", cause);
+      set(get().workspaceDialog ? { workspaceDialog: { picking: false, error } } : { error });
     }
   },
 
@@ -2134,42 +2157,47 @@ export const useAppStore = create<AppStore>((set, get) => ({
     await applyThreadConfig(get, set, thread, patch);
   },
 
-  addWorkspace: async (path, grantId = null) => {
+  addWorkspace: async (path, grantId = null, details = {}) => {
     const norm = (value: string) => value.replace(/[/\\]+$/, "");
-    const existing = get().workspaces.find((item) => norm(item.path) === norm(path));
-    // Re-opening an ungranted folder re-attaches its native grant in place.
-    if (existing) {
-      if (grantId && (existing.grantId !== grantId || existing.path !== path)) {
-        set({ workspaces: get().workspaces.map((item) => item.id === existing.id ? { ...item, path, name: workspaceName(path), grantId } : item) });
-        await get().save();
-        await mirrorWorkspaceTrust(get().workspaces);
-      }
-      await get().selectWorkspace(existing.id);
-      return;
-    }
+    let existing = get().workspaces.find((item) => norm(item.path) === norm(path));
     // Stored path may be non-canonical where the picked one is canonical
     // (symlinked parents, /tmp aliases): ask native whether the picked grant
     // covers an existing ungranted entry, and merge instead of duplicating.
-    if (grantId && isTauri()) {
+    if (!existing && grantId && isTauri()) {
       const candidates = get().workspaces.filter((item) => !item.grantId);
       if (candidates.length) {
         try {
           const verdicts = await verifyGrants(candidates.map((item) => ({ id: grantId, path: item.path })));
-          const hit = candidates[verdicts.findIndex((verdict) => verdict.ok)];
-          if (hit) {
-            set({ workspaces: get().workspaces.map((item) => item.id === hit.id ? { ...item, path, name: workspaceName(path), grantId } : item) });
-            await get().save();
-            await mirrorWorkspaceTrust(get().workspaces);
-            await get().selectWorkspace(hit.id);
-            return;
-          }
+          existing = candidates[verdicts.findIndex((verdict) => verdict.ok)];
         } catch { /* fall through to a fresh entry */ }
       }
     }
-    const workspace: Workspace = { id: uid(), path, name: workspaceName(path), grantId };
+    // A picker can reopen an existing folder. Only explicit choices replace its
+    // display settings, including when a lost grant is restored via an alias.
+    const name = details.name?.trim() || existing?.name || workspaceName(path);
+    const icon = details.icon ?? existing?.icon;
+    const status = details.status ?? existing?.status;
+    if (existing) {
+      const regrant = grantId && (existing.grantId !== grantId || existing.path !== path);
+      if (regrant || name !== existing.name || icon !== existing.icon || status !== existing.status) {
+        const updated = { ...existing, name, icon, status, ...(regrant ? { path, grantId } : {}) };
+        set({ workspaces: get().workspaces.map((item) => item.id === updated.id ? updated : item) });
+        await get().save();
+        if (regrant) await mirrorWorkspaceTrust(get().workspaces);
+      }
+      await get().selectWorkspace(existing.id);
+      return;
+    }
+    const workspace: Workspace = { id: uid(), path, name, icon, status, grantId };
     set({ workspaces: [...get().workspaces, workspace] });
     await get().save();
     await get().selectWorkspace(workspace.id);
+  },
+
+  updateWorkspace: async (id, { name, icon, status }) => {
+    if (!get().workspaces.some((item) => item.id === id)) return;
+    set({ workspaces: get().workspaces.map((item) => item.id === id ? { ...item, name: name?.trim() || workspaceName(item.path), icon, status } : item) });
+    await get().save();
   },
 
   removeWorkspace: (id) => {
@@ -3913,6 +3941,23 @@ export const useAppStore = create<AppStore>((set, get) => ({
     await runGitMutation(workspace, selectionVersion, () => gitStage(workspace.grantId ?? "preview", paths, stage));
   },
 
+  resolveGitConflict: async (path, hunk, choice) => {
+    const workspace = activeWorkspace(get());
+    if (!workspace || (!workspace.grantId && isTauri())) throw new Error(UNGRANTED_ERROR);
+    await runGitMutation(workspace, selectionVersion, () => gitResolveConflict(workspace.grantId ?? "preview", path, hunk, choice));
+  },
+
+  abortGitOperation: async () => {
+    const state = get();
+    const workspace = activeWorkspace(state);
+    if (state.preview && state.git) {
+      set({ git: { ...state.git, conflicted: [], operation: undefined, dirty: state.git.files.length > 0 } });
+      return;
+    }
+    if (!workspace || (!workspace.grantId && isTauri())) throw new Error(UNGRANTED_ERROR);
+    await runGitMutation(workspace, selectionVersion, () => gitAbortOperation(workspace.grantId ?? "preview"));
+  },
+
   commitGit: async (message, includeUnstaged = false) => {
     const state = get();
     const workspace = activeWorkspace(state);
@@ -4694,7 +4739,8 @@ export function bindBridgeEvents() {
     const maybeNotify = (sessionId: string, title: string, detail?: string) => {
       const state = useAppStore.getState();
       const thread = state.threads.find((thread) => thread.sessionId === sessionId);
-      const body = [detail, thread?.title, thread ? workspaceName(thread.workspacePath) : ""].filter(Boolean).join(" · ") || "Glitter";
+      const workspace = thread && state.workspaces.find((item) => item.path === thread.workspacePath);
+      const body = [detail, thread?.title, workspace?.name ?? (thread && workspaceName(thread.workspacePath))].filter(Boolean).join(" · ") || "Glitter";
       const focused = typeof document !== "undefined" && typeof document.hasFocus === "function" ? document.hasFocus() : true;
       if (shouldNotify({ enabled: state.notifications !== false, focused, selected: sessionId === state.selectedSessionId, preview: state.preview })) void notify(title, body);
     };
@@ -5215,6 +5261,7 @@ function agentConfigPatch(config?: AgentSessionConfig): Partial<SessionConfig> {
     ...(config.effort ? { effort: config.effort } : {}),
     ...(config.mode ? { mode: config.mode } : {}),
     ...("orchestrator" in config ? { orchestrator: config.orchestrator ?? null } : {}),
+    ...("outputStyleId" in config ? { outputStyleId: config.outputStyleId ?? null } : {}),
   };
 }
 

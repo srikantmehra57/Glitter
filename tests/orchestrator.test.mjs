@@ -789,6 +789,19 @@ test('probe runs record pass, failure and executor errors', async () => {
   assert.deepEqual(router.capabilities, []);
 });
 
+test('D5.1: the probe store stays bounded, keeping the newest records', () => {
+  let store = createProbeStore();
+  for (let index = 0; index < 400; index += 1) {
+    store = recordProbe(store, {
+      role: 'builder', providerId: 'deepseek', modelId: `model-${index}`,
+      probeVersion: PROBE_VERSION, status: 'passed', detail: 'ok', capabilities: [], checkedAt: index,
+    });
+  }
+  assert.ok(store.results.length <= 256, `probe store bounded: ${store.results.length} <= 256`);
+  assert.equal(findProbe(store, { role: 'builder', providerId: 'deepseek', modelId: 'model-399' })?.checkedAt, 399, 'the newest record is kept');
+  assert.equal(findProbe(store, { role: 'builder', providerId: 'deepseek', modelId: 'model-0' }), undefined, 'the oldest record was evicted');
+});
+
 test('probe cache invalidates on model or probe version changes', () => {
   const roles = {
     lead: { providerId: 'anthropic', modelId: 'opus' },

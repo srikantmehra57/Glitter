@@ -1,6 +1,6 @@
 import { memo, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { Archive, Bug, Columns2, Ellipsis, ChartColumn, ChevronRight, ChevronsUpDown, Copy, Download, ExternalLink, FileText, Folder, FolderOpen, GitBranch, GitFork, Keyboard, LoaderCircle, LogOut, Mail, MailOpen, MessagesSquare, Palette, Pencil, Pin, PinOff, RotateCcw, Settings, ShieldCheck, Trash2, X } from "lucide-react";
+import { Archive, Bug, Columns2, Ellipsis, ChartColumn, ChevronRight, ChevronsUpDown, Copy, Download, ExternalLink, FileText, FolderOpen, GitBranch, GitFork, Keyboard, LoaderCircle, LogOut, Mail, MailOpen, MessagesSquare, Palette, Pencil, Pin, PinOff, RotateCcw, Settings, ShieldCheck, Trash2, X } from "lucide-react";
 import { ComposeGlyph, HandoffGlyph, MeasureGlyph, PlusGlyph, SearchGlyph, SidebarGlyph, SettingsGlyph } from "./Glyph";
 import { formatTokens, isMacPlatform, needsAttention, relativeTime, threadMatches, worktreeRemovalNote } from "../lib/format";
 import { openPath } from "../lib/bridge";
@@ -16,6 +16,8 @@ import { EXIT_FAST_MS, usePresence } from "../lib/presence";
 const SIDEBAR_EXIT_MS = 240;
 import { sidebarWidthBounds, sidebarWidthFor, subscribeResize } from "../lib/reviewLayout";
 import { Collapse } from "./Presence";
+import { WorkspaceIcon } from "./WorkspaceIcon";
+import { WorkspaceStatusMark } from "./WorkspaceStatus";
 import { totalsSince } from "../lib/usageLedger";
 import { AGENT_LABELS, EDITOR_LABELS, type AgentId, type EditorChoice, type SettingsTab, type Thread, type Workspace } from "../lib/types";
 
@@ -441,10 +443,10 @@ function SidebarResize() {
   );
 }
 
-type WorkspaceAction = "finder" | "editor" | "copy" | "trust" | "regrant" | "remove";
+type WorkspaceAction = "edit" | "finder" | "editor" | "copy" | "trust" | "regrant" | "remove";
 
 /**
- * A workspace's ⋯ menu: opening the folder, copying its path, trust, and
+ * A workspace's ⋯ menu: its name, icon and status, opening the folder, copying its path, trust, and
  * removal. Removal lives here rather than as a bare button on the row, where it
  * sat one slip away from New thread.
  */
@@ -468,6 +470,7 @@ function WorkspaceMenu({ workspace, editor, closing, onClose, onPick }: {
   const granted = Boolean(workspace.grantId);
   return (
     <div ref={ref} className={`menu workspace-menu${up ? " up" : ""}${closing ? " closing" : ""}`} role="menu" aria-label={`Actions for ${workspace.name}`} onKeyDown={(event) => menuKeys(event, onClose)}>
+      <button type="button" role="menuitem" onClick={() => onPick("edit")}><Pencil size={13} />Edit workspace…</button>
       {granted ? <>
         <button type="button" role="menuitem" onClick={() => onPick("finder")}><FolderOpen size={13} />{isMacPlatform() ? "Show in Finder" : "Open folder"}</button>
         {editor !== "default" ? <button type="button" role="menuitem" onClick={() => onPick("editor")}><ExternalLink size={13} />Open in {EDITOR_LABELS[editor]}</button> : null}
@@ -509,7 +512,8 @@ export function Sidebar({ onOpenThreads }: { onOpenThreads?: () => void } = {}) 
     setThreadSearchOpen: state.setThreadSearchOpen,
     selectWorkspace: state.selectWorkspace,
     selectNextAttentionThread: state.selectNextAttentionThread,
-    chooseProject: state.chooseProject,
+    setWorkspaceDialogOpen: state.setWorkspaceDialogOpen,
+    pickWorkspaceFolder: state.pickWorkspaceFolder,
     removeWorkspace: state.removeWorkspace,
     openTrustDialog: state.openTrustDialog,
     setSidebarCollapsed: state.setSidebarCollapsed,
@@ -763,11 +767,17 @@ export function Sidebar({ onOpenThreads }: { onOpenThreads?: () => void } = {}) 
   };
   const workspaceAction = (item: Workspace, action: WorkspaceAction) => {
     setWsMenu(null);
+    if (action === "edit") {
+      // The dialog hands focus back to what held it, and the menu item is about to go.
+      document.getElementById(`workspace-more-${item.id}`)?.focus();
+      s.setWorkspaceDialogOpen(true, item.id);
+      return;
+    }
     if (action === "remove") {
       void s.confirm({ title: `Remove ${item.name} from the sidebar?`, body: `Running turns in this workspace will be stopped.${useAppStore.getState().threads.some((thread) => thread.worktree && thread.workspacePath === item.path) ? " Its worktrees are removed too, except any with uncommitted changes, which stay on disk." : ""}`, confirmLabel: "Remove", danger: true }).then((ok) => { if (ok) s.removeWorkspace(item.id); });
       return;
     }
-    if (action === "regrant") { void s.chooseProject(); return; }
+    if (action === "regrant") { void s.pickWorkspaceFolder(); return; }
     if (action === "trust") { void s.openTrustDialog(item.id); return; }
     if (action === "copy") { void navigator.clipboard?.writeText(item.path); return; }
     const editor = action === "editor" ? s.editor ?? "default" : "default";
@@ -825,7 +835,7 @@ export function Sidebar({ onOpenThreads }: { onOpenThreads?: () => void } = {}) 
         {railPop.mounted ? (
           <div className={`sidebar-rail-more${railPop.closing ? " closing" : ""}`} aria-hidden={railPop.closing || undefined} inert={railPop.closing}>
             <button className="icon-btn" aria-label="New thread" data-tooltip={`New thread  ${shortcutText("new-thread")}`} disabled={s.starting || !workspace} onClick={newThread}><ComposeGlyph size={16} /></button>
-            <button className="icon-btn" aria-label="Open workspace" data-tooltip={`Open workspace  ${shortcutText("open-workspace")}`} onClick={() => void s.chooseProject()}><PlusGlyph size={16} /></button>
+            <button className="icon-btn" aria-label="Open workspace" data-tooltip={`Open workspace  ${shortcutText("open-workspace")}`} onClick={() => s.setWorkspaceDialogOpen(true)}><PlusGlyph size={16} /></button>
             <button className="icon-btn" aria-label="Settings" data-tooltip={`Settings  ${shortcutText("settings")}`} onClick={() => openSettings()}><SettingsGlyph size={16} /></button>
             <SidebarUsage />
           </div>
@@ -886,7 +896,7 @@ export function Sidebar({ onOpenThreads }: { onOpenThreads?: () => void } = {}) 
         <span>Workspaces</span>
         <span className="section-actions">
           {archivedCount ? <button className="icon-btn small" aria-label={`Archived threads (${archivedCount})`} data-tooltip="Archived threads" onClick={() => s.setSettingsOpen(true, "General", ["archived"])}><Archive size={13} /></button> : null}
-          <button className="icon-btn small" aria-label="Open workspace" data-tooltip={`Open workspace  ${shortcutText("open-workspace")}`} data-tooltip-align="end" onClick={() => void s.chooseProject()}><PlusGlyph size={14} /></button>
+          <button className="icon-btn small" aria-label="Open workspace" data-tooltip={`Open workspace  ${shortcutText("open-workspace")}`} data-tooltip-align="end" onClick={() => s.setWorkspaceDialogOpen(true)}><PlusGlyph size={14} /></button>
         </span>
       </div>
 
@@ -895,7 +905,7 @@ export function Sidebar({ onOpenThreads }: { onOpenThreads?: () => void } = {}) 
           waiting on you or still running. A search opens every folder with a match. */}
       <div className="scroll thread-scroll">
         {!s.workspaces.length ? (
-          <button className="tree-empty" onClick={() => void s.chooseProject()}>
+          <button className="tree-empty" onClick={() => s.setWorkspaceDialogOpen(true)}>
             <FolderOpen size={15} />
             <span>Open a workspace</span>
           </button>
@@ -922,9 +932,9 @@ export function Sidebar({ onOpenThreads }: { onOpenThreads?: () => void } = {}) 
           return (
             <div key={item.id} className={`workspace-group${active ? " active" : ""}`}>
               <div className={`workspace-row${active ? " active" : ""}${menuShown ? " menu-open" : ""}`}>
-                {/* The folder mark turns into the caret under the pointer. */}
+                {/* The workspace icon turns into the caret under the pointer. */}
                 <button className="workspace-toggle" aria-label={`${open ? "Collapse" : "Expand"} ${item.name}`} aria-expanded={open} onClick={toggle}>
-                  {open ? <FolderOpen size={15} className="ws-folder" aria-hidden="true" /> : <Folder size={15} className="ws-folder" aria-hidden="true" />}
+                  <WorkspaceIcon icon={item.icon} open={open} size={15} className="ws-folder" />
                   <ChevronRight size={14} className="ws-caret" aria-hidden="true" />
                 </button>
                 <button
@@ -937,6 +947,7 @@ export function Sidebar({ onOpenThreads }: { onOpenThreads?: () => void } = {}) 
                   }}
                 >
                   <span className="workspace-name">{item.name}</span>
+                  <WorkspaceStatusMark status={item.status} />
                   {open ? null
                     : flag?.attention ? <span className="thread-status attention" role="img" aria-label="A thread needs your attention" title="A thread needs your attention" />
                     : flag?.running ? <span className="thread-status running" role="img" aria-label="A thread is running" title="A thread is running" />
@@ -963,7 +974,7 @@ export function Sidebar({ onOpenThreads }: { onOpenThreads?: () => void } = {}) 
               <Collapse open={open} animate={revealed === item.id}>{() => (
                 <div className="workspace-threads">
                   {!item.grantId ? (
-                    <button type="button" className="workspace-regrant" onClick={() => void s.chooseProject()}>Glitter lost access to this folder. Choose it again…</button>
+                    <button type="button" className="workspace-regrant" onClick={() => void s.pickWorkspaceFolder()}>Glitter lost access to this folder. Choose it again…</button>
                   ) : null}
                   {visible.length ? (
                     <div className="thread-list" role="list" aria-label={`Threads in ${item.name}`}>

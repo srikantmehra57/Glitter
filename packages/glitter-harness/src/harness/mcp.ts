@@ -1940,8 +1940,25 @@ export class McpManager {
   private readonly generations = new Map<string, Generation>();
   private readonly syncing = new Map<string, Promise<void>>();
   private readonly refreshing = new Set<string>();
-  /** `tools/list_changed` notices that arrived before the session's generation existed. */
+  /**
+   * `tools/list_changed` notices that arrived before the session's generation
+   * existed. Bounded oldest-first (D5.1): a notice for a session that never
+   * gets a generation would otherwise accumulate for the host's lifetime;
+   * dropping the oldest only delays a catalog refresh, which the next real
+   * notice or turn re-reads anyway.
+   */
   private readonly earlyNotices = new Set<string>();
+  private static readonly EARLY_NOTICE_LIMIT = 256;
+
+  private rememberEarlyNotice(key: string): void {
+    this.earlyNotices.delete(key);
+    this.earlyNotices.add(key);
+    while (this.earlyNotices.size > McpManager.EARLY_NOTICE_LIMIT) {
+      const oldest = this.earlyNotices.values().next().value;
+      if (oldest === undefined) break;
+      this.earlyNotices.delete(oldest);
+    }
+  }
   // (list_changed notices before a server connects are moot: nothing lists
   // its tools until the first search connects it and reads them fresh.)
   private readonly errors = new Map<string, string>();
@@ -2168,9 +2185,9 @@ export class McpManager {
     const generation = this.generations.get(sessionId);
     const key = `${sessionId}\u0000${serverName}`;
     if (this.refreshing.has(key)) return;
-    if (!generation) { this.earlyNotices.add(key); return; }
+    if (!generation) { this.rememberEarlyNotice(key); return; }
     const connection = generation.servers.find((row) => row.config.name === serverName);
-    if (!connection || generation.retired) { this.earlyNotices.add(key); return; }
+    if (!connection || generation.retired) { this.rememberEarlyNotice(key); return; }
     this.refreshing.add(key);
     try {
       const skippedTools: string[] = [];

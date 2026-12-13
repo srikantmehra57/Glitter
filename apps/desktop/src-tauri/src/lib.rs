@@ -59,9 +59,13 @@ fn append_audit_line(path: &Path, line: &str) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|err| format!("Could not create audit directory: {err}"))?;
     }
+    // Bound the composed line as the app log bounds its detail (D5.1 log
+    // growth): the caller interpolates renderer-supplied ids, so one line
+    // can never push the file arbitrarily past the rotation limit.
+    let line: String = line.chars().take(8_192).collect();
     // Control characters (tabs included) become spaces, as in append_log_line:
     // the audit log is TSV, and a renderer-chosen id must not forge columns.
-    let safe = redact_log_detail(line)
+    let safe = redact_log_detail(&line)
         .replace(['\n', '\r', '\t'], " ")
         .chars()
         .map(|ch| {
@@ -601,6 +605,14 @@ pub struct GitSnapshot {
     pub files: Vec<GitFile>,
     pub diff: String,
     pub truncated: bool,
+    /// Repo-relative paths with unresolved merge conflicts (porcelain XY
+    /// contains `U`, or is `AA`/`DD`). Empty outside a conflicted operation.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub conflicted: Vec<String>,
+    /// The in-progress operation git named: `merge`, `rebase`, `cherry-pick`,
+    /// `revert`, or `bisect`. Absent when no operation is in progress.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub operation: Option<String>,
 }
 
 impl GitSnapshot {
@@ -614,6 +626,8 @@ impl GitSnapshot {
             files: Vec::new(),
             diff: String::new(),
             truncated: false,
+            conflicted: Vec::new(),
+            operation: None,
         }
     }
 }
@@ -2321,18 +2335,47 @@ fn git_snapshot_for(cwd: &Path) -> Result<GitSnapshot, String> {
     if truncated {
         diff.push_str("\n…truncated");
     }
+    let conflicted: Vec<String> = files
+        .iter()
+        .filter(|file| file.status.contains('U') || file.status == "AA" || file.status == "DD")
+        .map(|file| file.path.clone())
+        .collect();
+    let operation = git_operation(cwd);
     Ok(GitSnapshot {
         repository: true,
         dirty: !files.is_empty(),
         files,
         diff,
         truncated,
+        conflicted,
+        operation,
         branch: if branch.is_empty() {
             "HEAD".into()
         } else {
             branch
         },
     })
+}
+
+/// Name the in-progress sequencer/merge operation, if any, by asking git for
+/// the state directory rather than guessing paths. Read-only; an unreadable
+/// state dir simply reports no operation.
+fn git_operation(cwd: &Path) -> Option<String> {
+    let git_dir = run_git_read(cwd, &["rev-parse", "--git-dir"]).ok()?;
+    let dir = cwd.join(git_dir.trim());
+    for (name, marker) in [
+        ("merge", "MERGE_HEAD"),
+        ("rebase", "rebase-merge"),
+        ("rebase", "rebase-apply"),
+        ("cherry-pick", "CHERRY_PICK_HEAD"),
+        ("revert", "REVERT_HEAD"),
+        ("bisect", "BISECT_LOG"),
+    ] {
+        if dir.join(marker).exists() {
+            return Some(name.to_string());
+        }
+    }
+    None
 }
 
 fn append_untracked_previews(cwd: &Path, files: &mut [GitFile], diff: &mut String, truncated: &mut bool) {
@@ -3335,13 +3378,197 @@ async fn git_commit(state: State<'_, AppState>, grant_id: String, message: Strin
     .await
 }
 
+#[tauri::command]
+async fn git_resolve_conflict(state: State<'_, AppState>, grant_id: String, path: String, hunk: u32, choice: String) -> Result<GitSnapshot, String> {
+    let cwd = grant_root(&state, &grant_id)?;
+    blocking(move || {
+        let _write = git_write_lock();
+        record_workspace_mutation(&cwd);
+        let snapshot = git_resolve_conflict_at(&cwd, &path, hunk, &choice)?;
+        native_log("info", "git.resolve_conflict", &format!("git resolve-conflict {path}#{hunk} ({choice}) in grant {}", grant_tag(&grant_id)));
+        Ok(snapshot)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn git_abort_operation(state: State<'_, AppState>, grant_id: String) -> Result<GitSnapshot, String> {
+    let cwd = grant_root(&state, &grant_id)?;
+    blocking(move || {
+        let _write = git_write_lock();
+        record_workspace_mutation(&cwd);
+        let snapshot = git_abort_operation_at(&cwd)?;
+        native_log("info", "git.abort_operation", &format!("git abort in grant {}", grant_tag(&grant_id)));
+        Ok(snapshot)
+    })
+    .await
+}
+
+/// Whether `text` carries a live conflict marker (`<<<<<<<` … `>>>>>>>` or
+/// `|||||||`) at a line start. Diff3's `|||||||` base section only counts
+/// inside a hunk, so a lone one outside `<<<<<<<`…`>>>>>>>` is left alone.
+fn has_conflict_markers(text: &str) -> bool {
+    let mut depth = 0usize;
+    for line in text.lines() {
+        if line.starts_with("<<<<<<<") {
+            depth += 1;
+        } else if line.starts_with(">>>>>>>") && depth > 0 {
+            depth -= 1;
+            if depth == 0 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn git_commit_at(cwd: &Path, message: &str, include_unstaged: bool) -> Result<GitSnapshot, String> {
+    // D4.23: never commit while conflict markers remain — in the staged
+    // content git would record, or in the worktree files about to be staged.
+    // The check runs before any `add`, so a refusal leaves the index untouched.
+    let snapshot = git_snapshot_for(cwd).unwrap_or_else(|_| GitSnapshot::plain());
+    if snapshot.operation.is_some() && !snapshot.conflicted.is_empty() {
+        return Err("This commit has unresolved merge conflicts. Resolve the conflicted files first, then stage and commit.".into());
+    }
+    let staged = run_git_read(cwd, &["diff", "--cached", "--", "."]).unwrap_or_default();
+    if has_conflict_markers(&staged) {
+        return Err("This commit still contains conflict markers. Resolve the conflicted files first, then stage and commit.".into());
+    }
     if include_unstaged {
         // Unlike `commit -a`, this includes new files. The literal cwd pathspec
         // confines staging to the granted subtree and still honors .gitignore.
+        let worktree = run_git_read(cwd, &["diff", "HEAD", "--", "."]).unwrap_or_default();
+        if has_conflict_markers(&worktree) {
+            return Err("Uncommitted changes still contain conflict markers. Resolve the conflicted files first, then commit.".into());
+        }
         run_git(cwd, &["add", "--all", "--", "."])?;
     }
     run_git(cwd, &["commit", "-m", message])?;
+    git_snapshot_for(cwd)
+}
+
+/// Resolve one conflict hunk (`ours`, `theirs`, or `both`) in a worktree
+/// file by rewriting that hunk without its markers, then staging the file
+/// when it holds no markers anymore. The file is read and rewritten natively,
+/// bounded and grant-confined; an unparseable hunk fails before any write.
+pub fn git_resolve_conflict_at(cwd: &Path, path: &str, hunk: u32, choice: &str) -> Result<GitSnapshot, String> {
+    if !matches!(choice, "ours" | "theirs" | "both") {
+        return Err("Choose ours, theirs, or both.".into());
+    }
+    // Same confinement as `discard_path`, but canonicalizing both sides so a
+    // symlinked root (macOS /tmp → /private/tmp) does not false-refuse.
+    if path.is_empty() || path.len() > DISCARD_PATH_LEN || path.contains('\0') {
+        return Err("That file path is not valid for resolving conflicts.".into());
+    }
+    let candidate = Path::new(path);
+    if candidate.is_absolute() || candidate.components().any(|part| matches!(part, std::path::Component::ParentDir | std::path::Component::RootDir | std::path::Component::Prefix(_))) {
+        return Err("That file path is not valid for resolving conflicts.".into());
+    }
+    let rel = path.to_string();
+    let canonical_cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
+    let file = canonical_cwd.join(&rel);
+    let canonical_file = file.canonicalize().map_err(|_| "That conflicted file is no longer available.".to_string())?;
+    if !canonical_file.starts_with(&canonical_cwd) {
+        return Err("Resolving conflicts is limited to the current workspace.".into());
+    }
+    let bytes = std::fs::read(&file).map_err(|_| "That conflicted file is no longer available.".to_string())?;
+    if bytes.len() > 2_000_000 {
+        return Err("That file is too large to resolve here. Open it in the editor instead.".into());
+    }
+    let text = String::from_utf8(bytes).map_err(|_| "That file is not UTF-8 text, so it cannot be resolved here.".to_string())?;
+    let rewritten = resolve_conflict_hunk(&text, hunk, choice)
+        .ok_or_else(|| "That conflict hunk is no longer available. Refresh the diff and retry.".to_string())?;
+    std::fs::write(&file, rewritten.as_bytes()).map_err(|err| format!("Could not write {rel}: {err}"))?;
+    if !has_conflict_markers(&rewritten) {
+        // Fully resolved: stage it, so the conflict clears from the snapshot.
+        let scoped = format!(":(literal){rel}");
+        let _ = run_git(cwd, &["add", "--", scoped.as_str()]);
+    }
+    git_snapshot_for(cwd)
+}
+
+/// Rewrite the `hunk`-th `<<<<<<<`…`>>>>>>>` block keeping the chosen side(s).
+/// Returns None when the hunk index is out of range or the block is unterminated.
+fn resolve_conflict_hunk(text: &str, hunk: u32, choice: &str) -> Option<String> {
+    let mut out: Vec<&str> = Vec::new();
+    let mut seen = 0u32;
+    let mut lines = text.lines();
+    let trailing_newline = text.ends_with('\n');
+    while let Some(line) = lines.next() {
+        if !line.starts_with("<<<<<<<") {
+            out.push(line);
+            continue;
+        }
+        let mine = seen == hunk;
+        seen += 1;
+        let (mut ours, mut base, mut theirs) = (Vec::new(), Vec::new(), Vec::new());
+        let mut section = 0u32; // 0 ours, 1 base, 2 theirs
+        let mut closed = false;
+        while let Some(next) = lines.next() {
+            if next.starts_with("|||||||") && section == 0 {
+                section = 1;
+            } else if next.starts_with("=======") {
+                section = 2;
+            } else if next.starts_with(">>>>>>>") {
+                closed = true;
+                break;
+            } else if section == 0 {
+                ours.push(next);
+            } else if section == 1 {
+                base.push(next);
+            } else {
+                theirs.push(next);
+            }
+        }
+        if !closed {
+            return None;
+        }
+        if mine {
+            match choice {
+                "ours" => out.extend(ours),
+                "theirs" => out.extend(theirs),
+                _ => {
+                    out.extend(ours);
+                    out.extend(theirs);
+                }
+            }
+            let _ = &base;
+        } else {
+            // Re-emit untouched hunks verbatim, markers included.
+            out.push(line);
+            out.extend(ours);
+            if !base.is_empty() {
+                out.push("|||||||");
+                out.extend(base);
+            }
+            out.push("=======");
+            out.extend(theirs);
+            out.push(">>>>>>>");
+        }
+    }
+    if seen <= hunk {
+        return None;
+    }
+    let mut joined = out.join("\n");
+    if trailing_newline && !joined.is_empty() {
+        joined.push('\n');
+    }
+    Some(joined)
+}
+
+/// Abort the in-progress merge/rebase/cherry-pick/revert, returning the
+/// repository to its pre-operation state (git's own `--abort` semantics).
+/// Bisect is not abortable this way; it resets separately, so it is refused.
+pub fn git_abort_operation_at(cwd: &Path) -> Result<GitSnapshot, String> {
+    let operation = git_operation(cwd).unwrap_or_default();
+    let known = ["merge", "rebase", "cherry-pick", "revert"];
+    if !known.contains(&operation.as_str()) {
+        return Err("No merge, rebase, cherry-pick, or revert is in progress to abort.".into());
+    }
+    // `--abort` needs the operation's own spelling; rebase also accepts `merge`
+    // (interactive) and `apply`, which git maps from the state dir it finds.
+    let verb = if operation == "rebase" { "rebase" } else { &operation };
+    run_git(cwd, &[verb, "--abort"])?;
     git_snapshot_for(cwd)
 }
 
@@ -5276,6 +5503,8 @@ pub fn run() {
                 git_discard_hunk,
                 git_stage,
                 git_commit,
+                git_abort_operation,
+                git_resolve_conflict,
                 pick_folder,
                 save_output_text,
                 trust_preview,
@@ -6668,6 +6897,17 @@ mod tests {
     }
 
     #[test]
+    fn append_audit_line_bounds_a_single_line_past_the_rotation_limit() {
+        let dir = LogTestDir::new("audit-bound");
+        let path = dir.file("security-audit.log");
+        let huge = "x".repeat(4 * 1024 * 1024);
+        append_audit_line(&path, &huge).expect("append oversized audit line");
+        let contents = std::fs::read_to_string(&path).expect("read bounded audit log");
+        assert!(contents.len() <= 8_192 + 32, "one line is bounded: {} bytes", contents.len());
+        assert_eq!(contents.lines().count(), 1);
+    }
+
+    #[test]
     fn concurrent_app_log_writes_are_complete_tsv_lines() {
         let dir = LogTestDir::new("concurrent");
         let path = dir.file("glitter.log");
@@ -7267,6 +7507,82 @@ while :; do sleep 1; done
         assert!(!run_git(&dir, &["ls-tree", "-r", "--name-only", "HEAD"]).unwrap().lines().any(|path| path == "outside-loose.txt"));
         assert!(git_snapshot_for(&dir).unwrap().files.iter().any(|file| file.path == "outside-loose.txt" && file.status == "??"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn git_conflict_markers_are_refused_and_abort_restores_the_pre_merge_state() {
+        let (_state, _grant, dir) = fixture_repo("conflict-abort");
+        std::fs::write(dir.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+        commit_all(&dir, "base");
+        let default_branch = run_git(&dir, &["symbolic-ref", "--short", "HEAD"]).unwrap().trim().to_string();
+        run_git(&dir, &["checkout", "-q", "-b", "side"]).unwrap();
+        std::fs::write(dir.join("a.txt"), "one side\ntwo\nthree\n").unwrap();
+        commit_all(&dir, "side change");
+        run_git(&dir, &["checkout", "-q", &default_branch]).unwrap();
+        std::fs::write(dir.join("a.txt"), "one main\ntwo\nthree\n").unwrap();
+        commit_all(&dir, "main change");
+        // A conflicting merge exits non-zero; run_git surfaces that as Err.
+        assert!(run_git(&dir, &["merge", "side"]).is_err(), "the merge conflicts");
+        assert!(std::fs::read_to_string(dir.join("a.txt")).unwrap().contains("<<<<<<<"), "markers are in the worktree");
+
+        let snapshot = git_snapshot_for(&dir).expect("snapshot in conflict");
+        assert_eq!(snapshot.operation.as_deref(), Some("merge"));
+        assert_eq!(snapshot.conflicted, vec!["a.txt".to_string()]);
+
+        // Committing staged or including unstaged both refuse, index intact.
+        let refused = git_commit_at(&dir, "should not land", false).expect_err("marker commit refused");
+        assert!(refused.contains("conflict"), "refusal names the conflict: {refused}");
+        let refused_all = git_commit_at(&dir, "should not land", true).expect_err("marker commit-all refused");
+        assert!(refused_all.contains("conflict"), "refusal names the conflict: {refused_all}");
+
+        let restored = git_abort_operation_at(&dir).expect("abort");
+        assert!(restored.operation.is_none());
+        assert!(restored.conflicted.is_empty());
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "one main\ntwo\nthree\n");
+        assert!(git_abort_operation_at(&dir).is_err(), "nothing left to abort");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn git_resolve_conflict_rewrites_the_chosen_side_and_stages_when_clear() {
+        let (_state, _grant, dir) = fixture_repo("conflict-resolve");
+        std::fs::write(dir.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+        commit_all(&dir, "base");
+        let default_branch = run_git(&dir, &["symbolic-ref", "--short", "HEAD"]).unwrap().trim().to_string();
+        run_git(&dir, &["checkout", "-q", "-b", "side"]).unwrap();
+        std::fs::write(dir.join("a.txt"), "one side\ntwo\nthree\n").unwrap();
+        commit_all(&dir, "side change");
+        run_git(&dir, &["checkout", "-q", &default_branch]).unwrap();
+        std::fs::write(dir.join("a.txt"), "one main\ntwo\nthree\n").unwrap();
+        commit_all(&dir, "main change");
+        assert!(run_git(&dir, &["merge", "side"]).is_err(), "the merge conflicts");
+
+        assert!(git_resolve_conflict_at(&dir, "a.txt", 0, "sideways").is_err(), "unknown choice refused");
+        assert!(git_resolve_conflict_at(&dir, "a.txt", 9, "ours").is_err(), "missing hunk refused");
+
+        let resolved = git_resolve_conflict_at(&dir, "a.txt", 0, "ours").expect("resolve ours");
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "one main\ntwo\nthree\n");
+        assert!(resolved.conflicted.is_empty(), "a fully resolved file clears and stages");
+        assert_eq!(resolved.operation.as_deref(), Some("merge"), "the merge itself is still open");
+
+        // Undo-friendly: re-conflict by aborting, then take theirs + both on a fresh merge.
+        git_abort_operation_at(&dir).expect("abort");
+        assert!(run_git(&dir, &["merge", "side"]).is_err());
+        let both = git_resolve_conflict_at(&dir, "a.txt", 0, "both").expect("resolve both");
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "one main\none side\ntwo\nthree\n");
+        assert!(both.conflicted.is_empty());
+        git_abort_operation_at(&dir).expect("abort again");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn conflict_marker_scan_ignores_a_lone_base_section() {
+        assert!(has_conflict_markers("<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> side\n"));
+        assert!(has_conflict_markers("text\n<<<<<<< ours\nx\n||||||| base\ny\n=======\nz\n>>>>>>> theirs\n"));
+        assert!(!has_conflict_markers("plain text\nno markers here\n"));
+        assert!(!has_conflict_markers("||||||| base\nnot inside a hunk\n"));
+        assert!(!has_conflict_markers(">>>>>>> orphan closer\n=======\n"));
+        assert!(!has_conflict_markers("  <<<<<<< indented is not a marker\n"));
     }
 
     #[test]

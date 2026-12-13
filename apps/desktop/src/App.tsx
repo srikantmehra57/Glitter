@@ -13,6 +13,7 @@ import { Onboarding } from "./components/Onboarding";
 import { Presence } from "./components/Presence";
 import { SubagentModal } from "./components/SubagentModal";
 import { TrustModal } from "./components/TrustModal";
+import { WorkspaceDialog } from "./components/WorkspaceDialog";
 import { Sidebar } from "./components/Sidebar";
 import { ThreadView } from "./components/ThreadView";
 import { openPicker } from "./lib/commands";
@@ -61,7 +62,7 @@ function runShortcut(id: ShortcutId) {
     case "palette": state.setPaletteOpen(true); break;
     case "settings": state.setSettingsOpen(true); break;
     case "shortcuts": state.setSettingsOpen(true, "General", ["shortcuts"]); break;
-    case "open-workspace": void state.chooseProject(); break;
+    case "open-workspace": state.setWorkspaceDialogOpen(true); break;
     case "toggle-sidebar": state.setSidebarCollapsed(!state.sidebarCollapsed); break;
     case "toggle-changes":
       if (!state.dockOpen && (state.inspectorTab === "activity" || state.inspectorTab === "files")) state.setInspectorTab("changes");
@@ -218,6 +219,7 @@ export default function App() {
   const paletteOpen = useAppStore((s) => s.paletteOpen);
   const viewingChildAgent = useAppStore((s) => s.childSession);
   const trustDialog = useAppStore((s) => s.trustDialog);
+  const workspaceDialogOpen = useAppStore((s) => Boolean(s.workspaceDialog));
   const confirmDialog = useAppStore((s) => s.confirmDialog);
   const handoffOpen = usePromptCraft((c) => Boolean(c.handoff && !c.handoff.headless));
   const enterPreview = useAppStore((s) => s.enterPreview);
@@ -290,6 +292,7 @@ export default function App() {
         {/* Each dialog stays mounted for one exit after it closes, so it can animate out. */}
         <Presence open={settingsOpen}><Suspense fallback={null}><SettingsModal /></Suspense></Presence>
         <Presence open={Boolean(viewingChildAgent)}><SubagentModal /></Presence>
+        <Presence open={workspaceDialogOpen}><WorkspaceDialog /></Presence>
         <Presence open={Boolean(trustDialog)}><TrustModal /></Presence>
         <Presence open={handoffOpen}><HandoffDialog /></Presence>
         <Presence open={Boolean(confirmDialog)}><ConfirmDialog /></Presence>

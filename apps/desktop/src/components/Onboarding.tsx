@@ -22,7 +22,7 @@ export function Onboarding() {
     signInChatGpt: state.signInChatGpt,
     cancelChatGpt: state.cancelChatGpt,
     refreshDetection: state.refreshDetection,
-    chooseProject: state.chooseProject,
+    setWorkspaceDialogOpen: state.setWorkspaceDialogOpen,
     enterPreview: state.enterPreview,
     setSettingsOpen: state.setSettingsOpen,
   })));
@@ -66,7 +66,7 @@ export function Onboarding() {
       {browserPreview ? (
         <button className="primary" onClick={s.enterPreview}>Explore the interface</button>
       ) : needsProject ? (
-        <button className="primary" onClick={() => { setDismissed(true); void s.chooseProject(); }}>Open a workspace</button>
+        <button className="primary" onClick={() => { setDismissed(true); s.setWorkspaceDialogOpen(true); }}>Open a workspace</button>
       ) : (
         <>
           {s.chatGptStatus?.pending ? <button type="button" className="chip" disabled={s.chatGptBusy} onClick={() => void s.cancelChatGpt()}>Cancel sign-in</button>

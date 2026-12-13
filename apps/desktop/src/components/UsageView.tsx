@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ChartColumn, Check, ChevronRight, FolderGit2, RefreshCw, Trash2, X } from "lucide-react";
 import { builtInPrice, mergeModelCost } from "../../../../packages/glitter-harness/src/harness/pricing";
@@ -16,6 +16,7 @@ import { groupUsage, ledgerSlices, type UsageSlice } from "../lib/usageLedger";
 import { ChatGptUsageLink } from "./ChatGptPlan";
 import { SelectMenu } from "./SelectMenu";
 import { UsageActivity, usageAmount, type UsageMetric } from "./UsageActivity";
+import { WorkspaceIcon } from "./WorkspaceIcon";
 
 const RANGES: { id: TelemetryRange; label: string }[] = [
   { id: 7, label: "7 days" },
@@ -94,11 +95,13 @@ function Trajectory({
   turns,
   slots,
   modelSlots,
+  workspaceLabel,
   emptyText,
 }: {
   turns: UsageSlice[];
   slots: Map<string, number>;
   modelSlots: Map<string, number>;
+  workspaceLabel: (path: string) => string;
   emptyText: string;
 }) {
   return (
@@ -113,13 +116,13 @@ function Trajectory({
             let offsetCursor = 0;
 
             return (
-              <li key={`${slice.threadId ?? "turn"}:${slice.at}`}>
+              <li key={slice.key ?? `${slice.threadId ?? "turn"}:${slice.at}`}>
                 <details>
                   <summary>
                     <i className="usage-swatch" data-slot={slots.get(slice.providerId) ?? 0} aria-hidden="true" />
                     <ChevronRight size={13} className="usage-call-chevron" aria-hidden="true" />
                     <strong>{modelLabel(slice.modelId)}</strong>
-                    {slice.workspace ? <span className="usage-call-ws">{workspaceLabelFor(slice.workspace)}</span> : null}
+                    {slice.workspace ? <span className="usage-call-ws">{workspaceLabel(slice.workspace)}</span> : null}
                     <span className="usage-call-when">{at.toLocaleDateString([], { month: "short", day: "numeric" })} · {at.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</span>
                     <span className="usage-call-sum">{plural(calls.length, "call")} · {formatCount(tokensOf(slice))} tokens · {formatDuration(slice.durationMs)}</span>
                   </summary>
@@ -172,12 +175,13 @@ function Trajectory({
 
 type Breakdown = "models" | "workspaces";
 
-function UsageBreakdown({ modelBase, workspaceBase, metric, customs, labels, modelFilter, workspaceFilter, onModel, onWorkspace }: {
+function UsageBreakdown({ modelBase, workspaceBase, metric, customs, labels, workspaceLabel, modelFilter, workspaceFilter, onModel, onWorkspace }: {
   modelBase: UsageSlice[];
   workspaceBase: UsageSlice[];
   metric: UsageMetric;
   customs: ReturnType<typeof customProviders>;
   labels: ReadonlyMap<string, string>;
+  workspaceLabel: (path: string) => string;
   modelFilter: string | null;
   workspaceFilter: string | null;
   onModel: (key: string | null) => void;
@@ -215,7 +219,7 @@ function UsageBreakdown({ modelBase, workspaceBase, metric, customs, labels, mod
           {rows.map((group) => {
             const id = group.id;
             const [providerId, modelId] = byWorkspace ? ["", ""] : JSON.parse(id) as [string, string];
-            const name = byWorkspace ? workspaceLabelFor(id) : labels.get(modelId) ?? modelLabel(modelId);
+            const name = byWorkspace ? workspaceLabel(id) : labels.get(modelId) ?? modelLabel(modelId);
             const filtered = byWorkspace ? workspaceFilter === id : modelFilter === id;
             const amount = count(group);
             const share = amount / total * 100;
@@ -295,6 +299,7 @@ function PlanUsage() {
 
 export function UsageView({ embedded = false, actionsHost }: { embedded?: boolean; actionsHost?: HTMLElement | null } = {}) {
   const stored = useAppStore((state) => state.usageLedger);
+  const workspaces = useAppStore((state) => state.workspaces);
   const catalog = useAppStore((state) => state.models);
   const hasChatGptAccount = useAppStore((state) => Boolean(state.chatGptStatus?.accounts.length));
   const trajectoryThreadId = useAppStore((state) => state.trajectoryThreadId);
@@ -341,9 +346,12 @@ export function UsageView({ embedded = false, actionsHost }: { embedded?: boolea
   const spend = useMemo(() => summarizeWindowSpend(slices, catalog), [slices, catalog]);
   const labels = useMemo(() => new Map(catalog.map((model) => [model.modelId, model.displayLabel || modelLabel(model.modelId)])), [catalog]);
   const customs = useMemo(() => customProviders(providerStatus ?? []), [providerStatus]);
+  // The ledger stays keyed by folder, even after a workspace leaves the sidebar.
+  const byPath = useMemo(() => new Map(workspaces.map((workspace) => [workspace.path, workspace])), [workspaces]);
+  const workspaceLabel = useCallback((path: string) => byPath.get(path)?.name ?? workspaceLabelFor(path), [byPath]);
   const workspaceOptions = useMemo(() => [...new Set(rawSlices.flatMap((slice) => slice.workspace ? [slice.workspace] : []))]
-    .map((path) => ({ value: path, label: workspaceLabelFor(path), description: path }))
-    .sort((a, b) => a.label.localeCompare(b.label) || a.value.localeCompare(b.value)), [rawSlices]);
+    .map((path) => ({ value: path, label: workspaceLabel(path), description: path, icon: <WorkspaceIcon icon={byPath.get(path)?.icon} size={15} /> }))
+    .sort((a, b) => a.label.localeCompare(b.label) || a.value.localeCompare(b.value)), [rawSlices, byPath, workspaceLabel]);
 
   const trajectory = useMemo(() => (trajectoryThreadId ? rawSlices : slices)
     .filter((slice) => slice.calls?.length && (!trajectoryThreadId || slice.threadId === trajectoryThreadId))
@@ -405,8 +413,9 @@ export function UsageView({ embedded = false, actionsHost }: { embedded?: boolea
                 </button>
               ) : null}
               {workspaceOptions.length || workspaceScoped ? (
-                <SelectMenu id="usage-workspace" ariaLabel="Workspace" icon={<FolderGit2 size={13} aria-hidden="true" />}
-                  value={workspaceFilter ?? ""} placeholder={workspaceFilter ? workspaceLabelFor(workspaceFilter) : "All workspaces"}
+                <SelectMenu id="usage-workspace" ariaLabel="Workspace"
+                  icon={workspaceFilter ? <WorkspaceIcon icon={byPath.get(workspaceFilter)?.icon} size={13} /> : <FolderGit2 size={13} aria-hidden="true" />}
+                  value={workspaceFilter ?? ""} placeholder={workspaceFilter ? workspaceLabel(workspaceFilter) : "All workspaces"}
                   options={[
                     { value: "", label: "All workspaces" },
                     ...workspaceOptions,
@@ -437,7 +446,7 @@ export function UsageView({ embedded = false, actionsHost }: { embedded?: boolea
         )}
 
         {rangeSlices.length ? <UsageBreakdown modelBase={modelBase} workspaceBase={workspaceBase} metric={metric}
-          customs={customs} labels={labels} modelFilter={modelFilter} workspaceFilter={workspaceFilter}
+          customs={customs} labels={labels} workspaceLabel={workspaceLabel} modelFilter={modelFilter} workspaceFilter={workspaceFilter}
           onModel={setModelFilter} onWorkspace={setWorkspaceFilter} /> : null}
 
         {rawSlices.length || trajectoryThreadId ? (
@@ -448,7 +457,7 @@ export function UsageView({ embedded = false, actionsHost }: { embedded?: boolea
                 <span>Model calls for <strong>{trajectoryThreadTitle ?? "this thread"}</strong></span>
                 <button type="button" className="text-btn" onClick={clearTrajectory}>View all threads</button>
               </div> : null}
-              <Trajectory turns={trajectory} slots={slots} modelSlots={modelSlots}
+              <Trajectory turns={trajectory} slots={slots} modelSlots={modelSlots} workspaceLabel={workspaceLabel}
                 emptyText={trajectoryThreadId ? "No recent model calls are recorded for this thread." : "No recent model calls are recorded for this selection."} />
             </details>
           </section>

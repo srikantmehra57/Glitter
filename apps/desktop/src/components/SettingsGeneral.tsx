@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { Archive, ArchiveRestore, Bell, Clock, CodeXml, Keyboard, ListStart, Search, Slash, Trash2, X } from "lucide-react";
+import { Archive, ArchiveRestore, Bell, Clock, CodeXml, Keyboard, ListStart, Mic, Search, Slash, Trash2, X } from "lucide-react";
 import { customCommandProblem } from "../lib/composerText";
 import { modelFor } from "../lib/effort";
 import { describeError } from "../lib/errors";
 import { humanizeModelLabel, humanizeProvider, isMacPlatform, relativeTime, shortcutLabel, worktreeRemovalNote } from "../lib/format";
 import { FIXED_SHORTCUTS, REMAPPABLE, SHORTCUT_IDS, bindingFor, bindingProblem, chordLabel, chordOf, type ShortcutId, type ShortcutOverrides } from "../lib/shortcuts";
 import { currentWorkspace, useAppStore } from "../lib/store";
+import { STATUS_LINE_FIELDS, STATUS_LINE_FIELD_LABELS, normalizeStatusLineFields, type StatusLineField } from "../lib/statusLine";
 import { EDITOR_CHOICES, EDITOR_LABELS, type CustomCommand, type EditorChoice, type Model } from "../lib/types";
 import { AgentMark, ModelIcon } from "./AgentPicker";
 import { TerminalGlyph } from "./Glyph";
@@ -57,10 +58,24 @@ function GeneralRoot({ draft, edit, push }: Pick<SettingsPageProps, "draft" | "e
 
     <Group title="Composer" dataSection="composer">
       <SwitchRow setting="suggestions" icon={<ListStart size={16} />} label="Starter suggestions" help="Suggests prompts from file names, the branch and thread titles. Uses your provider, at most once a minute per workspace." checked={draft.suggestionsEnabled === true} onChange={(on) => edit({ suggestionsEnabled: on })} />
+      <SwitchRow setting="dictation" icon={<Mic size={16} />} label="Dictation" help="Shows the microphone button in the composer where the platform can listen. Audio stays on this Mac and never goes to a model provider." checked={draft.dictationEnabled !== false} onChange={(on) => edit({ dictationEnabled: on })} />
+      <StatusLineRows fields={draft.statusLineFields ?? []} onChange={(statusLineFields) => edit({ statusLineFields })} />
       {draft.suggestionsEnabled ? <SuggestionModelRow modelId={draft.suggestionsModelId} onChange={(suggestionsModelId) => edit({ suggestionsModelId })} /> : null}
       <NavRow setting="commands" icon={<Slash size={16} />} label="Slash commands" value={commands ? String(commands) : "None"} onClick={() => push("commands")} />
       <NavRow setting="shortcuts" icon={<Keyboard size={16} />} label="Keyboard shortcuts" value={remapped ? `${remapped} changed` : undefined} onClick={() => push("shortcuts")} />
     </Group>
+  </>;
+}
+
+/** One switch per status-line field, under a single heading row. */
+function StatusLineRows({ fields, onChange }: { fields: StatusLineField[]; onChange: (fields: StatusLineField[]) => void }) {
+  const enabled = normalizeStatusLineFields(fields);
+  const toggle = (field: StatusLineField, on: boolean) => onChange(normalizeStatusLineFields(on ? [...enabled, field] : enabled.filter((kept) => kept !== field)));
+  return <>
+    <Row setting="status-line" icon={<ListStart size={16} />} label="Status line" help="Known fields shown in the composer's status row. A field with no value yet shows a dash.">
+      <span className="settings-hint">{enabled.length ? `${enabled.length} shown` : "Hidden"}</span>
+    </Row>
+    {STATUS_LINE_FIELDS.map((field) => <SwitchRow key={field} setting={`status-line-${field}`} label={STATUS_LINE_FIELD_LABELS[field]} checked={enabled.includes(field)} onChange={(on) => toggle(field, on)} />)}
   </>;
 }
 

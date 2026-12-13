@@ -206,6 +206,46 @@ export function normalizeHarnessDiagnostics(value: unknown): DiagnosticsSettings
   return { enabled: source.enabled, rules };
 }
 
+/** Mirrors `OUTPUT_STYLE_LIMIT`, `OUTPUT_STYLE_NAME_LENGTH` and `OUTPUT_STYLE_INSTRUCTIONS_LENGTH` in the native DTO and the host. */
+export const HARNESS_OUTPUT_STYLE_LIMIT = 12;
+export const HARNESS_OUTPUT_STYLE_NAME_LENGTH = 60;
+export const HARNESS_OUTPUT_STYLE_INSTRUCTIONS_LENGTH = 4_000;
+
+export type OutputStyle = { name: string; instructions: string };
+
+/** Why the native side or the host would refuse this output style, or null. Newlines and tabs are allowed in instructions. */
+export function outputStyleProblem(style: { name?: unknown; instructions?: unknown }): string | null {
+  const name = typeof style?.name === "string" ? style.name.trim() : "";
+  const instructions = typeof style?.instructions === "string" ? style.instructions.trim() : "";
+  if (!name) return "Name the output style.";
+  if (new TextEncoder().encode(name).length > HARNESS_OUTPUT_STYLE_NAME_LENGTH) return `A name is at most ${HARNESS_OUTPUT_STYLE_NAME_LENGTH} bytes.`;
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(name)) return "A name cannot contain control characters.";
+  if (!instructions) return "Write the instructions the style adds, such as \"Keep answers under 120 words.\"";
+  if (new TextEncoder().encode(instructions).length > HARNESS_OUTPUT_STYLE_INSTRUCTIONS_LENGTH) return `Instructions are at most ${HARNESS_OUTPUT_STYLE_INSTRUCTIONS_LENGTH} bytes.`;
+  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/.test(instructions)) return "Instructions cannot contain control characters.";
+  return null;
+}
+
+export function normalizeOutputStyles(value: unknown): OutputStyle[] {
+  if (!Array.isArray(value)) return [];
+  const out: OutputStyle[] = [];
+  for (const entry of value) {
+    const name = typeof entry?.name === "string" ? entry.name.trim() : "";
+    const instructions = typeof entry?.instructions === "string" ? entry.instructions.trim() : "";
+    if (outputStyleProblem({ name, instructions })) continue;
+    if (out.some((kept) => kept.name.toLowerCase() === name.toLowerCase())) continue;
+    out.push({ name, instructions });
+    if (out.length >= HARNESS_OUTPUT_STYLE_LIMIT) break;
+  }
+  return out;
+}
+
+export function normalizeOutputStyleId(value: unknown, styles: readonly OutputStyle[]): string | undefined {
+  if (typeof value !== "string" || !value.trim()) return undefined;
+  const wanted = value.trim().toLowerCase();
+  return styles.find((style) => style.name.toLowerCase() === wanted)?.name;
+}
+
 /** Mirrors `FALLBACKS_LIMIT` and `FALLBACK_MODEL_LIMIT` in the native DTO. */
 export const MAX_FALLBACK_MODELS = 5;
 export const FALLBACK_MODEL_LIMIT = 200;
@@ -235,6 +275,10 @@ export type SettingsPolicy = {
   fallbacks: string[];
   /** Lean Loop, the working style every model gets. On unless the settings turn it off. */
   leanLoop: boolean;
+  /** Named output styles; the chosen one's instructions join every prompt. */
+  outputStyles: OutputStyle[];
+  /** The chosen style's name, or undefined for none. */
+  outputStyleId?: string;
   /** Human-readable reasons an entry was dropped, for a reload notice. */
   skipped: string[];
 };
@@ -254,6 +298,7 @@ export function normalizeSettingsPolicy(raw: unknown): SettingsPolicy {
   const hooks = normalizeHarnessHooks(source.harnessHooks);
   const diagnostics = normalizeHarnessDiagnostics(source.harnessDiagnostics);
   const fallbacks = normalizeHarnessFallbacks(source.harnessFallbacks);
+  const outputStyles = normalizeOutputStyles(source.outputStyles);
   const savedScopes = source.workspaceHarnessRules && typeof source.workspaceHarnessRules === "object" && !Array.isArray(source.workspaceHarnessRules) ? Object.keys(source.workspaceHarnessRules).length : 0;
   return {
     rules,
@@ -264,6 +309,8 @@ export function normalizeSettingsPolicy(raw: unknown): SettingsPolicy {
     diagnostics,
     fallbacks,
     leanLoop: source.leanLoop !== false,
+    outputStyles,
+    outputStyleId: normalizeOutputStyleId(source.outputStyleId, outputStyles),
     skipped: [
       skipped(source.harnessRules, rules.length, "rule"),
       savedScopes > Object.keys(workspaceRules).length ? `${savedScopes - Object.keys(workspaceRules).length} workspace rule scope(s) skipped` : null,
@@ -271,6 +318,7 @@ export function normalizeSettingsPolicy(raw: unknown): SettingsPolicy {
       skipped(source.harnessHooks, hooks.length, "hook"),
       skipped(source.harnessDiagnostics && (source.harnessDiagnostics as Record<string, unknown>).enabled === true ? (source.harnessDiagnostics as Record<string, unknown>).rules : undefined, diagnostics.rules.length, "diagnostics rule"),
       skipped(source.harnessFallbacks, fallbacks.length, "fallback id"),
+      skipped(source.outputStyles, outputStyles.length, "output style"),
     ].filter((reason): reason is string => reason !== null),
   };
 }

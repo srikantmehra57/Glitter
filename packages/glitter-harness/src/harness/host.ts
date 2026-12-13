@@ -35,8 +35,8 @@ import { threadSuggestionsExtension } from "./threads.js";
 import { CACHE_WARM_MS, COMPACT_AT, COMPACTION_TIMEOUT_MS, SUMMARY_IN_THREAD, SUMMARY_SYSTEM, compactable, compactedHistory, lastUserContent, summaryCharLimit, summaryRequest } from "./compaction.js";
 import { compileRules, type CompiledRules, type PermissionRule } from "./permission/rules.js";
 import { compileProtectedPaths, DEFAULT_PROTECTED_PATHS, type ProtectedPaths } from "./permission/protected.js";
-import { HARNESS_DIAGNOSTIC_COMMAND_LENGTH, HARNESS_DIAGNOSTIC_EXTENSION_LENGTH, HARNESS_DIAGNOSTIC_EXTENSIONS_LIMIT, HARNESS_DIAGNOSTIC_RULES_LIMIT, HARNESS_HOOK_COMMAND_LENGTH, HARNESS_HOOK_LIMIT, HARNESS_HOOK_TOOL_LENGTH, HARNESS_LIMITS_BOUNDS, type DiagnosticRule, type DiagnosticsSettings, type UserHook } from "../settings-policy.js";
-export type { DiagnosticRule, DiagnosticsSettings, UserHook } from "../settings-policy.js";
+import { HARNESS_DIAGNOSTIC_COMMAND_LENGTH, HARNESS_DIAGNOSTIC_EXTENSION_LENGTH, HARNESS_DIAGNOSTIC_EXTENSIONS_LIMIT, HARNESS_DIAGNOSTIC_RULES_LIMIT, HARNESS_HOOK_COMMAND_LENGTH, HARNESS_HOOK_LIMIT, HARNESS_HOOK_TOOL_LENGTH, HARNESS_LIMITS_BOUNDS, HARNESS_OUTPUT_STYLE_INSTRUCTIONS_LENGTH, HARNESS_OUTPUT_STYLE_LIMIT, HARNESS_OUTPUT_STYLE_NAME_LENGTH, normalizeOutputStyles, type DiagnosticRule, type DiagnosticsSettings, type OutputStyle, type UserHook } from "../settings-policy.js";
+export type { DiagnosticRule, DiagnosticsSettings, OutputStyle, UserHook } from "../settings-policy.js";
 import { capabilityGaps, modelCapabilities } from "./capabilities.js";
 import { imageRequestProblem } from "./images.js";
 import { CONTEXT_WINDOW, ProviderError, interruptedOutput, isTransientProviderError, isTruncatedStop, parseContextLimit, requestOutputTokens, streamChat, truncatedToolResult, type AssistantMessage, type ChatMessage, type ChatRequest, type ContentPart, type ImagePart, type StreamEvent, type SystemPrompt, type ToolCall, type ToolSchema } from "./wire.js";
@@ -131,6 +131,13 @@ const MAX_STEPS = 80;
  */
 const MAX_EXTENDED_STEPS = 1_000;
 const RETRIES = 3;
+/**
+ * Waiting follow-ups a busy thread accepts (D5.1): enough for a short stack
+ * of corrections, bounded so a stuck turn cannot accumulate unbounded
+ * queued/steered requests — each may carry images — in memory.
+ */
+export const MAX_QUEUED_TURNS = 8;
+export const MAX_STEERING = 8;
 /** Retries stop once this much time has passed since the first attempt, even if attempts remain. */
 const RETRY_ELAPSED_MS = 120_000;
 
@@ -377,6 +384,7 @@ type Live = {
   question?: PendingQuestion;
   /** The context-shortening notice has been shown for this session; say it once. */
   contextNotified?: boolean;
+  /** Models whose output cap has already been told to the user, with the cap that was stated. Bounded with `effortRejected`. */
   outputCapsNoted?: Map<string, number>;
   mcpAuthorization: McpAuthorization;
   permissionWorkspaceRoot?: string;
@@ -392,9 +400,9 @@ type Live = {
   leadMessages: ChatMessage[];
   /** The current plan's fresh Builder session, kept across a user question. */
   builder?: BuilderSessionRecord;
-  /** Models that rejected the reasoning setting this session: later calls skip it instead of failing first. */
+  /** Models that rejected the reasoning setting this session: later calls skip it instead of failing first. Bounded (D5.1): one entry per distinct model a long thread tries. */
   effortRejected?: Set<string>;
-  /** Models whose missing capabilities have already been told to the user. */
+  /** Models whose missing capabilities have already been told to the user. Bounded with `effortRejected`. */
   capabilityNoted?: Set<string>;
   /** A manual compaction in progress; new sends are refused until it finishes. */
   compacting?: Promise<void>;
@@ -555,6 +563,9 @@ export class HarnessHost {
   private diagnostics: DiagnosticsSettings = { enabled: false, rules: [] };
   /** Lean Loop, the working style every model is given (Settings → Agent). On unless the user turns it off. */
   private leanLoop = true;
+  /** Named output styles (Settings → Agent); the chosen one's instructions join every prompt after Lean Loop. */
+  private outputStyles: readonly OutputStyle[] = [];
+  private outputStyleId: string | undefined;
   private sessions = new Map<string, Live>();
   private delegating = new Map<string, { parentId: string; controller: AbortController }>();
   private opening = new Set<string>();
@@ -572,8 +583,19 @@ export class HarnessHost {
   private libraryWrites: Promise<unknown> = Promise.resolve();
   /** The add-model dialog's scoped listings, keyed by provider; dropped when the credential set changes. */
   private suggestions: { key: string; at: number; models: Map<string, CatalogModel[]> } | null = null;
-  /** Windows the providers themselves stated in overflow rejections, keyed `providerId/model`. Host-lifetime memory, like the probes: a restart re-learns at the cost of one retry. */
+  /** Windows the providers themselves stated in overflow rejections, keyed `providerId/model`. Host-lifetime memory, like the probes: a restart re-learns at the cost of one retry. Bounded oldest-first (D5.1): a custom endpoint can mint unbounded distinct model ids. */
   private readonly learnedWindows = new Map<string, number>();
+  private static readonly LEARNED_WINDOW_LIMIT = 256;
+
+  private rememberWindow(key: string, window: number): void {
+    this.learnedWindows.delete(key);
+    this.learnedWindows.set(key, window);
+    while (this.learnedWindows.size > HarnessHost.LEARNED_WINDOW_LIMIT) {
+      const oldest = this.learnedWindows.keys().next().value;
+      if (oldest === undefined) break;
+      this.learnedWindows.delete(oldest);
+    }
+  }
   private learnedKey: string | null = null;
   /** Settings' role checks, kept for this host's lifetime. A failed check stays failed until a refresh. */
   private probes: ProbeStore = createProbeStore();
@@ -583,8 +605,36 @@ export class HarnessHost {
   private readonly shellStates = new Map<string, ShellState>();
   /** Ordered models tried after a manual thread's primary call fails transiently. */
   private fallbacks: string[] = [];
-  /** Read-tool capability per model; a failed check is cached for this host's lifetime. */
+  /** Read-tool capability per model; a failed check is cached for this host's lifetime. Bounded oldest-first (D5.1) like the learned windows. */
   private readonly readProbes = new Map<string, Promise<{ ok: boolean; detail: string }>>();
+  private static readonly READ_PROBE_LIMIT = 256;
+
+  /**
+   * Add a model id to a per-session notice set, evicting oldest-first past
+   * the cap (D5.1). Eviction only costs a repeated notice or one failed
+   * first attempt, never correctness.
+   */
+  private static readonly SESSION_MODEL_NOTICE_LIMIT = 256;
+
+  private rememberModelId(set: Set<string>, modelId: string): void {
+    set.delete(modelId);
+    set.add(modelId);
+    while (set.size > HarnessHost.SESSION_MODEL_NOTICE_LIMIT) {
+      const oldest = set.values().next().value;
+      if (oldest === undefined) break;
+      set.delete(oldest);
+    }
+  }
+
+  private rememberReadProbe(modelId: string, run: Promise<{ ok: boolean; detail: string }>): void {
+    this.readProbes.delete(modelId);
+    this.readProbes.set(modelId, run);
+    while (this.readProbes.size > HarnessHost.READ_PROBE_LIMIT) {
+      const oldest = this.readProbes.keys().next().value;
+      if (oldest === undefined) break;
+      this.readProbes.delete(oldest);
+    }
+  }
   private readonly emit: Emit;
   private readonly tuning: OrchestratorTuning;
   private readonly mcp: McpManager;
@@ -1068,6 +1118,7 @@ export class HarnessHost {
       modelId: live.meta.modelId,
       effort: live.meta.effort,
       mode: live.meta.mode ?? "build",
+      outputStyleId: live.meta.outputStyleId ?? null,
       modes: MODES,
       orchestrator: orchestrator
         ? { goal: orchestrator.goal, models: { lead: orchestrator.roles.lead, builder: orchestrator.roles.builder, small: orchestrator.roles.small, router: orchestrator.roles.router } }
@@ -1657,9 +1708,21 @@ export class HarnessHost {
   }
 
   /** Settings → Agent' working style. Takes effect from the next turn of every thread. */
-  setWorkingStyle(style: { leanLoop?: unknown }) {
+  setWorkingStyle(style: { leanLoop?: unknown; outputStyles?: unknown; outputStyleId?: unknown }) {
     this.leanLoop = style?.leanLoop !== false;
-    return { applied: true, leanLoop: this.leanLoop };
+    if (style && "outputStyles" in style) {
+      this.outputStyles = normalizeOutputStyles(style.outputStyles);
+      const wanted = typeof style.outputStyleId === "string" ? style.outputStyleId.trim().toLowerCase() : "";
+      this.outputStyleId = wanted ? this.outputStyles.find((entry) => entry.name.toLowerCase() === wanted)?.name : undefined;
+    }
+    return { applied: true, leanLoop: this.leanLoop, outputStyles: this.outputStyles.length, outputStyleId: this.outputStyleId ?? null };
+  }
+
+  /** The chosen output style's instructions, or "" when none is chosen. A per-thread choice wins over the app-wide one. */
+  private outputStylePrompt(live?: Live): string {
+    const wanted = live?.meta.outputStyleId ?? this.outputStyleId;
+    const chosen = wanted ? this.outputStyles.find((entry) => entry.name.toLowerCase() === wanted.toLowerCase()) : undefined;
+    return chosen ? `Output style (${chosen.name}):\n\n${chosen.instructions}` : "";
   }
 
   /** Settings → Agent' post-tool hooks. Replaces the set; invalid entries are dropped. */
@@ -1786,7 +1849,7 @@ export class HarnessHost {
           // The summary call bypasses callModel's overflow retry, so the stated
           // window is learned here too — otherwise the retry never fires.
           const stated = parseContextLimit(detail);
-          if (stated != null) this.learnedWindows.set(`${provider.id}/${model}`, stated);
+          if (stated != null) this.rememberWindow(`${provider.id}/${model}`, stated);
           const learned = this.windowFor(provider.id, model, listed?.contextLimit);
           if (!overflow || !learned || learned === window) throw error;
           compactSignal.throwIfAborted();
@@ -1921,6 +1984,14 @@ export class HarnessHost {
   async setOption(sessionId: string, option: string, value: string) {
     if (option === "effort") return this.setEffort(sessionId, value);
     if (option === "mode") return this.setMode(sessionId, value);
+    if (option === "outputStyle") {
+      const live = this.requireLive(sessionId);
+      // "" (or whitespace) clears the per-thread choice back to the app-wide one.
+      const wanted = value.trim().toLowerCase();
+      const chosen = wanted ? this.outputStyles.find((entry) => entry.name.toLowerCase() === wanted)?.name : undefined;
+      if (wanted && !chosen) throw new Error(`Unknown output style “${value.trim()}”. Available: ${this.outputStyles.map((entry) => entry.name).join(", ") || "none"}.`);
+      return this.changed(live, { outputStyleId: chosen });
+    }
     throw new Error(`${HARNESS_NAME} has no ${option} option.`);
   }
 
@@ -2078,7 +2149,7 @@ export class HarnessHost {
       if (!pres) continue;
       if (typeof pres.artifactPath === "string") addArtifact(pres.artifactPath);
       if (pres.kind === "diff" && typeof pres.path === "string" && item.status === "completed") addArtifact(pres.path);
-      else if ((pres.kind === "read" || pres.kind === "list" || pres.kind === "grep" || pres.kind === "web") && typeof pres.path === "string" && item.status === "completed") addEvidence(pres.path);
+      else if ((pres.kind === "read" || pres.kind === "list" || pres.kind === "grep" || pres.kind === "semantic" || pres.kind === "web") && typeof pres.path === "string" && item.status === "completed") addEvidence(pres.path);
       else if (pres.kind === "terminal" && typeof pres.command === "string") {
         const exit = typeof pres.exitCode === "number" ? pres.exitCode : item.status === "completed" ? 0 : 1;
         addEvidence(`${pres.command.replace(/\s+/g, " ").slice(0, 120)} (exit ${exit})`);
@@ -2464,12 +2535,16 @@ export class HarnessHost {
     if (live.prompting) {
       if (options.continueTask) throw new Error("Wait for this turn to end before continuing the task.");
       if (options.ifBusy === "queue") {
+        // Bounded admission (D5.1): a stuck turn must not accumulate
+        // unbounded follow-ups (each may carry images) in memory.
+        if (live.queue.length >= MAX_QUEUED_TURNS) throw new Error(`Too many queued messages (${MAX_QUEUED_TURNS}). Wait for one to run, or remove a queued message.`);
         const turnId = this.mintTurnId();
         live.queue.push({ turnId, ...request });
         return { turnId, disposition: "queued" as const };
       }
       if (options.ifBusy === "steer") {
         if (!text.trim() && !options.images?.length) throw new Error("A message is required to steer the turn.");
+        if (live.steering.length >= MAX_STEERING) throw new Error(`Too many steered messages (${MAX_STEERING}) waiting for the next step. Wait for the turn to reach it, then steer again.`);
         const itemId = `${live.turnId}:steer:${randomUUID().slice(0, 8)}`;
         const steering = { itemId, text, images: options.images };
         live.steering.push(steering);
@@ -2645,6 +2720,7 @@ export class HarnessHost {
       ...turn.prompt.stable,
       // Every model and provider, delegated runs and Orchestrator roles included, gets the same working style.
       leanLoop ? (live.meta.delegation ? leanLoopPrompt(this.limits.maxSubagentSteps ?? MAX_DELEGATED_STEPS) : leanLoopPrompt(this.limits.maxSteps ?? MAX_STEPS, true)) : "",
+      this.outputStylePrompt(live),
       "Paths are relative to the workspace root. Tools cannot reach outside it, and the shell cannot write outside it.",
       "The user may refuse a tool call; if so, adjust instead of retrying the same call. Never claim to have run or changed something you did not.",
       "Reply in concise Markdown. When you finish, summarise what changed and anything left to do.",
@@ -4620,7 +4696,7 @@ export class HarnessHost {
       const overflow = error instanceof ProviderError && (error.code === "CONTEXT_WINDOW_EXCEEDED" || (error.status === 400 && CONTEXT_WINDOW.test(detail)));
       if (!overflow) throw error;
       const stated = parseContextLimit(detail);
-      if (stated != null) this.learnedWindows.set(`${request.provider.id}/${model}`, stated);
+      if (stated != null) this.rememberWindow(`${request.provider.id}/${model}`, stated);
       // A streamed event may already have been shown or accounted for; never
       // replay it. A rejected request gets only one genuinely smaller retry.
       if (observed) throw error;
@@ -4846,7 +4922,7 @@ export class HarnessHost {
         if (effort && status === 400 && /thinking|reasoning|effort|budget/i.test(message)) {
           effort = undefined;
           // Remembered for the session, so each later step does not fail first.
-          (live.effortRejected ??= new Set()).add(modelId);
+          this.rememberModelId(live.effortRejected ??= new Set(), modelId);
           if (!live.muted) this.emit("agentNotice", { sessionId: live.meta.sessionId, level: "info", message: `${model} does not accept that effort level; continuing without it.` });
           continue;
         }
@@ -4861,7 +4937,7 @@ export class HarnessHost {
             // increase the requested output after a provider rejects it.
             const stated = parseContextLimit(message);
             if (stated != null) {
-              this.learnedWindows.set(`${provider.id}/${model}`, stated);
+              this.rememberWindow(`${provider.id}/${model}`, stated);
               provisional = false;
             }
             const previousOutput = outputTokens;
@@ -4916,14 +4992,21 @@ export class HarnessHost {
 
   private noteOutputCap(live: Live, modelId: string, listedOutput: number | null | undefined, outputTokens: number, provisional: boolean) {
     if (live.muted || listedOutput == null || outputTokens >= listedOutput || live.outputCapsNoted?.get(modelId) === outputTokens) return;
-    (live.outputCapsNoted ??= new Map()).set(modelId, outputTokens);
+    const noted = live.outputCapsNoted ??= new Map();
+    noted.delete(modelId);
+    noted.set(modelId, outputTokens);
+    while (noted.size > HarnessHost.SESSION_MODEL_NOTICE_LIMIT) {
+      const oldest = noted.keys().next().value;
+      if (oldest === undefined) break;
+      noted.delete(oldest);
+    }
     this.emit("agentNotice", { sessionId: live.meta.sessionId, level: "info", message: `${modelId} is limited to ${outputTokens.toLocaleString("en-US")} output tokens per call to leave room in ${provisional ? "the provisional context budget" : "its context window"}.` });
   }
 
   /** Say once what this model cannot do. The model id does not change. */
   private noteCapabilities(live: Live, modelId: string, model: string, providerId: string, window: number | null, listedReasoning?: boolean, listedEfforts?: readonly string[], listedImages?: boolean | null) {
     if (live.muted || live.capabilityNoted?.has(modelId)) return;
-    (live.capabilityNoted ??= new Set()).add(modelId);
+    this.rememberModelId(live.capabilityNoted ??= new Set(), modelId);
     const gaps = capabilityGaps(modelCapabilities({ providerId, model, listedContext: window, ...(listedReasoning !== undefined ? { listedReasoning } : {}), ...(listedEfforts ? { listedEfforts } : {}), ...(listedImages != null ? { listedImages } : {}) }));
     if (!gaps.length) return;
     const fallback = window == null ? ` A provisional ${UNKNOWN_CONTEXT_WINDOW.toLocaleString("en-US")}-token budget is used. Set the model's context window in Settings → Models if known.` : "";
@@ -5335,7 +5418,7 @@ export class HarnessHost {
     const cached = this.readProbes.get(modelId);
     if (cached) return cached;
     const run = this.runReadProbe(modelId, options.timeoutMs, options.signal);
-    this.readProbes.set(modelId, run);
+    this.rememberReadProbe(modelId, run);
     // Both outcomes are handled here: a failed probe is the caller's to report, and must not also be an unhandled rejection of this copy.
     void run.then(() => { if (options.signal?.aborted) this.readProbes.delete(modelId); }, () => { this.readProbes.delete(modelId); });
     return run;

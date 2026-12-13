@@ -361,6 +361,8 @@ export function totalsSince(ledger: UsageLedger, from: number, now = Date.now())
 
 /** One countable slice for the Usage view: a recent turn, or an older day's total. */
 export type UsageSlice = {
+  /** The turn's ledger key (`sessionId:turnId`); absent for rolled-up day totals. */
+  key?: string;
   at: number;
   /** Whole-day totals carry no time of day. */
   wholeDay: boolean;
@@ -387,7 +389,7 @@ export function ledgerSlices(ledger: UsageLedger): UsageSlice[] {
     ...ledger.days.map((day): UsageSlice => ({ at: dayStart(day.day), wholeDay: true, agentId: day.agentId, providerId: day.providerId, ...(day.modelId ? { modelId: day.modelId } : {}), inputTokens: day.inputTokens, cachedTokens: day.cachedTokens, outputTokens: day.outputTokens, turns: day.turns, estimatedTurns: day.estimatedTurns, durationMs: day.durationMs, tools: day.tools })),
     ...ledger.turns.map((turn): UsageSlice => {
       const ownCalls = calls.filter((call) => call.turnKey === turn.key);
-      return { at: turn.at, wholeDay: false, agentId: turn.agentId, providerId: turn.providerId, ...(turn.modelId ? { modelId: turn.modelId } : {}), ...(turn.effort ? { effort: turn.effort } : {}), inputTokens: turn.inputTokens, cachedTokens: turn.cachedTokens, outputTokens: turn.outputTokens, turns: 1, estimatedTurns: turn.estimated ? 1 : 0, durationMs: turn.durationMs, threadId: turn.threadId, workspace: turn.workspace, tools: turn.tools, ...(ownCalls.length ? { calls: ownCalls } : {}) };
+      return { key: turn.key, at: turn.at, wholeDay: false, agentId: turn.agentId, providerId: turn.providerId, ...(turn.modelId ? { modelId: turn.modelId } : {}), ...(turn.effort ? { effort: turn.effort } : {}), inputTokens: turn.inputTokens, cachedTokens: turn.cachedTokens, outputTokens: turn.outputTokens, turns: 1, estimatedTurns: turn.estimated ? 1 : 0, durationMs: turn.durationMs, threadId: turn.threadId, workspace: turn.workspace, tools: turn.tools, ...(ownCalls.length ? { calls: ownCalls } : {}) };
     }),
   ];
 }

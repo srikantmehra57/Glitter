@@ -147,6 +147,19 @@ describe("Markdown file links", () => {
 });
 
 
+describe("Markdown tables", () => {
+  it("wraps GFM tables in a keyboard-scrollable region", () => {
+    const { container } = render(
+      <Markdown>{"| Phase | Status |\n| --- | --- |\n| D1 Live evidence | **Open** |"}</Markdown>,
+    );
+    const region = screen.getByRole("region", { name: "Table" });
+    expect(region).toHaveClass("table-wrap");
+    expect(region).toHaveAttribute("tabindex", "0");
+    expect(container.querySelectorAll(".table-wrap th")).toHaveLength(2);
+    expect(container.querySelectorAll(".table-wrap td")).toHaveLength(2);
+  });
+});
+
 describe("Markdown while a reply is written", () => {
   it("fades in only the words past the fresh offset, and leaves settled text plain", () => {
     const { container, rerender } = render(<Markdown fresh={6}>{"Hello there **bold** friend"}</Markdown>);

@@ -6,7 +6,7 @@ import { useShallow } from "zustand/react/shallow";
 import { parseUnifiedDiff, reviewTarget, type DiffLine, type FileDiff } from "../lib/diff";
 import { DiffLines } from "./DiffLines";
 import { commentContext, commentTarget, type LineComment } from "../lib/lineComments";
-import { openPath, openUrl, saveOutputText } from "../lib/bridge";
+import { openPath, openUrl, readWorkspaceFile, saveOutputText } from "../lib/bridge";
 import { editedPaths } from "../lib/agent";
 import { humanizeGitStatus, isTauri } from "../lib/format";
 import { clampDockWidth, dockWidthBounds, sidebarWidthFor, subscribeResize } from "../lib/reviewLayout";
@@ -17,6 +17,9 @@ import { activeWorkspace, currentThread, currentWorkspace, inWorktree, useAppSto
 import { REVIEW_SCOPES, type GitFile, type ReviewScope } from "../lib/types";
 import { OverviewPanel } from "./OverviewPanel";
 import { CommitDialog, type CommitOperation, type CommitDialogRequest } from "./CommitDialog";
+import { ConflictPanel } from "./ConflictPanel";
+import { ConflictHunks } from "./ConflictHunks";
+import type { ConflictChoice } from "../lib/conflicts";
 import { GitGraphPanel } from "./GitGraphPanel";
 import { SelectMenu, type SelectMenuOption } from "./SelectMenu";
 
@@ -85,6 +88,9 @@ export function ReviewDock() {
     discardGitHunk: state.discardGitHunk,
     discardAllGit: state.discardAllGit,
     stageGitFiles: state.stageGitFiles,
+    abortGitOperation: state.abortGitOperation,
+    resolveGitConflict: state.resolveGitConflict,
+    setComposer: state.setComposer,
     lineComments: state.lineComments[state.selectedSessionId ? `thread:${state.selectedSessionId}` : `project:${state.selectedWorkspaceId}`] ?? NO_COMMENTS,
     addLineComment: state.addLineComment,
     removeLineComment: state.removeLineComment,
@@ -116,6 +122,8 @@ export function ReviewDock() {
   const [error, setError] = useState<string | null>(null);
   /** Which mutation is in flight, so its trigger disables against a double click. */
   const [busy, setBusy] = useState<string | null>(null);
+  /** The open conflicted file's text, for the per-hunk picker; null until read. */
+  const [conflictText, setConflictText] = useState<{ path: string; text: string } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [commitRequest, setCommitRequest] = useState<CommitDialogRequest | null>(null);
   const commitRequestId = useRef(0);
@@ -145,6 +153,21 @@ export function ReviewDock() {
   const activeTab = openFileTabs.find((tab) => tab.path === s.diffActive) ?? openFileTabs[0];
   const activeFile = activeTab?.diff;
   const activeEntry = activeTab?.entry;
+  const activeConflicted = Boolean(activeTab && (s.git?.conflicted ?? []).includes(activeTab.path));
+  // Read the open conflicted file so its hunks can be picked. A failed read
+  // (binary, oversized) simply leaves the hunk picker hidden.
+  const activePath: string | undefined = activeTab?.path;
+  const grantId = workspace?.grantId;
+  useEffect(() => {
+    if (!activeConflicted || !activePath || !grantId) { setConflictText(null); return; }
+    const path: string = activePath;
+    const grant: string = grantId;
+    let live = true;
+    readWorkspaceFile(grant, path)
+      .then((file) => { if (live && file.content != null) setConflictText({ path, text: file.content }); })
+      .catch(() => { if (live) setConflictText(null); });
+    return () => { live = false; };
+  }, [activeConflicted, activePath, workspace?.grantId, s.git?.diff]);
   const skippedReason = activeEntry?.previewSkipped ? SKIPPED_REASONS[activeEntry.previewSkipped] ?? "This file has no preview." : null;
   // Unified vs split is a preference; split only takes effect when the dock's
   // rendered width (not the saved value) has room for two columns.
@@ -492,6 +515,22 @@ export function ReviewDock() {
         {busy === "init" || s.gitLoading ? "Initializing…" : "Initialize repository"}
       </button>
     </div> : s.git && s.inspectorTab === "changes" ? <><div className="scroll">
+      {(s.git.conflicted?.length ?? 0) > 0 ? <ConflictPanel
+        operation={s.git.operation}
+        conflicted={s.git.conflicted ?? []}
+        busy={Boolean(busy)}
+        onOpen={openFile}
+        onAbort={() => void run("abort", "Could not abort the operation", async () => {
+          if (!(await s.confirm({ title: `Abort the ${s.git?.operation ?? "merge"}?`, body: "Git restores the repository to the state it was in before the operation started. Conflicted edits made since then are discarded.", confirmLabel: "Abort operation" }))) return;
+          await s.abortGitOperation();
+          setNotice("Operation aborted. The repository is back to its pre-operation state.");
+        })}
+        onHandToAgent={() => {
+          const files = s.git?.conflicted ?? [];
+          s.setComposer(`Resolve the merge conflicts in ${files.join(", ")}. For each conflicted file, choose the correct resolution (ours, theirs, or a blend), remove every conflict marker, and stage the file when it is resolved. Do not commit.`);
+          document.getElementById("prompt")?.focus();
+        }}
+      /> : null}
       {s.pullRequest?.unavailable ? <p className="review-note">{s.pullRequest.unavailable}</p> : null}
       {s.pullRequest?.url ? <p className="review-note pr-line">
         <GitPullRequest size={12} aria-hidden="true" />
@@ -524,6 +563,15 @@ export function ReviewDock() {
         <button role="tab" aria-selected={tab.path === activeTab?.path} title={tab.path} onClick={() => s.setActiveDiff(tab.path)}>{tab.path.split("/").pop()}</button>
         <button className="file-tab-close" aria-label={`Close ${tab.path}`} title="Close file" onClick={() => closeFile(tab.path)}><X size={11} /></button>
       </div>)}</div> : null}
+      {activeConflicted && activeTab && conflictText?.path === activeTab.path ? <ConflictHunks
+        path={activeTab.path}
+        text={conflictText.text}
+        busy={Boolean(busy)}
+        onResolve={(path, hunk, choice: ConflictChoice) => void run(`resolve:${path}#${hunk}`, "Could not resolve that conflict hunk", async () => {
+          await s.resolveGitConflict(path, hunk, choice);
+          setNotice(`Kept ${choice} for conflict ${hunk + 1} of ${path}.`);
+        })}
+      /> : null}
       <div className="diff" role="log" aria-label={scoped ? `${SCOPE_LABELS[s.reviewScope]} diff` : "Uncommitted diff"} aria-busy={reviewLoading}>
         {activeTab ? <div className="diff-toolbar"><span className="path" title={activeTab.path}>{activeTab.path.split("/").pop()}</span>
           {activeFile ? <div className="segmented diff-mode" role="group" aria-label="Diff layout">

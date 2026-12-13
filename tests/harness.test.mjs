@@ -14,6 +14,7 @@ export { HarnessHost, retryBudgetOpen } from ${JSON.stringify(resolve('packages/
 export { SessionStore, COMPACTION_RECORD_VERSION } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/store.ts'))};
 export { heldShells } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/shells.ts'))};
 export { BUILTIN_TOOLS, confine, editProblem, globRegex, runTool, scheduleToolCalls, encodeSegment, writeConfined } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/tools.ts'))};
+export { rankSemantic, repositoryMap, semanticDocument, tokenize } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/semantic.ts'))};
 export { ExtensionRegistry } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/registry.ts'))};
 export { parseScript } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/permission/shell.ts'))};
 export { isReadOnly } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/permission/classify.ts'))};
@@ -43,7 +44,7 @@ export { MemoryStore, memoryExtension, MAX_ENTRIES_PER_SCOPE, MAX_MEMORY_PROMPT_
 export { diagnostics } from ${JSON.stringify(resolve('packages/glitter-harness/src/redaction.ts'))};
 `);
 await build({ entryPoints: [join(temporary, 'entry.ts')], bundle: true, platform: 'node', format: 'esm', outfile, logLevel: 'silent' });
-const { heldShells, webExtension, htmlToText, searchProvider, fetchTool, isPrivateOrLocalAddress, isPrivateOrLocalHost, webUrl, anthropicReasoning, cacheHistory, claudeThinking, HarnessHost, SessionStore, BUILTIN_TOOLS, editProblem, ExtensionRegistry, parseScript, isReadOnly, assessCommand, covers, scopesFor, runGuards, decide, catalogPrompt, discoverSkills, parseFrontmatter, discoverAgents, agentCatalog, confine, globRegex, runTool, scheduleToolCalls, encodeSegment, writeConfined, repairHistory, interruptedOutput, classifyStreamError, parseRetryAfter, isTruncatedStop, retryBudgetOpen, effortTiers, nativeProviderCredentials, resolveProvider, classifyProviderFailure, McpManager, mcpExtension, createHash, diagnosticEvent, mcpConfigFingerprints, readMcpServers, readMcpConfig, addMcpServer, removeMcpServer, mcpToolName, mcpToolResult, mcpInputSchemaProblem, builtInPrice, mergeModelCost, safeToolIds, anthropicMessages, openAiMessages, responsesInput, UNKNOWN_CONTEXT_WINDOW, UNKNOWN_OUTPUT_TOKENS, budgetWindow, clipRecency, contextBudget, estimateRequestTokens, fitHistory, fitRequest, headTail, outputReserve, requestOutputTokens, skeleton, transcriptOf, summaryRequest, SUMMARY_SYSTEM, summaryCharLimit, COMPACTION_RECORD_VERSION, compileRules, parseRule, compileProtectedPaths, DEFAULT_PROTECTED_PATHS, APP_PROTECTED_PATHS, appProtectedPathProblem, protectedPathProblem, modelCapabilities, capabilityGaps, entryKey, normalizeEntry, normalizeLibrary, seedFromSessions, MemoryStore, memoryExtension, MAX_ENTRIES_PER_SCOPE, MAX_MEMORY_PROMPT_CHARS, diagnostics } = await import(pathToFileURL(outfile).href);
+const { heldShells, webExtension, htmlToText, searchProvider, fetchTool, isPrivateOrLocalAddress, isPrivateOrLocalHost, webUrl, anthropicReasoning, cacheHistory, claudeThinking, HarnessHost, SessionStore, BUILTIN_TOOLS, rankSemantic, repositoryMap, semanticDocument, tokenize, editProblem, ExtensionRegistry, parseScript, isReadOnly, assessCommand, covers, scopesFor, runGuards, decide, catalogPrompt, discoverSkills, parseFrontmatter, discoverAgents, agentCatalog, confine, globRegex, runTool, scheduleToolCalls, encodeSegment, writeConfined, repairHistory, interruptedOutput, classifyStreamError, parseRetryAfter, isTruncatedStop, retryBudgetOpen, effortTiers, nativeProviderCredentials, resolveProvider, classifyProviderFailure, McpManager, mcpExtension, createHash, diagnosticEvent, mcpConfigFingerprints, readMcpServers, readMcpConfig, addMcpServer, removeMcpServer, mcpToolName, mcpToolResult, mcpInputSchemaProblem, builtInPrice, mergeModelCost, safeToolIds, anthropicMessages, openAiMessages, responsesInput, UNKNOWN_CONTEXT_WINDOW, UNKNOWN_OUTPUT_TOKENS, budgetWindow, clipRecency, contextBudget, estimateRequestTokens, fitHistory, fitRequest, headTail, outputReserve, requestOutputTokens, skeleton, transcriptOf, summaryRequest, SUMMARY_SYSTEM, summaryCharLimit, COMPACTION_RECORD_VERSION, compileRules, parseRule, compileProtectedPaths, DEFAULT_PROTECTED_PATHS, APP_PROTECTED_PATHS, appProtectedPathProblem, protectedPathProblem, modelCapabilities, capabilityGaps, entryKey, normalizeEntry, normalizeLibrary, seedFromSessions, MemoryStore, memoryExtension, MAX_ENTRIES_PER_SCOPE, MAX_MEMORY_PROMPT_CHARS, diagnostics } = await import(pathToFileURL(outfile).href);
 
 const authorization = async (root, home) => ({ workspaceTrusted: true, ...await mcpConfigFingerprints(root, home) });
 
@@ -494,6 +495,67 @@ test('grep and list_files honor .gitignore, name what they left out, and can inc
   // A search that starts in a subfolder still obeys the root's rules.
   await writeFile(join(root, 'src', 'x.log'), 'needle sub log\n');
   assert.doesNotMatch((await runTool(root, 'grep', { pattern: 'needle', path: 'src' })).output, /^src\/(x\.log|gen\/c\.ts):\d+:/m);
+});
+
+// D4.8. Semantic search ranks by meaning over the same walk grep uses: ignored
+// and binary files never enter the index, the wording need not match the code,
+// and a denied read stays denied.
+test('D4.8: codebase_search ranks by meaning, honors .gitignore, and names what it left out', async () => {
+  const root = await workspace();
+  await mkdir(join(root, 'src'), { recursive: true });
+  await mkdir(join(root, 'out'), { recursive: true });
+  await writeFile(join(root, '.gitignore'), 'out/\n*.log\n');
+  await writeFile(join(root, 'src', 'connection.ts'), 'export function retryConnection(attempts) {\n  return reconnectWithBackoff(attempts);\n}\n');
+  await writeFile(join(root, 'src', 'billing.ts'), 'export function chargeCard(total) {\n  return invoiceCustomer(total);\n}\n// a failed payment is retried by the billing job\n');
+  await writeFile(join(root, 'src', 'notes.md'), '# Release notes\n\nNothing here is about networking at all.\n');
+  await writeFile(join(root, 'out', 'generated.ts'), 'retryConnection reconnectWithBackoff generated output\n');
+  await writeFile(join(root, 'debug.log'), 'retryConnection reconnectWithBackoff log output\n');
+  const ranked = await runTool(root, 'codebase_search', { query: 'retry a failed connection with backoff' });
+  assert.match(ranked.output, /files? ranked for "retry a failed connection with backoff"/);
+  assert.match(ranked.output, /^src\/connection\.ts \(0\.\d+\)$/m);
+  assert.ok(ranked.output.indexOf('src/connection.ts') < ranked.output.indexOf('src/billing.ts'), 'the connection file outranks billing');
+  assert.match(ranked.output, /2: return reconnectWithBackoff\(attempts\);/);
+  assert.match(ranked.output, /Directories: src/);
+  assert.doesNotMatch(ranked.output, /out\/generated\.ts \(\d|debug\.log \(\d/);
+  assert.match(ranked.output, /2 paths excluded by \.gitignore were left out/);
+  assert.match(ranked.output, /files scanned/);
+  const everything = await runTool(root, 'codebase_search', { query: 'retry a failed connection with backoff', include_ignored: true });
+  assert.match(everything.output, /out\/generated\.ts/);
+  assert.doesNotMatch(everything.output, /excluded by \.gitignore/);
+  // Exact patterns still belong to grep; semantic search says so when nothing ranks.
+  const none = await runTool(root, 'codebase_search', { query: 'zzqqxxyy nonexistentterm' });
+  assert.match(none.output, /No files match .* semantically\. Try different words, or use grep/);
+  // The user's Read(…) denials apply: a denied file is not ranked, whatever it contains.
+  const denied = await runTool(root, 'codebase_search', { query: 'retry connection backoff' }, undefined, { readDenied: (path) => path === 'src/connection.ts' });
+  assert.doesNotMatch(denied.output, /src\/connection\.ts \(0\./);
+});
+
+test('D4.8: codebase_search is bounded and cancellable, and its ranking splits identifiers', async () => {
+  const root = await workspace();
+  await writeFile(join(root, 'a.ts'), 'export const retryConnectionLimit = 5;\n');
+  await mkdir(join(root, 'many'), { recursive: true });
+  for (let index = 0; index < 40; index += 1) await writeFile(join(root, 'many', `f${index}.ts`), `export const filler${index} = ${index};\n// connection retry backoff filler\n`);
+  const controller = new AbortController();
+  controller.abort();
+  const stopped = await runTool(root, 'codebase_search', { query: 'connection retry backoff' }, controller.signal);
+  assert.match(stopped.output, /search was stopped/);
+  // The query terms appear only as camelCase parts; splitting finds them.
+  const ranked = await runTool(root, 'codebase_search', { query: 'connection retry backoff' });
+  assert.match(ranked.output, /many\/f0\.ts \(0\.\d+\)/);
+  assert.ok(tokenize('retryConnection_limit').includes('retry'));
+  assert.ok(tokenize('retryConnection_limit').includes('connection'));
+  assert.deepEqual(tokenize('the charge for a card'), ['charge', 'card']);
+  const docs = [
+    semanticDocument('src/offline.ts', 'export function reconnectLater() {}\n'),
+    semanticDocument('src/other.ts', 'export function chargeCard() {}\n'),
+  ];
+  const hits = rankSemantic(docs, 'reconnect later offline', 5);
+  assert.equal(hits[0].path, 'src/offline.ts');
+  assert.match(repositoryMap(hits, 'reconnect later offline'), /src\/offline\.ts \(0\.\d+\)/);
+  assert.deepEqual(rankSemantic(docs, 'zzqqxxyy', 5), []);
+  const limited = await runTool(root, 'codebase_search', { query: 'connection retry backoff', pattern: '**/f1*.ts' });
+  assert.match(limited.output, /many\/f1\d\.ts/);
+  assert.doesNotMatch(limited.output, /many\/f2\d\.ts/);
 });
 
 test('grep says which files it could not search, and a hostile .gitignore cannot stall it', async () => {
@@ -3294,7 +3356,7 @@ test('enabled Lead reads run through the read-only stage before planning', async
   assert.equal(calls.length, 5);
   assert.deepEqual(route.stages.map((stage) => stage.stage), ['lead-plan', 'builder']);
   assert.ok(events.some(({ event, payload }) => event === 'item' && payload.item?.kind === 'orchestratorPlan'));
-  assert.deepEqual(calls[2].body.tools.map((tool) => tool.name).sort(), ['grep', 'list_files', 'read_file']);
+  assert.deepEqual(calls[2].body.tools.map((tool) => tool.name).sort(), ['codebase_search', 'grep', 'list_files', 'read_file']);
   assert.equal(events.some(({ event, payload }) => event === 'item' && payload.item.kind === 'agentMessage' && payload.item.text?.includes('orchestrator-plan')), false, 'the plan JSON is not a thread answer');
   const reports = events.filter(({ event }) => event === 'modelCall').map(({ payload }) => payload.call);
   assert.deepEqual(reports.map((call) => [call.role, call.stage]), [['lead', 'lead-plan'], ['lead', 'lead-plan'], ['builder', 'builder']]);
@@ -3415,6 +3477,67 @@ test('a queued message keeps the shape it was sent with', async () => {
   assert.deepEqual(routes.map(({ turnId }) => turnId), [first.turnId, queued.turnId]);
   assert.deepEqual(routes.map(({ route }) => [route.requestedShape, route.shape]), [['direct-small', 'direct-small'], ['direct-builder', 'direct-builder']]);
   assert.equal(calls.length, 2, 'both queued turns skipped the Router');
+});
+
+test('D5.1: queued and steered admissions are bounded while a turn runs', async () => {
+  const root = await workspace();
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const fetchImpl = async (url, init) => {
+    if (String(url).endsWith('/models?limit=1000')) return Response.json({ data: [{ id: 'claude-sonnet-9' }] });
+    await gate;
+    return sse(textReply('Done.'));
+  };
+  const { instance, events } = host(fetchImpl, new SessionStore(await seededStore()));
+  const { sessionId } = await instance.startSession({ workspaceRoot: root, modelId: 'anthropic/claude-sonnet-9' });
+  await instance.sendTurn({ sessionId, text: 'first' });
+  const live = instance.sessions.get(sessionId);
+  assert.equal(live.prompting, true, 'the first turn is running against the gate');
+
+  for (let index = 0; index < 8; index += 1) {
+    const queued = await instance.sendTurn({ sessionId, text: `follow-up ${index}`, ifBusy: 'queue' });
+    assert.equal(queued.disposition, 'queued');
+  }
+  await assert.rejects(instance.sendTurn({ sessionId, text: 'one too many', ifBusy: 'queue' }), /Too many queued messages/, 'the 9th queued turn is refused');
+  assert.equal(live.queue.length, 8, 'the queue itself never grew past the cap');
+
+  // One steer folds into history at the next step boundary; the rest stay
+  // pending, and admission refuses once 8 are pending.
+  let refused = false;
+  for (let index = 0; index < 24 && !refused; index += 1) {
+    try {
+      const steered = await instance.sendTurn({ sessionId, text: `steer ${index}`, ifBusy: 'steer' });
+      assert.equal(steered.disposition, 'steered');
+      assert.ok(live.steering.length <= 8, `pending steering bounded: ${live.steering.length} <= 8`);
+    } catch (error) {
+      assert.match(error.message, /Too many steered messages/, 'steering admission refuses past the cap');
+      refused = true;
+    }
+  }
+  assert.ok(refused, 'steering admission eventually refuses while the turn is stuck');
+  assert.equal(live.steering.length, 8, 'the steering list never grew past the cap');
+
+  release();
+  await settled(events, 1, 8000);
+  await instance.stop();
+});
+
+test('D5.1: a thread log past the read cap fails explicitly instead of loading unbounded', async () => {
+  const root = await workspace();
+  const store = new SessionStore(await seededStore());
+  const { instance } = host(anthropicStub([]).fetchImpl, store);
+  const { sessionId } = await instance.startSession({ workspaceRoot: root, modelId: 'anthropic/claude-sonnet-9' });
+  const live = instance.sessions.get(sessionId);
+  // Grow the saved log past a small explicit cap with real records.
+  const filler = 'x'.repeat(4096);
+  for (let index = 0; index < 40; index += 1) {
+    await store.append(sessionId, [{ type: 'message', message: { role: 'user', content: [{ type: 'text', text: `${index}:${filler}` }] } }]);
+  }
+  await assert.rejects(store.read(sessionId, { maxBytes: 32 * 1024 }), /too large to read/, 'an explicit small cap refuses');
+  const ok = await store.read(sessionId, { maxBytes: 64 * 1024 * 1024 });
+  assert.ok(ok.messages.length >= 40, 'the same log reads fine under the default cap');
+  assert.equal(live.meta.sessionId, sessionId);
+  await instance.stop();
 });
 
 test('a cached call counts its cache in the input, and a retry says which attempt landed', async () => {
@@ -6078,7 +6201,7 @@ const turnContext = (mode = 'build') => ({ sessionId: 's', turnId: 't', workspac
 
 test('the built-in tools are registered in their original order and permission classes', () => {
   assert.deepEqual(BUILTIN_TOOLS.map((tool) => [tool.schema.name, tool.kind, tool.concurrencySafe === true]), [
-    ['read_file', 'read', true], ['list_files', 'read', true], ['grep', 'read', true],
+    ['read_file', 'read', true], ['list_files', 'read', true], ['grep', 'read', true], ['codebase_search', 'read', true],
     ['write_file', 'edit', false], ['edit_file', 'edit', false], ['multi_edit', 'edit', false], ['notebook', 'edit', false], ['bash', 'shell', false],
     ['bash_output', 'read', true], ['kill_shell', 'read', false], ['todo_write', 'plan', false],
   ]);
@@ -7726,6 +7849,20 @@ test('MCP input schemas may name a parameter after a keyword', () => {
   assert.match(mcpInputSchemaProblem({ type: 'object', default: { $ref: 'https://example.com/x.json' } }), /remote or invalid \$ref/);
 });
 
+test('D5.1: early list_changed notices stay bounded for sessions that never connect', async () => {
+  const home = await mkdtemp(join(temporary, 'home-'));
+  const manager = new McpManager(home, () => {});
+  // Notices for sessions with no generation are remembered for a later
+  // refresh; without a bound they accumulate for the host's lifetime.
+  for (let index = 0; index < 600; index += 1) {
+    await manager.refreshServerTools(`ghost-${index}`, 'some-server');
+  }
+  assert.ok(manager.earlyNotices.size <= 256, `early notices bounded: ${manager.earlyNotices.size} <= 256`);
+  assert.ok(manager.earlyNotices.has(`ghost-599 some-server`), 'the newest notice is kept');
+  assert.ok(!manager.earlyNotices.has(`ghost-0 some-server`), 'the oldest notice was evicted');
+  await manager.close();
+});
+
 test('missing MCP config files mean no servers, not invalid JSON', async () => {
   const root = await workspace();
   const home = await mkdtemp(join(temporary, 'home-'));
@@ -8867,7 +9004,7 @@ test('a delegated task runs in a hidden child and persists the scope the user ca
   assert.equal(completed[0].payload.outcome.params.terminal, 'completed');
   const toolNames = (body) => body.tools.map((tool) => tool.name);
   assert.ok(toolNames(calls[0].body).includes('task'), 'the top-level agent is offered the task tool');
-  assert.deepEqual(toolNames(calls[1].body), ['read_file', 'list_files', 'grep', 'write_file', 'edit_file', 'multi_edit', 'notebook', 'bash', 'bash_output', 'kill_shell', 'web_fetch', 'todo_write', 'task'], 'the child gets the narrowed profile, without web search when no search key is saved');
+  assert.deepEqual(toolNames(calls[1].body), ['read_file', 'list_files', 'grep', 'codebase_search', 'write_file', 'edit_file', 'multi_edit', 'notebook', 'bash', 'bash_output', 'kill_shell', 'web_fetch', 'todo_write', 'task'], 'the child gets the narrowed profile, without web search when no search key is saved');
   assert.equal(toolNames(calls[1].body).includes('ask_user'), false, 'a child cannot ask the user');
   assert.equal(toolNames(calls[1].body).includes('tool_search'), false, 'a child gets no MCP tools');
   assert.match(calls[1].body.system.map((block) => block.text).join('\n'), /delegated child agent/);
@@ -9138,7 +9275,7 @@ test('parallel exploration skips shell hooks and stays read-only after resume', 
   await instance.resumeSession({ sessionId: child.childSessionId, workspaceRoot: root, approvalMode: 'allowAll' });
   await instance.sendTurn({ sessionId: child.childSessionId, text: 'Try to write.' });
   await settled(events, 1);
-  assert.deepEqual(calls[2].body.tools.map((tool) => tool.name), ['read_file', 'list_files', 'grep', 'todo_write']);
+  assert.deepEqual(calls[2].body.tools.map((tool) => tool.name), ['read_file', 'list_files', 'grep', 'codebase_search', 'todo_write']);
   await assert.rejects(stat(join(root, 'forbidden.txt')), /ENOENT/);
   assert.equal(instance.canDelegate({ sessionId: child.childSessionId, delegationDepth: 0 }), false, 'the persisted read-only policy wins over the caller depth');
   instance.setLimits({ maxSubagentSteps: 1 });
@@ -9253,8 +9390,8 @@ test('a delegated child inherits its scope, cannot widen it, and cannot recurse 
   await assert.rejects(instance.delegate({ sessionId: child.childSessionId, turnId: 'manual-3', workspaceRoot: root, mode: 'plan', delegationDepth: 2 }, { description: 'Too deep', prompt: 'No.' }), /cannot delegate any further/);
   const registry = instance.registry;
   const profile = (id, depth) => [...registry.snapshot({ sessionId, turnId: 't', workspaceRoot: root, mode: 'build', delegationDepth: depth }, id).tools.keys()];
-  assert.deepEqual(profile('delegate', 1), ['read_file', 'list_files', 'grep', 'write_file', 'edit_file', 'multi_edit', 'notebook', 'bash', 'bash_output', 'kill_shell', 'web_fetch', 'todo_write', 'task']);
-  assert.deepEqual(profile('delegate-leaf', 2), ['read_file', 'list_files', 'grep', 'write_file', 'edit_file', 'multi_edit', 'notebook', 'bash', 'bash_output', 'kill_shell', 'web_fetch', 'todo_write']);
+  assert.deepEqual(profile('delegate', 1), ['read_file', 'list_files', 'grep', 'codebase_search', 'write_file', 'edit_file', 'multi_edit', 'notebook', 'bash', 'bash_output', 'kill_shell', 'web_fetch', 'todo_write', 'task']);
+  assert.deepEqual(profile('delegate-leaf', 2), ['read_file', 'list_files', 'grep', 'codebase_search', 'write_file', 'edit_file', 'multi_edit', 'notebook', 'bash', 'bash_output', 'kill_shell', 'web_fetch', 'todo_write']);
   for (const mode of ['denyUnmatched', 'promptUnmatched', 'onRequest', 'guarded', 'allowAll']) {
     assert.deepEqual(decide({ kind: 'delegate', subject: { kind: 'none' }, mode, planMode: false, grants: [] }), { kind: 'allow' }, `delegation is allowed in ${mode}`);
   }
@@ -9671,6 +9808,42 @@ test('the read probe verifies actual read-tool use and caches the result', async
   assert.equal(calls.length, 2, 'the read check is cached per model');
 });
 
+test('D5.1: read-probe and learned-window caches stay bounded', async () => {
+  const { instance } = host(anthropicStub([]).fetchImpl, new SessionStore(await seededStore()));
+  // Distinct model ids evict oldest-first; the newest entries survive.
+  for (let index = 0; index < 300; index += 1) instance.rememberWindow(`custom/model-${index}`, 4096 + index);
+  assert.ok(instance.learnedWindows.size <= 256, `learned windows bounded: ${instance.learnedWindows.size} <= 256`);
+  assert.equal(instance.learnedWindows.get('custom/model-299'), 4395);
+  assert.equal(instance.learnedWindows.has('custom/model-0'), false);
+  for (let index = 0; index < 300; index += 1) {
+    instance.rememberReadProbe(`anthropic/model-${index}`, Promise.resolve({ ok: true, detail: 'ok' }));
+  }
+  assert.ok(instance.readProbes.size <= 256, `read probes bounded: ${instance.readProbes.size} <= 256`);
+  assert.ok(instance.readProbes.has('anthropic/model-299'));
+  assert.ok(!instance.readProbes.has('anthropic/model-0'));
+  await instance.stop();
+});
+
+test('D5.1: per-session model notice collections stay bounded', async () => {
+  const root = await workspace();
+  const { instance } = host(anthropicStub([]).fetchImpl, new SessionStore(await seededStore()));
+  const { sessionId } = await instance.startSession({ workspaceRoot: root, modelId: 'anthropic/claude-sonnet-9' });
+  const live = instance.sessions.get(sessionId);
+  const rejected = new Set();
+  const noted = new Set();
+  for (let index = 0; index < 300; index += 1) {
+    instance.rememberModelId(rejected, `model-${index}`);
+    instance.noteCapabilities(live, `model-${index}`, `model-${index}`, 'custom', null);
+    instance.noteOutputCap(live, `model-${index}`, 10_000, 8_000, false);
+  }
+  assert.ok(rejected.size <= 256, `effort-rejected set bounded: ${rejected.size} <= 256`);
+  assert.ok(live.capabilityNoted.size <= 256, `capability-noted set bounded: ${live.capabilityNoted.size} <= 256`);
+  assert.ok(live.outputCapsNoted.size <= 256, `output-caps map bounded: ${live.outputCapsNoted.size} <= 256`);
+  assert.ok(rejected.has('model-299') && !rejected.has('model-0'), 'newest kept, oldest evicted');
+  assert.ok(live.outputCapsNoted.has('model-299'));
+  await instance.stop();
+});
+
 test('a read probe refits the growing tool history before every model call', async (t) => {
   const { calls, fetchImpl } = anthropicStub([() => {
     const frames = toolReply('read-probe', 'read_file', { path: 'orchestrator-probe.txt' });
@@ -9767,7 +9940,7 @@ test('the read-only stage offers only read tools and keeps its text out of the t
   assert.equal(result.text, 'PLAN');
   assert.deepEqual(result.toolsUsed, ['read_file']);
   assert.equal(record.stages[0]?.stage, 'lead-plan');
-  assert.deepEqual(calls[0].body.tools.map((tool) => tool.name).sort(), ['grep', 'list_files', 'read_file']);
+  assert.deepEqual(calls[0].body.tools.map((tool) => tool.name).sort(), ['codebase_search', 'grep', 'list_files', 'read_file']);
   assert.equal(events.some(({ event, payload }) => event === 'item' && payload.item.kind === 'agentMessage'), false, 'the read stage text is not a thread answer');
   assert.ok(events.some(({ event, payload }) => event === 'item' && payload.item.tool === 'read_file'));
   const reports = events.filter(({ event }) => event === 'modelCall').map(({ payload }) => payload.call);
@@ -11192,7 +11365,7 @@ test('Lean Loop rides every turn prompt until it is switched off, and tags model
   const turn = instance.registry.snapshot({ sessionId, turnId: 'lean-loop', workspaceRoot: root, mode: 'build', delegationDepth: 0, workspaceTrusted: true });
   instance.setLimits({ maxSteps: 120 });
   const pendingOn = instance.systemPrompt(live, turn);
-  assert.deepEqual(instance.setWorkingStyle({ leanLoop: false }), { applied: true, leanLoop: false });
+  assert.deepEqual(instance.setWorkingStyle({ leanLoop: false }), { applied: true, leanLoop: false, outputStyles: 0, outputStyleId: null });
   const on = await pendingOn;
   assert.match(on.stable, /Lean Loop \(the user's working style for this agent\): This turn has a budget of 120 model steps, renewed while it keeps making progress\./);
   assert.match(on.stable, /check it once against what done means/);
@@ -11205,7 +11378,7 @@ test('Lean Loop rides every turn prompt until it is switched off, and tags model
   instance.emitCall(live, { callId: 'c-off', providerId: 'anthropic', modelId: 'anthropic/claude-sonnet-9' });
   const tags = events.filter((event) => event.event === 'modelCall').map((event) => [event.payload.call.callId, event.payload.call.leanLoop]);
   assert.deepEqual(tags, [['c-on', true], ['c-off', false]]);
-  assert.deepEqual(instance.setWorkingStyle({}), { applied: true, leanLoop: true }, 'anything but an explicit false keeps it on');
+  assert.deepEqual(instance.setWorkingStyle({}), { applied: true, leanLoop: true, outputStyles: 0, outputStyleId: null }, 'anything but an explicit false keeps it on');
 });
 
 test('turn prompts carry project guidance only for trusted workspaces', async () => {
@@ -11270,4 +11443,51 @@ test('resumeSession with inlineHistory returns transcript items without per-item
   assert.equal(resumedEvents.filter((e) => e.event === 'item').length, 0, 'inlineHistory emits no per-item events');
   assert.ok(Array.isArray(resumed.history?.items) && resumed.history.items.length >= 2, 'inlineHistory returns transcript items directly');
   assert.equal(second.sessions.get(sessionId)?.approvalMode, 'guarded', 'approvalMode applies on resume');
+});
+
+test('D4.24: the chosen output style rides every prompt after Lean Loop and before project rules', async () => {
+  const root = await workspace();
+  await writeFile(join(root, 'AGENTS.md'), 'Project rule: tabs, never spaces.');
+  const { instance } = host(anthropicStub([]).fetchImpl, new SessionStore(await seededStore()), {}, trusted);
+  const { sessionId } = await instance.startSession({ workspaceRoot: root, modelId: 'anthropic/claude-sonnet-9' });
+  const live = instance.sessions.get(sessionId);
+  const turn = instance.registry.snapshot({ sessionId, turnId: 'output-style', workspaceRoot: root, mode: 'build', delegationDepth: 0, workspaceTrusted: true });
+  const applied = instance.setWorkingStyle({
+    leanLoop: true,
+    outputStyles: [
+      { name: 'Concise', instructions: 'Keep answers under 120 words.' },
+      { name: 'Teaching', instructions: 'Explain each step briefly.' },
+      { name: 'Teaching', instructions: 'A duplicate name is dropped.' },
+      { name: '', instructions: 'An unnamed style is dropped.' },
+    ],
+    outputStyleId: 'concise',
+  });
+  assert.deepEqual(applied, { applied: true, leanLoop: true, outputStyles: 2, outputStyleId: 'Concise' });
+  const on = await instance.systemPrompt(live, turn);
+  assert.match(on.stable, /Output style \(Concise\):/, 'the chosen style is named in the prompt');
+  assert.match(on.stable, /Keep answers under 120 words\./, 'the chosen instructions reach the model');
+  assert.doesNotMatch(on.stable, /Explain each step briefly\./, 'only the chosen style is sent');
+  assert.ok(on.stable.indexOf('Output style (Concise)') < on.stable.indexOf('Project rule: tabs'), 'the style sits before project rules');
+  assert.ok(on.stable.indexOf('Output style (Concise)') > on.stable.indexOf('Lean Loop'), 'the style follows Lean Loop');
+  assert.doesNotMatch(on.volatile, /Output style/, 'the style stays in the cached prefix');
+
+  const cleared = instance.setWorkingStyle({ leanLoop: true, outputStyles: [{ name: 'Concise', instructions: 'Keep answers under 120 words.' }], outputStyleId: 'missing' });
+  assert.equal(cleared.outputStyleId ?? undefined, undefined, 'an unknown choice applies no style');
+  const off = await instance.systemPrompt(live, turn);
+  assert.doesNotMatch(off.stable, /Output style \(Concise\)/, 'no chosen style, no style text');
+
+  // D4.24 per-thread: a thread's own choice wins over the app-wide one, and
+  // clearing it falls back to the app-wide choice.
+  instance.setWorkingStyle({ leanLoop: true, outputStyles: [{ name: 'Concise', instructions: 'Keep answers under 120 words.' }, { name: 'Teaching', instructions: 'Explain each step briefly.' }], outputStyleId: 'Concise' });
+  const switched = await instance.setOption(sessionId, 'outputStyle', 'teaching');
+  assert.equal(switched.agentConfig.outputStyleId, 'Teaching', 'the thread choice is reported back');
+  const perThread = await instance.systemPrompt(live, turn);
+  assert.match(perThread.stable, /Output style \(Teaching\)/, 'the per-thread style wins');
+  assert.doesNotMatch(perThread.stable, /Keep answers under 120 words\./, 'the app-wide style does not also ride');
+  await assert.rejects(instance.setOption(sessionId, 'outputStyle', 'Nope'), /Unknown output style/, 'an unknown per-thread style is refused');
+  const clearedThread = await instance.setOption(sessionId, 'outputStyle', '');
+  assert.equal(clearedThread.agentConfig.outputStyleId, null, 'clearing reports no per-thread choice');
+  const fallback = await instance.systemPrompt(live, turn);
+  assert.match(fallback.stable, /Output style \(Concise\)/, 'the app-wide choice applies again');
+  await instance.stop();
 });

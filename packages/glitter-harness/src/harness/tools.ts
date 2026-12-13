@@ -7,6 +7,7 @@ import { StringDecoder } from "node:string_decoder";
 import { Worker } from "node:worker_threads";
 import { checklistRows } from "./checklist.js";
 import { IgnoreScope } from "./ignore.js";
+import { rankSemantic, semanticDocument, SEMANTIC_MAX_FILES, type SemanticDocument } from "./semantic.js";
 import { credentialRoots, spawnIsolated, terminateTree } from "../isolation.js";
 import { killShell, readShell, startShell } from "./shells.js";
 import type { Subject } from "./permission/grants.js";
@@ -32,6 +33,8 @@ export type ToolValue =
   | { kind: "read"; path: string; lines: string; offset: number; nextOffset?: number }
   | { kind: "list"; path: string; files: string[]; nextOffset?: number; note?: string }
   | { kind: "grep"; path: string; pattern: string; matches: string[]; nextOffset?: number; note?: string }
+  /** Ranked files for a natural-language query, with the lines that earned the rank. */
+  | { kind: "semantic"; path: string; query: string; hits: Array<{ path: string; score: number; lines: Array<{ line: number; text: string }> }>; scanned: number; nextOffset?: number; note?: string }
   | { kind: "diff"; path: string; oldText: string; newText: string; created?: boolean; replacements?: number }
   | { kind: "terminal"; command: string; stdout: string; exitCode: number; note?: string }
   /** A background shell: what it printed since the last read, and whether it still runs. */
@@ -125,6 +128,11 @@ const GREP_FILE_BYTES = 1024 * 1024;
 const GREP_TIMEOUT_MS = 20_000;
 /** Files handed to the search thread at once; the walk stops reading ahead as soon as the answer is full. */
 const GREP_BATCH = 256;
+/** Semantic search (D4.8): hits returned per call, and the character budget that pages them. */
+const SEMANTIC_LIMIT = 20;
+const SEMANTIC_BUDGET = 16 * 1024;
+/** A semantic scan past this many bytes read stops with a note; grep's per-file cap is separate. */
+const SEMANTIC_MAX_BYTES = 64 * 1024 * 1024;
 /** The most one read or edit loads into memory at once. Larger files are searched or sliced with the shell. */
 const TEXT_FILE_MAX_BYTES = 8 * 1024 * 1024;
 const BASH_BUDGET = 24 * 1024;
@@ -136,6 +144,14 @@ const SHELL_DRAIN_MS = 200;
 const SHELL_KILL_CEILING_MS = 3_000;
 const SHELL_MAX_MS = 600_000;
 const ARTIFACT_DIR = join(".glitter", "tool-output");
+/**
+ * Retention for spilled tool output (D5.1): every spill writes a new file,
+ * so the directory is pruned oldest-first after each write. The caps bound
+ * scratch growth without a background sweep; the just-written file is
+ * never pruned by its own spill.
+ */
+export const ARTIFACT_MAX_FILES = 200;
+export const ARTIFACT_MAX_BYTES = 64 * 1024 * 1024;
 /** Directories a listing or search never walks into. */
 const SKIP_DIRS = new Set([".git", "node_modules", ".next", "dist", "build", "target", ".venv", "venv", "__pycache__", ".cache", ".turbo", "coverage", ".glitter"]);
 
@@ -245,6 +261,22 @@ export const BUILTIN_TOOLS: readonly ToolDefinition[] = [
     },
     subject: (root, input) => editSubject(root, input),
     run: (root, input, signal, context) => grepTool(root, input, signal, context),
+  },
+  {
+    schema: {
+      name: "codebase_search",
+      description: "Find files by meaning, not exact text: rank the workspace against a natural-language query (for example \"where is retry logic for failed connections\") and return the best files with the lines that match. Use for a large codebase when the exact strings are unknown; use grep for exact patterns. Skips what .gitignore excludes (say how many were left out; include_ignored lists them).",
+      parameters: { type: "object", properties: { query: { type: "string", description: "What to find, in words." }, path: { type: "string", description: "Directory relative to the workspace root. Defaults to the root." }, pattern: { type: "string", description: "Glob relative to that directory, such as **/*.ts." }, include_ignored: { type: "boolean", description: "Also search files .gitignore excludes." }, next_offset: { type: "integer", minimum: 0, description: "Hit index from a previous truncated result. Pass it to read the next slice." } }, required: ["query"] },
+    },
+    kind: "read",
+    concurrencySafe: true,
+    replay: "safe",
+    validate: (root, input) => {
+      if (!str(input.query).trim()) return "A query is required.";
+      if (str(input.path).trim()) confine(root, str(input.path));
+      return undefined;
+    },
+    run: (root, input, signal, context) => semanticTool(root, input, signal, context),
   },
   {
     schema: {
@@ -374,11 +406,11 @@ export const BUILTIN_EXTENSION: Extension = {
   // extensions a child must not touch: skills, MCP, questions and plan review.
   // `delegate` can still hand off once more; the leaf profile cannot.
   profiles: {
-    delegate: ["read_file", "list_files", "grep", "write_file", "edit_file", "multi_edit", "notebook", "bash", "bash_output", "kill_shell", "web_fetch?", "web_search?", "browser?", "todo_write", "task"],
-    "delegate-leaf": ["read_file", "list_files", "grep", "write_file", "edit_file", "multi_edit", "notebook", "bash", "bash_output", "kill_shell", "web_fetch?", "web_search?", "browser?", "todo_write"],
+    delegate: ["read_file", "list_files", "grep", "codebase_search", "write_file", "edit_file", "multi_edit", "notebook", "bash", "bash_output", "kill_shell", "web_fetch?", "web_search?", "browser?", "todo_write", "task"],
+    "delegate-leaf": ["read_file", "list_files", "grep", "codebase_search", "write_file", "edit_file", "multi_edit", "notebook", "bash", "bash_output", "kill_shell", "web_fetch?", "web_search?", "browser?", "todo_write"],
     // Parallel exploration can share the parent's workspace because it cannot
     // write: no shell, edits, MCP, questions or further delegation.
-    "delegate-readonly": ["read_file", "list_files", "grep", "todo_write"],
+    "delegate-readonly": ["read_file", "list_files", "grep", "codebase_search", "todo_write"],
   },
   guards: [dangerGuard, gitControlGuard],
   prompt: [{
@@ -388,6 +420,8 @@ export const BUILTIN_EXTENSION: Extension = {
 };
 
 export class ToolError extends Error {}
+
+export { SEMANTIC_MAX_FILES };
 
 const str = (value: unknown) => (typeof value === "string" ? value : "");
 const int = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? Math.floor(value) : undefined);
@@ -525,6 +559,22 @@ export function render(value: ToolValue, continuation?: Continuation): string {
       text = value.matches.length ? value.matches.join("\n") : "No matches.";
       if (value.note) text += `\n${value.note}`;
       break;
+    case "semantic": {
+      if (!value.hits.length) {
+        text = `No files match "${value.query}" semantically. Try different words, or use grep for an exact pattern.`;
+      } else {
+        const rows: string[] = [];
+        for (const hit of value.hits) {
+          rows.push(`${hit.path} (${hit.score.toFixed(2)})`);
+          for (const { line, text: snippet } of hit.lines) rows.push(`  ${line}: ${snippet}`);
+        }
+        const dirs = [...new Set(value.hits.map((hit) => hit.path.split("/").slice(0, -1).join("/") || "."))].sort();
+        text = `${value.hits.length} file${value.hits.length === 1 ? "" : "s"} ranked for "${value.query}" (local lexical search, not exact matches):\n${rows.join("\n")}`;
+        text += `\nDirectories: ${dirs.join(", ")}\n${value.scanned} files scanned.`;
+      }
+      if (value.note) text += `\n${value.note}`;
+      break;
+    }
     case "diff":
       if (value.replacements != null) text = `Edited ${value.path}${value.replacements > 1 ? ` (${value.replacements} replacements)` : ""}.`;
       else text = `${value.created ? "Created" : "Overwrote"} ${value.path} (${value.newText.split("\n").length} lines).`;
@@ -601,6 +651,8 @@ export function presentationMeta(value: ToolValue): PresentationMeta {
       return { kind: value.kind, path: value.path, ...(value.nextOffset != null ? { truncated: true } : {}) };
     case "grep":
       return { kind: "grep", path: value.path, ...(value.nextOffset != null ? { truncated: true } : {}) };
+    case "semantic":
+      return { kind: "semantic", path: value.path, ...(value.nextOffset != null ? { truncated: true } : {}) };
     case "diff":
       return { kind: "diff", path: value.path, oldText: value.oldText, newText: value.newText };
     case "terminal":
@@ -744,9 +796,37 @@ async function spill(root: string, source: string, body: string): Promise<string
     if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return undefined;
     await writeFile(path, body, { encoding: "utf8", mode: 0o600 });
     await chmod(path, 0o600);
+    await pruneArtifacts(root, path).catch(() => {});
     return display(root, path).split(sep).join("/");
   } catch {
     return undefined;
+  }
+}
+
+/**
+ * Delete the oldest artifacts until both caps hold. Only regular files
+ * directly inside the artifact directory count — subdirectories and the
+ * `.gitignore` sentinel are left alone, as is `keep` (the file this spill
+ * just wrote). Failures are swallowed: retention must never fail a tool call.
+ */
+async function pruneArtifacts(root: string, keep: string): Promise<void> {
+  const dir = confine(root, ARTIFACT_DIR);
+  const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+  const files: Array<{ path: string; size: number; mtimeMs: number }> = [];
+  for (const entry of entries) {
+    if (!entry.isFile() || entry.name === ".gitignore") continue;
+    const path = join(dir, entry.name);
+    const info = await stat(path).catch(() => null);
+    if (info?.isFile()) files.push({ path, size: info.size, mtimeMs: info.mtimeMs });
+  }
+  files.sort((a, b) => a.mtimeMs - b.mtimeMs || a.path.localeCompare(b.path));
+  let total = files.reduce((sum, file) => sum + file.size, 0);
+  let prunable = files.filter((file) => file.path !== keep);
+  let index = 0;
+  while (index < prunable.length && (files.length - index > ARTIFACT_MAX_FILES || total > ARTIFACT_MAX_BYTES)) {
+    const victim = prunable[index++];
+    await unlink(victim.path).catch(() => {});
+    total -= victim.size;
   }
 }
 
@@ -772,6 +852,7 @@ function receipt(tool: string, source: string, artifact: string): string {
 function spillBody(value: ToolValue): string | undefined {
   if (value.kind === "terminal") return value.stdout;
   if (value.kind === "grep") return value.matches.join("\n");
+  if (value.kind === "semantic") return value.hits.flatMap((hit) => [`${hit.path} (${hit.score.toFixed(2)})`, ...hit.lines.map(({ line, text }) => `  ${line}: ${text}`)]).join("\n");
   if (value.kind === "list") return value.files.join("\n");
   return undefined;
 }
@@ -1064,6 +1145,82 @@ async function grepTool(root: string, input: Record<string, unknown>, signal?: A
       tool: "grep",
       preserveArgs: { ...definedArgs(input, ["pattern", "path", "include", "ignore_case", "include_ignored"]), next_offset: nextOffset },
       instruction: `… stopped after ${hits.length} matches in this slice; re-run grep with next_offset ${nextOffset}.`,
+    },
+  }) : undefined;
+  return { value, continuation };
+}
+
+/**
+ * Semantic search (D4.8): rank the workspace against a natural-language query.
+ * It walks exactly as `grep` and `list_files` do — `confine`, `IgnoreScope`,
+ * `readDenied`, the same per-file size cap — and builds the index fresh from
+ * what that walk yields, so `.gitignore` and cancellation mean the same thing
+ * here as in F1.3. Nothing is persisted and no provider is called; see
+ * `semantic.ts` for the ranking and its limits.
+ */
+async function semanticTool(root: string, input: Record<string, unknown>, signal?: AbortSignal, context?: ToolContext): Promise<{ value: ToolValue; continuation?: Continuation }> {
+  const query = str(input.query).trim();
+  if (!query) throw new ToolError("A query is required.");
+  const base = confine(root, str(input.path));
+  const matcher = str(input.pattern) ? globRegex(str(input.pattern)) : null;
+  const skip = Math.max(0, int(input.next_offset) ?? 0);
+  const info = await stat(base).catch(() => null);
+  if (!info) throw new ToolError(`${str(input.path)} does not exist.`);
+  const workspace = realpathSync(root);
+  const ignored: Ignored = { count: 0, examples: [] };
+  const scope = input.include_ignored === true ? undefined : { scope: await IgnoreScope.at(workspace, info.isFile() ? dirname(base) : base), seen: ignored, root: workspace };
+  const docs: SemanticDocument[] = [];
+  let binary = 0;
+  let tooLarge = 0;
+  let bytes = 0;
+  let capped = false;
+  const visit = async (path: string) => {
+    if (signal?.aborted) throw new ToolError("The search was stopped.");
+    const label = display(root, path).split(sep).join("/");
+    if (matcher && !matcher.test(relative(base, path).split(sep).join("/"))) return true;
+    // A file the user's Read(…) rules deny is not ranked either.
+    if (context?.readDenied?.(label)) return true;
+    const size = await stat(path).then((entry) => entry.size, () => null);
+    if (size === null) return true;
+    if (size > GREP_FILE_BYTES) { tooLarge += 1; return true; }
+    if (docs.length >= SEMANTIC_MAX_FILES) { capped = true; return false; }
+    let buffer: Buffer;
+    try { buffer = await readFile(path); } catch { return true; }
+    if (buffer.subarray(0, 8000).includes(0)) { binary += 1; return true; }
+    bytes += buffer.length;
+    if (bytes > SEMANTIC_MAX_BYTES) { capped = true; return false; }
+    let text: string;
+    try { text = UTF8.decode(buffer); } catch { return true; }
+    docs.push(semanticDocument(label, text));
+    return true;
+  };
+  if (info.isFile()) await visit(base);
+  else await walk(base, visit, scope);
+  if (signal?.aborted) throw new ToolError("The search was stopped.");
+  const ranked = rankSemantic(docs, query, skip + SEMANTIC_LIMIT);
+  const hits = ranked.slice(skip);
+  const truncated = ranked.length > skip + hits.length;
+  const body = hits.flatMap((hit) => [`${hit.path} (${hit.score.toFixed(2)})`, ...hit.lines.map(({ line, text }) => `  ${line}: ${text}`)]).join("\n");
+  const notes = [
+    ignoredNote(ignored),
+    tooLarge ? `${tooLarge} file${tooLarge === 1 ? "" : "s"} over ${GREP_FILE_BYTES / (1024 * 1024)} MB ${tooLarge === 1 ? "was" : "were"} not searched; print a range with bash instead.` : undefined,
+    binary ? `${binary} binary file${binary === 1 ? "" : "s"} skipped.` : undefined,
+    capped ? `The index stopped at ${SEMANTIC_MAX_FILES} files; narrow the path to search the rest.` : undefined,
+  ].filter(Boolean).join(" ");
+  const label = display(root, base);
+  const nextOffset = skip + hits.length;
+  const value: ToolValue = { kind: "semantic", path: label, query, hits, scanned: docs.length, ...(truncated ? { nextOffset } : {}), ...(notes ? { note: notes } : {}) };
+  const continuation = truncated ? continuationOf({
+    strategy: "prefix_lines",
+    nextOffset,
+    offsetUnit: "file",
+    originalBytes: body.length,
+    returnedBytes: body.length,
+    maxBytes: SEMANTIC_BUDGET,
+    continuationHint: {
+      tool: "codebase_search",
+      preserveArgs: { ...definedArgs(input, ["query", "path", "pattern", "include_ignored"]), next_offset: nextOffset },
+      instruction: `… more ranked files remain; re-run codebase_search with next_offset ${nextOffset}.`,
     },
   }) : undefined;
   return { value, continuation };

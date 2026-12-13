@@ -69,7 +69,7 @@ export class HarnessHost {
   async setApprovalMode(sessionId, mode) { return { mode }; }
   setPermissionRules(rules, protectedPaths, workspaceRoot) { return { rules, protectedPaths, workspaceRoot }; }
   setHooks(hooks) { return { hooks }; }
-  setWorkingStyle(style) { return { applied: true, leanLoop: style.leanLoop !== false }; }
+  setWorkingStyle(style) { return { applied: true, leanLoop: style.leanLoop !== false, outputStyles: Array.isArray(style.outputStyles) ? style.outputStyles.length : 0, outputStyleId: typeof style.outputStyleId === "string" ? style.outputStyleId : null }; }
   setDiagnostics(settings) { return { ...settings, rules: settings.rules.filter((rule) => Array.isArray(rule.extensions) && typeof rule.command === 'string') }; }
   async memoryList(options) { return { op: 'list', options }; }
   async memorySave(options) { return { op: 'save', options }; }
@@ -500,8 +500,9 @@ test('post-edit diagnostics keep only rules with extensions and a command', asyn
 
 test('working style passes Lean Loop through and keeps it on unless it is explicitly off', async () => {
   await withBridge(async (bridge) => {
-    assert.deepEqual((await bridge.request('harnessWorkingStyle', { leanLoop: false })).result, { applied: true, leanLoop: false });
-    assert.deepEqual((await bridge.request('harnessWorkingStyle', { leanLoop: 'no' })).result, { applied: true, leanLoop: true });
+    assert.deepEqual((await bridge.request('harnessWorkingStyle', { leanLoop: false })).result, { applied: true, leanLoop: false, outputStyles: 0, outputStyleId: null });
+    assert.deepEqual((await bridge.request('harnessWorkingStyle', { leanLoop: 'no' })).result, { applied: true, leanLoop: true, outputStyles: 0, outputStyleId: null });
+    assert.deepEqual((await bridge.request('harnessWorkingStyle', { leanLoop: true, outputStyles: [{ name: 'Concise', instructions: 'Keep answers under 120 words.' }], outputStyleId: 'concise' })).result, { applied: true, leanLoop: true, outputStyles: 1, outputStyleId: 'concise' });
   });
 });
 

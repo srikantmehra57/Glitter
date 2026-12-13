@@ -601,7 +601,7 @@ async function dispatchHarness(method: string, params: Record<string, unknown>) 
           .map((entry) => ({ extensions: (entry.extensions as unknown[]).filter((extension): extension is string => typeof extension === "string"), command: entry.command as string })) : [],
       });
     case "harnessWorkingStyle":
-      return harness.setWorkingStyle({ leanLoop: params.leanLoop !== false });
+      return harness.setWorkingStyle({ leanLoop: params.leanLoop !== false, outputStyles: params.outputStyles, outputStyleId: typeof params.outputStyleId === "string" ? params.outputStyleId : undefined });
     case "harnessFallbacks":
       return harness.setFallbacks(
         Array.isArray(params.models) ? (params.models as unknown[]).filter((value): value is string => typeof value === "string") : [],

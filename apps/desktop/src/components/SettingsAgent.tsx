@@ -7,6 +7,7 @@ import { DiagnosticsCard } from "./DiagnosticsCard";
 import { HooksCard } from "./HooksCard";
 import { LEAN_LOOP_HELP, LeanLoopCard } from "./LeanLoopCard";
 import { MemoryCard } from "./MemoryCard";
+import { OutputStylesCard } from "./OutputStylesCard";
 import { LimitInput, RunLimitsCard } from "./RunLimitsCard";
 import { Group, NavRow, Row, SwitchRow } from "./SettingsSection";
 import type { SettingsPageProps } from "./SettingsModal";
@@ -26,6 +27,7 @@ export function AgentPage({ draft, edit, view, push }: SettingsPageProps) {
   if (view === "memory") return <MemoryCard />;
   if (view === "hooks") return <HooksCard hooks={draft.harnessHooks ?? []} onChange={(harnessHooks) => edit({ harnessHooks })} syncError={s.hooksError} onRetry={() => { void useAppStore.getState().applyHarnessHooks(true); }} />;
   if (view === "diagnostics") return <DiagnosticsCard diagnostics={draft.harnessDiagnostics ?? { enabled: false, rules: [] }} onChange={(harnessDiagnostics) => edit({ harnessDiagnostics })} syncError={s.diagnosticsError} onRetry={() => { void useAppStore.getState().applyHarnessDiagnostics(true); }} />;
+  if (view === "output-styles") return <OutputStylesCard styles={draft.outputStyles ?? []} chosenId={draft.outputStyleId} onChange={(outputStyles) => edit({ outputStyles })} onChoose={(outputStyleId) => edit({ outputStyleId })} syncError={s.workingStyleError} onRetry={() => { void useAppStore.getState().applyHarnessWorkingStyle(true); }} />;
 
   const limits = normalizeHarnessLimits(draft.harnessLimits ?? DEFAULT_HARNESS_LIMITS);
   const hooks = draft.harnessHooks?.length ?? 0;
@@ -36,6 +38,7 @@ export function AgentPage({ draft, edit, view, push }: SettingsPageProps) {
     <Group title="Working style" dataSection="style">
       <SwitchRow setting="lean-loop" icon={<Route size={16} />} label="Lean Loop" help={LEAN_LOOP_HELP} checked={leanLoop} onChange={(on) => edit({ leanLoop: on })} />
       <NavRow setting="lean-loop-details" icon={<ScrollText size={16} />} label="Instructions and effect" help="The eight lines every model is given, and how your turns changed with them." value={s.workingStyleError ? attention : undefined} onClick={() => push("lean-loop")} />
+      <NavRow setting="output-styles" icon={<ScrollText size={16} />} label="Output styles" help="Named instructions added to every reply, after Lean Loop." value={s.workingStyleError ? attention : draft.outputStyleId ?? "None"} onClick={() => push("output-styles")} />
     </Group>
 
     <Group title="Limits" dataSection="limits">

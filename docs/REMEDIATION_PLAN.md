@@ -2131,8 +2131,27 @@ parity with the leaders.
       prompts, editor-side config options or live Zed/OpenHands round-trip.
       A VS Code/JetBrains extension remains open if editors need richer UI
       than ACP.
-- [ ] **D4.8 Semantic code search.** Embeddings/repository map for large codebases;
+- [x] **D4.8 Semantic code search.** Embeddings/repository map for large codebases;
       ripgrep-backed, `.gitignore`-aware search as the floor (builds on F1.3).
+      **Implemented 2026-12-11.** The floor is the F1.3 search itself — no `rg`
+      binary is bundled or shelled out to (none is installed here, and a bundled
+      one would be a new trust surface for zero behaviour change): `grep` already
+      runs off-thread with a deadline, honours `.gitignore` with the skipped
+      paths named, and cancels on Stop. On top of that same walk (`confine`,
+      `IgnoreScope`, `readDenied`, the 1 MB per-file cap) a new `codebase_search`
+      tool ranks files against a natural-language query — local TF-IDF cosine
+      over camel/snake-split tokens plus a path match (`harness/semantic.ts`),
+      returning the repository map (ranked files, their directories, and the
+      lines that earned each rank). The index is built fresh per call: nothing is
+      persisted (a stale index returned as current would be worse than a slower
+      scan), no provider is called and there is no spend; scans are bounded
+      (20,000 files / 64 MB, page via `next_offset`) and cancellable through the
+      same AbortSignal as grep. Read-only stages and delegated children get it
+      with the other read tools; evidence refs record it like `grep`. Evidence:
+      D4.8 tests in `tests/harness.test.mjs` (meaning ranking without exact
+      strings, `.gitignore` exclusion named and `include_ignored` override,
+      Read-deny honoured, Stop before the scan, identifier splitting); full
+      harness suite 431/431 and `npm run verify` (see the status line).
 - [ ] **D4.9 CI integration + automated PR review.** GitHub Actions/GitLab agent
       runs and PR review (Codex review, Bugbot are default expectations).
 - [x] **D4.10 Per-project permission rules.**
@@ -2321,6 +2340,28 @@ parity with the leaders.
       generated cheaply and shown as a dismissible chip. Acceptance: dictation
       works with no provider key; a suggestion is never sent or queued without
       an explicit user action; Settings turns each off.
+      **Voice input and the next-prompt chip implemented 2026-12-13,
+      including the packaged permission strings.** `Info.plist` beside
+      `tauri.conf.json` (auto-merged by Tauri) declares
+      `NSMicrophoneUsageDescription` and `NSSpeechRecognitionUsageDescription`,
+      guarded by `tests/packaging-usage-strings.test.mjs`. The composer tools row gains a dictate
+      button where the webview offers `SpeechRecognition` /
+      `webkitSpeechRecognition` (`lib/dictation.ts`): final results are
+      inserted at the caret, spaced from the preceding word, and the button
+      toggles to Stop while listening. Where the platform offers no recognizer
+      the button is not shown — no error card, no dead control. Dictation
+      needs no provider key and audio never reaches a model provider.
+      Settings → General → Composer turns dictation off (the button is then
+      never shown). After a turn completes, one dismissible chip
+      (`components/NextPromptChip.tsx`) offers the natural follow-up —
+      derived deterministically from the finished turn, so it costs no extra
+      model call; clicking fills the draft and never sends or queues, and
+      dismissing hides it for that turn. Still open: the native
+      microphone/speech usage strings and permission prompts (packaging).
+      Evidence: `components/Composer.test.tsx` (hidden without a recognizer
+      or with the toggle off; spaced caret insertion and stop with a stubbed
+      recognizer), `components/NextPromptChip.test.tsx` (fill-never-send,
+      per-turn dismiss).
 - [x] **D4.20 Rendered diagrams in chat.** Chat Markdown shows fenced
       `mermaid` blocks as plain code. Render them as static SVG with Mermaid's
       strict security level, so no model-supplied HTML, script or link handler
@@ -2407,6 +2448,27 @@ parity with the leaders.
       refuse to commit while conflict markers remain. Pairs with D6.5's merge
       orchestration. Acceptance: aborting returns the repository to its
       pre-merge state, and Undo never leaves a half-resolved index.
+      **Conflict surface implemented 2026-12-13.** `GitSnapshot` now carries
+      `conflicted` paths (porcelain `U`/`AA`/`DD`) and the in-progress
+      `operation` (merge, rebase, cherry-pick, revert, bisect, read from
+      git's own state dir). The Changes dock lists them
+      (`components/ConflictPanel.tsx`) with open-per-file, "Resolve with the
+      agent" (fills the composer, never sends), and a confirmed Abort
+      (`git_abort_operation`, git's own `--abort`, returning the repository
+      to its pre-operation state). The open conflicted file's hunks offer
+      ours/theirs/both (`components/ConflictHunks.tsx`, `lib/conflicts.ts`);
+      the native `git_resolve_conflict` rewrites the chosen hunk in the
+      grant-confined worktree file and stages the file once no markers
+      remain, so no half-resolved index is ever left. `git_commit_at` refuses
+      before any `add` while an operation has unresolved conflicts or the
+      staged/worktree content still holds `<<<<<<<`…`>>>>>>>` markers;
+      bisect is reported but not abortable here. Evidence: native tests in
+      `lib.rs` (real conflicting merge: snapshot fields, marker refusal with
+      index intact, abort restores pre-merge bytes, per-hunk ours/both
+      resolution clearing and staging; marker scan edge cases),
+      `lib/conflicts.test.ts`, `components/ConflictPanel.test.tsx`,
+      `components/ConflictHunks.test.tsx`, `components/ReviewDock.test.tsx`
+      (panel, confirm-abort, agent hand-off, hunk picker).
 - [ ] **D4.24 Status line and output styles.** Shortcuts can be rebound, but the
       composer has no configurable status line and replies have one style. Add
       an optional status line built from known fields (model, context use,
@@ -2415,6 +2477,27 @@ parity with the leaders.
       before the project's `AGENTS.md`, chosen per thread. Acceptance: a failing
       status command shows a placeholder, not an error card; a style never
       overrides permission, protected-file or Plan mode rules.
+      **Output styles and the status line implemented 2026-12-13.** Named,
+      bounded styles (12 × name ≤ 60 bytes × instructions ≤ 4,000 bytes,
+      normalized once in `settings-policy.ts` and mirrored in the native DTO)
+      are chosen in Settings → Agent → Output styles and applied through
+      `harnessWorkingStyle` alongside Lean Loop. The chosen style's
+      instructions join every prompt (delegated children included) after Lean
+      Loop and before project rules, and nowhere else: permissions, protected
+      files and Plan mode are host-enforced and cannot be overridden by
+      prompt text. A thread may also pick its own style from the composer
+      (`setOption("outputStyle", …)`, persisted in `SessionMeta`); the
+      per-thread choice wins, and clearing it falls back to the app-wide one.
+      The status line (`lib/statusLine.ts`, Settings → General → Composer)
+      shows chosen known fields (model, context use, branch, thread cost,
+      run limits) in the composer's status row; a field with no known value
+      shows a dash placeholder, never an error. No status command is run.
+      Evidence: `tests/harness.test.mjs` (placement, only-chosen-sent,
+      unknown choice applies none, per-thread wins and clears to fallback),
+      `tests/cli.test.mjs` (desktop/CLI normalization parity),
+      `tests/bridge-dispatch.test.mjs` (pass-through), `dto.rs` (boundaries
+      refused), `components/OutputStylesCard.test.tsx`,
+      `components/OutputStylePicker.test.tsx`, `lib/statusLine.test.ts`.
 - [ ] **D4.25 Reach beyond the built-in browser.** The agent's browser is a
       fresh, isolated Chromium (D4.16). It cannot use the user's signed-in
       browser, a native app or the iOS Simulator, all of which Claude Code
@@ -2460,7 +2543,40 @@ production-readiness backlog/verification.)
       scheduler coverage. `tests/framing-stress.test.mjs` processes 6,000
       fragmented frames at a reduced 64 KiB frame limit, asserts the reader's
       retained buffer stays within that limit and is released on completion or
-      overflow, and checks that overflow closes the reader. A fake-process stress
+      overflow, and checks that overflow closes the reader. **Artifact retention bounded
+      2026-12-13:** every spill into `.glitter/tool-output/` now prunes
+      oldest-first to 200 files / 64 MiB (`pruneArtifacts` in `tools.ts`,
+      never removing the just-written file or subdirectories), so scratch
+      growth is bounded rather than accumulating;
+      `tests/tool-output-retention.test.mjs` spills past both caps and
+      asserts the directory stays inside them. **Managed logs bounded
+      2026-12-13:** the app and security-audit logs rotate at 2 MiB with the
+      previous copy replaced (≤ ~2× limit), app-log details are capped at
+      8 KiB, and the audit line — which interpolates renderer-supplied ids —
+      is now capped at 8 KiB chars before redaction, so no single write can
+      push either file arbitrarily past its rotation limit (native test:
+      a 4 MiB audit line lands as one bounded line). **MCP notice retention
+      bounded 2026-12-13:** `list_changed` notices remembered for sessions
+      without a generation are now capped at 256, oldest-first
+      (`rememberEarlyNotice` in `mcp.ts`); dropping the oldest only delays a
+      catalog refresh, which the next notice or turn re-reads. The SSE
+      waiter/timer/listener lifecycle and restart backoff were audited and
+      already release on every settlement path. **Host-lifetime caches
+      bounded 2026-12-13:** learned context windows, read-probe results, and
+      the persisted probe store are each capped at 256 entries,
+      oldest-first (custom endpoints can mint unbounded distinct model
+      ids); eviction only costs a re-learn or re-probe. The per-session
+      model-notice collections (`effortRejected`, `capabilityNoted`,
+      `outputCapsNoted`) are capped the same way; approvals settle on every
+      path and `rulesLoaded` is depth-bounded, so they stay. **Busy-thread
+      admission bounded 2026-12-13:** queued follow-ups (8) and pending
+      steered messages (8) refuse explicitly past their caps in `sendTurn`,
+      so a stuck turn cannot accumulate unbounded requests — each may carry
+      images — in memory. **Transcript reads bounded 2026-12-13:** every
+      `SessionStore.read` now defaults to the 64 MiB cap the export path
+      already used (`MAX_LOG_READ_BYTES`), so resume, fork, continue, and
+      history paging fail explicitly past it instead of projecting an
+      unbounded log into memory on relaunch. A fake-process stress
       regression also found that expiry timers retained pruned background-shell
       output; timers are now cleared on pruning, explicit removal and teardown,
       including late close events. Fake-process tests additionally check the
@@ -2533,6 +2649,11 @@ production-readiness backlog/verification.)
       [Operating Glitter](OPERATIONS.md) documents the workflow and current
       limitations. Keep this item open until the live baseline is recorded and
       the provider-specific observations can be linked.
+      **2026-12-13:** OPERATIONS.md gained sections for the D4.19/D4.24
+      composer features (dictation permissions and toggle, next-prompt chip,
+      status-line placeholders, output-style sync recovery) and the D4.23
+      conflict workflow (per-hunk resolution, agent hand-off, abort,
+      commit refusal). The item stays open on the live baseline evidence.
 - [ ] **D5.6 Repository and hosting verification.** Secret scanning + push
       protection (needs GitHub Advanced Security or a public repo); private
       vulnerability reporting once public; Dependabot PRs appearing; the

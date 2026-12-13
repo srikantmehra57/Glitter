@@ -538,12 +538,24 @@ struct HarnessHooksParams {
     hooks: Vec<HookParam>,
 }
 
-/// Settings → Agent's working style: whether every model gets the Lean Loop instructions.
+/// Settings → Agent's working style: whether every model gets the Lean Loop instructions,
+/// plus the named output styles and which one is chosen.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct HarnessWorkingStyleParams {
     agent_id: AgentId,
     lean_loop: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    output_styles: Option<Vec<OutputStyleParam>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    output_style_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct OutputStyleParam {
+    name: String,
+    instructions: String,
 }
 
 /// Settings → Models' ordered fallback chain for manual threads.
@@ -590,6 +602,11 @@ const DIAGNOSTIC_RULES_LIMIT: usize = 12;
 const DIAGNOSTIC_EXTENSIONS_LIMIT: usize = 10;
 const DIAGNOSTIC_EXTENSION_LIMIT: usize = 16;
 const DIAGNOSTIC_COMMAND_LIMIT: usize = 4096;
+/// Mirrors `HARNESS_OUTPUT_STYLE_LIMIT`, `HARNESS_OUTPUT_STYLE_NAME_LENGTH` and
+/// `HARNESS_OUTPUT_STYLE_INSTRUCTIONS_LENGTH` in the harness settings policy.
+const OUTPUT_STYLES_LIMIT: usize = 12;
+const OUTPUT_STYLE_NAME_LIMIT: usize = 60;
+const OUTPUT_STYLE_INSTRUCTIONS_LIMIT: usize = 4096;
 
 /// Settings → Agent' run limits for the built-in agent. The same bounds
 /// live in the bridge (`harness/host.ts`) and in the renderer's
@@ -1659,6 +1676,26 @@ pub fn validate_params(method: &str, params: &Value) -> Result<Value, String> {
         }
         "harnessWorkingStyle" => {
             let parsed: HarnessWorkingStyleParams = parse(method, body)?;
+            if let Some(styles) = &parsed.output_styles {
+                if styles.len() > OUTPUT_STYLES_LIMIT {
+                    return Err(format!("Invalid {method} parameters: at most {OUTPUT_STYLES_LIMIT} output styles."));
+                }
+                for style in styles {
+                    required(method, "name", &style.name)?;
+                    capped(method, "name", &style.name, OUTPUT_STYLE_NAME_LIMIT)?;
+                    if style.name.chars().any(char::is_control) {
+                        return Err(format!("Invalid {method} parameters: an output style name cannot contain control characters."));
+                    }
+                    required(method, "instructions", &style.instructions)?;
+                    capped(method, "instructions", &style.instructions, OUTPUT_STYLE_INSTRUCTIONS_LIMIT)?;
+                    if style.instructions.chars().any(|ch| ch.is_control() && ch != '\n' && ch != '\t') {
+                        return Err(format!("Invalid {method} parameters: output style instructions cannot contain control characters."));
+                    }
+                }
+            }
+            if let Some(id) = &parsed.output_style_id {
+                capped(method, "outputStyleId", id, OUTPUT_STYLE_NAME_LIMIT)?;
+            }
             emit(method, &parsed)
         }
         "harnessFallbacks" => {
@@ -1985,6 +2022,7 @@ mod tests {
             ("harnessFallbacks", json!({ "agentId": "harness", "models": [] })),
             ("harnessWorkingStyle", json!({ "agentId": "harness", "leanLoop": true })),
             ("harnessWorkingStyle", json!({ "agentId": "harness", "leanLoop": false })),
+            ("harnessWorkingStyle", json!({ "agentId": "harness", "leanLoop": true, "outputStyles": [{ "name": "Concise", "instructions": "Keep answers under 120 words." }], "outputStyleId": "Concise" })),
             ("harnessFallbacks", json!({ "agentId": "harness", "models": ["anthropic/claude-sonnet-9", "openai/gpt-5.5"] })),
             ("orchestratorProbe", json!({ "agentId": "harness", "role": "builder", "providerId": "anthropic", "modelId": "anthropic/claude-sonnet-5" })),
             ("harnessMcpAddServer", json!({ "sessionId": "h-1", "scope": "workspace", "server": { "name": "docs", "transport": "stdio", "command": "npx", "args": ["-y", "server-filesystem", "."], "env": { "LOG_LEVEL": "warn" } } })),
@@ -2140,6 +2178,12 @@ mod tests {
         assert!(validate_params("harnessWorkingStyle", &json!({ "agentId": "harness", "leanLoop": "yes" })).is_err());
         assert!(validate_params("harnessWorkingStyle", &json!({ "agentId": "harness" })).is_err());
         assert!(validate_params("harnessWorkingStyle", &json!({ "agentId": "harness", "leanLoop": true, "prompt": "x" })).is_err());
+        assert!(validate_params("harnessWorkingStyle", &json!({ "agentId": "harness", "leanLoop": true, "outputStyles": [{ "name": "", "instructions": "Be brief." }] })).is_err(), "an unnamed style is refused");
+        assert!(validate_params("harnessWorkingStyle", &json!({ "agentId": "harness", "leanLoop": true, "outputStyles": [{ "name": "Bad\u{7f}", "instructions": "Be brief." }] })).is_err(), "a control character in a name is refused");
+        assert!(validate_params("harnessWorkingStyle", &json!({ "agentId": "harness", "leanLoop": true, "outputStyles": [{ "name": "x".repeat(61), "instructions": "Be brief." }] })).is_err(), "an overlong name is refused");
+        assert!(validate_params("harnessWorkingStyle", &json!({ "agentId": "harness", "leanLoop": true, "outputStyles": [{ "name": "Brief", "instructions": "x".repeat(4097) }] })).is_err(), "overlong instructions are refused");
+        assert!(validate_params("harnessWorkingStyle", &json!({ "agentId": "harness", "leanLoop": true, "outputStyles": (0..13).map(|n| json!({ "name": format!("s{n}"), "instructions": "x" })).collect::<Vec<_>>() })).is_err(), "more than twelve styles are refused");
+        assert!(validate_params("harnessWorkingStyle", &json!({ "agentId": "harness", "leanLoop": true, "outputStyleId": "x".repeat(61) })).is_err(), "an overlong style id is refused");
         assert!(validate_params("harnessFallbacks", &json!({ "agentId": "harness", "models": ["x".repeat(201)] })).is_err());
         assert!(validate_params("harnessFallbacks", &json!({ "agentId": "harness", "models": ["bad\u{7f}id"] })).is_err());
         assert!(validate_params("harnessFallbacks", &json!({ "agentId": "harness", "models": "anthropic/x" })).is_err());

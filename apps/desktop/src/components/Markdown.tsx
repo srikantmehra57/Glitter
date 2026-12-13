@@ -160,7 +160,7 @@ const COMPONENTS: Components = {
   ),
   pre: CodeBlock,
   code: InlineCode,
-  table: ({ children }) => <div className="table-wrap"><table>{children}</table></div>,
+  table: ({ children }) => <div className="table-wrap" tabIndex={0} role="region" aria-label="Table"><table>{children}</table></div>,
 };
 
 /**

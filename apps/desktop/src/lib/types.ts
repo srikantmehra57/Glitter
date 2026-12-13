@@ -9,6 +9,8 @@ export type UserHook = { tool: string; command: string };
 /** A post-edit diagnostics rule: a sandbox command run after an edit to a matching file. */
 export type DiagnosticRule = { extensions: string[]; command: string };
 export type DiagnosticsSettings = { enabled: boolean; rules: DiagnosticRule[] };
+/** A named output style: bounded instructions added to every prompt of the built-in agent. */
+export type OutputStyle = { name: string; instructions: string };
 export type ReasoningEffort = "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
 export type ThemeMode = "system" | "dark" | "light";
 export type AccentColor = "ember" | "mono" | "blue" | "violet" | "pink" | "orange" | "yellow" | "green" | "teal";
@@ -29,15 +31,26 @@ import type { BrowserControlInput, BrowserControlResult, BrowserFrame, BrowserSt
 export type { BrowserControlInput, BrowserControlResult, BrowserFrame, BrowserState, BrowserStateEvent, BrowserViewport };
 
 import type { ShortcutOverrides } from "./shortcuts";
+import type { StatusLineField } from "./statusLine";
+
+export type { StatusLineField };
 import type { ModelLibraryMigration } from "../../../../packages/glitter-harness/src/model-library-migration";
 
 /** One predicted starter prompt on the new-thread empty state, drafted by the user's chosen agent. */
 export type Suggestion = { title: string; prompt: string };
 
+/** Where a workspace stands, set by the user. Local to the app; nothing infers it. */
+export type WorkspaceStatus = "planned" | "active" | "paused" | "done";
+
 export type Workspace = {
   id: string;
   path: string;
+  /** Local display name, initially the folder name unless one was supplied. */
   name: string;
+  /** Built-in icon key. Older workspaces use the default folder. */
+  icon?: string;
+  /** Absent until the user sets one. */
+  status?: WorkspaceStatus;
   /**
    * Native grant id authorizing this root. Minted by the native folder
    * picker, persisted as a display hint, and re-validated against the
@@ -313,7 +326,8 @@ export type PluginLibrary = {
 export type PluginUpdate = { id: string; kind: "plugin" | "marketplace"; commit: string; latest: string };
 
 /** Live options the agent reports for a session. */
-export type AgentSessionConfig = { modelId?: string; effort?: ReasoningEffort; mode?: string; modes?: Array<{ value: string; name?: string; description?: string }>; orchestrator?: OrchestratorConfig | null };
+export type AgentSessionConfig = { modelId?: string; effort?: ReasoningEffort; mode?: string; modes?: Array<{ value: string; name?: string; description?: string }>; orchestrator?: OrchestratorConfig | null; /** This thread's output style, as the host reports it; null falls back to the app-wide choice. */
+  outputStyleId?: string | null };
 
 export type ApprovalChoice = {
   choiceId: string;
@@ -342,7 +356,8 @@ export type ComposerImage = { mediaType: string; base64Data: string; name: strin
 /** One file from a native OS drop, inspected by the Rust shell. */
 export type DroppedFile = { path: string; name: string; isDir: boolean; size: number; mediaType?: string | null; base64Data?: string | null; error?: string | null };
 export type ContextRef = { id: string; kind: "file" | "folder"; path: string };
-export type SessionConfig = { agentId?: AgentId; modelId?: string; providerId?: string; approvalMode?: ApprovalMode; effort?: ReasoningEffort; mode?: string; orchestrator?: OrchestratorConfig | null };
+export type SessionConfig = { agentId?: AgentId; modelId?: string; providerId?: string; approvalMode?: ApprovalMode; effort?: ReasoningEffort; mode?: string; orchestrator?: OrchestratorConfig | null; /** This thread's output style name; "" (or absent on change) clears to the app-wide choice. */
+  outputStyleId?: string | null };
 
 /** Orchestrator roles, in the order Settings lists them. Router is under Advanced. */
 export const ORCHESTRATOR_ROLES = ["lead", "builder", "small", "router"] as const;
@@ -751,6 +766,10 @@ export type GitSnapshot = {
   files: GitFile[];
   diff: string;
   truncated?: boolean;
+  /** Paths with unresolved merge conflicts. Absent outside a conflicted operation. */
+  conflicted?: string[];
+  /** The in-progress operation: `merge`, `rebase`, `cherry-pick`, `revert`, or `bisect`. */
+  operation?: string;
 };
 
 export type GitGraph = { graph: string; truncated: boolean };
@@ -797,6 +816,10 @@ export type Settings = {
   harnessFallbacks?: string[];
   /** Lean Loop: the working style every model the built-in agent drives is given. Absent means on. */
   leanLoop?: boolean;
+  /** Named output styles for the built-in agent; the chosen one's instructions join every prompt. */
+  outputStyles?: OutputStyle[];
+  /** The chosen output style's name. Absent means none. */
+  outputStyleId?: string;
   /** Files the built-in agent's edits ask about in every mode and its shell cannot write. Absent means the defaults. */
   protectedPaths?: string[];
   /** Prevent the app's interactive Terminal pane from starting a shell. */
@@ -811,6 +834,10 @@ export type Settings = {
   customCommands?: CustomCommand[];
   /** Opt-in: draft starter prompts for the new-thread empty state from workspace state. */
   suggestionsEnabled?: boolean;
+  /** Fields shown in the composer's status line. Absent means the line is hidden. */
+  statusLineFields?: StatusLineField[];
+  /** Show the composer's dictation button where the webview can listen. Absent means shown when available. */
+  dictationEnabled?: boolean;
   /** Model override for suggestions; absent means the cheapest catalog model. */
   suggestionsModelId?: string;
   /** Route new built-in agent threads through the Orchestrator roles. */
@@ -853,11 +880,15 @@ export const DEFAULT_SETTINGS: Settings = {
   spendCapUsd: 0,
   harnessFallbacks: [],
   leanLoop: true,
+  outputStyles: [],
+  outputStyleId: undefined,
   disableTerminal: false,
   notifications: true,
   editor: "default",
   customCommands: [],
   suggestionsEnabled: false,
+  statusLineFields: [],
+  dictationEnabled: true,
   suggestionsModelId: undefined,
   shortcutOverrides: {},
   orchestratorEnabled: false,

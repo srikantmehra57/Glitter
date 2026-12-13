@@ -8,6 +8,15 @@ import type { GitSnapshot } from "../lib/types";
 import { reviewTarget } from "../lib/diff";
 import { MOCK_THREADS } from "../lib/mock";
 
+const fileReads = vi.hoisted(() => ({ content: "" }));
+vi.mock("../lib/bridge", async (original) => {
+  const actual = await original<typeof import("../lib/bridge")>();
+  return {
+    ...actual,
+    readWorkspaceFile: async (_grantId: string, path: string) => ({ path, content: fileReads.content, size: fileReads.content.length, truncated: false }),
+  };
+});
+
 const git = (partial: Partial<GitSnapshot> = {}): GitSnapshot => ({
   repository: true, branch: "main", dirty: true, diff: "", truncated: false, files: [], ...partial,
 });
@@ -20,6 +29,49 @@ beforeEach(() => {
       { path: "tests/App.tsx", status: "M ", added: 1, removed: 0 },
     ],
   } });
+});
+
+it("shows the merge-conflict panel and hands the conflict to the agent", async () => {
+  const abortGitOperation = vi.fn(async () => {});
+  const confirm = vi.fn(async () => true);
+  seedStore({
+    git: git({
+      operation: "merge",
+      conflicted: ["src/App.tsx"],
+      files: [{ path: "src/App.tsx", status: "UU", added: 0, removed: 0 }],
+    }),
+    abortGitOperation,
+    confirm,
+  });
+  render(<ReviewDock />);
+  expect(screen.getByRole("region", { name: /Merge conflicts: merge in progress/ })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Abort merge" }));
+  await waitFor(() => expect(abortGitOperation).toHaveBeenCalledOnce());
+
+  fireEvent.click(screen.getByRole("button", { name: "Resolve with the agent" }));
+  expect(useAppStore.getState().composer).toContain("Resolve the merge conflicts in src/App.tsx");
+  expect(useAppStore.getState().composer).toContain("Do not commit.");
+});
+
+it("offers per-hunk ours/theirs/both for the open conflicted file", async () => {
+  fileReads.content = "<<<<<<< HEAD\nours line\n=======\ntheirs line\n>>>>>>> side\n";
+  const resolveGitConflict = vi.fn(async () => {});
+  seedStore({
+    git: git({
+      operation: "merge",
+      conflicted: ["src/App.tsx"],
+      files: [{ path: "src/App.tsx", status: "UU", added: 0, removed: 0 }],
+      diff: "diff --git a/src/App.tsx b/src/App.tsx\n--- a/src/App.tsx\n+++ b/src/App.tsx\n@@ -1 +1 @@\n-old\n+new\n",
+    }),
+    diffTabs: ["src/App.tsx"],
+    diffActive: "src/App.tsx",
+    inspectorTab: "diff",
+    resolveGitConflict,
+  });
+  render(<ReviewDock />);
+  const ours = await screen.findByRole("button", { name: "Keep ours for conflict 1 of src/App.tsx" });
+  fireEvent.click(ours);
+  await waitFor(() => expect(resolveGitConflict).toHaveBeenCalledWith("src/App.tsx", 0, "ours"));
 });
 
 it("holds Changes, Files and Overview as three tabs of one panel", () => {

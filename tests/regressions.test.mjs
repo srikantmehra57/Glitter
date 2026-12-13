@@ -205,6 +205,8 @@ const storeReplacements = {
     export const gitDiscardHunk=async(...args)=>{globalThis.hunkCalls.push(args);return globalThis.discardedGit;};
     export const gitStage=async(...args)=>{globalThis.stageCalls.push(args);return globalThis.discardedGit;};
     export const gitCommit=async(...args)=>{globalThis.commitCalls.push(args);return globalThis.discardedGit;};
+    export const gitAbortOperation=async(...args)=>{globalThis.commitCalls.push(args);return globalThis.discardedGit;};
+    export const gitResolveConflict=async(...args)=>{globalThis.commitCalls.push(args);return globalThis.discardedGit;};
     export const turnSnapshots=async(...args)=>globalThis.listSnapshots?.(...args) ?? [];
     export const restoreTurnSnapshot=async(...args)=>globalThis.restoreSnapshot?.(...args);
     export const rewindSnapshotStep=async(...args)=>globalThis.rewindStep?.(...args);

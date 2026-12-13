@@ -2,12 +2,14 @@ import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, typ
 import { describeError } from "../lib/errors";
 import { useShallow } from "zustand/react/shallow";
 import { CHATGPT_PROVIDER_ID } from "../../../../packages/glitter-harness/src/chatgpt-plan";
-import { FileText, FileUp, GitBranch, Hammer, Lock, Play, RotateCcw, Shield, ShieldAlert, Terminal, TriangleAlert, X } from "lucide-react";
+import { FileText, FileUp, GitBranch, Hammer, Lock, Mic, Play, RotateCcw, Shield, ShieldAlert, Terminal, TriangleAlert, X } from "lucide-react";
 import { AttachGlyph, EnhanceGlyph, HandoffGlyph, MentionGlyph, SendGlyph, StopGlyph } from "./Glyph";
 import { cancelEnhance, clearEnhance, draftKeyOf, enhanceDraft, openHandoff, restoreOriginal, usePromptCraft } from "../lib/handoff";
 import { shortcutText } from "../lib/commands";
 import { AGENT_LABELS, APPROVAL_DESCRIPTIONS, APPROVAL_LABELS, APPROVAL_ORDER, approvalModeForAgent, type ApprovalMode, type ContextRef, type OrchestratorGoal, type Thread, type TranscriptItem } from "../lib/types";
 import { defaultTier, isPeak, modelFor, tiersFor } from "../lib/effort";
+import { createDictation, dictationSupported, type Dictation } from "../lib/dictation";
+import { formatStatusLine } from "../lib/statusLine";
 import { contextComposition, formatShare, formatTokens, humanizeModelLabel, isTauri, uid } from "../lib/format";
 import { fuzzyScore } from "../lib/fuzzy";
 import { listen } from "@tauri-apps/api/event";
@@ -20,6 +22,7 @@ import { orchestratorFromSettings } from "../lib/orchestrator";
 import { ModelPicker, modelKey } from "./ModelPicker";
 import { ChatGptUsageLink } from "./ChatGptPlan";
 import { EffortPicker } from "./EffortPicker";
+import { OutputStylePicker } from "./OutputStylePicker";
 import { GoalPicker, type OrchestratorOverride } from "./GoalPicker";
 import { SelectMenu } from "./SelectMenu";
 import { availableBuiltins, collectCandidates, customCommandInsert, continuationForEnter, currentWord, filterSlashCommands, findUniqueCompletion, indentText, isStopWord, outdentText, slashQuery } from "../lib/composerText";
@@ -115,6 +118,11 @@ function ComposerView({ above, below }: { above?: ReactNode; below?: ReactNode }
     setComposer: state.setComposer,
     handoffWorktree: state.handoffWorktree,
     customCommands: state.customCommands,
+    outputStyles: state.outputStyles,
+    outputStyleId: state.outputStyleId,
+    statusLineFields: state.statusLineFields,
+    dictationEnabled: state.dictationEnabled,
+    harnessLimits: state.harnessLimits,
     addContextRefs: state.addContextRefs,
     attachImages: state.attachImages,
     removeContextRef: state.removeContextRef,
@@ -195,6 +203,26 @@ function ComposerView({ above, below }: { above?: ReactNode; below?: ReactNode }
   const inputDisabled = !workspace || s.starting || s.submitting || s.offline;
   const fileRef = useRef<HTMLInputElement>(null);
   const areaRef = useRef<HTMLTextAreaElement>(null);
+  const dictationRef = useRef<Dictation | null>(null);
+  const [dictating, setDictating] = useState(false);
+  const voiceAvailable = dictationSupported() && s.dictationEnabled !== false;
+  useEffect(() => () => { dictationRef.current?.stop(); }, []);
+  const toggleDictation = () => {
+    if (dictating) { dictationRef.current?.stop(); return; }
+    const dictation = createDictation();
+    if (!dictation) return;
+    dictationRef.current = dictation;
+    dictation.onResult = (transcript) => {
+      const area = areaRef.current;
+      const at = area?.selectionStart ?? useAppStore.getState().composer.length;
+      const current = useAppStore.getState().composer;
+      const needsSpace = at > 0 && current[at - 1] !== " " && current[at - 1] !== "\n";
+      s.setComposer(`${current.slice(0, at)}${needsSpace ? " " : ""}${transcript.trim()}${current.slice(at)}`);
+    };
+    dictation.onEnd = () => { setDictating(false); dictationRef.current = null; };
+    dictation.onError = () => { setDictating(false); dictationRef.current = null; };
+    try { dictation.start(); setDictating(true); } catch { dictationRef.current = null; }
+  };
   const historyCursor = useRef<{ entries: string[]; index: number; draft: string; value: string } | null>(null);
   useEffect(() => { historyCursor.current = null; }, [s.selectedWorkspaceId, s.selectedSessionId]);
   useEffect(() => {
@@ -544,6 +572,16 @@ function ComposerView({ above, below }: { above?: ReactNode; below?: ReactNode }
             </span> : null}
             {thread?.notice && !running && thread.notice.key !== "chatgpt-plan-limit" ? <span className={`status-notice ${thread.notice.level}`}><TriangleAlert size={11} aria-hidden="true" />{thread.notice.message}</span> : null}
             {statusText ? <span>{statusText}</span> : null}
+            {(() => {
+              const line = formatStatusLine(s.statusLineFields ?? [], {
+                model: model ? humanizeModelLabel(model.modelId, model.displayLabel) : null,
+                contextPercent,
+                branch: s.git?.repository === false ? null : s.git?.branch ?? thread?.worktree?.branch ?? null,
+                cost: threadCost != null ? formatCost(threadCost.amount, threadCost.currency) : null,
+                limits: s.harnessLimits ? `${s.harnessLimits.maxSteps} steps/turn` : null,
+              });
+              return line ? <span className="status-line">{line}</span> : null;
+            })()}
             {enhance?.phase === "running" ? <span className="status-enhance" aria-live="polite"><EnhanceGlyph size={13} className="enhance-mark live" /><span>Writing a detailed prompt from your draft…</span><button type="button" className="text-btn" onClick={cancelEnhance}>Cancel</button></span>
               : enhance?.phase === "done" ? <span className="status-enhance"><EnhanceGlyph size={13} className="enhance-mark" /><span>Enhanced — read it over, then send.</span><button type="button" className="text-btn" onClick={restoreOriginal}>Restore original</button></span>
                 : enhance?.phase === "failed" ? <span className="status-issue"><TriangleAlert size={11} aria-hidden="true" /><span>{enhance.error} Your draft is unchanged.</span><button type="button" className="text-btn" aria-label="Retry enhancing" disabled={!canEnhance} onClick={() => void enhanceDraft()}>Retry</button></span> : null}
@@ -827,6 +865,7 @@ function ComposerView({ above, below }: { above?: ReactNode; below?: ReactNode }
               event.target.value = "";
             }} />
             <button ref={mentionTriggerRef} className="icon-btn" aria-label="Add file reference" data-tooltip-side="top" data-tooltip-align="start" data-tooltip="Reference a file  @" aria-pressed={picker} disabled={!workspace || s.submitting} onClick={() => { setMentionDismissed(false); setPicker((open) => !open); }}><MentionGlyph size={16} /></button>
+            {voiceAvailable ? <button type="button" className="icon-btn" aria-label={dictating ? "Stop dictating" : "Dictate a message"} aria-pressed={dictating} data-tooltip-side="top" data-tooltip-align="start" data-tooltip={dictating ? "Stop dictating" : "Dictate with your microphone"} disabled={!workspace || s.submitting || s.starting || inputDisabled} onClick={toggleDictation}><Mic size={16} /></button> : null}
             </div>
             <div className="composer-settings">
             <ModelPicker
@@ -866,6 +905,14 @@ function ComposerView({ above, below }: { above?: ReactNode; below?: ReactNode }
                 onChange={(effort) => void s.setSessionConfig({ effort })}
               />
             )}
+            {agentId === "harness" && (s.outputStyles?.length ?? 0) > 0 ? <OutputStylePicker
+              styles={(s.outputStyles ?? []).map((style) => style.name)}
+              chosenId={config.outputStyleId}
+              fallbackId={s.outputStyleId}
+              disabled={Boolean(pickerLocked)}
+              applying={Boolean(thread?.configPending)}
+              onChange={(outputStyleId) => void s.setSessionConfig({ outputStyleId })}
+            /> : null}
             {/* One permission menu for every agent. The app decides for every model. */}
             <div className={`selector-chip${approval === "allowAll" ? " danger" : ""}`} title={lockReason ?? "Permissions"}>
               <SelectMenu

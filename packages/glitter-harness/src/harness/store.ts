@@ -11,6 +11,13 @@ import { checklistItem, checklistRows } from "./checklist.js";
 import type { ChatMessage, ContentPart, ToolCall } from "./wire.js";
 import { TRANSCRIPT_PAGE_MAX, TRANSCRIPT_PAGE_SIZE } from "../protocol.js";
 
+/**
+ * Default ceiling for projecting one thread's saved log (D5.1), matching the
+ * export cap: a multi-hour thread's JSONL must fail explicitly past this
+ * rather than load unbounded into memory on every resume.
+ */
+export const MAX_LOG_READ_BYTES = 64 * 1024 * 1024;
+
 export type PendingSteer = { itemId: string; text: string; images?: Array<{ mediaType: string; base64Data: string }> };
 
 /** Native restore facts supplied with a send, never a renderer-authored notice. */
@@ -107,6 +114,8 @@ export type SessionMeta = {
   modelId?: string;
   effort?: string;
   mode?: string;
+  /** Per-thread output style name; absent falls back to the app-wide choice. */
+  outputStyleId?: string;
   /** Present only on a thread started with Orchestrator. Role models override `modelId` and `effort`. */
   orchestrator?: OrchestratorSettings;
   /** The manual model and effort to restore when Orchestrator is switched off. */
@@ -911,7 +920,11 @@ export class SessionStore {
         else if (checkpoint?.kind === "approval" && typeof checkpoint.turnId === "string" && typeof checkpoint.callId === "string" && APPROVAL_STATES.has(checkpoint.state)) approvals.set(checkpoint.callId, checkpoint);
       }
     };
-    for await (const line of this.lines(path, options?.maxBytes)) project(line);
+    // Every read is bounded (D5.1): resume, fork, continue, paging and export
+    // all project the same log, and an explicit error beats loading an
+    // unbounded transcript into memory on relaunch. Callers may pass a
+    // smaller cap; none may read past this one.
+    for await (const line of this.lines(path, options?.maxBytes ?? MAX_LOG_READ_BYTES)) project(line);
     const tornTail = badLast;
     // A crash mid-tool leaves an assistant message without a result. The marker
     // says the call had started, in every history the thread keeps — the thread's

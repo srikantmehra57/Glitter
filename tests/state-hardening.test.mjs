@@ -84,6 +84,8 @@ const storeReplacements = {
     export const gitDiscardHunk=async()=>globalThis.mutationGit;
     export const gitStage=async()=>globalThis.mutationGit;
     export const gitCommit=async()=>globalThis.mutationGit;
+    export const gitAbortOperation=async()=>globalThis.mutationGit;
+    export const gitResolveConflict=async()=>globalThis.mutationGit;
     export const turnSnapshots=async(...args)=>globalThis.listSnapshots?.(...args) ?? [];
     export const restoreTurnSnapshot=async(...args)=>globalThis.restoreSnapshot?.(...args);
     export const rewindSnapshotStep=async(...args)=>globalThis.rewindStep?.(...args);

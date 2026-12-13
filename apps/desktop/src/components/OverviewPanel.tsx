@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { GitBranch, LoaderCircle, Plug, Server } from "lucide-react";
 import { FileIcon, FolderIcon } from "./FileIcon";
+import { WorkspaceIcon } from "./WorkspaceIcon";
+import { WorkspaceStatusMark } from "./WorkspaceStatus";
 import { useShallow } from "zustand/react/shallow";
 import { openPath } from "../lib/bridge";
 import { describeError } from "../lib/errors";
@@ -99,7 +101,7 @@ export function OverviewPanel() {
     setSettingsOpen: state.setSettingsOpen,
     setInspectorTab: state.setInspectorTab,
     setBrowserOpen: state.setBrowserOpen,
-    chooseProject: state.chooseProject,
+    setWorkspaceDialogOpen: state.setWorkspaceDialogOpen,
     openFile: state.openFile,
   })));
   const workspace = activeWorkspace(s);
@@ -164,8 +166,9 @@ export function OverviewPanel() {
     <Section title="Workspace">
       {workspace ? <>
         <button type="button" className="overview-row" title={workspace.path} onClick={() => s.setInspectorTab("files")}>
-          <span className="overview-icon"><FolderIcon size={15} /></span>
+          <span className="overview-icon"><WorkspaceIcon icon={workspace.icon} size={15} /></span>
           <span className="overview-primary">{workspace.name}</span>
+          <WorkspaceStatusMark status={workspace.status} />
           <span className="overview-secondary">{workspace.path}</span>
         </button>
         {branch ? <button type="button" className="overview-row" aria-label={`${branch}, ${gitFiles.length} changed files, ${added} additions and ${removed} deletions`} onClick={() => s.setInspectorTab("changes")}>
@@ -173,7 +176,7 @@ export function OverviewPanel() {
           <span className="overview-primary">{branch}</span>
           {gitFiles.length ? <span className="overview-diff"><span className={`add${added ? "" : " zero"}`}>+{added}</span><span className={`del${removed ? "" : " zero"}`}>−{removed}</span></span> : <span className="overview-secondary">Clean</span>}
         </button> : null}
-      </> : <button type="button" className="overview-row" onClick={() => void s.chooseProject()}>
+      </> : <button type="button" className="overview-row" onClick={() => s.setWorkspaceDialogOpen(true)}>
         <span className="overview-icon"><FolderIcon size={15} /></span>
         <span className="overview-primary">Open a workspace</span>
       </button>}

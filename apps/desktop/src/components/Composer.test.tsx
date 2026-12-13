@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Composer } from "./Composer";
@@ -622,5 +622,62 @@ describe("Orchestrator mode", () => {
     expect(orchestratorSwitch()).toHaveAttribute("aria-checked", "true");
     fireEvent.click(orchestratorSwitch());
     expect(setSessionConfig).toHaveBeenCalledWith({ orchestrator: null });
+  });
+});
+
+describe("voice input", () => {
+  beforeEach(resetStore);
+
+  class StubRecognition {
+    continuous = false;
+    interimResults = false;
+    lang = "";
+    onresult: ((event: unknown) => void) | null = null;
+    onend: (() => void) | null = null;
+    onerror: ((event: { error?: string }) => void) | null = null;
+    starts = 0;
+    stops = 0;
+    start() { this.starts += 1; }
+    stop() { this.stops += 1; this.onend?.(); }
+    abort() { this.onend?.(); }
+    emit(text: string) {
+      this.onresult?.({ resultIndex: 0, results: [{ isFinal: true, 0: { transcript: text } }] });
+    }
+  }
+
+  const installStub = () => {
+    const instances: StubRecognition[] = [];
+    class Tracked extends StubRecognition { constructor() { super(); instances.push(this); } }
+    (globalThis as { webkitSpeechRecognition?: unknown }).webkitSpeechRecognition = Tracked;
+    return instances;
+  };
+  const removeStub = () => { delete (globalThis as { webkitSpeechRecognition?: unknown }).webkitSpeechRecognition; };
+
+  afterEach(removeStub);
+
+  it("hides the dictate button where speech recognition is unavailable", () => {
+    removeStub();
+    seedWorkspace();
+    render(<Composer />);
+    expect(screen.queryByRole("button", { name: "Dictate a message" })).not.toBeInTheDocument();
+  });
+
+  it("dictates into the draft at the caret, spaced from the word before it", async () => {
+    const instances = installStub();
+    seedWorkspace();
+    seedStore({ composer: "Fix the" });
+    render(<Composer />);
+    const area = document.getElementById("prompt") as HTMLTextAreaElement;
+    area.focus();
+    area.setSelectionRange(7, 7);
+    fireEvent.click(screen.getByRole("button", { name: "Dictate a message" }));
+    expect(instances).toHaveLength(1);
+    expect(instances[0].starts).toBe(1);
+    act(() => instances[0].emit("login bug"));
+    expect(useAppStore.getState().composer).toBe("Fix the login bug");
+    expect(screen.getByRole("button", { name: "Stop dictating" })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(screen.getByRole("button", { name: "Stop dictating" }));
+    expect(instances[0].stops).toBe(1);
+    expect(screen.getByRole("button", { name: "Dictate a message" })).toBeInTheDocument();
   });
 });

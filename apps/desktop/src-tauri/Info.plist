@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- Dictation (D4.19): the composer's microphone button asks macOS for
+       microphone and speech-recognition permission with these strings.
+       Without them the system prompt cannot explain the request. -->
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Glitter uses the microphone only when you press the dictate button in the composer, to turn your speech into a message draft. Audio is not sent to a model provider.</string>
+  <key>NSSpeechRecognitionUsageDescription</key>
+  <string>Glitter uses speech recognition to dictate your message in the composer. Transcription happens on this Mac where available and is never sent to a model provider.</string>
+</dict>
+</plist>

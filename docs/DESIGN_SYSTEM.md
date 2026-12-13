@@ -238,7 +238,7 @@ reading prose headings in replies (`.prose`, `--text-chat` 14px body with its ow
 | Chat table header | sans | `--text-xs` | `--weight-semibold` | 0.06em, uppercase |
 | Facts | sans, tabular figures | `--text-xs` | `--weight-regular` | 0 |
 
-**Chat markdown formatting & dark-mode contrast.** Dark themes use a lifted Obsidian text ladder (`--ink`, `--secondary`, `--tertiary`) with `--prose-heading` stepping headings and bold lead-ins up to crisp white so long replies scan effortlessly without blurring into monochrome gray. User bubbles, agent replies, tables, blockquotes, and the composer all share `--text-chat` (`14.5px`) with `1.72` line-height in replies, and chat prose spans the full `--content-max` (`860px`) conversation column so text aligns edge-to-edge with the composer. Inline code chips and clickable workspace file links use quiet, borderless soft-blue highlights (`--code-bg`, `--code-ink`, `--code-link-*`) with rounded `6px` corners and no drop shadow so they integrate calmly into running prose. Code blocks use `--chat-fill` / `--chat-fill-band` tonal cards, while markdown tables use a deeper recessed `--table-bg` / `--table-head-bg` surface with subtle `--border` hairlines and `--r-lg` corners. Fenced `mermaid` blocks render as static SVG diagrams (`components/MermaidBlock.tsx`) on the same `.codeblock` card — `Mermaid` label in the head band, diagram centered with horizontal scroll when wide (`.mermaid-block .mermaid-diagram`), light/dark following the app theme — with a Show source toggle in the head actions and the fenced source as the pending/failure state. No new tokens.
+**Chat markdown formatting & dark-mode contrast.** Dark themes use a lifted Obsidian text ladder (`--ink`, `--secondary`, `--tertiary`) with `--prose-heading` stepping headings and bold lead-ins up to crisp white so long replies scan effortlessly without blurring into monochrome gray. User bubbles, agent replies, tables, blockquotes, and the composer all share `--text-chat` (`14.5px`) with `1.72` line-height in replies, and chat prose spans the full `--content-max` (`860px`) conversation column so text aligns edge-to-edge with the composer. Inline code chips and clickable workspace file links use quiet, borderless soft-blue highlights (`--code-bg`, `--code-ink`, `--code-link-*`) with rounded `6px` corners and no drop shadow so they integrate calmly into running prose. Code blocks use `--chat-fill` / `--chat-fill-band` tonal cards, while markdown tables use a deeper recessed `--table-bg` / `--table-head-bg` surface with subtle `--border` hairlines and `--r-lg` corners. Tables reset the message's `overflow-wrap: anywhere` to `overflow-wrap: normal` with `tabular-nums` and keep column headers single-line (`white-space: nowrap`, without `text-wrap: balance` overriding it) so short columns never collapse mid-word next to long prose columns; wide tables scroll horizontally inside a keyboard-focusable `.table-wrap` region. Fenced `mermaid` blocks render as static SVG diagrams (`components/MermaidBlock.tsx`) on the same `.codeblock` card — `Mermaid` label in the head band, diagram centered with horizontal scroll when wide (`.mermaid-block .mermaid-diagram`), light/dark following the app theme — with a Show source toggle in the head actions and the fenced source as the pending/failure state. No new tokens.
 
 ---
 
@@ -337,7 +337,7 @@ Two sets, one weight. **Seam glyphs** (`components/Glyph.tsx`) are the app's
 own marks for its chrome — the title bar's panel controls (Browser, Terminal
 and the side panel), the sidebar's toggle, Search, New thread, Open
 workspace, Usage and Settings (a gear — the mark everyone reads as settings),
-the project selector's folder, the branch, and the composer's Attach (a plain
+the workspace selector's default folder, the branch, and the composer's Attach (a plain
 plus), Mention, Enhance (three draft lines, the last one long, with a rising
 arrow), Send and Stop. Hand off is a slab with an arrow leaving its corner; it
 marks the dialog, the suggested-thread card and the **From** pill. Neither uses
@@ -1306,6 +1306,9 @@ diagnostics, saving a connection and similar confirmations use the same toast.
   the active metric, with an option to see all. A row narrows the
   activity and spend while leaving peers available in that breakdown.
   The workspace picker and removable model chip show the current scope.
+  Usage groups by folder path. Show the saved workspace name in the breakdown
+  and recent turns, and its icon in the picker. For a workspace that's no
+  longer in the sidebar, fall back to the folder name and mark.
   Workspace shares use all recorded usage in scope as their denominator.
   When workspace attribution is incomplete, the breakdown shows how much
   usage can be assigned to a workspace.
@@ -1417,9 +1420,9 @@ point of the seam, never a filled badge — then the work location, the branch
 in the sans, Find in thread and the pane cluster. In compact windows the workspace
 and branch controls show their glyphs to give the thread title room.
 
-**Project selector.** The workspace name is a real control: a quiet trigger
-with the folder glyph that opens the shared select menu downward, headed
-Workspaces, listing every open workspace with its path in the sans, then **Open
+**Workspace selector.** The workspace name and its chosen icon open the shared
+select menu downward, headed Workspaces. It lists each open workspace with its
+icon, display name and path in the sans, then **Open
 workspace…** under an Elsewhere heading. Choosing a workspace opens it the way
 the sidebar's workspace row does.
 
@@ -1493,7 +1496,7 @@ however long the list is.
 
 **Overview.** One scroll of flat sections with engraved headings and an
 optional count or text action at their end — no cards, disclosures,
-dividers or icon boxes: **Workspace** (folder and path, opening Files; branch
+dividers or icon boxes: **Workspace** (icon, name, status mark and path, opening Files; branch
 with +/- totals, opening Changes), **Context** (a 4px meter in `--accent-text`
 with used / window and tokens left), **Subagents**, **Thread files** (attached
 files and saved tool outputs merged and deduplicated, each tagged Attached or
@@ -1618,6 +1621,33 @@ Centered, 420px, search field + command rows with shortcut glyphs. Arrow keys + 
 ### Dialogs
 
 `<dialog>` with backdrop. Esc = cancel (discard drafts). Do not persist on backdrop without an explicit Done.
+
+**Open a workspace** opens a 400px dialog before the native folder picker.
+The optional name field previews the chosen icon. A blank name uses the folder
+name. The icon grid offers 16 labelled radio choices, with Folder selected by
+default. Use the opaque `--pop-bg` surface, a `--pop-recessed` field, an
+`--accent-soft` selection and a `--pop-band` footer. **Choose folder…** or
+Enter opens the native picker. Choosing a folder saves the display name and
+icon locally without renaming the folder. Cancelling the picker keeps the
+draft. A folder access error appears above the footer so the user can retry.
+Cancelling the dialog discards the draft. **Choose folder again…** restores
+access directly and retains the workspace's identity. Reopening an existing
+folder keeps its saved name, icon and status unless the user supplies new ones.
+Desktop notifications use the saved name.
+
+**Workspace status** is the user's own note of where a workspace stands:
+**Planned**, **Active**, **Paused** or **Done**, with **None** by default.
+Nothing infers or changes it, and it doesn't affect threads. The dialog offers
+it under the icon grid as five radio cells, each a mark over its name. The
+marks (a dashed ring, a ring with a point, a pause and a check) stay in
+`--tertiary` and differ by shape, so a status never reads as a thread's
+attention dot or running spinner. The status is stored locally with the name
+and icon.
+
+**Edit workspace…** in the sidebar's ⋯ menu opens the same dialog for an
+existing workspace, filled in with its name, icon and status. **Save** or Enter
+applies all three. Clearing the name returns to the folder name, shown as the
+placeholder. Esc, Cancel and the backdrop discard the changes.
 
 **Hand off** (`HandoffDialog`, 600px) starts a new thread from a brief of
 this one. It opens from `/handoff`, the palette, the sidebar's thread menu
@@ -1745,12 +1775,14 @@ workspace — one warm **N threads need you** row that opens each waiting thread
 in turn, as the attention shortcut does. Then an engraved **Workspaces** label carrying
 Archived threads (while there are any) and Open workspace (+).
 
-Under it, one group per workspace, in the store's sidebar order: a folder row,
-then its threads. The folder in view opens on its own and is set in ink at
-weight 600; any other opens from its caret and stays open beside it. The folder
-mark turns into the caret under the pointer. A closed folder flags its work on
+Under it, one group per workspace, in the store's sidebar order, with its icon
+and display name above its threads. The workspace in view opens on its own and
+is set in ink at weight 600. Others open from their carets and stay open beside
+it. The default folder opens with the list. A chosen icon stays the same in
+both states. Either turns into the caret under the pointer. A workspace with a
+status carries its mark at the end of the row, before any flag. A closed folder flags its work on
 its row — the attention dot, else a running spinner. On hover a folder row
-offers New thread and a ⋯ menu: Show in Finder (Open folder elsewhere), Open in
+offers New thread and a ⋯ menu: Edit workspace…, Show in Finder (Open folder elsewhere), Open in
 the editor chosen in Settings, Copy path, Trust workspace… while untrusted, and
 **Remove from sidebar** — never a bare remove button on the row. A folder or
 thread row whose ⋯ menu is open is lifted (`z-index: 2`) above the rows after

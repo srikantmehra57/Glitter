@@ -58,7 +58,7 @@ describe("UsageView", () => {
   });
 
   it("lets a model or workspace narrow activity without hiding the other models from the breakdown", () => {
-    seed();
+    seed({ workspaces: [{ id: "b", path: "/repos/beta", name: "Atlas", icon: "rocket" }] });
     render(<UsageView embedded />);
     const activity = screen.getByRole("region", { name: "Activity" });
     const breakdown = screen.getByRole("region", { name: "Usage breakdown" });
@@ -70,9 +70,11 @@ describe("UsageView", () => {
     expect(within(activity).getByRole("status", { name: "Period total" })).toHaveTextContent("3 turns");
 
     fireEvent.click(within(breakdown).getByRole("button", { name: "Workspaces" }));
-    fireEvent.click(within(breakdown).getByRole("button", { name: /beta/ }));
+    expect(within(breakdown).getByRole("button", { name: /alpha/ })).toBeInTheDocument();
+    fireEvent.click(within(breakdown).getByRole("button", { name: /Atlas/ }));
     expect(within(activity).getByRole("status", { name: "Period total" })).toHaveTextContent("1 turn");
     fireEvent.click(screen.getByRole("button", { name: "Workspace" }));
+    expect(screen.getByRole("option", { name: /Atlas.*\/repos\/beta/ }).querySelector(".lucide-rocket")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("option", { name: /All workspaces/ }));
     expect(within(activity).getByRole("status", { name: "Period total" })).toHaveTextContent("3 turns");
   });

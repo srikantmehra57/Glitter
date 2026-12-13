@@ -2,7 +2,9 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNod
 import { useShallow } from "zustand/react/shallow";
 import { backgroundAgents, describeAgents, describeLive, estimateTurnTokens, trailingWork } from "../lib/agent";
 import { GitFork, MessagesSquare, ArrowDown, ArrowUpRight, TriangleAlert, Bug, CircleAlert, FlaskConical, FolderOpen, GitCompareArrows, LoaderCircle, Pencil, ScanSearch, WifiOff, X } from "lucide-react";
-import { BrowserGlyph, FolderGlyph, PanelGlyph, SearchGlyph, TerminalGlyph } from "./Glyph";
+import { BrowserGlyph, PanelGlyph, SearchGlyph, TerminalGlyph } from "./Glyph";
+import { WorkspaceIcon } from "./WorkspaceIcon";
+import { NextPromptChip, nextPromptFor } from "./NextPromptChip";
 import { SelectMenu } from "./SelectMenu";
 import { Orb } from "./Orb";
 import { BranchMenu } from "./BranchMenu";
@@ -120,7 +122,8 @@ export function ThreadView() {
     threads: state.threads,
     setInspectorTab: state.setInspectorTab,
     setDockOpen: state.setDockOpen,
-    chooseProject: state.chooseProject,
+    setWorkspaceDialogOpen: state.setWorkspaceDialogOpen,
+    pickWorkspaceFolder: state.pickWorkspaceFolder,
     selectThread: state.selectThread,
     setSettingsOpen: state.setSettingsOpen,
     dismissError: state.dismissError,
@@ -240,6 +243,11 @@ export function ThreadView() {
     return jumpRow || questionDock ? <>{jumpRow}{questionDock}</> : undefined;
   }, [latest.mounted, latest.closing, jump, jumpButton, thread?.status, sessionId]);
   const belowComposer = useMemo(() => {
+    if (thread?.lastTurnId && thread.lastOutcome === "completed" && thread.status !== "running" && !thread.pendingApproval && !thread.userInputs?.length) {
+      const reply = [...thread.items].reverse().find((item) => item.kind === "agentMessage" && item.status === "completed");
+      const prompt = nextPromptFor({ lastOutcome: thread.lastOutcome, lastReplyText: reply?.text });
+      if (prompt) return <NextPromptChip turnId={thread.lastTurnId} prompt={prompt} />;
+    }
     if (!starters.mounted || !workspace) return undefined;
     const predicted = s.suggestionsEnabled && s.suggestions?.workspaceId === workspace.id ? s.suggestions : null;
     const chips: Array<{ icon?: typeof ScanSearch; title: string; prompt: string }> = (predicted?.items ?? SUGGESTIONS).slice(0, 4);
@@ -265,15 +273,15 @@ export function ThreadView() {
               id="project-select"
               ariaLabel="Workspace"
               heading="Workspaces"
-              icon={<FolderGlyph size={14} />}
+              icon={<WorkspaceIcon icon={workspace.icon} size={14} />}
               value={workspace.id}
               placeholder={workspace.name}
               options={[
-                ...s.workspaces.map((item) => ({ value: item.id, label: item.name, description: item.path, icon: <FolderGlyph size={15} /> })),
+                ...s.workspaces.map((item) => ({ value: item.id, label: item.name, description: item.path, icon: <WorkspaceIcon icon={item.icon} size={15} /> })),
                 { value: OPEN_WORKSPACE, label: "Open workspace…", heading: "Elsewhere", icon: <FolderOpen size={15} aria-hidden="true" /> },
               ]}
               onChange={(value) => {
-                if (value === OPEN_WORKSPACE) void s.chooseProject();
+                if (value === OPEN_WORKSPACE) s.setWorkspaceDialogOpen(true);
                 else if (value !== workspace.id) void s.selectWorkspace(value);
               }}
             />
@@ -330,7 +338,7 @@ export function ThreadView() {
     {/* Banners grow in and shrink out, so the panel below them slides instead of jumping. */}
     <Collapse open={s.offline}>{() => <div className="banner warn" role="status"><WifiOff size={14} aria-hidden="true" /><span>You are offline. Agents can’t reach their model providers until the network returns.</span></div>}</Collapse>
     <Collapse open={Boolean(s.persistNotice)}>{() => <div className="banner warn" role="status"><TriangleAlert size={14} aria-hidden="true" /><span>{persistNotice}</span><button className="icon-btn small" aria-label="Dismiss" onClick={s.dismissPersistNotice}><X size={13} /></button></div>}</Collapse>
-    <Collapse open={Boolean(error)}>{() => <div className="banner" role="alert"><CircleAlert size={14} aria-hidden="true" /><span>{shownError}</span>{needsGrant(shownError ?? "") && <button className="ghost-btn small" onClick={() => void s.chooseProject()}><FolderOpen size={13} />Open workspace</button>}{needsWorkspace(shownError ?? "") && <button className="ghost-btn small" onClick={() => void s.chooseProject()}><FolderOpen size={13} />Open a workspace</button>}{thread && !thread.opened && <button className="ghost-btn small" onClick={() => void s.selectThread(thread.sessionId)}>Reconnect</button>}<button className="ghost-btn small" onClick={() => s.setSettingsOpen(true)}>Settings</button><button className="icon-btn small" aria-label="Dismiss" onClick={s.dismissError}><X size={13} /></button></div>}</Collapse>
+    <Collapse open={Boolean(error)}>{() => <div className="banner" role="alert"><CircleAlert size={14} aria-hidden="true" /><span>{shownError}</span>{needsGrant(shownError ?? "") && <button className="ghost-btn small" onClick={() => void s.pickWorkspaceFolder()}><FolderOpen size={13} />Open workspace</button>}{needsWorkspace(shownError ?? "") && <button className="ghost-btn small" onClick={() => s.setWorkspaceDialogOpen(true)}><FolderOpen size={13} />Open a workspace</button>}{thread && !thread.opened && <button className="ghost-btn small" onClick={() => void s.selectThread(thread.sessionId)}>Reconnect</button>}<button className="ghost-btn small" onClick={() => s.setSettingsOpen(true)}>Settings</button><button className="icon-btn small" aria-label="Dismiss" onClick={s.dismissError}><X size={13} /></button></div>}</Collapse>
     <Collapse open={Boolean(thread?.viewHealth)}>{() => <div className="banner warn" role="status"><TriangleAlert size={14} aria-hidden="true" /><span>Live updates unavailable{viewHealth?.noneReason ? ` (${viewHealth.noneReason})` : ""}. Reconnect to restore them.</span>{thread && <button className="ghost-btn small" onClick={() => void s.selectThread(thread.sessionId)}>Reconnect</button>}</div>}</Collapse>
     <Collapse open={Boolean(thread?.sideChat)}>{() => <div className="banner info" role="status"><MessagesSquare size={14} aria-hidden="true" /><span>Side chat — a temporary, read-only copy of this thread’s conversation. Closing it deletes the side chat; the original thread is unchanged.</span>{thread ? <button className="ghost-btn small" onClick={() => void s.closeSideChat(thread.sessionId)}>Close side chat</button> : null}</div>}</Collapse>
     <div className={`review-layout${s.dockOpen ? " docked" : ""}${s.dockExpanded && s.dockOpen ? " expanded" : ""}${browserOpen ? " browser-docked" : ""}`}>
@@ -348,7 +356,7 @@ export function ThreadView() {
         <p className="welcome-kicker engraved" aria-hidden="true">Glitter</p>
         <h2 id="workspace-welcome-title">Open a workspace</h2>
         <p>Pick a folder. An agent can plan, edit files, and run commands inside it.</p>
-        <button className="primary lg" onClick={() => void s.chooseProject()}><FolderOpen size={15} />Open a workspace<kbd>{shortcutText("open-workspace")}</kbd></button>
+        <button className="primary lg" onClick={() => s.setWorkspaceDialogOpen(true)}><FolderOpen size={15} />Open a workspace<kbd>{shortcutText("open-workspace")}</kbd></button>
         </section>
       </div>
     ) : starting ? (

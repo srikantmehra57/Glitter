@@ -361,7 +361,7 @@ function mockBridge(method: string, params: Record<string, unknown>): unknown {
     case "harnessFallbacks":
       return { fallbacks: Array.isArray(params.models) ? params.models : [] };
     case "harnessWorkingStyle":
-      return { applied: true, leanLoop: params.leanLoop !== false };
+      return { applied: true, leanLoop: params.leanLoop !== false, outputStyles: Array.isArray(params.outputStyles) ? params.outputStyles.length : 0, outputStyleId: typeof params.outputStyleId === "string" ? params.outputStyleId : null };
     case "deleteSession":
       return { deleted: true };
     case "setSessionMetadata":
@@ -584,6 +584,18 @@ export async function gitCommit(grantId: string, message: string, includeUnstage
   return invoke<GitSnapshot>("git_commit", { grantId, message, includeUnstaged });
 }
 
+/** Resolve one conflict hunk (ours/theirs/both) in a conflicted file; returns a fresh snapshot. */
+export async function gitResolveConflict(grantId: string, path: string, hunk: number, choice: "ours" | "theirs" | "both"): Promise<GitSnapshot> {
+  if (!isTauri()) throw new Error("Resolving conflicts needs the desktop app.");
+  return invoke<GitSnapshot>("git_resolve_conflict", { grantId, path, hunk, choice });
+}
+
+/** Abort an in-progress merge/rebase/cherry-pick/revert; returns a fresh snapshot. */
+export async function gitAbortOperation(grantId: string): Promise<GitSnapshot> {
+  if (!isTauri()) throw new Error("Aborting needs the desktop app.");
+  return invoke<GitSnapshot>("git_abort_operation", { grantId });
+}
+
 /** Discard every uncommitted change (tracked restores, untracked removals, ignored kept). */
 export async function gitDiscardAll(grantId: string): Promise<GitSnapshot> {
   if (!isTauri()) throw new Error("Discarding changes needs the desktop app.");
@@ -774,15 +786,12 @@ export type PickedFolder = { path: string; grantId: string; warning?: string };
 
 export async function pickFolder(): Promise<PickedFolder | null> {
   if (!isTauri()) return { path: "/Users/you/Glitter", grantId: "preview" };
-  try {
-    const picked = await invoke<{ path?: string; grantId?: string; warning?: string }>("pick_folder");
-    if (!picked?.path || !picked.grantId) return null;
-    return { path: picked.path, grantId: picked.grantId, warning: picked.warning };
-  } catch {
-    // The plugin-dialog fallback cannot mint a native grant, so it fails
-    // closed: without a grant id the folder authorizes nothing.
-    return null;
-  }
+  // Only cancellation returns null. Surface errors so the user can retry, and
+  // never fall back to a picker that cannot mint a native grant.
+  const picked = await invoke<PickedFolder | null>("pick_folder");
+  if (picked === null) return null;
+  if (!picked?.path || !picked.grantId) throw new Error("The folder picker did not grant access.");
+  return picked;
 }
 
 export type GrantVerdict = { id: string; ok: boolean; path?: string | null };

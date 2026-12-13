@@ -100,6 +100,10 @@ export function recoveryHint(result: { name: string; output: string }, call?: { 
     const path = typeof input.path === "string" && input.path.trim() ? ` in ${input.path}` : "";
     return `run grep with pattern ${JSON.stringify(input.pattern)}${path} again if needed`;
   }
+  if (result.name === "codebase_search" && typeof input.query === "string") {
+    const path = typeof input.path === "string" && input.path.trim() ? ` in ${input.path}` : "";
+    return `run codebase_search with query ${JSON.stringify(input.query)}${path} again if needed`;
+  }
   return undefined;
 }
 
