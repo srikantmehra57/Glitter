@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { formatStatusLine, normalizeStatusLineFields } from "./statusLine";
+import {
+  STATUS_LINE_COMMAND_LENGTH,
+  STATUS_LINE_OUTPUT_MAX,
+  formatStatusLine,
+  normalizeStatusLineCommand,
+  normalizeStatusLineFields,
+  sanitizeStatusLineOutput,
+  statusLineCommandProblem,
+} from "./statusLine";
 
 describe("statusLine", () => {
   it("joins the enabled fields in display order", () => {
@@ -22,5 +30,30 @@ describe("statusLine", () => {
     expect(normalizeStatusLineFields(["branch", "model", "branch", "nope", 7])).toEqual(["model", "branch"]);
     expect(normalizeStatusLineFields(undefined)).toEqual([]);
     expect(normalizeStatusLineFields("model")).toEqual([]);
+  });
+
+  it("validates and normalizes status-line commands", () => {
+    expect(statusLineCommandProblem("")).toBeNull();
+    expect(statusLineCommandProblem("   ")).toBeNull();
+    expect(statusLineCommandProblem("git rev-parse --short HEAD")).toBeNull();
+    expect(statusLineCommandProblem("echo a\necho b")).toMatch(/single line/i);
+    expect(statusLineCommandProblem("x".repeat(STATUS_LINE_COMMAND_LENGTH + 1))).toMatch(/512 bytes/);
+    expect(normalizeStatusLineCommand("  git status --short  ")).toBe("git status --short");
+    expect(normalizeStatusLineCommand("   ")).toBeUndefined();
+    expect(normalizeStatusLineCommand("echo a\necho b")).toBeUndefined();
+  });
+
+  it("sanitizes command output to one clean line capped at 120 chars", () => {
+    expect(sanitizeStatusLineOutput("\u001b[32m\n  ok   123 \u001b[0m\nsecond line")).toBe("ok 123");
+    const long = sanitizeStatusLineOutput("a".repeat(STATUS_LINE_OUTPUT_MAX + 20));
+    expect(long.length).toBe(STATUS_LINE_OUTPUT_MAX);
+    expect(long.endsWith("…")).toBe(true);
+  });
+
+  it("appends sanitized command output or a placeholder when a command is configured", () => {
+    expect(formatStatusLine([], { commandText: "v1.2.0" }, { hasCommand: true })).toBe("v1.2.0");
+    expect(formatStatusLine([], { commandText: null }, { hasCommand: true })).toBe("—");
+    expect(formatStatusLine(["model"], { model: "Sonnet 5", commandText: "clean" }, { hasCommand: true })).toBe("Sonnet 5 · clean");
+    expect(formatStatusLine(["model"], { model: "Sonnet 5", commandText: "" }, { hasCommand: true })).toBe("Sonnet 5 · —");
   });
 });

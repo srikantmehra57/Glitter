@@ -562,6 +562,14 @@ async function dispatchHarness(method: string, params: Record<string, unknown>) 
         timeoutMs: typeof params.timeoutMs === "number" ? params.timeoutMs : undefined,
       });
     }
+    case "statusLineRun": {
+      if (!workspaceRoot.trim() || typeof params.command !== "string") return { ok: false, text: "" };
+      return harness.runStatusCommand({
+        workspaceRoot,
+        command: params.command,
+        timeoutMs: typeof params.timeoutMs === "number" ? params.timeoutMs : undefined,
+      });
+    }
     case "testModel":
       return harness.testModel({ modelId: String(params.modelId ?? "") });
     case "orchestratorProbe":

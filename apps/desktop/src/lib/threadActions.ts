@@ -2,7 +2,7 @@ import { APP_VERSION } from "./version";
 import { bridge, openConfigFile, openPath, openUrl, saveOutputText, supportPaths } from "./bridge";
 import { describeError } from "./errors";
 import { inWorktree, useAppStore } from "./store";
-import { AGENT_LABELS, type Thread } from "./types";
+import { AGENT_LABELS, type EditorChoice, type Thread } from "./types";
 
 export type ThreadActionTarget = Pick<Thread, "sessionId" | "title" | "workspacePath" | "agentId" | "worktree">;
 
@@ -30,15 +30,23 @@ async function copyText(value: string): Promise<void> {
   await navigator.clipboard.writeText(value);
 }
 
-export function openThreadFolder(sessionId: string): Promise<void> {
-  return perform("Could not open the thread folder", async () => {
+function openThreadScope(sessionId: string, label: string, resolveEditor: (configured: EditorChoice) => EditorChoice): Promise<void> {
+  return perform(label, async () => {
     const state = useAppStore.getState();
     const thread = actionThread(sessionId);
     const owner = state.workspaces.find((workspace) => workspace.path === thread.workspacePath);
     const scope = inWorktree(owner, thread.worktree);
     if (!scope) throw new Error("The thread's workspace is no longer available.");
-    await openPath(scope.path, scope.grantId ?? "preview", "default");
+    await openPath(scope.path, scope.grantId ?? "preview", resolveEditor(state.editor ?? "default"));
   });
+}
+
+export function openThreadFolder(sessionId: string): Promise<void> {
+  return openThreadScope(sessionId, "Could not open the thread folder", () => "default");
+}
+
+export function openThreadInEditor(sessionId: string): Promise<void> {
+  return openThreadScope(sessionId, "Could not open the thread in the editor", (configured) => configured);
 }
 
 export function copyThreadPath(sessionId: string): Promise<void> {

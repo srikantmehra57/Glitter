@@ -11491,3 +11491,55 @@ test('D4.24: the chosen output style rides every prompt after Lean Loop and befo
   assert.match(fallback.stable, /Output style \(Concise\)/, 'the app-wide choice applies again');
   await instance.stop();
 });
+
+test('D4.24: runStatusCommand runs offline in the sandbox, sanitizes stdout, ignores stderr, enforces timeouts, and aborts superseded runs', async () => {
+  const root = await workspace();
+  const { instance, events } = host(anthropicStub([]).fetchImpl, new SessionStore(await seededStore()), {}, trusted);
+
+  // Strips ANSI escapes, skips blank leading lines, collapses whitespace, ignores stderr, and caps at 120 chars.
+  const ok = await instance.runStatusCommand({
+    workspaceRoot: root,
+    command: 'printf "\\033[32m\\n\\033[1m  hello   world  \\033[0m\\nsecond line\\n"; printf "err text\\n" >&2',
+  });
+  assert.deepEqual(ok, { ok: true, text: 'hello world' });
+
+  const longOut = await instance.runStatusCommand({
+    workspaceRoot: root,
+    command: 'node -e "process.stdout.write(\'x\'.repeat(150))"',
+  });
+  assert.equal(longOut.ok, true);
+  assert.equal(longOut.text.length, 120);
+  assert.ok(longOut.text.endsWith('…'));
+
+  // Non-zero exit fails quietly without throwing or emitting agent notices.
+  const failed = await instance.runStatusCommand({
+    workspaceRoot: root,
+    command: 'echo ignored >&2; exit 2',
+  });
+  assert.deepEqual(failed, { ok: false, text: '' });
+  assert.equal(events.length, 0);
+
+  // Timeout terminates the child promptly and returns { ok: false, text: "" }.
+  const started = performance.now();
+  const timedOut = await instance.runStatusCommand({
+    workspaceRoot: root,
+    command: 'sleep 5',
+    timeoutMs: 250,
+  });
+  assert.deepEqual(timedOut, { ok: false, text: '' });
+  assert.ok(performance.now() - started < 3000, 'timeout should terminate promptly');
+
+  // Control characters / oversized commands are refused without spawning.
+  assert.deepEqual(await instance.runStatusCommand({ workspaceRoot: root, command: 'echo a\necho b' }), { ok: false, text: '' });
+  assert.deepEqual(await instance.runStatusCommand({ workspaceRoot: root, command: 'x'.repeat(513) }), { ok: false, text: '' });
+
+  // A newer call aborts the previous in-flight run.
+  const firstPromise = instance.runStatusCommand({ workspaceRoot: root, command: 'sleep 5', timeoutMs: 4000 });
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  const second = await instance.runStatusCommand({ workspaceRoot: root, command: 'printf "fresh"' });
+  const first = await firstPromise;
+  assert.deepEqual(second, { ok: true, text: 'fresh' });
+  assert.deepEqual(first, { ok: false, text: '' });
+
+  await instance.stop();
+});

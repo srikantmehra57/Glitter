@@ -1,4 +1,19 @@
-/** The composer's configurable status line: known fields only, never a command. */
+/** The composer's configurable status line: known fields plus an optional sandboxed command. */
+import {
+  STATUS_LINE_COMMAND_LENGTH,
+  STATUS_LINE_OUTPUT_MAX,
+  normalizeStatusLineCommand,
+  sanitizeStatusLineOutput,
+  statusLineCommandProblem,
+} from "../../../../packages/glitter-harness/src/settings-policy";
+
+export {
+  STATUS_LINE_COMMAND_LENGTH,
+  STATUS_LINE_OUTPUT_MAX,
+  normalizeStatusLineCommand,
+  sanitizeStatusLineOutput,
+  statusLineCommandProblem,
+};
 
 /** Fields a status line can show, in display order. */
 export const STATUS_LINE_FIELDS = ["model", "context", "branch", "cost", "limits"] as const;
@@ -21,6 +36,7 @@ export type StatusLineValues = {
   branch?: string | null;
   cost?: string | null;
   limits?: string | null;
+  commandText?: string | null;
 };
 
 const FIELD_TEXT: Record<StatusLineField, (values: StatusLineValues) => string> = {
@@ -39,10 +55,19 @@ export function normalizeStatusLineFields(value: unknown): StatusLineField[] {
 }
 
 /**
- * Render the enabled fields joined by " · ". A field with no known value
- * contributes the placeholder rather than failing the line, so the status
- * row never becomes an error surface. Returns "" when nothing is enabled.
+ * Render the enabled fields (and optional command output) joined by " · ". A
+ * field or active command with no output yet contributes the placeholder rather
+ * than failing the line, so the status row never becomes an error surface.
+ * Returns "" when neither any field nor a command is enabled.
  */
-export function formatStatusLine(fields: readonly StatusLineField[], values: StatusLineValues): string {
-  return normalizeStatusLineFields(fields).map((field) => FIELD_TEXT[field](values)).join(" · ");
+export function formatStatusLine(
+  fields: readonly StatusLineField[],
+  values: StatusLineValues,
+  options?: { hasCommand?: boolean },
+): string {
+  const parts = normalizeStatusLineFields(fields).map((field) => FIELD_TEXT[field](values));
+  if (options?.hasCommand) {
+    parts.push(sanitizeStatusLineOutput(values.commandText ?? "") || STATUS_LINE_PLACEHOLDER);
+  }
+  return parts.join(" · ");
 }

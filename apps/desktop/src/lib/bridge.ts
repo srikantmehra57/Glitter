@@ -334,6 +334,8 @@ function mockBridge(method: string, params: Record<string, unknown>): unknown {
         { title: "Add coverage for new code", prompt: "Find the code changed most recently that lacks tests and add meaningful coverage." },
         { title: "Tidy the workspace", prompt: "Look for dead code, stale TODOs, or inconsistencies in this codebase and clean them up." },
       ]) };
+    case "statusLineRun":
+      return { ok: false, text: "" };
     case "listSkills":
       return { skills: previewSkills };
     case "setSkillDisabled":
@@ -910,6 +912,19 @@ export async function modelLibraryRemove(modelId: string): Promise<{ entries: Us
 /** One provider's own listing, for the add-model dialog's suggestions. Not the library. */
 export async function listProviderModels(providerId: string, refresh = false): Promise<{ models: Model[] }> {
   return bridge<{ models: Model[] }>("listProviderModels", { providerId, ...(refresh ? { refresh: true } : {}) });
+}
+
+/** Run the user's status-line command offline in the granted workspace; never throws into the UI. */
+export async function runStatusLineCommand(grantId: string, command: string, timeoutMs?: number): Promise<{ ok: boolean; text: string }> {
+  try {
+    return await bridge<{ ok: boolean; text: string }>(
+      "statusLineRun",
+      { agentId: "harness", grantId, command, ...(timeoutMs != null ? { timeoutMs } : {}) },
+      { timeoutMs: 8_000 },
+    );
+  } catch {
+    return { ok: false, text: "" };
+  }
 }
 
 /** Reveal the app-log directory; resolves the current file's path for the notice. */

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Composer } from "./Composer";
+import * as bridge from "../lib/bridge";
 import { useAppStore } from "../lib/store";
 import { resetStore, seedStore } from "../test/store";
 import { indentText } from "../lib/composerText";
@@ -679,5 +680,29 @@ describe("voice input", () => {
     fireEvent.click(screen.getByRole("button", { name: "Stop dictating" }));
     expect(instances[0].stops).toBe(1);
     expect(screen.getByRole("button", { name: "Dictate a message" })).toBeInTheDocument();
+  });
+});
+
+describe("status line command", () => {
+  beforeEach(resetStore);
+  afterEach(() => vi.restoreAllMocks());
+
+  it("runs the configured command via the granted bridge and shows its output", async () => {
+    const spy = vi.spyOn(bridge, "runStatusLineCommand").mockResolvedValue({ ok: true, text: "abc1234" });
+    seedWorkspace();
+    seedStore({ statusLineFields: ["branch"], statusLineCommand: "git rev-parse --short HEAD", git: { repository: true, branch: "main", dirty: false, files: [], diff: "", truncated: false } });
+    const { container } = render(<Composer />);
+    await vi.waitFor(() => expect(spy).toHaveBeenCalledWith("g", "git rev-parse --short HEAD"));
+    await vi.waitFor(() => expect(container.querySelector(".status-line")?.textContent).toBe("main · abc1234"));
+  });
+
+  it("shows a dash placeholder instead of an error card when the status command fails", async () => {
+    const spy = vi.spyOn(bridge, "runStatusLineCommand").mockResolvedValue({ ok: false, text: "" });
+    seedWorkspace();
+    seedStore({ statusLineFields: [], statusLineCommand: "false" });
+    const { container } = render(<Composer />);
+    await vi.waitFor(() => expect(spy).toHaveBeenCalledWith("g", "false"));
+    await vi.waitFor(() => expect(container.querySelector(".status-line")?.textContent).toBe("—"));
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });

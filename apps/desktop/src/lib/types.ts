@@ -836,6 +836,8 @@ export type Settings = {
   suggestionsEnabled?: boolean;
   /** Fields shown in the composer's status line. Absent means the line is hidden. */
   statusLineFields?: StatusLineField[];
+  /** Optional sandboxed shell command whose first stdout line joins the composer's status line. */
+  statusLineCommand?: string;
   /** Show the composer's dictation button where the webview can listen. Absent means shown when available. */
   dictationEnabled?: boolean;
   /** Model override for suggestions; absent means the cheapest catalog model. */
@@ -888,6 +890,7 @@ export const DEFAULT_SETTINGS: Settings = {
   customCommands: [],
   suggestionsEnabled: false,
   statusLineFields: [],
+  statusLineCommand: undefined,
   dictationEnabled: true,
   suggestionsModelId: undefined,
   shortcutOverrides: {},

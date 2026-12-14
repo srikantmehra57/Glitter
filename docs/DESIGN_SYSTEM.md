@@ -138,8 +138,8 @@ the interface resolves to dark, including the dark half of `system`.
 in the mark. The accent is the seam, the check on a chosen row, focus, links and
 live state — **never a button fill**. The accent reaches every surface through
 the seam, never through fills: the open thread (a vertical seam mark), the
-open Settings page (tonal `--nav-active` and the icon in `--accent-text`), the chosen tab of every
-tab strip (a short seam under the tile), each dialog's top edge, the home's
+open Settings page (tonal `--nav-active` and the icon in `--accent-text`), the chosen tab of Usage and gallery
+tab strips (a short seam under the tile), the home's
 title rule, markdown list markers (`--accent-text`) and a scrollbar thumb under
 the pointer. Primary buttons and Send are ink slabs
 (`--ink` with `--on-ink`) in every accent; `--accent-fill` is flat and kept for
@@ -310,20 +310,12 @@ round knobs.
 
 ## Borders and elevation
 
-Hierarchy comes from the stone ladder, a 1px border and deep, soft shadows. A
-raised slab — the composer, a suggestion card, the changed-files card, a
-popover — carries **the bevel**: one warm highlight along its
-top edge (`inset 0 1px 0 var(--glass-edge)`). Use `--shadow-sm` for hairline
-lift, `--shadow` for slabs on the page, and `--shadow-pop` for popovers, the
-palette and dialogs. Each theme defines its own values.
+Hierarchy comes from the stone ladder and deep, soft shadows rather than wireframe borders. Floating menus, popovers, dialogs, the command palette and the expanded prompt rail sit on opaque tonal surfaces (`--pop-bg`, `--pop-rail`, `--pop-band`, `--pop-recessed`, `--pop-hover`, `--pop-selected`, `--pop-subtle`, `--pop-shadow`) with `border: 0` and no backdrop-filter bleed.
 
-Popovers and menus are near-opaque slabs (`--glass-strong` + `--glass-blur` +
-`--glass-edge`) with a `--border-heavy` edge: a popover nested inside another
-backdrop-filtered surface (the composer) cannot blur what's behind it, so its
-fill must be opaque enough that content never stays legible through it.
+Inline panels, cards, diffs, conflict surfaces, git history and Extensions separate by `--chat-fill*` tones (`--chat-fill`, `--chat-fill-strong`, `--chat-fill-recessed`, `--chat-fill-band`). Structural outer splits on docked side panes (`.dock`, `.terminal-pane`, `.browser-pane`) keep their quiet 1px `--border` left edge.
 
 Recessed content — the terminal, a browser page, code blocks, command wells,
-step output — sits on `--console`, one step below the page.
+step output — sits on `--console`, `--table-bg` or `--chat-fill-recessed`, one step below the page.
 
 Waiting cards (approvals, questions, plan review) are slabs whose top edge is a
 seam in their own tone: warning for an approval, the accent for a question.
@@ -866,7 +858,12 @@ composer.) Status and recovery controls
 belong inside the input frame; worktree details sit above its writing area.
 For a selected ChatGPT plan model, the status row says **Using ChatGPT plan**
 and offers **Manage usage**. A usage limit uses the same row with the limit
-message and **Manage usage** as the primary action.
+message and **Manage usage** as the primary action. An optional configurable
+**Status line** (Settings → General → Composer) renders chosen known fields
+(model, context use, branch, thread cost, run limits) and/or a single-line
+sandboxed status command (run offline in the active workspace or worktree
+sandbox with a 3 s timeout and 120-character first-line cap, showing an em dash
+placeholder on empty or failed runs).
 The terminal and Browser open beside the thread in the right-hand side-panel
 space, never in the thread column. Terminal, Browser and Changes share that
 space: opening one closes the others. While a setting is applied the controls are locked but keep their
@@ -1392,12 +1389,14 @@ turning one off leaves it installed, shows an **Off** tag, dims the thumbnail
 and copy to 55%, and hides its **Use** button (skills) or sign-in actions
 (servers) until it is switched back on.
 
+Cards, forms, featured listings and empty wells use borderless `--chat-fill*` tones (`--chat-fill`, `--chat-fill-strong` hover/active tab/chips, `--chat-fill-recessed` command/empty wells) without section dividers; **Add from GitHub** uses the opaque `--pop-bg` / `--pop-recessed` / `--pop-band` / `--pop-subtle` dialog grammar.
+
 ### Prompt rail
 
 A ruler at the left edge of the transcript: one short tick per message you
 sent, the current one longer and lit by the seam. Hover or keyboard focus opens
 it into a numbered index (`01`, `02`… in the sans) of each message's first line in
-the sans, on a popover slab; the current entry keeps its seam.
+the sans, on an opaque `--pop-bg` slab with `--pop-shadow` (no backdrop blur), `--pop-hover` hover rows and `--pop-selected` on the current entry.
 Choosing one scrolls to that message. It appears once a thread has two prompts.
 
 ### Title bar
@@ -1527,7 +1526,7 @@ added, deleted, untracked, and other meaningful states remain visible. Files and
 Overview use the same quiet hierarchy: small section headings, 28–32px rows, no
 count pills, status glow, or unnecessary container fill. Inside the panel,
 separation is by tone (`--chat-fill*`, which `.dock` shares with the thread
-column), never by inner hairlines.
+column), never by inner hairlines: segmented toggles sit in `--chat-fill-recessed` with flat `--chat-fill-strong` selection, diff toolbars use `--chat-fill-band`, hunk headers and the History graph sit on `--chat-fill`, stage checkboxes use a borderless `--chat-fill-recessed` fill, and merge-conflict panels/hunk rows use quiet borderless fills.
 
 **Commit or push dialog.** A native dialog shows the branch and diff totals, a
 multiline message field, Include unstaged changes (on by default), and Commit /
@@ -1580,7 +1579,7 @@ the remaining thread keeps the whole view.
 
 ### Terminal
 
-A side pane beside the transcript on `--console`, under the shared 44px
+A side pane beside the transcript on `--console`, keeping only the outer 1px `--border` split under a borderless 44px
 side-panel header: an engraved **Terminal**, the working folder in the sans, then
 Restart (after an exit) and Close. xterm reads `--console` for its background
 and `--accent-text` for its cursor, so the cursor is the seam.
@@ -1596,9 +1595,9 @@ is hidden while Browser is open so it cannot offer a dead Thread action.
 
 The 44px header is the shared side-panel header: the globe, an engraved
 **Browser**, the current page title, an optional working
-spinner and Close. A second quiet navigation row has Back, Forward, Reload, a
-rounded address field and Go. The page itself is a JPEG viewport inset by
-8px on `--console` with a hairline and `--r-lg` corners, like a sheet laid in a
+spinner and Close. A borderless second navigation row has Back, Forward, Reload, a
+recessed `--chat-fill-recessed` address field and Go, with borderless warning-tinted notices when present. The page itself is a JPEG viewport inset by
+8px on `--console` with no inner border and `--r-lg` corners, like a sheet laid in a
 tray, fitted with `object-fit: contain`, at 5 fps only while visible. No
 remote HTML, DOM or script enters the app renderer. Pointer coordinates account
 for letterboxing; a click focuses an invisible, labelled keyboard capture for
@@ -1616,11 +1615,13 @@ hiding the panel stops only its stream and leaves agent work able to continue.
 
 ### Palette
 
-Centered, 420px, search field + command rows with shortcut glyphs. Arrow keys + Enter. Esc closes.
+Centered 560px opaque `--pop-bg` dialog with `border: 0` and `--pop-shadow` (no backdrop blur or vertical active stripe), a borderless `--pop-recessed` search field, `--pop-subtle` keycap pills, and `--r-sm` command rows highlighted with `--pop-hover` and flat `--pop-selected`. Arrow keys + Enter. Esc closes.
 
 ### Dialogs
 
 `<dialog>` with backdrop. Esc = cancel (discard drafts). Do not persist on backdrop without an explicit Done.
+
+Dialogs (`.modal`, `.hero`, Commit, Confirm, Trust, Subagent, Hand off, GitHub install, Model Adder/Edit and Open workspace) share the opaque `--pop-bg` surface with `border: 0`, `--pop-shadow` and no backdrop blur or top seam stripe; headers and bodies separate by spacing, inputs and preformatted/output wells sit on borderless `--pop-recessed` (and Model Adder's left catalog sits on `--pop-rail`), active rows use `--pop-hover` / `--pop-selected`, and dialog footers/meta bars sit on `--pop-band`. Onboarding (`.hero`) separates its alternate setup section with whitespace rather than a horizontal rule.
 
 **Open a workspace** opens a 400px dialog before the native folder picker.
 The optional name field previews the chosen icon. A blank name uses the folder

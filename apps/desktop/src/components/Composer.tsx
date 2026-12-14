@@ -9,11 +9,12 @@ import { shortcutText } from "../lib/commands";
 import { AGENT_LABELS, APPROVAL_DESCRIPTIONS, APPROVAL_LABELS, APPROVAL_ORDER, approvalModeForAgent, type ApprovalMode, type ContextRef, type OrchestratorGoal, type Thread, type TranscriptItem } from "../lib/types";
 import { defaultTier, isPeak, modelFor, tiersFor } from "../lib/effort";
 import { createDictation, dictationSupported, type Dictation } from "../lib/dictation";
-import { formatStatusLine } from "../lib/statusLine";
+import { runStatusLineCommand } from "../lib/bridge";
+import { formatStatusLine, normalizeStatusLineCommand } from "../lib/statusLine";
 import { contextComposition, formatShare, formatTokens, humanizeModelLabel, isTauri, uid } from "../lib/format";
 import { fuzzyScore } from "../lib/fuzzy";
 import { listen } from "@tauri-apps/api/event";
-import { activeConfig, currentThread, currentWorkspace, useAppStore } from "../lib/store";
+import { activeConfig, currentThread, currentWorkspace, inWorktree, useAppStore } from "../lib/store";
 import { runBuiltinCommand } from "../lib/commands";
 import { estimateUsageCost, formatCost } from "../lib/cost";
 import { groupUsage, ledgerSlices } from "../lib/usageLedger";
@@ -62,6 +63,7 @@ function pickComposerThread(state: Parameters<typeof currentThread>[0]) {
   if (!open) return null;
   return {
     sessionId: open.sessionId,
+    workspacePath: open.workspacePath,
     agentId: open.agentId,
     status: open.status,
     opening: open.opening,
@@ -121,6 +123,7 @@ function ComposerView({ above, below }: { above?: ReactNode; below?: ReactNode }
     outputStyles: state.outputStyles,
     outputStyleId: state.outputStyleId,
     statusLineFields: state.statusLineFields,
+    statusLineCommand: state.statusLineCommand,
     dictationEnabled: state.dictationEnabled,
     harnessLimits: state.harnessLimits,
     addContextRefs: state.addContextRefs,
@@ -144,6 +147,29 @@ function ComposerView({ above, below }: { above?: ReactNode; below?: ReactNode }
   })));
   const thread = useAppStore(useShallow(pickComposerThread));
   const workspace = currentWorkspace(s);
+  const activeScope = workspace && thread?.workspacePath === workspace.path ? inWorktree(workspace, thread.worktree) : workspace;
+  const statusGrantId = activeScope?.grantId ?? null;
+  const statusCommand = normalizeStatusLineCommand(s.statusLineCommand);
+  const [statusCommandText, setStatusCommandText] = useState<string | null>(null);
+  const lastStatusScope = useRef<string>("");
+  const threadRunning = thread?.status === "running";
+  useEffect(() => {
+    if (!statusCommand || !statusGrantId || s.preview) {
+      lastStatusScope.current = "";
+      setStatusCommandText(null);
+      return;
+    }
+    const scopeKey = `${statusGrantId}\u0000${statusCommand}`;
+    const scopeChanged = lastStatusScope.current !== scopeKey;
+    if (threadRunning && !scopeChanged) return;
+    if (scopeChanged) setStatusCommandText(null);
+    lastStatusScope.current = scopeKey;
+    let cancelled = false;
+    void runStatusLineCommand(statusGrantId, statusCommand).then((result) => {
+      if (!cancelled) setStatusCommandText(result.ok && result.text ? result.text : null);
+    });
+    return () => { cancelled = true; };
+  }, [statusCommand, statusGrantId, s.preview, s.git?.branch, s.git?.dirty, thread?.sessionId, threadRunning]);
   // `activeConfig` reads the thread by id; hand it just the fields it uses
   // rather than the (constantly replaced) full thread list.
   const openThreads = useMemo(() => (thread ? [{ sessionId: thread.sessionId, agentId: thread.agentId, config: thread.config } as Thread] : []), [thread?.sessionId, thread?.agentId, thread?.config]);
@@ -579,7 +605,8 @@ function ComposerView({ above, below }: { above?: ReactNode; below?: ReactNode }
                 branch: s.git?.repository === false ? null : s.git?.branch ?? thread?.worktree?.branch ?? null,
                 cost: threadCost != null ? formatCost(threadCost.amount, threadCost.currency) : null,
                 limits: s.harnessLimits ? `${s.harnessLimits.maxSteps} steps/turn` : null,
-              });
+                commandText: statusCommandText,
+              }, { hasCommand: Boolean(statusCommand) });
               return line ? <span className="status-line">{line}</span> : null;
             })()}
             {enhance?.phase === "running" ? <span className="status-enhance" aria-live="polite"><EnhanceGlyph size={13} className="enhance-mark live" /><span>Writing a detailed prompt from your draft…</span><button type="button" className="text-btn" onClick={cancelEnhance}>Cancel</button></span>

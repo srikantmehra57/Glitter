@@ -37,9 +37,11 @@ behavior from live provider behavior:
   turn — no extra model call, no spend — and clicking only fills the draft.
   It is never sent or queued for you; dismiss it per turn.
 - **Status line** (Settings → General → Composer → Status line): chosen
-  known fields (model, context use, branch, thread cost, run limits) shown
-  in the composer's status row. A field with no value yet shows a dash —
-  that is a placeholder, not an error. No command is run for it.
+  known fields (model, context use, branch, thread cost, run limits) and an
+  optional single-line **Status command** (≤512 bytes) shown in the composer's
+  status row. A field with no value yet—or a status command that is empty,
+  times out (3 s), or exits non-zero in the offline workspace sandbox (120-char
+  first-line cap)—shows a dash placeholder, never an error card.
 - **Output styles** (Settings → Agent → Output styles, plus the per-thread
   picker in the composer): named instructions added to every prompt after
   Lean Loop and before the project's `AGENTS.md`. A style shapes the reply

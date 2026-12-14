@@ -8,7 +8,7 @@ import { sidebarWidthBounds, sidebarWidthFor } from "../lib/reviewLayout";
 import { resetStore, seedStore } from "../test/store";
 import type { ApprovalRequest, Thread } from "../lib/types";
 
-const threadActions = vi.hoisted(() => ({ openThreadFolder: vi.fn(), copyThreadPath: vi.fn(), copyThreadLogPath: vi.fn(), copyAppLogPath: vi.fn(), copySessionId: vi.fn(), exportThreadMarkdown: vi.fn(), exportThreadJson: vi.fn(), openAppConfig: vi.fn(), reportThreadIssue: vi.fn() }));
+const threadActions = vi.hoisted(() => ({ openThreadFolder: vi.fn(), openThreadInEditor: vi.fn(), copyThreadPath: vi.fn(), copyThreadLogPath: vi.fn(), copyAppLogPath: vi.fn(), copySessionId: vi.fn(), exportThreadMarkdown: vi.fn(), exportThreadJson: vi.fn(), openAppConfig: vi.fn(), reportThreadIssue: vi.fn() }));
 vi.mock("../lib/threadActions", () => threadActions);
 
 const thread = (sessionId: string, partial: Partial<Thread> = {}): Thread => ({
@@ -227,6 +227,21 @@ describe("Sidebar", () => {
       await user.click(screen.getByRole("menuitem", { name }));
       expect(action).toHaveBeenCalledWith(...args);
     }
+  });
+
+  it("offers Open in editor on thread menus only when a non-default editor is configured", async () => {
+    seed([thread("h-thread-123", { agentId: "harness", title: "Alpha", worktree: { grantId: "g-wt", path: "/worktrees/one", branch: "glitter/one", base: "main", workspaceId: "w" } })]);
+    const user = userEvent.setup();
+    const view = render(<Sidebar />);
+    await user.click(screen.getByRole("button", { name: "Actions for Alpha" }));
+    expect(screen.queryByRole("menuitem", { name: /^Open in (VS Code|Cursor|Zed|IntelliJ IDEA)$/ })).toBeNull();
+    await user.keyboard("{Escape}");
+
+    act(() => seedStore({ editor: "cursor" }));
+    view.rerender(<Sidebar />);
+    await user.click(screen.getByRole("button", { name: "Actions for Alpha" }));
+    await user.click(screen.getByRole("menuitem", { name: "Open in Cursor" }));
+    expect(threadActions.openThreadInEditor).toHaveBeenCalledWith("h-thread-123");
   });
 
   it("forks a thread from the menu", async () => {

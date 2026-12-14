@@ -55,6 +55,10 @@ const SUGGEST_PROMPT_LIMIT: usize = 64_000;
 /// Whole suggestion budget (host start plus one turn). Stays under the 120s
 /// bridge deadline so the sidecar can abort before the native side gives up.
 const SUGGEST_TIMEOUT_LIMIT: u64 = 90_000;
+/// User-configured status-line command bounds (D4.24).
+const STATUS_LINE_COMMAND_LIMIT: usize = 512;
+const STATUS_LINE_TIMEOUT_MIN: u64 = 250;
+const STATUS_LINE_TIMEOUT_MAX: u64 = 5_000;
 /// MCP server definitions mirror the bridge's config parser bounds.
 const MCP_NAME_LIMIT: usize = 64;
 const MCP_TEXT_LIMIT: usize = 4_096;
@@ -126,6 +130,17 @@ struct SuggestParams {
     model_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     provider_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    timeout_ms: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct StatusLineRunParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agent_id: Option<AgentId>,
+    grant_id: String,
+    command: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     timeout_ms: Option<u64>,
 }
@@ -1329,6 +1344,22 @@ pub fn validate_params(method: &str, params: &Value) -> Result<Value, String> {
             }
             emit(method, &parsed)
         }
+        "statusLineRun" => {
+            let parsed: StatusLineRunParams = parse(method, body)?;
+            required(method, "grantId", &parsed.grant_id)?;
+            capped(method, "grantId", &parsed.grant_id, GRANT_ID_LIMIT)?;
+            required(method, "command", parsed.command.trim())?;
+            capped(method, "command", &parsed.command, STATUS_LINE_COMMAND_LIMIT)?;
+            if parsed.command.chars().any(char::is_control) {
+                return Err(format!("Invalid {method} parameters: a status command must be a single line without control characters."));
+            }
+            if let Some(timeout) = parsed.timeout_ms {
+                if !(STATUS_LINE_TIMEOUT_MIN..=STATUS_LINE_TIMEOUT_MAX).contains(&timeout) {
+                    return Err(format!("Invalid {method} parameters: timeoutMs must be {STATUS_LINE_TIMEOUT_MIN}-{STATUS_LINE_TIMEOUT_MAX}."));
+                }
+            }
+            emit(method, &parsed)
+        }
         "stopHost" => {
             let parsed: StopHostParams = parse(method, body)?;
             emit(method, &parsed)
@@ -1966,6 +1997,7 @@ mod tests {
             ("startSession", json!({ "agentId": "harness", "mode": "plan" })),
             ("suggest", json!({ "grantId": "wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "prompt": "Project: repo", "modelId": "m", "providerId": "p", "timeoutMs": 75000 })),
             ("suggest", json!({ "agentId": "harness", "grantId": "wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "prompt": "names only", "modelId": "zen/a" })),
+            ("statusLineRun", json!({ "agentId": "harness", "grantId": "wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "command": "git rev-parse --short HEAD", "timeoutMs": 3000 })),
             ("startSession", json!({ "grantId": "wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "approvalMode": "promptUnmatched", "modelId": "m", "providerId": "p" })),
             ("startSession", json!({ "agentId": "harness", "grantId": "wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "approvalMode": "guarded" })),
             ("startSession", json!({ "agentId": "harness", "grantId": "wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "orchestrator": { "goal": "balanced", "models": { "lead": { "modelId": "anthropic/claude-sonnet-5", "providerId": "anthropic" }, "builder": { "modelId": "deepseek/deepseek-chat" }, "small": { "modelId": "deepseek/deepseek-chat" }, "router": { "modelId": "deepseek/deepseek-chat" } } } })),
@@ -2368,5 +2400,27 @@ mod tests {
         // The per-message shape survives validation for the bridge and harness.
         let out = validate_params("sendTurn", &json!({ "agentId": "harness", "sessionId": "h-1", "text": "t", "forcedShape": "direct-builder" })).expect("forced shape");
         assert_eq!(out["forcedShape"], json!("direct-builder"));
+    }
+
+    #[test]
+    fn status_line_run_enforces_bounds_and_denies_workspace_root() {
+        let valid = json!({ "agentId": "harness", "grantId": "wg-123", "command": "git rev-parse --short HEAD", "timeoutMs": 3000 });
+        let mut out = validate_params("statusLineRun", &valid).expect("valid statusLineRun");
+        assert_eq!(out, valid);
+        strip_native_fields("statusLineRun", &mut out);
+        assert!(out.get("grantId").is_none());
+
+        for invalid in [
+            json!({ "command": "pwd" }),
+            json!({ "grantId": "", "command": "pwd" }),
+            json!({ "grantId": "wg-123", "command": "   " }),
+            json!({ "grantId": "wg-123", "command": "x".repeat(513) }),
+            json!({ "grantId": "wg-123", "command": "echo a\necho b" }),
+            json!({ "grantId": "wg-123", "command": "pwd", "timeoutMs": 200 }),
+            json!({ "grantId": "wg-123", "command": "pwd", "timeoutMs": 6000 }),
+            json!({ "grantId": "wg-123", "command": "pwd", "workspaceRoot": "/repo" }),
+        ] {
+            assert!(validate_params("statusLineRun", &invalid).is_err(), "expected err for {invalid}");
+        }
     }
 }

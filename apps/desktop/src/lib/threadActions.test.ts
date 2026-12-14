@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { exportThreadMarkdown, copyAppLogPath, copySessionId, copyThreadLogPath, copyThreadPath, openAppConfig, openThreadFolder, reportThreadIssue, threadIssueUrl, threadRootPath } from "./threadActions";
+import { exportThreadMarkdown, copyAppLogPath, copySessionId, copyThreadLogPath, copyThreadPath, openAppConfig, openThreadFolder, openThreadInEditor, reportThreadIssue, threadIssueUrl, threadRootPath } from "./threadActions";
 import { resetStore, seedStore } from "../test/store";
 import { useAppStore } from "./store";
 import type { Thread } from "./types";
@@ -39,6 +39,19 @@ describe("thread support actions", () => {
     expect(native.openPath).toHaveBeenCalledWith("/worktrees/one", "g-wt", "default");
     await copyThreadPath(current.sessionId);
     expect(navigator.clipboard.writeText).toHaveBeenCalledWith("/worktrees/one");
+  });
+
+  it("opens local and worktree thread roots in the configured editor", async () => {
+    seedStore({ editor: "cursor" });
+    await openThreadInEditor("h-thread-123");
+    expect(native.openPath).toHaveBeenCalledWith("/repo", "g", "cursor");
+
+    seedStore({
+      editor: "zed",
+      threads: [thread({ worktree: { grantId: "g-wt", path: "/worktrees/one", branch: "glitter/one", base: "main", workspaceId: "w" } })],
+    });
+    await openThreadInEditor("h-thread-123");
+    expect(native.openPath).toHaveBeenLastCalledWith("/worktrees/one", "g-wt", "zed");
   });
 
   it("copies the session ID and the Harness task log path", async () => {

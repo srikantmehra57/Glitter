@@ -220,8 +220,81 @@ superseded, including the retired Muse and ACP integrations.
   receipts and the model picker show an estimate without an OpenRouter-style
   price listing. A price you set yourself still wins; an unknown model family
   stays unpriced rather than guessed.
+- **Open a workspace before you open it.** **Open workspace** now opens a dialog
+  first: name the project, pick one of 16 labelled icons and mark it Planned,
+  Active, Paused or Done. A blank name uses the folder's name, the chosen icon
+  previews as you type, and the folder's display name and icon are saved
+  locally without renaming anything on disk. Cancelling the native picker
+  keeps the draft and cancelling the dialog discards it, while reopening a
+  known folder keeps the name, icon and status it already had. Status marks
+  are told apart by shape, never colour, so one can never read as a thread
+  that is running or needs you.
+- **Search the codebase by meaning.** A new `codebase_search` tool answers
+  "where is the retry logic for failed connections" when no exact string is
+  known: it ranks the workspace by TF-IDF over camelCase- and snake-split
+  tokens plus path matches and returns the best files with their matching
+  lines. Every token is local — no provider call, no model download, no spend
+  — and the index is rebuilt per call rather than saved, so a stale map is
+  never returned as current. Ignored and binary files stay out, and a very
+  large repository stops at a note instead of a freeze.
+- **Output styles.** Settings → Agent → Output styles keeps up to twelve named
+  styles of at most 4,000 bytes each: plain instructions added to every prompt
+  after Lean Loop and before the project's `AGENTS.md`. The composer's picker
+  sets one per thread, and clearing it falls back to the app-wide choice. A
+  style shapes the reply only — it never overrides permissions, protected
+  files or Plan mode.
+- **A status line you choose.** Settings → General → Composer → Status line
+  puts the fields you want in the composer's status row — model, context use,
+  branch, thread cost and run limits — plus an optional **Status command** of
+  up to 512 bytes. The command runs offline in the active workspace or
+  worktree sandbox with no network, protected paths enforced, a 3-second
+  timeout and a 4 KiB capture, and only its first line (controls stripped,
+  capped at 120 characters) joins the line. A field with no value, or a
+  command that is empty, fails or times out, shows a dash placeholder — never
+  an error card. Output refreshes between turns, so nothing runs mid-turn.
+- **Dictation.** A microphone button in the composer turns speech into your
+  draft wherever the platform offers speech recognition, on-device where it is
+  available; where it is not, no button is shown. Audio never goes to a model
+  provider. First use asks for macOS microphone and speech-recognition
+  permission — the packaged app declares both usage strings — and denying
+  either leaves the composer working, with the button simply starting nothing.
+  Settings → General → Composer turns it off.
+- **A suggested next prompt.** When a turn finishes, one dismissible chip
+  offers its natural follow-up, derived locally from what the turn did — no
+  extra model call and no spend. Clicking it fills the draft; it is never sent
+  or queued for you, and dismissing hides it for that turn.
+- **Merge conflicts in the Changes dock.** A conflicted merge, rebase,
+  cherry-pick or revert now shows the operation name and its conflicted files
+  at the top of Changes. Open a file to settle each hunk as ours, theirs or
+  both and the resolved file is staged for you; **Resolve with the agent**
+  fills the composer with the conflicted paths without sending. Abort asks
+  once, then runs git's own abort and restores the pre-operation state, and a
+  commit is refused while any conflict marker remains, so a refusal never
+  leaves a half-resolved index. Bisect is reported but has no abort here.
+- **Open a thread where you edit.** With a non-default editor chosen in
+  Settings → General, each thread's menu gains **Open in <editor>**, which
+  opens that thread's own folder — its worktree checkout when it has one —
+  rather than the workspace. It sits beside Open in Finder.
+- **Local state stops growing without bound.** Oversized tool output still
+  spills to an artifact file, but its directory now prunes to a fixed file and
+  byte cap. The security-audit log bounds every line, an MCP server that
+  changes its tools early emits one notice instead of many, and the
+  learned-window, read-probe and probe-store caches are capped per session.
 
 ### Changed
+
+- **Dialogs, diffs and the side panels are opaque, not glass.** The command
+  palette, every dialog (Commit, Confirm, Trust, Subagent, Hand off, GitHub
+  install, Model Adder, Model Edit and Open workspace) and the prompt rail's
+  expanded index now sit on one opaque tonal surface with a soft shadow,
+  borderless recessed inputs and a banded footer, instead of a hairline edge
+  and a backdrop blur. The Changes dock separates by tone rather than inner
+  cut lines: segmented toggles, the diff toolbar, hunk headers, stage
+  checkboxes, merge-conflict rows and the History graph share the chat's
+  fills, and the dock keeps one quiet split at its outer edge. Usage and
+  Extensions drop their section dividers for the same borderless cards, and
+  the turn-rail flyout, work-location pills, terminal and browser headers,
+  browser address bar and onboarding details follow.
 
 - **The running Plan is a floating pill.** The checklist above the composer no
   longer takes a full card of transcript space: a pill on the composer's edge

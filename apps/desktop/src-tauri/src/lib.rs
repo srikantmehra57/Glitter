@@ -166,6 +166,7 @@ const BRIDGE_METHODS: &[&str] = &[
     "modelLibraryRemove",
     "listProviderModels",
     "suggest",
+    "statusLineRun",
     "startSession",
     "resumeSession",
     "compactSession",
@@ -1273,12 +1274,13 @@ fn bridge_request_impl<R: Runtime>(state: &AppState, app: &AppHandle<R>, id: Str
         object.insert("workspaceRoot".into(), Value::String(root.to_string_lossy().into_owned()));
         call_grant = Some(grant_id);
     }
-    if method == "suggest" {
-        // Suggestions are grant-scoped like a session start: the renderer names
+    if matches!(method.as_str(), "suggest" | "statusLineRun") {
+        // Suggestions and status-line commands are grant-scoped: the renderer names
         // a grant, and only the canonical root is forwarded.
+        let what = if method == "suggest" { "suggestions" } else { "status commands" };
         let grant_id = params.get("grantId").and_then(Value::as_str).unwrap_or("").to_string();
         if grant_id.is_empty() {
-            return Err("A workspace grant is required for suggestions.".into());
+            return Err(format!("A workspace grant is required for {what}."));
         }
         let root = grant_root(state, &grant_id)?;
         let object = params.as_object_mut().ok_or("Bridge parameters must be an object")?;

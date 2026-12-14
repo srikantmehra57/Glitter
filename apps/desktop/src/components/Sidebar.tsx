@@ -7,7 +7,7 @@ import { openPath } from "../lib/bridge";
 import { describeError } from "../lib/errors";
 import { shortcutText } from "../lib/commands";
 import { openHandoff } from "../lib/handoff";
-import { copyAppLogPath, copySessionId, copyThreadLogPath, copyThreadPath, exportThreadJson, exportThreadMarkdown, openAppConfig, openThreadFolder, reportThreadIssue } from "../lib/threadActions";
+import { copyAppLogPath, copySessionId, copyThreadLogPath, copyThreadPath, exportThreadJson, exportThreadMarkdown, openAppConfig, openThreadFolder, openThreadInEditor, reportThreadIssue } from "../lib/threadActions";
 import { activeWorkspace, currentWorkspace, readyAgents, useAppStore } from "../lib/store";
 import { threadChangeCounts } from "../lib/agent";
 import { EXIT_FAST_MS, usePresence } from "../lib/presence";
@@ -190,6 +190,7 @@ type ThreadActions = {
   archive: (id: string) => void;
   setUnread: (id: string, unread: boolean) => void;
   openFolder: (id: string) => void;
+  openInEditor: (id: string) => void;
   copyPath: (id: string) => void;
   copyTaskPath: (id: string) => void;
   copyLogPath: () => void;
@@ -223,11 +224,12 @@ type ThreadItemProps = {
   dropTarget: boolean;
   reorderable: boolean;
   preview: boolean;
+  editor: EditorChoice;
   agentName?: string;
   actions: ThreadActions;
 };
 
-function ThreadItemView({ row, active, beside, canOpenBeside, menuOpen, renaming, dragging, dropTarget, reorderable, preview, agentName, actions }: ThreadItemProps) {
+function ThreadItemView({ row, active, beside, canOpenBeside, menuOpen, renaming, dragging, dropTarget, reorderable, preview, editor, agentName, actions }: ThreadItemProps) {
   const menu = usePresence(menuOpen, EXIT_FAST_MS);
   const menuRef = useRef<HTMLDivElement>(null);
   const moreRef = useRef<HTMLButtonElement>(null);
@@ -344,6 +346,7 @@ function ThreadItemView({ row, active, beside, canOpenBeside, menuOpen, renaming
           <button type="button" role="menuitem" onClick={() => actions.setUnread(row.sessionId, !row.unread)}>{row.unread ? <MailOpen size={13} /> : <Mail size={13} />}{row.unread ? "Mark as read" : "Mark as unread"}</button>
           <div className="menu-sep" />
           <button type="button" role="menuitem" onClick={() => actions.openFolder(row.sessionId)}><FolderOpen size={13} />Open in Finder</button>
+          {editor !== "default" ? <button type="button" role="menuitem" onClick={() => actions.openInEditor(row.sessionId)}><ExternalLink size={13} />Open in {EDITOR_LABELS[editor]}</button> : null}
           <button type="button" role="menuitem" onClick={() => actions.copyPath(row.sessionId)}><Copy size={13} />Copy path</button>
           {!preview ? <button type="button" role="menuitem" onClick={() => actions.copyTaskPath(row.sessionId)}><FileText size={13} />Copy task path</button> : null}
           {!preview ? <button type="button" role="menuitem" onClick={actions.copyLogPath}><FileText size={13} />Copy log path</button> : null}
@@ -698,6 +701,7 @@ export function Sidebar({ onOpenThreads }: { onOpenThreads?: () => void } = {}) 
       archive: (id) => { store().archiveThread(id); setMenu(null); },
       setUnread: (id, unread) => { store().setThreadUnread(id, unread); setMenu(null); },
       openFolder: (id) => { setMenu(null); void openThreadFolder(id); },
+      openInEditor: (id) => { setMenu(null); void openThreadInEditor(id); },
       copyPath: (id) => { setMenu(null); void copyThreadPath(id); },
       copyTaskPath: (id) => { setMenu(null); void copyThreadLogPath(id); },
       copyLogPath: () => { setMenu(null); void copyAppLogPath(); },
@@ -796,6 +800,7 @@ export function Sidebar({ onOpenThreads }: { onOpenThreads?: () => void } = {}) 
       dropTarget={dropTarget === row.sessionId}
       reorderable={reorderable}
       preview={s.preview}
+      editor={s.editor ?? "default"}
       agentName={AGENT_LABELS.harness}
       actions={actions}
     />

@@ -250,6 +250,51 @@ export function normalizeOutputStyleId(value: unknown, styles: readonly OutputSt
 export const MAX_FALLBACK_MODELS = 5;
 export const FALLBACK_MODEL_LIMIT = 200;
 
+/** Mirrors `STATUS_LINE_COMMAND_LIMIT` in the native DTO. */
+export const STATUS_LINE_COMMAND_LENGTH = 512;
+export const STATUS_LINE_OUTPUT_MAX = 120;
+
+/** Why a user-configured status-line command would be refused, or null when empty/valid. */
+export function statusLineCommandProblem(value: unknown): string | null {
+  if (value == null) return null;
+  if (typeof value !== "string") return "A status command must be text.";
+  const command = value.trim();
+  if (!command) return null;
+  if (new TextEncoder().encode(command).length > STATUS_LINE_COMMAND_LENGTH) {
+    return `A status command is at most ${STATUS_LINE_COMMAND_LENGTH} bytes.`;
+  }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(command)) {
+    return "A status command must be a single line without control characters.";
+  }
+  return null;
+}
+
+export function normalizeStatusLineCommand(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const command = value.trim();
+  return command && statusLineCommandProblem(command) === null ? command : undefined;
+}
+
+/** First non-empty single line of command output with terminal controls stripped and length capped. */
+export function sanitizeStatusLineOutput(raw: string): string {
+  if (typeof raw !== "string" || !raw) return "";
+  const noAnsi = raw
+    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "");
+  for (const line of noAnsi.split(/\r\n|\n|\r/)) {
+    const cleaned = line
+      .replace(/[\u0000-\u001f\u007f-\u009f]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!cleaned) continue;
+    const chars = Array.from(cleaned);
+    return chars.length > STATUS_LINE_OUTPUT_MAX
+      ? `${chars.slice(0, STATUS_LINE_OUTPUT_MAX - 1).join("")}…`
+      : cleaned;
+  }
+  return "";
+}
+
 export function normalizeHarnessFallbacks(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   const seen = new Set<string>();

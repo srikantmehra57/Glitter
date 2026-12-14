@@ -71,6 +71,7 @@ export class HarnessHost {
   setHooks(hooks) { return { hooks }; }
   setWorkingStyle(style) { return { applied: true, leanLoop: style.leanLoop !== false, outputStyles: Array.isArray(style.outputStyles) ? style.outputStyles.length : 0, outputStyleId: typeof style.outputStyleId === "string" ? style.outputStyleId : null }; }
   setDiagnostics(settings) { return { ...settings, rules: settings.rules.filter((rule) => Array.isArray(rule.extensions) && typeof rule.command === 'string') }; }
+  async runStatusCommand(options) { return { ok: true, text: 'branch-ok', options }; }
   async memoryList(options) { return { op: 'list', options }; }
   async memorySave(options) { return { op: 'save', options }; }
   async memoryDelete(options) { return { op: 'delete', options }; }
@@ -672,4 +673,20 @@ test('listSessions does not wait behind a hung listModels call', async () => {
     const settled = await guarded;
     assert.equal(settled.ok, false);
   }, { GLITTER_WORK_CEILING_MS: '1500', GLITTER_TEST_HANG_MODELS: '1' });
+});
+
+test('statusLineRun routes workspaceRoot, command, and timeoutMs to the host', async () => {
+  await withBridge(async (bridge) => {
+    const res = await bridge.request('statusLineRun', {
+      workspaceRoot: '/repo',
+      command: 'git rev-parse --short HEAD',
+      timeoutMs: 1200,
+    });
+    assert.equal(res.ok, true);
+    assert.deepEqual(res.result, {
+      ok: true,
+      text: 'branch-ok',
+      options: { workspaceRoot: '/repo', command: 'git rev-parse --short HEAD', timeoutMs: 1200 },
+    });
+  });
 });

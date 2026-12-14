@@ -1839,7 +1839,7 @@ leakage, and trust a published task-success baseline.
 
 ## Phase D4 — Competitive parity (good to have)
 
-**Status:** in progress (D4.2, D4.3, D4.5, D4.6, D4.7, D4.13, D4.15, D4.16, D4.18, D4.20 and D4.21 done; D4.17 done except plugin hooks and LSP servers; D4.10's desktop rules are done but its CLI root-isolation residual is reopened under D3.7.1; D4.1's read-only parallel exploration, artifact/evidence references and model-side child-transcript inspection implemented with concurrent writers deferred; D4.15 is independent of the D1 baseline) · **Depends on:** D1–D3 · **Gate for:** feature-count
+**Status:** in progress (D4.2, D4.3, D4.5, D4.6, D4.7, D4.8, D4.13, D4.15, D4.16, D4.18, D4.19, D4.20, D4.21, D4.23 and D4.24 done; D4.17 done except plugin hooks and LSP servers; D4.22 open-in-editor at-line and thread/worktree menu hand-off done with extra folders open; D4.10's desktop rules are done with its CLI root-isolation closed under D3.7.1; D4.1's read-only parallel exploration, artifact/evidence references and model-side child-transcript inspection implemented with concurrent writers deferred; D4.15 is independent of the D1 baseline) · **Depends on:** D1–D3 · **Gate for:** feature-count
 parity with the leaders.
 
 - [ ] **D4.1 Parallel subagents on existing worktrees.** Former upgrade Phase
@@ -2332,7 +2332,7 @@ parity with the leaders.
       difference:** one dock, Browser and Terminal follow the focused pane
       rather than one per pane; a keyboard chord to switch panes is not bound
       yet.
-- [ ] **D4.19 Voice input and suggested next prompts.** The composer has neither.
+- [x] **D4.19 Voice input and suggested next prompts.** The composer has neither.
       Add push-to-talk dictation through macOS speech recognition, on-device
       where available, so audio never goes to the model provider (needs the
       microphone and speech-recognition usage strings and their permission
@@ -2356,8 +2356,7 @@ parity with the leaders.
       (`components/NextPromptChip.tsx`) offers the natural follow-up —
       derived deterministically from the finished turn, so it costs no extra
       model call; clicking fills the draft and never sends or queues, and
-      dismissing hides it for that turn. Still open: the native
-      microphone/speech usage strings and permission prompts (packaging).
+      dismissing hides it for that turn.
       Evidence: `components/Composer.test.tsx` (hidden without a recognizer
       or with the toggle off; spaced caret insertion and stop with a stubbed
       recognizer), `components/NextPromptChip.test.tsx` (fill-never-send,
@@ -2439,9 +2438,16 @@ parity with the leaders.
       bridge `openPath` carries the line through. Xcode is not offered (it
       cannot open at a line through this path). Evidence: native
       `editor_allowlist_is_closed_and_at_line_is_editor_specific` test and
-      desktop typecheck. **Still open:** the extra-folders half (per-root
-      grants through the native picker) and a worktree-row hand-off.
-- [ ] **D4.23 Merge-conflict resolution.** The Changes dock stages, commits,
+      desktop typecheck. **Thread/worktree-row hand-off done 2026-12-14.**
+      `openThreadInEditor` (`lib/threadActions.ts`) opens the thread's active
+      root — its derived worktree path and grant when the thread runs in a
+      worktree, or the workspace root otherwise — in the configured editor,
+      exposed from each thread's sidebar menu alongside Open in Finder when a
+      non-default editor is selected (`components/Sidebar.tsx`). Evidence:
+      `lib/threadActions.test.ts` (local and worktree roots) and
+      `components/Sidebar.test.tsx` (menu item gating and dispatch). **Still
+      open:** the extra-folders half (per-root grants through the native picker).
+- [x] **D4.23 Merge-conflict resolution.** The Changes dock stages, commits,
       switches branches and opens PRs, but a conflicted merge, rebase, pull or
       stash pop has no surface. List conflicted files, resolve per hunk (ours,
       theirs, both, or edit), offer to hand the conflict to the agent, and
@@ -2469,7 +2475,7 @@ parity with the leaders.
       `lib/conflicts.test.ts`, `components/ConflictPanel.test.tsx`,
       `components/ConflictHunks.test.tsx`, `components/ReviewDock.test.tsx`
       (panel, confirm-abort, agent hand-off, hunk picker).
-- [ ] **D4.24 Status line and output styles.** Shortcuts can be rebound, but the
+- [x] **D4.24 Status line and output styles.** Shortcuts can be rebound, but the
       composer has no configurable status line and replies have one style. Add
       an optional status line built from known fields (model, context use,
       branch, cost, run limits) or a sandboxed command with bounded output and
@@ -2477,7 +2483,7 @@ parity with the leaders.
       before the project's `AGENTS.md`, chosen per thread. Acceptance: a failing
       status command shows a placeholder, not an error card; a style never
       overrides permission, protected-file or Plan mode rules.
-      **Output styles and the status line implemented 2026-12-13.** Named,
+      **Completed 2026-12-14.** Named,
       bounded styles (12 × name ≤ 60 bytes × instructions ≤ 4,000 bytes,
       normalized once in `settings-policy.ts` and mirrored in the native DTO)
       are chosen in Settings → Agent → Output styles and applied through
@@ -2489,15 +2495,27 @@ parity with the leaders.
       (`setOption("outputStyle", …)`, persisted in `SessionMeta`); the
       per-thread choice wins, and clearing it falls back to the app-wide one.
       The status line (`lib/statusLine.ts`, Settings → General → Composer)
-      shows chosen known fields (model, context use, branch, thread cost,
-      run limits) in the composer's status row; a field with no known value
-      shows a dash placeholder, never an error. No status command is run.
-      Evidence: `tests/harness.test.mjs` (placement, only-chosen-sent,
-      unknown choice applies none, per-thread wins and clears to fallback),
-      `tests/cli.test.mjs` (desktop/CLI normalization parity),
-      `tests/bridge-dispatch.test.mjs` (pass-through), `dto.rs` (boundaries
-      refused), `components/OutputStylesCard.test.tsx`,
-      `components/OutputStylePicker.test.tsx`, `lib/statusLine.test.ts`.
+      renders chosen known fields (model, context use, branch, thread cost,
+      run limits) and an optional single-line **Status command** (≤512 bytes,
+      validated by `statusLineCommandProblem` in `settings-policy.ts` and the
+      native `statusLineRun` DTO in `dto.rs` / `lib.rs` with grant-to-`workspaceRoot`
+      injection) in the composer's status row. `HarnessHost.runStatusCommand`
+      runs the command offline in the active workspace or worktree Seatbelt
+      sandbox (`allowNet=false`, `this.protected.patterns` applied, default 3 s
+      timeout bounded to 250 ms–5 s, 4 KiB capture limit, ANSI/control sequences
+      stripped and output truncated to the first non-empty line ≤120 characters).
+      The composer refreshes command output on workspace, worktree, git branch/dirty,
+      or session changes without running commands mid-turn; any empty, failing,
+      or timed-out command shows a dash placeholder, never an error card.
+      Evidence: `tests/harness.test.mjs` (output style placement, only-chosen-sent,
+      unknown choice applies none, per-thread wins and clears to fallback; D4.24
+      offline sandboxed status command execution, failure/timeout handling, and
+      ANSI/length sanitization), `tests/cli.test.mjs` (desktop/CLI normalization
+      parity), `tests/bridge-dispatch.test.mjs` (pass-through and `statusLineRun`
+      routing), `dto.rs` (style bounds and `status_line_run_enforces_bounds_and_denies_workspace_root`),
+      `components/OutputStylesCard.test.tsx`, `components/OutputStylePicker.test.tsx`,
+      `lib/statusLine.test.ts`, `components/Composer.test.tsx`, and
+      `components/SettingsModal.test.tsx`.
 - [ ] **D4.25 Reach beyond the built-in browser.** The agent's browser is a
       fresh, isolated Chromium (D4.16). It cannot use the user's signed-in
       browser, a native app or the iOS Simulator, all of which Claude Code

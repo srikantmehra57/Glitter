@@ -35,7 +35,7 @@ import { threadSuggestionsExtension } from "./threads.js";
 import { CACHE_WARM_MS, COMPACT_AT, COMPACTION_TIMEOUT_MS, SUMMARY_IN_THREAD, SUMMARY_SYSTEM, compactable, compactedHistory, lastUserContent, summaryCharLimit, summaryRequest } from "./compaction.js";
 import { compileRules, type CompiledRules, type PermissionRule } from "./permission/rules.js";
 import { compileProtectedPaths, DEFAULT_PROTECTED_PATHS, type ProtectedPaths } from "./permission/protected.js";
-import { HARNESS_DIAGNOSTIC_COMMAND_LENGTH, HARNESS_DIAGNOSTIC_EXTENSION_LENGTH, HARNESS_DIAGNOSTIC_EXTENSIONS_LIMIT, HARNESS_DIAGNOSTIC_RULES_LIMIT, HARNESS_HOOK_COMMAND_LENGTH, HARNESS_HOOK_LIMIT, HARNESS_HOOK_TOOL_LENGTH, HARNESS_LIMITS_BOUNDS, HARNESS_OUTPUT_STYLE_INSTRUCTIONS_LENGTH, HARNESS_OUTPUT_STYLE_LIMIT, HARNESS_OUTPUT_STYLE_NAME_LENGTH, normalizeOutputStyles, type DiagnosticRule, type DiagnosticsSettings, type OutputStyle, type UserHook } from "../settings-policy.js";
+import { HARNESS_DIAGNOSTIC_COMMAND_LENGTH, HARNESS_DIAGNOSTIC_EXTENSION_LENGTH, HARNESS_DIAGNOSTIC_EXTENSIONS_LIMIT, HARNESS_DIAGNOSTIC_RULES_LIMIT, HARNESS_HOOK_COMMAND_LENGTH, HARNESS_HOOK_LIMIT, HARNESS_HOOK_TOOL_LENGTH, HARNESS_LIMITS_BOUNDS, HARNESS_OUTPUT_STYLE_INSTRUCTIONS_LENGTH, HARNESS_OUTPUT_STYLE_LIMIT, HARNESS_OUTPUT_STYLE_NAME_LENGTH, normalizeOutputStyles, sanitizeStatusLineOutput, statusLineCommandProblem, type DiagnosticRule, type DiagnosticsSettings, type OutputStyle, type UserHook } from "../settings-policy.js";
 export type { DiagnosticRule, DiagnosticsSettings, OutputStyle, UserHook } from "../settings-policy.js";
 import { capabilityGaps, modelCapabilities } from "./capabilities.js";
 import { imageRequestProblem } from "./images.js";
@@ -548,6 +548,12 @@ const DIAGNOSTIC_OUTPUT_MAX = 100_000;
 const DIAGNOSTIC_MODEL_OUTPUT_MAX = 2_000;
 const DIAGNOSTIC_MODEL_TOTAL_MAX = 4_000;
 
+/** User-configured composer status-line command: offline sandbox, short timeout, single-line stdout. */
+const STATUS_LINE_TIMEOUT_DEFAULT_MS = 3_000;
+const STATUS_LINE_TIMEOUT_MIN_MS = 250;
+const STATUS_LINE_TIMEOUT_MAX_MS = 5_000;
+const STATUS_LINE_CAPTURE_MAX = 4_096;
+
 export class HarnessHost {
   readonly spec = { id: HARNESS_ID, name: HARNESS_NAME };
   private credentials: ProviderCredentials = {};
@@ -566,6 +572,7 @@ export class HarnessHost {
   /** Named output styles (Settings → Agent); the chosen one's instructions join every prompt after Lean Loop. */
   private outputStyles: readonly OutputStyle[] = [];
   private outputStyleId: string | undefined;
+  private statusCommandAbort: AbortController | null = null;
   private sessions = new Map<string, Live>();
   private delegating = new Map<string, { parentId: string; controller: AbortController }>();
   private opening = new Set<string>();
@@ -759,6 +766,8 @@ export class HarnessHost {
       live.compactionController?.abort();
     }
     for (const child of this.delegating.values()) child.controller.abort();
+    this.statusCommandAbort?.abort();
+    this.statusCommandAbort = null;
     // Admission may still be between its lease and its first projection.
     while (this.opening.size || this.closing.size || this.deleting.size || this.delegating.size) await new Promise((resolve) => setTimeout(resolve, 10));
     for (const sessionId of [...this.sessions.keys()]) await this.closeSession({ sessionId });
@@ -3314,6 +3323,82 @@ export class HarnessHost {
       const detail = error instanceof Error ? error.message : String(error);
       notify("warning", notices.failure(detail));
       return `could not run (${detail.slice(0, 200)})`;
+    }
+  }
+
+  /** Run a user-configured status-line command offline in the workspace sandbox; failures return `{ ok: false, text: "" }`. */
+  async runStatusCommand(input: { workspaceRoot: string; command: string; timeoutMs?: number }): Promise<{ ok: boolean; text: string }> {
+    const command = typeof input.command === "string" ? input.command.trim() : "";
+    if (this.stopping || !input.workspaceRoot || !command || statusLineCommandProblem(command)) {
+      return { ok: false, text: "" };
+    }
+    this.statusCommandAbort?.abort();
+    const controller = new AbortController();
+    this.statusCommandAbort = controller;
+    const timeoutMs = typeof input.timeoutMs === "number" && Number.isFinite(input.timeoutMs)
+      ? Math.min(STATUS_LINE_TIMEOUT_MAX_MS, Math.max(STATUS_LINE_TIMEOUT_MIN_MS, Math.floor(input.timeoutMs)))
+      : STATUS_LINE_TIMEOUT_DEFAULT_MS;
+    let child: ReturnType<typeof spawnShell>["child"] | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let killCeiling: ReturnType<typeof setTimeout> | undefined;
+    let abortHandler: (() => void) | undefined;
+    try {
+      child = spawnShell(input.workspaceRoot, command, false, this.protected.patterns).child;
+      const proc = child;
+      proc.stdin.on("error", () => {});
+      proc.stdin.end();
+      let stdout = "";
+      const decoder = new StringDecoder("utf8");
+      proc.stdout.on("data", (chunk: Buffer) => {
+        if (stdout.length >= STATUS_LINE_CAPTURE_MAX) return;
+        stdout += decoder.write(chunk);
+        if (stdout.length > STATUS_LINE_CAPTURE_MAX) stdout = stdout.slice(0, STATUS_LINE_CAPTURE_MAX);
+      });
+      proc.stdout.on("error", () => {});
+      proc.stderr.on("error", () => {});
+      proc.stderr.resume();
+      let timedOut = false;
+      let endNow: (() => void) | undefined;
+      const stop = () => {
+        void terminateTree(proc);
+        if (!killCeiling) {
+          killCeiling = setTimeout(() => endNow?.(), 1_000);
+          killCeiling.unref();
+        }
+      };
+      timer = setTimeout(() => { timedOut = true; stop(); }, timeoutMs);
+      timer.unref();
+      abortHandler = () => stop();
+      controller.signal.addEventListener("abort", abortHandler, { once: true });
+      if (controller.signal.aborted) abortHandler();
+      const exitCode = await new Promise<number>((done) => {
+        let finished = false;
+        let status = 1;
+        let drain: ReturnType<typeof setTimeout> | undefined;
+        const finish = (code: number) => {
+          if (finished) return;
+          finished = true;
+          if (drain) clearTimeout(drain);
+          proc.stdout.destroy();
+          proc.stderr.destroy();
+          done(code);
+        };
+        endNow = () => finish(status);
+        proc.on("exit", (code) => { status = code ?? 1; drain = setTimeout(() => finish(status), 200); });
+        proc.on("close", (code) => finish(code ?? status));
+        proc.on("error", () => finish(127));
+      });
+      if (timedOut || controller.signal.aborted || exitCode !== 0) return { ok: false, text: "" };
+      const text = sanitizeStatusLineOutput(stdout + decoder.end());
+      return text ? { ok: true, text } : { ok: false, text: "" };
+    } catch {
+      if (child) void terminateTree(child).catch(() => undefined);
+      return { ok: false, text: "" };
+    } finally {
+      if (timer) clearTimeout(timer);
+      if (killCeiling) clearTimeout(killCeiling);
+      if (abortHandler) controller.signal.removeEventListener("abort", abortHandler);
+      if (this.statusCommandAbort === controller) this.statusCommandAbort = null;
     }
   }
 

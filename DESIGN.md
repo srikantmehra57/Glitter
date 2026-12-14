@@ -77,42 +77,10 @@ Use this checklist to pick up and redesign the remaining parts of Glitter cleanl
 - [x] **Left Navigation / Sidebar**: `Sidebar.tsx` (`New thread`, search, attention banner, workspace groups, thread rows, profile menu, usage/update popovers)
 - [x] **Side panel & title-bar panes**: `ReviewDock.tsx` (one panel with Changes · Files · Overview tabs, single toolbar row, commit bar), `OverviewPanel.tsx` (replaces `TaskMonitor.tsx` and `EnvironmentPanel.tsx`), `FilesPanel.tsx` controls, `BranchMenu.tsx` (find-or-create), the three-button `.pane-cluster` and borderless `.branch` chip. Diff internals (`DiffLines.tsx`, hunk headers, line comments) only lost their cut lines and remain open below.
 - [x] **Settings**: `SettingsModal.tsx` and its pages (`SettingsGeneral.tsx`, `SettingsAppearance.tsx`, `ModelsProviders.tsx`, `SettingsPermissions.tsx`, `SettingsAgent.tsx`, `SettingsAbout.tsx`), the shared primitives in `SettingsSection.tsx`, and the cards they open. Eight pages sit in a 232px rail; the open page unfolds its groups and sub-pages under its name, a sub-page shows a breadcrumb, and search reaches every setting, sub-pages included. Each page groups settings into rows, with detail one level down. Search lands on the row itself and preferences save as they change. Monochrome icons sit directly on the rail, page and row surfaces. Dense rows use an inset 1px hairline at 7% ink that disappears beside a hovered row. See `docs/DESIGN_SYSTEM.md` → Settings.
-
-### Remaining Surfaces to Redesign
-
-#### 1. Dialogs, Command Palette & Overlays (High Impact)
-- **Files**: `CommandPalette.tsx`, `CommitDialog.tsx`, `ConfirmDialog.tsx`, `TrustModal.tsx`, `SubagentModal.tsx`, `ModelEditDialog.tsx`, `GithubInstallDialog.tsx`, `ImageViewer.tsx`
-- **Styles**: `styles.css` (`/* Overlays */`, lines ~3371–3554)
-- **Redesign goals**:
-  - Migrate `<dialog>` surfaces and `.palette` from `1px solid var(--border-heavy)` + `--glass-strong` + `--glass-edge` to opaque `--pop-bg` + `--pop-shadow` + `border: 0`.
-  - Remove horizontal divider lines between dialog header/body/footer; ground dialog footers on `--pop-band` and inputs on borderless `--pop-recessed`.
-  - In `CommandPalette`, remove any glowing vertical edge stripe on active results; use flat `--pop-selected`, flush-left section headings, and clean keycap pills (`--pop-subtle`, borderless).
-  - In `SubagentModal` and `TrustModal`, use the same quiet tonal cards and bare icons as `AgentTimeline` / `ApprovalCard`. (`SubagentModal`'s header already shows the agent's face and role name.)
-
-#### 2. Diffs & History (remaining inside the side panel)
-- **Files**: `DiffLines.tsx`, the diff detail in `ReviewDock.tsx`, `GitGraphPanel.tsx`
-- **Styles**: `styles.css` (`/* Changes dock */`, lines ~3085–3305)
-- **Redesign goals**:
-  - Replace harsh inner `border-bottom` cut lines between `.dock-head`, `.review-controls`, and `.file-view-head` with clean spacing and subtle tonal strips.
-  - Soften `.segmented` controls (remove `--raised-edge` and bottom `::after` seam lines if updating the segmented pattern—update `DESIGN_SYSTEM.md` in sync) and `.commit-box input` / `.files-controls input` to borderless recessed fills.
-  - Make `.file-row` selection, staging checkboxes, diff hunk headers, and line-comment cards use calm tonal shading matching the chat code blocks and changed-files summary.
-  - Keep `.dock`'s outer `border-left: 1px solid var(--border)` quiet structural pane split (matching the app's flush pane geometry).
-
-#### 3. Usage & Extensions Views
-- **Usage** leads with activity, estimated spend and a filterable breakdown.
-  The panels use tonal fills, the trend uses one series color, and Recent
-  turns opens on demand. See the [Usage design](docs/DESIGN_SYSTEM.md).
-- **Extensions** retains the roadmap for soft `--chat-fill` cards, tonal
-  pills and active fills. Keep the store, Sources, and Installed in the
-  same visual language.
-
-#### 4. Topbar, Work Location, Turn Rail, Terminal, Browser & Onboarding
-- **Files**: `WorkLocation.tsx`, `TurnRail.tsx`, `TerminalPane.tsx`, `BrowserPane.tsx`, `Onboarding.tsx`
-- **Styles**: `styles.css` (`/* Main */`, `.turn-rail`, `/* Task monitor */`, `/* Workspace environment */`)
-- **Redesign goals**:
-  - Refresh `.turn-rail` hover flyout to opaque `--pop-bg` + `--pop-shadow` (remove glass blur/border).
-  - Refresh `.work-location` pills, `.terminal-pane` / `.browser-pane` headers, and `Onboarding.tsx` cards with borderless tonal fills and crisp hierarchy.
-  - **Respect pinned shell invariants** (see Section 7 below—do NOT break `.sidebar`, `.workspace-frame`, `.main`, `.topbar`, `.app::before`, or `.app::after`!).
+- [x] **Dialogs, Command Palette & Overlays**: `CommandPalette.tsx`, `CommitDialog.tsx`, `ConfirmDialog.tsx`, `TrustModal.tsx`, `SubagentModal.tsx`, `ModelEditDialog.tsx`, `GithubInstallDialog.tsx`, `HandoffDialog.tsx`, `WorkspaceDialog.tsx` — migrated from glass/borders/top-seam lines to opaque `--pop-bg` + `--pop-shadow`, borderless `--pop-recessed` inputs/wells, `--pop-rail` catalog rail, `--pop-band` footers, and flat `--pop-hover`/`--pop-selected` rows with `--pop-subtle` keycaps/pills.
+- [x] **Diffs & History**: `DiffLines.tsx`, diff detail/conflict panels in `ReviewDock.tsx`, `GitGraphPanel.tsx` — softened `.segmented` (no `--raised-edge` or bottom `::after` seam line), `--chat-fill-band` diff toolbar, `--chat-fill` hunk headers and git graph, borderless `--chat-fill-recessed` stage checkboxes, and borderless conflict panels/hunk rows while keeping `.dock`'s outer `1px` `--border` pane split.
+- [x] **Usage & Extensions Views**: `UsageView.tsx` and `ExtensionsView.tsx` / `ExtensionsStore.tsx` / `PluginLibrary.tsx` — borderless `--chat-fill*` cards, command/empty wells (`--chat-fill-recessed`), flat `--chat-fill-strong` active tab and chip pills, and no inner section border dividers.
+- [x] **Topbar, Work Location, Turn Rail, Terminal, Browser & Onboarding**: `WorkLocation.tsx`, `TurnRail.tsx`, `TerminalPane.tsx`, `BrowserPane.tsx`, `Onboarding.tsx` — opaque `--pop-bg` + `--pop-shadow` turn-rail flyout, borderless work-location trigger/input, borderless terminal/browser headers, recessed browser address bar, borderless warning notice and viewport tray, and dividerless onboarding details while preserving all pinned shell invariants.
 
 ---
 

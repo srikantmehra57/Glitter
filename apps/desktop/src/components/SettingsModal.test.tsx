@@ -286,6 +286,24 @@ describe("Settings: General", () => {
     await vi.waitFor(() => expect(useAppStore.getState().suggestionsModelId).toBeUndefined());
   });
 
+  it("validates, saves, and clears the sandboxed status-line command", async () => {
+    seedStore({ statusLineFields: ["model"], statusLineCommand: undefined });
+    render(<SettingsModal />);
+    const input = screen.getByLabelText("Status command") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "x".repeat(513) } });
+    expect(screen.getByRole("alert")).toHaveTextContent(/512 bytes/i);
+    fireEvent.blur(input);
+    expect(useAppStore.getState().statusLineCommand).toBeUndefined();
+
+    fireEvent.change(input, { target: { value: "  git rev-parse --short HEAD  " } });
+    expect(screen.queryByRole("alert")).toBeNull();
+    fireEvent.keyDown(input, { key: "Enter" });
+    await vi.waitFor(() => expect(useAppStore.getState().statusLineCommand).toBe("git rev-parse --short HEAD"));
+
+    fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+    await vi.waitFor(() => expect(useAppStore.getState().statusLineCommand).toBeUndefined());
+  });
+
   it("adds and removes slash commands, saving each change, and refuses a built-in name", async () => {
     seedStore({ settingsStack: ["commands"], customCommands: [] });
     render(<SettingsModal />);
