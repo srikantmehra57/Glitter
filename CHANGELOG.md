@@ -233,9 +233,9 @@ superseded, including the retired Muse and ACP integrations.
   "where is the retry logic for failed connections" when no exact string is
   known: it ranks the workspace by TF-IDF over camelCase- and snake-split
   tokens plus path matches and returns the best files with their matching
-  lines. Every token is local — no provider call, no model download, no spend
-  — and the index is rebuilt per call rather than saved, so a stale map is
-  never returned as current. Ignored and binary files stay out, and a very
+  lines. Every token is local, with no provider call, model download or spend,
+  and the index is rebuilt per call rather than saved, so a stale map is never
+  returned as current. Ignored and binary files stay out, and a very
   large repository stops at a note instead of a freeze.
 - **Output styles.** Settings → Agent → Output styles keeps up to twelve named
   styles of at most 4,000 bytes each: plain instructions added to every prompt
