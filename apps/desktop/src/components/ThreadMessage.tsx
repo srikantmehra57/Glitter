@@ -1,5 +1,5 @@
 import { memo, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { Check, CircleAlert, Copy, Ellipsis, FileText, FolderOpen, GitFork, History, Pencil, RotateCcw, Undo2 } from "lucide-react";
+import { Check, CircleAlert, Copy, Crosshair, Ellipsis, FileText, FolderOpen, GitFork, History, Pencil, RotateCcw, Undo2 } from "lucide-react";
 import type { AgentStep } from "../lib/agent";
 import { copyText, shortcutLabel } from "../lib/format";
 import { currentThread, useAppStore } from "../lib/store";
@@ -78,6 +78,9 @@ function MessageAttachments({ images, refs }: { images?: ComposerImage[]; refs?:
   return (
     <div className="bubble-attachments">
       {refs?.length ? <div className="bubble-refs">{refs.map((ref) => {
+        if (ref.kind === "element") {
+          return <span key={ref.id} className="attachment element-ref" title={`${ref.element.selector} · ${ref.element.url}`}><Crosshair size={12} aria-hidden="true" /><span>{ref.path}</span></span>;
+        }
         const name = ref.path.split("/").filter(Boolean).pop() ?? ref.path;
         return ref.kind === "folder"
           ? <span key={ref.id} className="attachment" title={ref.path}><FolderOpen size={12} aria-hidden="true" /><span>{name}</span></span>

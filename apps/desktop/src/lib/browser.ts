@@ -1,6 +1,34 @@
+import type { BrowserElementBox } from "./types";
+
 export type BrowserViewport = { width: number; height: number };
 export type BrowserRect = { left: number; top: number; width: number; height: number };
 export type BrowserPoint = { x: number; y: number; scale: number };
+export type BrowserOverlayRect = { left: number; top: number; width: number; height: number };
+
+/** Map a DOM element box in browser CSS pixels to a container-relative highlight rectangle inside the letterboxed frame. */
+export function browserBoxToOverlay(
+  box: BrowserElementBox,
+  container: Pick<BrowserRect, "width" | "height">,
+  viewport: BrowserViewport,
+): BrowserOverlayRect | null {
+  if (!(container.width > 0 && container.height > 0 && viewport.width > 0 && viewport.height > 0)) return null;
+  if (!(box.width > 0 && box.height > 0)) return null;
+  const scale = Math.min(container.width / viewport.width, container.height / viewport.height);
+  if (!(scale > 0 && Number.isFinite(scale))) return null;
+  const x1 = Math.max(0, Math.min(viewport.width, box.x));
+  const y1 = Math.max(0, Math.min(viewport.height, box.y));
+  const x2 = Math.max(0, Math.min(viewport.width, box.x + box.width));
+  const y2 = Math.max(0, Math.min(viewport.height, box.y + box.height));
+  if (x2 <= x1 || y2 <= y1) return null;
+  const frameLeft = (container.width - viewport.width * scale) / 2;
+  const frameTop = (container.height - viewport.height * scale) / 2;
+  return {
+    left: Math.round(frameLeft + x1 * scale),
+    top: Math.round(frameTop + y1 * scale),
+    width: Math.max(4, Math.round((x2 - x1) * scale)),
+    height: Math.max(4, Math.round((y2 - y1) * scale)),
+  };
+}
 
 /** Map a pointer through an object-fit: contain frame into browser CSS pixels. */
 export function browserPoint(clientX: number, clientY: number, rect: BrowserRect, viewport: BrowserViewport): BrowserPoint | null {

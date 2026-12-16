@@ -48,12 +48,13 @@ export function readGithubSource(input: string): { repo: string | null; problem:
 const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
 
 /** "6 skills · 1 command · 2 MCP servers · 1 agent", from what a plugin offers. */
-export function componentSummary(parts: { skills: number; commands: number; servers: number; agents?: number }): string {
+export function componentSummary(parts: { skills: number; commands: number; servers: number; agents?: number; hooks?: number }): string {
   const out: string[] = [];
   if (parts.skills) out.push(plural(parts.skills, "skill"));
   if (parts.commands) out.push(plural(parts.commands, "command"));
   if (parts.servers) out.push(plural(parts.servers, "MCP server"));
   if (parts.agents) out.push(plural(parts.agents, "agent"));
+  if (parts.hooks) out.push(plural(parts.hooks, "hook"));
   return out.join(" · ") || "Nothing the built-in agent can run";
 }
 
@@ -62,13 +63,13 @@ export function analysisSummary(plugin: PluginAnalysis): string {
 }
 
 export function installedSummary(plugin: InstalledPlugin): string {
-  return componentSummary({ skills: plugin.skills.length, commands: plugin.commands.length, servers: plugin.servers.length, agents: plugin.enabled ? plugin.agents.length : 0 });
+  return componentSummary({ skills: plugin.skills.length, commands: plugin.commands.length, servers: plugin.servers.length, agents: plugin.enabled ? plugin.agents.length : 0, hooks: plugin.enabled ? (plugin.installedHooks?.length ?? 0) : 0 });
 }
 
-/** What the built-in agent will not run from a plugin, as one sentence, or null. */
-export function unsupportedSummary(plugin: { hooks: boolean; lsp: boolean }): string | null {
+/** What the built-in agent will not run from a plugin, as one sentence, or null. A plugin whose command hooks all converted needs no such warning; its installed hooks are counted in the summary instead. */
+export function unsupportedSummary(plugin: { hooks: boolean; lsp: boolean; installedHooks?: string[] }): string | null {
   const parts: string[] = [];
-  if (plugin.hooks) parts.push("hooks");
+  if (plugin.hooks && !(plugin.installedHooks?.length)) parts.push("hooks");
   if (plugin.lsp) parts.push("language servers");
   if (!parts.length) return null;
   const list = parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;

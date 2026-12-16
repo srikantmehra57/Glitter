@@ -101,6 +101,123 @@ describe("BrowserPane", () => {
     await waitFor(() => expect(mockedBridge).toHaveBeenCalledWith("browserControl", { action: "setStreaming", stream: true, grantId: "g", sessionId: "s1" }));
   });
 
+  it("attaches the inspected element and crop when Element Picker is active without clicking the page or overwriting the live frame", async () => {
+    const inspectedElement = {
+      url: "http://localhost:3000/",
+      title: "Fixture",
+      tag: "button",
+      selector: "[data-testid=\"save-btn\"]",
+      role: "button",
+      accessibleName: "Save changes",
+      box: { x: 350, y: 270, width: 100, height: 60 },
+      styles: { display: "inline-flex", "background-color": "rgb(37, 99, 235)" },
+      domSnippet: "<button data-testid=\"save-btn\">Save</button>",
+      componentHint: "SettingsPanel > SaveButton",
+      sourceHint: "src/SettingsPanel.tsx:48",
+      consoleErrors: [],
+      networkErrors: [],
+    };
+    mockedBridge.mockImplementation(async (method, params = {}) => {
+      if (method === "browserControl" && params.action === "inspect") {
+        return {
+          ...ready(url),
+          text: "@element <[data-testid=\"save-btn\"]>",
+          image: { type: "image", mediaType: "image/jpeg", data: "Y3JvcA==" },
+          element: inspectedElement,
+        };
+      }
+      return ready(url);
+    });
+    const beforeFocus = useAppStore.getState().composerFocus;
+    const { container } = render(<BrowserPane />);
+    const pickBtn = screen.getByRole("button", { name: "Pick element to attach" });
+    fireEvent.click(pickBtn);
+    expect(pickBtn).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("status")).toHaveTextContent(/Click an element to attach/);
+
+    const viewport = container.querySelector(".browser-viewport")!;
+    viewport.getBoundingClientRect = () => ({ left: 100, top: 50, width: 400, height: 300, right: 500, bottom: 350, x: 100, y: 50, toJSON: () => ({}) }) as DOMRect;
+    fireEvent.click(viewport, { clientX: 300, clientY: 200 });
+
+    await waitFor(() => expect(mockedBridge).toHaveBeenCalledWith("browserControl", { action: "inspect", x: 400, y: 300, grantId: "g" }));
+    expect(mockedBridge.mock.calls.some(([method, params]) => method === "browserControl" && params?.action === "click")).toBe(false);
+
+    await waitFor(() => expect(useAppStore.getState().contextRefs).toHaveLength(1));
+    const attached = useAppStore.getState().contextRefs[0];
+    expect(attached.kind).toBe("element");
+    const imgs = useAppStore.getState().images;
+    expect(imgs[imgs.length - 1]?.base64Data).toBe("Y3JvcA==");
+    // Live frame stays intact instead of being replaced by the tight element crop.
+    expect(useAppStore.getState().browserFrame?.data).toBe("aW1n");
+    expect(useAppStore.getState().composerFocus).toBeGreaterThan(beforeFocus);
+    expect(pickBtn).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("cancels element picker mode on Escape without forwarding Escape to the browser", async () => {
+    render(<BrowserPane />);
+    const pickBtn = screen.getByRole("button", { name: "Pick element to attach" });
+    fireEvent.click(pickBtn);
+    expect(pickBtn).toHaveAttribute("aria-pressed", "true");
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(pickBtn).toHaveAttribute("aria-pressed", "false");
+    expect(mockedBridge.mock.calls.some(([method, params]) => method === "browserControl" && params?.action === "key" && params?.key === "Escape")).toBe(false);
+  });
+
+  it("captures a baseline first and opens Visual diff in ReviewDock once a visualDiff is returned", async () => {
+    let phase: "baseline" | "diff" = "baseline";
+    const diffPayload = {
+      id: "vd-pan-1",
+      workspaceRoot: "/repo",
+      url,
+      beforeUrl: url,
+      title: "Fixture",
+      viewport: { width: 800, height: 600 },
+      beforeViewport: { width: 800, height: 600 },
+      capturedAt: "2026-12-16T00:01:00.000Z",
+      beforeCapturedAt: "2026-12-16T00:00:00.000Z",
+      editedFiles: [],
+      width: 800,
+      height: 600,
+      dimensionsChanged: false,
+      totalPixels: 480000,
+      changedPixels: 1200,
+      diffPercent: 0.25,
+      changedRegions: [],
+      newConsoleErrors: [],
+      newNetworkErrors: [],
+      hasRegression: false,
+      beforeImage: { type: "image" as const, mediaType: "image/jpeg" as const, data: "YmVmb3Jl" },
+      afterImage: { type: "image" as const, mediaType: "image/jpeg" as const, data: "YWZ0ZXI=" },
+      diffImage: { type: "image" as const, mediaType: "image/png" as const, data: "ZGlmZg==" },
+    };
+    mockedBridge.mockImplementation(async (_method, params = {}) => {
+      if (params.action === "visualDiff") {
+        if (phase === "baseline") {
+          return {
+            ...ready(url),
+            text: "Visual baseline captured.",
+            visualBaseline: { id: "vb-1", url, title: "Fixture", viewport: { width: 800, height: 600 }, capturedAt: "2026-12-16T00:00:00.000Z", consoleErrorCount: 0, networkErrorCount: 0 },
+          };
+        }
+        return { ...ready(url), text: "Visual diff.", visualDiff: diffPayload };
+      }
+      return ready(url);
+    });
+    seedStore({ dockOpen: false });
+    render(<BrowserPane />);
+    const compareBtn = screen.getByRole("button", { name: "Compare visual diff" });
+    fireEvent.click(compareBtn);
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(/Visual baseline captured/));
+    expect(useAppStore.getState().dockOpen).toBe(false);
+
+    phase = "diff";
+    fireEvent.click(compareBtn);
+    await waitFor(() => expect(useAppStore.getState().inspectorTab).toBe("visual"));
+    expect(useAppStore.getState().dockOpen).toBe(true);
+    expect(useAppStore.getState().browserVisualDiffs["/repo"]?.id).toBe("vd-pan-1");
+    expect(useAppStore.getState().browserFrame?.data).toBe("aW1n");
+  });
+
   it("closes this thread's browser from its header", async () => {    render(<BrowserPane />);
     fireEvent.click(screen.getByRole("button", { name: "Close browser" }));
     await waitFor(() => expect(useAppStore.getState().browserOpen).toBe(false));

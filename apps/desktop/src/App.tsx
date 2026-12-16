@@ -4,8 +4,10 @@ import { activeConfig, applyTheme, bindBridgeEvents, currentThread, useAppStore 
 import { isTauri } from "./lib/format";
 import { defaultTier, isPeak, modelFor, tiersFor } from "./lib/effort";
 import { sidebarWidthFor, subscribeResize } from "./lib/reviewLayout";
+import { ArenaDialog } from "./components/ArenaDialog";
 import { CommandPalette } from "./components/CommandPalette";
 import { ConfirmDialog } from "./components/ConfirmDialog";
+import { ContextXRayDialog } from "./components/ContextXRayDialog";
 import { HandoffDialog } from "./components/HandoffDialog";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { ImageViewer } from "./components/ImageViewer";
@@ -221,6 +223,8 @@ export default function App() {
   const trustDialog = useAppStore((s) => s.trustDialog);
   const workspaceDialogOpen = useAppStore((s) => Boolean(s.workspaceDialog));
   const confirmDialog = useAppStore((s) => s.confirmDialog);
+  const contextXRayOpen = useAppStore((s) => s.contextXRayOpen);
+  const arenaOpen = useAppStore((s) => s.arenaOpen);
   const handoffOpen = usePromptCraft((c) => Boolean(c.handoff && !c.handoff.headless));
   const enterPreview = useAppStore((s) => s.enterPreview);
   const showBootPreview = import.meta.env.DEV && new URLSearchParams(window.location.search).has("boot");
@@ -295,6 +299,8 @@ export default function App() {
         <Presence open={workspaceDialogOpen}><WorkspaceDialog /></Presence>
         <Presence open={Boolean(trustDialog)}><TrustModal /></Presence>
         <Presence open={handoffOpen}><HandoffDialog /></Presence>
+        <Presence open={contextXRayOpen}><ContextXRayDialog /></Presence>
+        <Presence open={arenaOpen}><ArenaDialog /></Presence>
         <Presence open={Boolean(confirmDialog)}><ConfirmDialog /></Presence>
         <Onboarding />
         <Presence open={paletteOpen}><CommandPalette /></Presence>

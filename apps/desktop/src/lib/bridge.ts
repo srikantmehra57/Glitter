@@ -5,11 +5,11 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { isTauri } from "./format";
 import { log } from "./logger";
-import { MOCK_FILES, MOCK_GIT, MOCK_GIT_GRAPH, MOCK_MODELS, MOCK_THREADS, mockAddMarketplace, mockGitReview, mockGithubInspect, mockGithubInstall, mockLibraryList, mockMarketplaceAvatars, mockRefreshMarketplace, mockRemoveMarketplace, mockRemovePlugin, mockSetPluginEnabled, mockThreads, mockWorkspaceFile, mockWorktree } from "./mock";
+import { MOCK_FILES, MOCK_GIT, MOCK_GIT_GRAPH, MOCK_MODELS, MOCK_THREADS, mockAddMarketplace, mockContextInspection, mockGitReview, mockGithubInspect, mockGithubInstall, mockLibraryList, mockMarketplaceAvatars, mockRefreshMarketplace, mockRemoveMarketplace, mockRemovePlugin, mockSetPluginEnabled, mockThreads, mockWorkspaceFile, mockWorktree } from "./mock";
 import type { ProviderStatus } from "./providers";
 export type { ProviderStatus } from "./providers";
-import type { DiagnosticsSnapshot, EditorChoice, SupportPaths, ThemeMode, BrowserControlResult, BrowserFrame, BrowserStateEvent, Model, UserModelEntry } from "./types";
-import type { AgentId, AgentSessionConfig, ApprovalRequest, CatalogEntry, CatalogInstallResult, CatalogList, CatalogRemoveResult, DeletionReceipt, GithubPreview, MarketplaceSource, PluginInstallOutcome, PluginLibrary, PluginUpdate, ContextUsage, Detection, DroppedFile, GitBranch, GitGraph, GoalState, HarnessMcpConfig, HarnessMcpConfigServer, HarnessMcpOAuthStatus, HarnessMcpReview, HarnessMcpScope, HarnessMcpServerInput, ModelCall, PlanItem, PullRequest, GitReview, GitReviewRequest, GitSnapshot, SessionConfig, SessionMetadata, SkillRow, SnapshotRestore, ThreadWorktree, TokenUsage, TranscriptItem, TurnSnapshot, UserInputRequest, WorkspaceFile, WorktreeRemoval, OrchestratorProbeResult, OrchestratorRole, OrchestratorRoute } from "./types";
+import type { DiagnosticsSnapshot, EditorChoice, SupportPaths, ThemeMode, BrowserControlResult, BrowserFrame, BrowserStateEvent, BrowserVisualDiff, Model, UserModelEntry } from "./types";
+import type { AgentId, AgentSessionConfig, ApprovalRequest, CatalogEntry, CatalogInstallResult, CatalogList, CatalogRemoveResult, DeletionReceipt, GithubPreview, MarketplaceSource, PluginInstallOutcome, PluginLibrary, PluginUpdate, ContextUsage, Detection, DroppedFile, GitBranch, GitGraph, GoalState, HarnessMcpConfig, HarnessMcpConfigServer, HarnessMcpOAuthStatus, HarnessMcpReview, HarnessMcpScope, HarnessMcpServerInput, ModelCall, PlanItem, PullRequest, GitReview, GitReviewRequest, GitSnapshot, ReviewScope, SessionConfig, SessionMetadata, SkillRow, SnapshotRestore, ThreadWorktree, TokenUsage, TranscriptItem, TurnSnapshot, UserInputRequest, WorkspaceFile, WorktreeCherryPickResult, WorktreeRemoval, OrchestratorProbeResult, OrchestratorRole, OrchestratorRoute } from "./types";
 
 /**
  * The payload each bridge event carries, declared once here instead of being
@@ -60,6 +60,7 @@ export interface BridgeEventPayloads {
   turnSnapshot: TurnSnapshot;
   browserState: BrowserStateEvent;
   browserFrame: BrowserFrame;
+  browserVisualDiff: BrowserVisualDiff;
   /** `cause: "userInput"`: the agent continued on its own after a question was answered, not from the queue. */
   turnStarted: { sessionId: string; turnId: string; cause?: "userInput" };
   turnCompleted: { sessionId: string; turnId: string; outcome: { kind: string; params?: { terminal?: string; reason?: string; error?: { kind?: string; message: string; code?: string; status?: number } } }; viewCursor?: string };
@@ -222,6 +223,9 @@ const PREVIEW_CATALOG: CatalogEntry[] = [
   { id: "filesystem", kind: "mcp", name: "Filesystem", summary: "Read and write files inside this workspace.", description: "The reference filesystem server. It can only touch the workspace it was installed for.", tags: ["files", "workspace"], version: 1, skills: [], servers: ["filesystem"], scope: "workspace", requiresWorkspace: true, commands: ["npx -y @modelcontextprotocol/server-filesystem <workspace>"], installed: false, installedParts: 0, totalParts: 1 },
 ];
 const previewCatalogInstalled = new Set<string>();
+const previewContextEvictions = new Map<string, string[]>();
+const previewContextPins = new Map<string, string[]>();
+const previewCompactedSpans = new Map<string, Array<{ startIndex: number; endIndex: number }>>();
 
 function previewCatalogList(): CatalogList {
   return {
@@ -336,6 +340,14 @@ function mockBridge(method: string, params: Record<string, unknown>): unknown {
       ]) };
     case "statusLineRun":
       return { ok: false, text: "" };
+    case "verifyWorkspace":
+      return { ok: true, exitCode: 0, timedOut: false, durationMs: 420, output: "Preview verification passed." };
+    case "checkForUpdate":
+      return { available: false };
+    case "installUpdate":
+      return { started: true };
+    case "relaunchApp":
+      return {};
     case "listSkills":
       return { skills: previewSkills };
     case "setSkillDisabled":
@@ -386,6 +398,41 @@ function mockBridge(method: string, params: Record<string, unknown>): unknown {
       const limit = typeof params.limit === "number" && Number.isFinite(params.limit) ? Math.max(1, Math.floor(params.limit)) : 100;
       const start = Math.max(0, end - limit);
       return { items: thread.items.slice(start, end), exhausted: start === 0 };
+    }
+    case "inspectContext": {
+      const sessionId = typeof params.sessionId === "string" ? params.sessionId : "preview-1";
+      return mockContextInspection(
+        sessionId,
+        previewContextEvictions.get(sessionId) ?? [],
+        previewContextPins.get(sessionId) ?? [],
+        previewCompactedSpans.get(sessionId) ?? [],
+      );
+    }
+    case "setContextEvictions": {
+      const sessionId = typeof params.sessionId === "string" ? params.sessionId : "preview-1";
+      const ids = Array.isArray(params.callIds) ? params.callIds.filter((value): value is string => typeof value === "string") : [];
+      const evictedSet = new Set(ids);
+      const nextPins = (previewContextPins.get(sessionId) ?? []).filter((pinId) => !pinId.startsWith("tool:") || !evictedSet.has(pinId.slice(5)));
+      previewContextEvictions.set(sessionId, ids);
+      previewContextPins.set(sessionId, nextPins);
+      return mockContextInspection(sessionId, ids, nextPins, previewCompactedSpans.get(sessionId) ?? []);
+    }
+    case "setContextPins": {
+      const sessionId = typeof params.sessionId === "string" ? params.sessionId : "preview-1";
+      const ids = Array.isArray(params.pinIds) ? params.pinIds.filter((value): value is string => typeof value === "string") : [];
+      const pinnedCallIds = new Set(ids.filter((id) => id.startsWith("tool:")).map((id) => id.slice(5)));
+      const nextEvictions = (previewContextEvictions.get(sessionId) ?? []).filter((id) => !pinnedCallIds.has(id));
+      previewContextPins.set(sessionId, ids);
+      previewContextEvictions.set(sessionId, nextEvictions);
+      return mockContextInspection(sessionId, nextEvictions, ids, previewCompactedSpans.get(sessionId) ?? []);
+    }
+    case "compactSpan": {
+      const sessionId = typeof params.sessionId === "string" ? params.sessionId : "preview-1";
+      const startIndex = typeof params.startIndex === "number" ? params.startIndex : 0;
+      const endIndex = typeof params.endIndex === "number" ? params.endIndex : 1;
+      const existing = previewCompactedSpans.get(sessionId) ?? [];
+      previewCompactedSpans.set(sessionId, [...existing, { startIndex, endIndex }]);
+      return { status: "compacting" };
     }
     case "testModel": {
       // A preview model answers after a short, varied wait; a "busy" one shows the failure path.
@@ -741,10 +788,29 @@ export async function gitWorktreeHandoff(grantId: string): Promise<{ files: numb
   return invoke("git_worktree_handoff", { grantId });
 }
 
+/** Cherry-pick one file or a single hunk from an app-made worktree into the owning workspace. */
+export async function gitWorktreeCherryPick(
+  grantId: string,
+  path: string,
+  options?: { hunk?: number | null; scope?: ReviewScope; base?: string },
+): Promise<WorktreeCherryPickResult> {
+  if (!isTauri()) return { path, hunk: options?.hunk ?? null, alreadyApplied: false, snapshot: MOCK_GIT };
+  return invoke<WorktreeCherryPickResult>("git_worktree_cherry_pick", {
+    grantId,
+    path,
+    hunk: options?.hunk ?? null,
+    scope: options?.scope ?? null,
+    base: options?.base ?? null,
+  });
+}
+
 /** Remove an app-made worktree with its uncommitted files and revoke its grant. */
-export async function gitWorktreeRemove(grantId: string): Promise<WorktreeRemoval> {
+export async function gitWorktreeRemove(grantId: string, options?: { deleteBranch?: boolean }): Promise<WorktreeRemoval> {
   if (!isTauri()) return { branch: null, branchKept: false };
-  return invoke<WorktreeRemoval>("git_worktree_remove", { grantId });
+  return invoke<WorktreeRemoval>("git_worktree_remove", {
+    grantId,
+    ...(options?.deleteBranch ? { deleteBranch: true } : {}),
+  });
 }
 
 /** Inspect native OS drop paths (images come back with base64 bytes). */

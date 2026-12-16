@@ -209,7 +209,11 @@ const ENHANCE_RULES = [
 /** The request that turns a draft into a detailed prompt. */
 export function buildEnhancePrompt(input: EnhanceInput): string {
   const attachments = [
-    ...(input.refs ?? []).map((ref) => `@${ref.path}${ref.kind === "folder" ? " (folder)" : ""}`),
+    ...(input.refs ?? []).map((ref) => (
+      ref.kind === "element" && ref.element
+        ? `@element <${ref.element.selector}> (${ref.element.url})${ref.element.componentHint ? ` [${ref.element.componentHint}]` : ""}`
+        : `@${ref.path}${ref.kind === "folder" ? " (folder)" : ""}`
+    )),
     ...(input.imageCount ? [`${input.imageCount} image${input.imageCount === 1 ? "" : "s"} attached`] : []),
   ];
   return fit((digest) => [

@@ -61,5 +61,14 @@
       "../../../packages/glitter-harness/dist/cli.js": "glitter-harness/cli.js",
       "resources/THIRD_PARTY_LICENSES.txt": "THIRD_PARTY_LICENSES.txt"
     }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDIxNDhBQkJCMDcyNENFNTYKUldSV3ppUUh1NnRJSWU5b0RwTWpGRkU4b2VlU2JOR0NPcC9QL2owS1pXaXRVKzFVVzRrWTRiZnUK",
+      "endpoints": [
+        "https://github.com/srikantmehra57/Glitter/releases/download/update-stable/latest.json"
+      ],
+      "requireSignedVersion": true
+    }
   }
 }

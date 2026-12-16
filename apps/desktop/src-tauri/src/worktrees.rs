@@ -89,17 +89,13 @@ pub fn create(repo: &Path, store: &Path, base: Option<&str>) -> Result<Created, 
     })
 }
 
-/// Largest patch a handoff will carry. Past this the user is better served by merging the branch.
+/// Largest patch a handoff or cherry-pick will carry. Past this the user is better served by merging the branch.
 const HANDOFF_LIMIT: usize = 20 * 1024 * 1024;
 
-/// Everything the worktree changed since it left the repository's history:
-/// its commits plus its staged, unstaged and new files, as one patch. Built
-/// through a throwaway index, so the worktree's own index and files are not
-/// touched. `None` when there is nothing to hand off.
-pub fn changes(repo: &Path, dir: &Path) -> Result<Option<Vec<u8>>, String> {
-    let theirs = run_git_read(dir, &["rev-parse", "--verify", "HEAD^{commit}"])?.trim().to_string();
-    let ours = run_git_read(repo, &["rev-parse", "--verify", "HEAD^{commit}"]).map_err(|_| "The workspace has no commit to compare against.")?.trim().to_string();
-    let base = run_git_read(repo, &["merge-base", &ours, &theirs]).map_err(|_| "The worktree and the workspace share no history.")?.trim().to_string();
+/// Build a raw binary-safe patch from `from_commit` to `dir`'s working tree
+/// (committed + staged + unstaged + untracked + deletions) via a throwaway
+/// index, optionally confined to one `:(literal)` repo-relative pathspec.
+fn build_worktree_patch(dir: &Path, from_commit: &str, scoped_path: Option<&str>) -> Result<Option<Vec<u8>>, String> {
     let index = std::env::temp_dir().join(format!("glitter-handoff-{}.index", uuid::Uuid::new_v4().simple()));
     let with_index = |args: &[&str]| -> Result<Vec<u8>, String> {
         let mut cmd = super::workspace_git_command(dir)?;
@@ -115,7 +111,24 @@ pub fn changes(repo: &Path, dir: &Path) -> Result<Option<Vec<u8>>, String> {
         with_index(&["add", "-A", "--", "."])?;
         let tree = String::from_utf8_lossy(&with_index(&["write-tree"])?).trim().to_string();
         // Raw bytes, not text: a file in another encoding must survive the trip.
-        with_index(&["diff", "--binary", "--no-color", "--no-ext-diff", "--no-textconv", "--full-index", &base, &tree])
+        let mut diff_args = vec![
+            "diff",
+            "--binary",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--full-index",
+            "-U3",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            "--relative",
+            from_commit,
+            &tree,
+        ];
+        if let Some(scoped) = scoped_path {
+            diff_args.extend(["--", scoped]);
+        }
+        with_index(&diff_args)
     })();
     let _ = std::fs::remove_file(&index);
     let patch = result?;
@@ -126,6 +139,36 @@ pub fn changes(repo: &Path, dir: &Path) -> Result<Option<Vec<u8>>, String> {
         return Err("These changes are too large to apply here. Merge the worktree's branch with git instead.".into());
     }
     Ok(Some(patch))
+}
+
+fn worktree_merge_base(repo: &Path, dir: &Path) -> Result<String, String> {
+    let theirs = run_git_read(dir, &["rev-parse", "--verify", "HEAD^{commit}"])?.trim().to_string();
+    let ours = run_git_read(repo, &["rev-parse", "--verify", "HEAD^{commit}"]).map_err(|_| "The workspace has no commit to compare against.")?.trim().to_string();
+    Ok(run_git_read(repo, &["merge-base", &ours, &theirs]).map_err(|_| "The worktree and the workspace share no history.")?.trim().to_string())
+}
+
+/// Everything the worktree changed since it left the repository's history:
+/// its commits plus its staged, unstaged and new files, as one patch. Built
+/// through a throwaway index, so the worktree's own index and files are not
+/// touched. `None` when there is nothing to hand off.
+pub fn changes(repo: &Path, dir: &Path) -> Result<Option<Vec<u8>>, String> {
+    let base = worktree_merge_base(repo, dir)?;
+    build_worktree_patch(dir, &base, None)
+}
+
+/// Single-file patch for everything the worktree changed in `rel_path` since
+/// branching from `repo` (commits + staged + unstaged + untracked + deletions).
+pub fn changes_for_path(repo: &Path, dir: &Path, rel_path: &str) -> Result<Option<Vec<u8>>, String> {
+    let base = worktree_merge_base(repo, dir)?;
+    let scoped = format!(":(literal){rel_path}");
+    build_worktree_patch(dir, &base, Some(&scoped))
+}
+
+/// Working-tree-only patch against `HEAD` for one path (covers untracked new
+/// files without altering the worktree's real index).
+pub fn untracked_file_patch(dir: &Path, rel_path: &str) -> Result<Option<Vec<u8>>, String> {
+    let scoped = format!(":(literal){rel_path}");
+    build_worktree_patch(dir, "HEAD", Some(&scoped))
 }
 
 /// The branch `repo` has checked out in `dir`, read from the repository's own
@@ -171,6 +214,18 @@ fn delete_merged_branch(repo: &Path, branch: &str) -> bool {
 /// owning repository when it is still granted; without it only the directory
 /// can be removed and git prunes its own record later.
 pub fn remove(repo: Option<&Path>, dir: &Path, force: bool) -> Result<Removed, String> {
+    remove_with_options(repo, dir, force, false)
+}
+
+/// Remove a worktree, optionally force-deleting an app-created `glitter/` or
+/// `muse/` branch even when it holds unmerged commits (used when discarding a
+/// losing Worktree Arena candidate). Non-app branches are never deleted.
+pub fn remove_with_options(
+    repo: Option<&Path>,
+    dir: &Path,
+    force: bool,
+    force_delete_branch: bool,
+) -> Result<Removed, String> {
     let branch = repo.and_then(|repo| registered_branch(repo, dir));
     if let Some(repo) = repo {
         if dir.exists() {
@@ -200,7 +255,17 @@ pub fn remove(repo: Option<&Path>, dir: &Path, force: bool) -> Result<Removed, S
     if let Some(repo) = repo {
         let _ = run_git(repo, &["worktree", "prune"]);
         if let Some(branch) = &branch {
-            branch_kept = !delete_merged_branch(repo, branch);
+            let deleted = if force_delete_branch && (branch.starts_with(BRANCH_PREFIX) || branch.starts_with(LEGACY_BRANCH_PREFIX)) {
+                let own = format!("refs/heads/{branch}");
+                if run_git_read(repo, &["rev-parse", "--verify", "--end-of-options", &own]).is_err() {
+                    true
+                } else {
+                    run_git(repo, &["branch", "-D", "--", branch]).is_ok()
+                }
+            } else {
+                delete_merged_branch(repo, branch)
+            };
+            branch_kept = !deleted;
         }
     }
     Ok(Removed {
@@ -485,6 +550,32 @@ mod tests {
         assert_eq!(removed.branch, None);
         assert!(!removed.branch_kept);
         assert!(!dir.exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn remove_with_options_force_deletes_unmerged_glitter_branch_only() {
+        let (root, repo, store) = fixture_repo("force-delete-branch");
+        let created = create(&repo, &store, None).expect("create");
+        std::fs::write(created.path.join("unmerged.txt"), "discard me\n").unwrap();
+        commit_all(&created.path, "unmerged commit");
+
+        let removed = remove_with_options(Some(&repo), &created.path, true, true).expect("force remove with branch deletion");
+        assert_eq!(removed.branch.as_deref(), Some(created.branch.as_str()));
+        assert!(!removed.branch_kept, "unmerged glitter/ branch must be deleted when requested");
+        assert!(!branch_exists(&repo, &created.branch));
+
+        // Non-app branches must never be force-deleted even when requested.
+        let other = create(&repo, &store, None).expect("create second");
+        run_git(&other.path, &["checkout", "-qb", "feature/keep-me"]).expect("switch branch");
+        std::fs::write(other.path.join("keep.txt"), "keep\n").unwrap();
+        commit_all(&other.path, "keep commit");
+        let kept = remove_with_options(Some(&repo), &other.path, true, true).expect("remove foreign branch");
+        assert_eq!(kept.branch.as_deref(), Some("feature/keep-me"));
+        assert!(kept.branch_kept, "non-glitter branch must never be deleted");
+        assert!(branch_exists(&repo, "feature/keep-me"));
+        run_git(&repo, &["branch", "-D", "--", &other.branch]).expect("drop unused glitter branch");
+        run_git(&repo, &["branch", "-D", "--", "feature/keep-me"]).expect("drop foreign test branch");
         std::fs::remove_dir_all(root).unwrap();
     }
 }

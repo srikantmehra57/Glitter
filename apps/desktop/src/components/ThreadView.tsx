@@ -224,7 +224,7 @@ export function ThreadView() {
   // One button for the side panel: it opens on Changes, and its tabs reach Files and Overview.
   const toggleSidePanel = () => {
     if (s.dockOpen) { s.setDockOpen(false); return; }
-    if (!changesOpen && s.inspectorTab !== "graph") s.setInspectorTab("changes");
+    if (!changesOpen && s.inspectorTab !== "graph" && s.inspectorTab !== "visual") s.setInspectorTab("changes");
     s.setDockOpen(true);
   };
   const sessionId = thread?.sessionId;

@@ -59,6 +59,10 @@ const SUGGEST_TIMEOUT_LIMIT: u64 = 90_000;
 const STATUS_LINE_COMMAND_LIMIT: usize = 512;
 const STATUS_LINE_TIMEOUT_MIN: u64 = 250;
 const STATUS_LINE_TIMEOUT_MAX: u64 = 5_000;
+/// Offline sandbox verification command bounds (Phase 3.1 Worktree Arena).
+const VERIFY_COMMAND_LIMIT: usize = 512;
+const VERIFY_TIMEOUT_MIN: u64 = 1_000;
+const VERIFY_TIMEOUT_MAX: u64 = 120_000;
 /// MCP server definitions mirror the bridge's config parser bounds.
 const MCP_NAME_LIMIT: usize = 64;
 const MCP_TEXT_LIMIT: usize = 4_096;
@@ -76,6 +80,12 @@ const MCP_TIMEOUT_MS_MAX: u64 = 600_000;
 const BROWSER_URL_LIMIT: usize = 4_096;
 const BROWSER_SELECTOR_LIMIT: usize = 4_096;
 const BROWSER_KEY_LIMIT: usize = 64;
+/// Surgical context eviction & pin bounds mirror `packages/glitter-harness/src/harness/context.ts`.
+const CONTEXT_EVICTION_LIMIT: usize = 200;
+const CONTEXT_EVICTION_ID_LIMIT: usize = 128;
+const CONTEXT_PIN_LIMIT: usize = 24;
+const CONTEXT_PIN_ID_LIMIT: usize = 140;
+const COMPACT_SPAN_INSTRUCTIONS_LIMIT: usize = 1_000;
 
 /// Image types the native drop inspector can produce — the only image source.
 const IMAGE_MEDIA_TYPES: &[&str] = &["image/png", "image/jpeg", "image/gif", "image/webp", "image/avif", "image/bmp", "image/x-icon", "image/svg+xml", "image/tiff", "image/heic", "image/heif"];
@@ -118,6 +128,13 @@ enum ReasoningEffort {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct EmptyParams {}
 
+/// In-app updates name a channel only: the feed URL is a native constant (D3.1).
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct UpdateParams {
+    channel: String,
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SuggestParams {
@@ -143,6 +160,30 @@ struct StatusLineRunParams {
     command: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     timeout_ms: Option<u64>,
+}
+
+fn validate_command_params(
+    method: &str,
+    body: &Value,
+    command_label: &str,
+    command_limit: usize,
+    timeout_min: u64,
+    timeout_max: u64,
+) -> Result<Value, String> {
+    let parsed: StatusLineRunParams = parse(method, body)?;
+    required(method, "grantId", &parsed.grant_id)?;
+    capped(method, "grantId", &parsed.grant_id, GRANT_ID_LIMIT)?;
+    required(method, "command", parsed.command.trim())?;
+    capped(method, "command", &parsed.command, command_limit)?;
+    if parsed.command.chars().any(char::is_control) {
+        return Err(format!("Invalid {method} parameters: a {command_label} must be a single line without control characters."));
+    }
+    if let Some(timeout) = parsed.timeout_ms {
+        if !(timeout_min..=timeout_max).contains(&timeout) {
+            return Err(format!("Invalid {method} parameters: timeoutMs must be {timeout_min}-{timeout_max}."));
+        }
+    }
+    emit(method, &parsed)
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -269,6 +310,36 @@ struct CompactSessionParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     agent_id: Option<AgentId>,
     session_id: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SetContextEvictionsParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agent_id: Option<AgentId>,
+    session_id: String,
+    call_ids: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SetContextPinsParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agent_id: Option<AgentId>,
+    session_id: String,
+    pin_ids: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CompactSpanParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agent_id: Option<AgentId>,
+    session_id: String,
+    start_index: u32,
+    end_index: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    instructions: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -586,6 +657,10 @@ struct HarnessFallbacksParams {
 struct HookParam {
     tool: String,
     command: String,
+    /// "pre" runs before a matching call executes and can block it; anything
+    /// else (including absent, for hooks saved before this field) is post.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    when: Option<String>,
 }
 
 /// Settings → Agent' post-edit diagnostics for the built-in agent. Each
@@ -943,6 +1018,9 @@ enum BrowserAction {
     State,
     Snapshot,
     Screenshot,
+    Inspect,
+    VisualBaseline,
+    VisualDiff,
     Click,
     Type,
     Key,
@@ -1043,6 +1121,20 @@ fn check_maybe_id(method: &str, field: &str, value: Option<&str>) -> Result<(), 
     Ok(())
 }
 
+fn check_bounded_ids(method: &str, field: &str, ids: &[String], max_count: usize, max_bytes: usize) -> Result<(), String> {
+    if ids.len() > max_count {
+        return Err(format!("Invalid {method} parameters: {field} exceeds {max_count} entries."));
+    }
+    for id in ids {
+        required(method, field, id)?;
+        capped(method, field, id, max_bytes)?;
+        if id.chars().any(|ch| ch.is_control()) {
+            return Err(format!("Invalid {method} parameters: {field} cannot contain control characters."));
+        }
+    }
+    Ok(())
+}
+
 fn check_browser_number(method: &str, field: &str, value: Option<i64>, min: i64, max: i64) -> Result<(), String> {
     if value.is_some_and(|number| number < min || number > max) {
         return Err(format!("Invalid {method} parameters: {field} must be between {min} and {max}."));
@@ -1099,6 +1191,7 @@ fn check_browser_control(method: &str, parsed: &BrowserControlParams) -> Result<
     match parsed.action {
         BrowserAction::Navigate if parsed.url.as_deref().is_none_or(|url| url.trim().is_empty()) => return Err(format!("Invalid {method} parameters: navigate requires url.")),
         BrowserAction::Click if parsed.r#ref.is_none() && parsed.selector.is_none() && (parsed.x.is_none() || parsed.y.is_none()) => return Err(format!("Invalid {method} parameters: click requires ref, selector, or coordinates.")),
+        BrowserAction::Inspect if parsed.r#ref.is_none() && parsed.selector.is_none() && (parsed.x.is_none() || parsed.y.is_none()) => return Err(format!("Invalid {method} parameters: inspect requires ref, selector, or coordinates.")),
         BrowserAction::Type if parsed.text.is_none() => return Err(format!("Invalid {method} parameters: type requires text.")),
         BrowserAction::Key if parsed.key.is_none() => return Err(format!("Invalid {method} parameters: key is required.")),
         BrowserAction::Resize if parsed.width.is_none() || parsed.height.is_none() => return Err(format!("Invalid {method} parameters: resize requires width and height.")),
@@ -1304,6 +1397,17 @@ pub fn validate_params(method: &str, params: &Value) -> Result<Value, String> {
             let parsed: EmptyParams = parse(method, body)?;
             emit(method, &parsed)
         }
+        "relaunchApp" => {
+            let parsed: EmptyParams = parse(method, body)?;
+            emit(method, &parsed)
+        }
+        "checkForUpdate" | "installUpdate" => {
+            let parsed: UpdateParams = parse(method, body)?;
+            if !matches!(parsed.channel.as_str(), "stable" | "beta") {
+                return Err(format!("Invalid {method} parameters: channel must be stable or beta."));
+            }
+            emit(method, &parsed)
+        }
         "chatGptSignIn" => {
             let parsed: ChatGptSignInParams = parse(method, body)?;
             if parsed.account_id.as_deref().is_some_and(|id| uuid::Uuid::parse_str(id).is_err()) || (parsed.consent && parsed.account_id.is_none()) {
@@ -1344,22 +1448,22 @@ pub fn validate_params(method: &str, params: &Value) -> Result<Value, String> {
             }
             emit(method, &parsed)
         }
-        "statusLineRun" => {
-            let parsed: StatusLineRunParams = parse(method, body)?;
-            required(method, "grantId", &parsed.grant_id)?;
-            capped(method, "grantId", &parsed.grant_id, GRANT_ID_LIMIT)?;
-            required(method, "command", parsed.command.trim())?;
-            capped(method, "command", &parsed.command, STATUS_LINE_COMMAND_LIMIT)?;
-            if parsed.command.chars().any(char::is_control) {
-                return Err(format!("Invalid {method} parameters: a status command must be a single line without control characters."));
-            }
-            if let Some(timeout) = parsed.timeout_ms {
-                if !(STATUS_LINE_TIMEOUT_MIN..=STATUS_LINE_TIMEOUT_MAX).contains(&timeout) {
-                    return Err(format!("Invalid {method} parameters: timeoutMs must be {STATUS_LINE_TIMEOUT_MIN}-{STATUS_LINE_TIMEOUT_MAX}."));
-                }
-            }
-            emit(method, &parsed)
-        }
+        "statusLineRun" => validate_command_params(
+            method,
+            body,
+            "status command",
+            STATUS_LINE_COMMAND_LIMIT,
+            STATUS_LINE_TIMEOUT_MIN,
+            STATUS_LINE_TIMEOUT_MAX,
+        ),
+        "verifyWorkspace" => validate_command_params(
+            method,
+            body,
+            "verification command",
+            VERIFY_COMMAND_LIMIT,
+            VERIFY_TIMEOUT_MIN,
+            VERIFY_TIMEOUT_MAX,
+        ),
         "stopHost" => {
             let parsed: StopHostParams = parse(method, body)?;
             emit(method, &parsed)
@@ -1471,9 +1575,32 @@ pub fn validate_params(method: &str, params: &Value) -> Result<Value, String> {
             }
             emit(method, &parsed)
         }
-        "compactSession" => {
+        "compactSession" | "inspectContext" => {
             let parsed: CompactSessionParams = parse(method, body)?;
             check_id(method, "sessionId", &parsed.session_id)?;
+            emit(method, &parsed)
+        }
+        "setContextEvictions" => {
+            let parsed: SetContextEvictionsParams = parse(method, body)?;
+            check_id(method, "sessionId", &parsed.session_id)?;
+            check_bounded_ids(method, "callIds", &parsed.call_ids, CONTEXT_EVICTION_LIMIT, CONTEXT_EVICTION_ID_LIMIT)?;
+            emit(method, &parsed)
+        }
+        "setContextPins" => {
+            let parsed: SetContextPinsParams = parse(method, body)?;
+            check_id(method, "sessionId", &parsed.session_id)?;
+            check_bounded_ids(method, "pinIds", &parsed.pin_ids, CONTEXT_PIN_LIMIT, CONTEXT_PIN_ID_LIMIT)?;
+            emit(method, &parsed)
+        }
+        "compactSpan" => {
+            let parsed: CompactSpanParams = parse(method, body)?;
+            check_id(method, "sessionId", &parsed.session_id)?;
+            if parsed.end_index <= parsed.start_index {
+                return Err(format!("Invalid {method} parameters: endIndex must be greater than startIndex."));
+            }
+            if let Some(instructions) = parsed.instructions.as_deref() {
+                capped(method, "instructions", instructions, COMPACT_SPAN_INSTRUCTIONS_LIMIT)?;
+            }
             emit(method, &parsed)
         }
         "closeSession" => {
@@ -1672,6 +1799,11 @@ pub fn validate_params(method: &str, params: &Value) -> Result<Value, String> {
                 capped(method, "tool", &hook.tool, HOOK_TOOL_LIMIT)?;
                 required(method, "command", &hook.command)?;
                 capped(method, "command", &hook.command, HOOK_COMMAND_LIMIT)?;
+                if let Some(when) = &hook.when {
+                    if when != "pre" && when != "post" {
+                        return Err(format!("Invalid {method} parameters: a hook runs before or after its tool."));
+                    }
+                }
                 if hook.tool.chars().any(char::is_control) {
                     return Err(format!("Invalid {method} parameters: a hook tool cannot contain control characters."));
                 }
@@ -1998,6 +2130,11 @@ mod tests {
             ("suggest", json!({ "grantId": "wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "prompt": "Project: repo", "modelId": "m", "providerId": "p", "timeoutMs": 75000 })),
             ("suggest", json!({ "agentId": "harness", "grantId": "wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "prompt": "names only", "modelId": "zen/a" })),
             ("statusLineRun", json!({ "agentId": "harness", "grantId": "wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "command": "git rev-parse --short HEAD", "timeoutMs": 3000 })),
+            ("verifyWorkspace", json!({ "agentId": "harness", "grantId": "wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "command": "npm test", "timeoutMs": 30000 })),
+            ("checkForUpdate", json!({ "channel": "stable" })),
+            ("checkForUpdate", json!({ "channel": "beta" })),
+            ("installUpdate", json!({ "channel": "stable" })),
+            ("relaunchApp", json!({})),
             ("startSession", json!({ "grantId": "wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "approvalMode": "promptUnmatched", "modelId": "m", "providerId": "p" })),
             ("startSession", json!({ "agentId": "harness", "grantId": "wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "approvalMode": "guarded" })),
             ("startSession", json!({ "agentId": "harness", "grantId": "wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "orchestrator": { "goal": "balanced", "models": { "lead": { "modelId": "anthropic/claude-sonnet-5", "providerId": "anthropic" }, "builder": { "modelId": "deepseek/deepseek-chat" }, "small": { "modelId": "deepseek/deepseek-chat" }, "router": { "modelId": "deepseek/deepseek-chat" } } } })),
@@ -2010,6 +2147,10 @@ mod tests {
             ("sessionHistory", json!({ "sessionId": "s-1" })),
             ("sessionHistory", json!({ "agentId": "harness", "sessionId": "h-1", "before": "i-1", "limit": 50 })),
             ("compactSession", json!({ "sessionId": "s-1" })),
+            ("compactSpan", json!({ "sessionId": "s-1", "startIndex": 0, "endIndex": 3, "instructions": "Keep file paths" })),
+            ("inspectContext", json!({ "sessionId": "s-1" })),
+            ("setContextEvictions", json!({ "sessionId": "s-1", "callIds": ["call-1", "call-2"] })),
+            ("setContextPins", json!({ "sessionId": "s-1", "pinIds": ["tool:call-1", "msg:abc"] })),
             ("closeSession", json!({ "sessionId": "s-1" })),
             ("deleteSession", json!({ "sessionId": "s-1" })),
             ("setSessionMetadata", json!({ "sessionId": "s-1", "title": "Renamed", "pinned": true, "archived": false, "order": 12, "onlyIfAbsent": true })),
@@ -2026,6 +2167,9 @@ mod tests {
             ("browserOpen", json!({ "grantId": "wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "url": "http://localhost:3000", "width": 1100, "height": 760 })),
             ("browserOpen", json!({ "grantId": "wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "sessionId": "h-1", "url": "http://localhost:3000" })),
             ("browserControl", json!({ "grantId": "wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "action": "click", "ref": "e2" })),
+            ("browserControl", json!({ "grantId": "wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "action": "inspect", "x": 120, "y": 240 })),
+            ("browserControl", json!({ "grantId": "wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "action": "visualBaseline" })),
+            ("browserControl", json!({ "grantId": "wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "action": "visualDiff" })),
             ("browserControl", json!({ "grantId": "wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "sessionId": "h-1", "action": "state" })),
             ("browserControl", json!({ "grantId": "wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "action": "setStreaming", "stream": true })),
             ("browserClose", json!({ "grantId": "wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" })),
@@ -2110,6 +2254,7 @@ mod tests {
         assert!(validate_params("forkSession", &json!({ "sessionId": "s", "sideChat": "yes" })).is_err());
         assert!(validate_params("browserOpen", &json!({ "grantId": "g", "sessionId": "" })).is_err());
         assert!(validate_params("browserControl", &json!({ "grantId": "g", "sessionId": 7, "action": "state" })).is_err());
+        assert!(validate_params("browserControl", &json!({ "grantId": "g", "action": "inspect" })).is_err());
         assert!(validate_params("browserClose", &json!({ "grantId": "g", "sessionId": "" })).is_err());
         assert!(validate_params("sessionHistory", &json!({ "sessionId": "s", "workspaceRoot": "/etc" })).is_err());
         assert!(validate_params("sessionHistory", &json!({ "sessionId": "" })).is_err());
@@ -2196,7 +2341,9 @@ mod tests {
         assert!(validate_params("harnessRules", &json!({ "agentId": "harness", "rules": [{ "effect": "allow", "rule": "x".repeat(301) }] })).is_err());
         assert!(validate_params("harnessRules", &json!({ "agentId": "harness", "rules": (0..201).map(|_| json!({ "effect": "deny", "rule": "WebSearch" })).collect::<Vec<_>>() })).is_err());
         assert!(validate_params("harnessHooks", &json!({ "agentId": "harness", "hooks": [{ "tool": "", "command": "x" }] })).is_err());
-        assert!(validate_params("harnessHooks", &json!({ "agentId": "harness", "hooks": [{ "tool": "bash", "command": "" }] })).is_err());
+        assert!(validate_params("harnessHooks", &json!({ "agentId": "harness", "hooks": [{ "tool": "bash", "command": "", "when": "pre" }] })).is_err());
+        assert!(validate_params("harnessHooks", &json!({ "agentId": "harness", "hooks": [{ "tool": "bash", "command": "x", "when": "pre" }] })).is_ok(), "a pre-tool hook carries its timing");
+        assert!(validate_params("harnessHooks", &json!({ "agentId": "harness", "hooks": [{ "tool": "bash", "command": "x", "when": "around" }] })).is_err(), "the timing is closed");
         assert!(validate_params("harnessHooks", &json!({ "agentId": "harness", "hooks": [{ "tool": "bash", "command": "x".repeat(4097) }] })).is_err());
         assert!(validate_params("harnessHooks", &json!({ "agentId": "harness", "hooks": (0..21).map(|_| json!({ "tool": "bash", "command": "x" })).collect::<Vec<_>>() })).is_err());
         assert!(validate_params("harnessDiagnostics", &json!({ "agentId": "harness", "enabled": true, "rules": [{ "extensions": [], "command": "x" }] })).is_err());
@@ -2266,6 +2413,20 @@ mod tests {
         assert!(validate_params("steerTurn", &json!({ "sessionId": "s", "text": "t", "ifBusy": "queue" })).is_err());
         assert!(validate_params("unqueueTurn", &json!({ "sessionId": "s" })).is_err());
         assert!(validate_params("compactSession", &json!({ "sessionId": "s", "turnId": "t" })).is_err());
+        assert!(validate_params("inspectContext", &json!({ "sessionId": "s", "turnId": "t" })).is_err());
+        assert!(validate_params("setContextEvictions", &json!({ "sessionId": "s" })).is_err());
+        assert!(validate_params("setContextEvictions", &json!({ "sessionId": "s", "callIds": [""] })).is_err());
+        assert!(validate_params("setContextEvictions", &json!({ "sessionId": "s", "callIds": ["bad\nid"] })).is_err());
+        assert!(validate_params("setContextEvictions", &json!({ "sessionId": "s", "callIds": vec!["c"; 201] })).is_err());
+        assert!(validate_params("setContextPins", &json!({ "sessionId": "s" })).is_err());
+        assert!(validate_params("setContextPins", &json!({ "sessionId": "s", "pinIds": [""] })).is_err());
+        assert!(validate_params("setContextPins", &json!({ "sessionId": "s", "pinIds": ["bad\nid"] })).is_err());
+        assert!(validate_params("setContextPins", &json!({ "sessionId": "s", "pinIds": ["x".repeat(141)] })).is_err());
+        assert!(validate_params("setContextPins", &json!({ "sessionId": "s", "pinIds": vec!["p"; 25] })).is_err());
+        assert!(validate_params("compactSpan", &json!({ "sessionId": "s", "startIndex": 2, "endIndex": 2 })).is_err());
+        assert!(validate_params("compactSpan", &json!({ "sessionId": "s", "startIndex": 3, "endIndex": 1 })).is_err());
+        assert!(validate_params("compactSpan", &json!({ "sessionId": "s", "startIndex": 0, "endIndex": 2, "instructions": "x".repeat(1001) })).is_err());
+        assert!(validate_params("compactSpan", &json!({ "sessionId": "s", "startIndex": 0, "endIndex": 2, "extra": true })).is_err());
         assert!(validate_params("closeSession", &json!({ "sessionId": "s", "turnId": "t" })).is_err());
         assert!(validate_params("deleteSession", &json!({ "sessionId": "s", "workspaceRoot": "/foreign" })).is_err());
         assert!(validate_params("setSessionMetadata", &json!({ "sessionId": "s", "workspaceRoot": "/foreign" })).is_err());
@@ -2422,5 +2583,64 @@ mod tests {
         ] {
             assert!(validate_params("statusLineRun", &invalid).is_err(), "expected err for {invalid}");
         }
+    }
+
+    #[test]
+    fn verify_workspace_enforces_bounds_and_denies_workspace_root() {
+        let valid = json!({ "agentId": "harness", "grantId": "wg-123", "command": "npm test", "timeoutMs": 60_000 });
+        let mut out = validate_params("verifyWorkspace", &valid).expect("valid verifyWorkspace");
+        assert_eq!(out, valid);
+        strip_native_fields("verifyWorkspace", &mut out);
+        assert!(out.get("grantId").is_none());
+
+        for invalid in [
+            json!({ "command": "npm test" }),
+            json!({ "grantId": "", "command": "npm test" }),
+            json!({ "grantId": "wg-123", "command": "   " }),
+            json!({ "grantId": "wg-123", "command": "x".repeat(513) }),
+            json!({ "grantId": "wg-123", "command": "echo a\necho b" }),
+            json!({ "grantId": "wg-123", "command": "npm test", "timeoutMs": 999 }),
+            json!({ "grantId": "wg-123", "command": "npm test", "timeoutMs": 120_001 }),
+            json!({ "grantId": "wg-123", "command": "npm test", "workspaceRoot": "/repo" }),
+        ] {
+            assert!(validate_params("verifyWorkspace", &invalid).is_err(), "expected err for {invalid}");
+        }
+    }
+
+    #[test]
+    fn update_verbs_accept_only_a_known_channel_and_no_url() {
+        for channel in ["stable", "beta"] {
+            let params = json!({ "channel": channel });
+            assert_eq!(validate_params("checkForUpdate", &params).expect("channel"), params);
+            assert_eq!(validate_params("installUpdate", &params).expect("channel"), params);
+        }
+        assert_eq!(validate_params("relaunchApp", &json!({})).expect("relaunch"), json!({}));
+        assert_eq!(validate_params("relaunchApp", &Value::Null).expect("relaunch null"), json!({}));
+
+        for invalid in [
+            json!({}),
+            json!({ "channel": "" }),
+            json!({ "channel": "nightly" }),
+            json!({ "channel": "Stable" }),
+            json!({ "channel": "stable", "url": "https://example.invalid/latest.json" }),
+            json!({ "channel": "stable", "endpoints": ["https://example.invalid/latest.json"] }),
+        ] {
+            assert!(validate_params("checkForUpdate", &invalid).is_err(), "expected err for {invalid}");
+        }
+        // Relaunch takes no parameters at all, so a channel is refused.
+        assert!(validate_params("relaunchApp", &json!({ "channel": "stable" })).is_err());
+    }
+
+    #[test]
+    fn update_feeds_are_fixed_https_urls_on_one_known_host() {
+        for feed in [crate::update::FEED_STABLE, crate::update::FEED_BETA] {
+            assert!(feed.starts_with("https://github.com/srikantmehra57/Glitter/releases/"), "{feed}");
+            assert!(feed.ends_with("/latest.json"), "{feed}");
+        }
+        assert!(crate::update::FEED_STABLE.contains("update-stable"));
+        assert!(crate::update::FEED_BETA.contains("update-beta"));
+        assert_eq!(crate::update::Channel::parse("stable").unwrap().feed(), crate::update::FEED_STABLE);
+        assert_eq!(crate::update::Channel::parse("beta").unwrap().feed(), crate::update::FEED_BETA);
+        assert!(crate::update::Channel::parse("nightly").is_err());
     }
 }

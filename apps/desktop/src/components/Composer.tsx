@@ -2,7 +2,7 @@ import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, typ
 import { describeError } from "../lib/errors";
 import { useShallow } from "zustand/react/shallow";
 import { CHATGPT_PROVIDER_ID } from "../../../../packages/glitter-harness/src/chatgpt-plan";
-import { FileText, FileUp, GitBranch, Hammer, Lock, Mic, Play, RotateCcw, Shield, ShieldAlert, Terminal, TriangleAlert, X } from "lucide-react";
+import { Crosshair, FileText, FileUp, GitBranch, Hammer, Lock, Mic, Play, RotateCcw, Shield, ShieldAlert, Swords, Terminal, TriangleAlert, X } from "lucide-react";
 import { AttachGlyph, EnhanceGlyph, HandoffGlyph, MentionGlyph, SendGlyph, StopGlyph } from "./Glyph";
 import { cancelEnhance, clearEnhance, draftKeyOf, enhanceDraft, openHandoff, restoreOriginal, usePromptCraft } from "../lib/handoff";
 import { shortcutText } from "../lib/commands";
@@ -139,6 +139,9 @@ function ComposerView({ above, below }: { above?: ReactNode; below?: ReactNode }
     refreshModels: state.refreshModels,
     setSessionConfig: state.setSessionConfig,
     compactThread: state.compactThread,
+    openContextXRay: state.openContextXRay,
+    openArena: state.openArena,
+    arenaRunning: state.arenaRace?.status === "running",
     usageLedger: state.usageLedger,
     continueThread: state.continueThread,
     stopRecovery: state.stopRecovery,
@@ -320,7 +323,7 @@ function ComposerView({ above, below }: { above?: ReactNode; below?: ReactNode }
         catch { return ""; }
       }),
     ].filter(Boolean);
-    const referencedPaths = new Set(s.contextRefs.map((ref) => ref.path));
+    const referencedPaths = new Set(s.contextRefs.filter((ref) => ref.kind !== "element").map((ref) => ref.path));
     const known = [...new Set(files)].filter((path) => !referencedPaths.has(path));
     const knownPaths = new Set(known);
     const indexed = (s.fileIndex && s.fileIndex.workspaceId === workspace?.id ? s.fileIndex.paths : []).filter((path) => !knownPaths.has(path) && !referencedPaths.has(path));
@@ -358,7 +361,7 @@ function ComposerView({ above, below }: { above?: ReactNode; below?: ReactNode }
     // being completed, and not again for every letter typed after that.
     if (!wantsGhostWord) return NO_CANDIDATES;
     const texts = openTranscript().slice(-60).reverse().map((item) => item.text ?? item.fallbackText ?? "");
-    const paths = [...(s.git?.files.map((file) => file.path).reverse() ?? []), ...s.contextRefs.map((ref) => ref.path).reverse()];
+    const paths = [...(s.git?.files.map((file) => file.path).reverse() ?? []), ...s.contextRefs.filter((ref) => ref.kind !== "element").map((ref) => ref.path).reverse()];
     return collectCandidates([...texts, ...paths]);
   }, [wantsGhostWord, s.git, s.contextRefs, thread?.status, thread?.lastOutcome]);
   const completion = wantsGhostWord && word ? findUniqueCompletion(word.word, candidates) : null;
@@ -623,11 +626,19 @@ function ComposerView({ above, below }: { above?: ReactNode; below?: ReactNode }
           ) : null}
           {s.contextRefs.length || s.images.length ? <div className="attachments">
             {s.contextRefs.map((ref) => (
-              <span key={ref.id} className="attachment" title={ref.path}>
-                <FileText size={12} aria-hidden="true" />
-                <span>{ref.path.split("/").pop()}</span>
-                <button type="button" className="attachment-x" aria-label={`Remove ${ref.path}`} disabled={s.submitting} onClick={() => s.removeContextRef(ref.id)}><X size={11} /></button>
-              </span>
+              ref.kind === "element" ? (
+                <span key={ref.id} className="attachment element-ref" title={`${ref.element.selector} · ${ref.element.url}`}>
+                  <Crosshair size={12} aria-hidden="true" />
+                  <span>{ref.path}</span>
+                  <button type="button" className="attachment-x" aria-label={`Remove element ${ref.path}`} disabled={s.submitting} onClick={() => s.removeContextRef(ref.id)}><X size={11} /></button>
+                </span>
+              ) : (
+                <span key={ref.id} className="attachment" title={ref.path}>
+                  <FileText size={12} aria-hidden="true" />
+                  <span>{ref.path.split("/").pop()}</span>
+                  <button type="button" className="attachment-x" aria-label={`Remove ${ref.path}`} disabled={s.submitting} onClick={() => s.removeContextRef(ref.id)}><X size={11} /></button>
+                </span>
+              )
             ))}
             {s.images.map((image, index) => (
               <figure key={`${image.name}-${index}`} className="thumb" title={image.name}>
@@ -1039,13 +1050,22 @@ function ComposerView({ above, below }: { above?: ReactNode; below?: ReactNode }
                     </div>
                   </div> : null}
                   {contextLevel ? <span className={`context-pressure ${contextLevel}`}><TriangleAlert size={12} aria-hidden="true" />{contextLevel === "blocked" ? "Context limit reached. Compact, or hand off to a new thread with a brief of this one." : "Context is getting full. Older turns may be compacted, or hand off to a new thread."}</span> : null}
-                  {thread && (!s.preview || contextLevel) ? <div className="context-actions">
+                  {thread ? <div className="context-actions">
+                    <button type="button" className="ghost-btn small context-inspect" title="Inspect context window, prompt cache, and heavy tool outputs" onClick={() => { setContextOpen(false); void s.openContextXRay(); }}>Inspect</button>
                     {!s.preview ? <button type="button" className="ghost-btn small context-compact" disabled={thread.status === "running"} title={thread.status === "running" ? "Compact when the turn finishes" : "Compact this thread's context now"} onClick={() => { setContextOpen(false); void s.compactThread(); }}>Compact now</button> : null}
                     {contextLevel ? <button type="button" className="ghost-btn small context-handoff" title="Start a new thread from a brief of this one" onClick={() => { setContextOpen(false); void openHandoff(); }}><HandoffGlyph size={12} />Hand off</button> : null}
                   </div> : null}
                 </div>
               </div>
             ) : null}
+            {workspace ? <button
+              type="button"
+              className={`icon-btn arena-trigger-btn${s.arenaRunning ? " active" : ""}`}
+              aria-label="Race models in worktrees"
+              data-tooltip-side="top"
+              data-tooltip="Race 2–3 models in isolated worktrees (/race)"
+              onClick={() => s.openArena()}
+            ><Swords size={15} aria-hidden="true" /></button> : null}
             {workspace || enhancing ? <button
               type="button"
               className={`icon-btn enhance-btn${enhancing ? " live" : ""}`}

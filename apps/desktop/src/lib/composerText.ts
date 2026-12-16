@@ -213,6 +213,7 @@ export type BuiltinCommand = { name: string; hint: string; needs?: "thread" | "l
 export const BUILTIN_COMMANDS: BuiltinCommand[] = [
   { name: "new", hint: "Start a new thread" },
   { name: "compact", hint: "Compact this thread's context", needs: "liveThread" },
+  { name: "context", hint: "Inspect context window and prompt cache", needs: "thread" },
   { name: "rewind", hint: "Rewind to before the last message", needs: "liveThread" },
   { name: "rename", hint: "Rename this thread", needs: "thread" },
   { name: "model", hint: "Choose a model" },
@@ -224,6 +225,7 @@ export const BUILTIN_COMMANDS: BuiltinCommand[] = [
   { name: "review", hint: "Review the changes in view" },
   { name: "enhance", hint: "Rewrite this draft as a detailed prompt" },
   { name: "handoff", hint: "Continue in another thread from a brief of this one", needs: "thread" },
+  { name: "race", hint: "Race 2–3 models in isolated worktrees" },
 ];
 
 /** The built-ins that apply to what is open. Commands that could do nothing are left out, not disabled. */

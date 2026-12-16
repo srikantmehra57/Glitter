@@ -7,10 +7,11 @@ import { currentThread, currentWorkspace, useAppStore } from "../lib/store";
 import { AGENT_LABELS } from "../lib/types";
 import { APP_VERSION } from "../lib/version";
 import { Group, Row } from "./SettingsSection";
+import { UpdatesCard } from "./UpdateCard";
 import type { SettingsPageProps } from "./SettingsModal";
 
 /** Settings → About: who made this, where data goes, and what to send when something is wrong. */
-export function AboutPage({ notify }: SettingsPageProps) {
+export function AboutPage({ notify, edit }: SettingsPageProps) {
   const s = useAppStore(useShallow((state) => ({
     preview: state.preview,
     hostInfo: state.hostInfo,
@@ -66,6 +67,8 @@ export function AboutPage({ notify }: SettingsPageProps) {
       <Row icon={<Terminal size={16} />} label="Agent" help={s.hostInfo ? "Running" : "Not started yet"} />
       <Row setting="sandbox" icon={<ShieldCheck size={16} />} label="Command sandbox" help={isolation ? `${isolation.osSandbox} on ${isolation.platform}, ${isolation.env} environment` : "Known once the agent starts"} />
     </Group>
+
+    <UpdatesCard edit={edit} notify={notify} />
 
     <Group title="Help" footer="Diagnostics include the app version, your platform and recent log lines, with credentials removed. Review them before you share.">
       <Row setting="copy-diagnostics" icon={<ClipboardCopy size={16} />} label="Diagnostics">

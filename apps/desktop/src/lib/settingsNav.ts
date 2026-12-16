@@ -183,6 +183,8 @@ export const SETTINGS_INDEX: readonly SettingsSearchEntry[] = [
   { id: "dictation", tab: "General", title: "Dictation", keywords: "voice input microphone speech recognition dictate composer" },
   { id: "status-line", tab: "General", title: "Status line", keywords: "status line model context branch cost run limits composer" },
   { id: "status-line-command", tab: "General", title: "Status command", keywords: "status line shell command script offline sandbox composer" },
+  { id: "update-channel", tab: "About", title: "Update channel", keywords: "updates beta stable prerelease channel feed release" },
+  { id: "update-check", tab: "About", title: "Check for updates", keywords: "updates update check upgrade version release restart install" },
   { id: "commands", tab: "General", stack: ["commands"], title: "Slash commands", keywords: "custom commands macros prompt templates" },
   { id: "new-command", tab: "General", stack: ["commands"], target: "new-command", title: "New slash command", keywords: "add create custom command prompt template arguments" },
   { id: "shortcuts", tab: "General", stack: ["shortcuts"], title: "Keyboard shortcuts", keywords: "keybindings hotkeys remap keys reset" },

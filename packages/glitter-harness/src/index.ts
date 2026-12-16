@@ -52,7 +52,11 @@ function waitForSnapshot(sessionId: string, turnId: string, itemId: string, sign
 }
 // The desktop app draws suggested-thread cards, so its agent may offer new threads.
 const harness = new HarnessHost((event, payload) => emit(event, payload), undefined, undefined,
-  { threadChannel: true, ...(process.env.GLITTER_SNAPSHOT_BARRIER === "1" ? { snapshotBarrier: waitForSnapshot } : {}) },
+  {
+    threadChannel: true,
+    ...(process.env.GLITTER_SNAPSHOT_BARRIER === "1" ? { snapshotBarrier: waitForSnapshot } : {}),
+    postEditFeedback: ({ sessionId, turnId, workspaceRoot, path }) => browser?.postEditFeedback(workspaceRoot, harness.visibleSessionId(sessionId), turnId, path) ?? "",
+  },
   (sessionId) => harnessAuthorizations.get(sessionId));
 const chatGptNativeWaiters = new Map<string, (params: Record<string, unknown>) => void>();
 
@@ -570,6 +574,16 @@ async function dispatchHarness(method: string, params: Record<string, unknown>) 
         timeoutMs: typeof params.timeoutMs === "number" ? params.timeoutMs : undefined,
       });
     }
+    case "verifyWorkspace": {
+      if (!workspaceRoot.trim() || typeof params.command !== "string") {
+        throw new Error("A workspace root and verification command are required.");
+      }
+      return harness.runVerifyCommand({
+        workspaceRoot,
+        command: params.command,
+        timeoutMs: typeof params.timeoutMs === "number" ? params.timeoutMs : undefined,
+      });
+    }
     case "testModel":
       return harness.testModel({ modelId: String(params.modelId ?? "") });
     case "orchestratorProbe":
@@ -616,6 +630,25 @@ async function dispatchHarness(method: string, params: Record<string, unknown>) 
       );
     case "compactSession":
       return harness.compactSession({ sessionId });
+    case "inspectContext":
+      return harness.inspectContext({ sessionId });
+    case "setContextEvictions":
+      return harness.setContextEvictions({
+        sessionId,
+        callIds: Array.isArray(params.callIds) ? params.callIds.filter((value): value is string => typeof value === "string") : [],
+      });
+    case "setContextPins":
+      return harness.setContextPins({
+        sessionId,
+        pinIds: Array.isArray(params.pinIds) ? params.pinIds.filter((value): value is string => typeof value === "string") : [],
+      });
+    case "compactSpan":
+      return harness.compactSpan({
+        sessionId,
+        startIndex: typeof params.startIndex === "number" ? params.startIndex : -1,
+        endIndex: typeof params.endIndex === "number" ? params.endIndex : -1,
+        instructions: typeof params.instructions === "string" ? params.instructions : undefined,
+      });
     case "closeSession": {
       const closed = await harness.closeSession({ sessionId });
       if (sessionId) harnessAuthorizations.delete(sessionId);

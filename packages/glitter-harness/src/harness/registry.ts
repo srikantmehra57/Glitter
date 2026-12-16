@@ -27,6 +27,13 @@ export type PromptContribution = {
   text: string | ((context: TurnContext) => string | undefined);
 };
 
+/** One resolved prompt section attributed to the extension that contributed it. */
+export type PromptSectionRecord = Readonly<{
+  extensionId: string;
+  placement: "stable" | "volatile";
+  text: string;
+}>;
+
 export type HookCall = Readonly<{ id: string; name: string; input: Readonly<Record<string, unknown>> }>;
 
 /** Hook events and their payloads. Adding an event is one line here and one `runHook` call in the host. */
@@ -70,6 +77,7 @@ export type TurnContributions = Readonly<{
   publishTools: (definitions: readonly ToolDefinition[], beforeName?: string) => void;
   guards: readonly ToolGuard[];
   prompt: Readonly<{ stable: readonly string[]; volatile: readonly string[] }>;
+  promptSections: readonly PromptSectionRecord[];
   runHook: <E extends HookName>(hook: E, payload: HookEvents[E]) => Promise<HookFailure[]>;
 }>;
 
@@ -164,10 +172,14 @@ export class ExtensionRegistry {
     }
     const stable: string[] = [];
     const volatile: string[] = [];
+    const promptSections: PromptSectionRecord[] = [];
     for (const extension of extensions) {
       for (const section of extension.prompt ?? []) {
         const text = typeof section.text === "function" ? section.text(turnContext) : section.text;
-        if (text) (section.placement === "stable" ? stable : volatile).push(text);
+        if (text) {
+          (section.placement === "stable" ? stable : volatile).push(text);
+          promptSections.push(Object.freeze({ extensionId: extension.id, placement: section.placement, text }));
+        }
       }
     }
     // A copy of each table, so a handler swapped on the extension object mid-turn is not seen.
@@ -211,6 +223,7 @@ export class ExtensionRegistry {
       publishTools,
       guards: Object.freeze(extensions.flatMap((extension) => extension.guards ?? [])),
       prompt: Object.freeze({ stable: Object.freeze(stable), volatile: Object.freeze(volatile) }),
+      promptSections: Object.freeze(promptSections),
       runHook,
     });
   }

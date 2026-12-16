@@ -42,6 +42,7 @@ export function runBuiltinCommand(name: string): string | undefined {
   switch (name) {
     case "new": void state.newThread(); break;
     case "compact": void state.compactThread(); break;
+    case "context": void state.openContextXRay(); break;
     case "rewind": void state.rewindLast(); break;
     case "rename": if (thread) state.requestTitleEdit(); break;
     case "model": case "effort": case "permissions": openPicker(name); break;
@@ -53,6 +54,7 @@ export function runBuiltinCommand(name: string): string | undefined {
     // The command itself is already gone from the draft; what is left is what gets enhanced.
     case "enhance": void enhanceDraft(); break;
     case "handoff": if (thread && !thread.sideChat) void openHandoff(); break;
+    case "race": state.openArena(); break;
   }
   return undefined;
 }

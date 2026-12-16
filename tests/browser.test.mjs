@@ -13,17 +13,18 @@ import { metadataPlugin, STANDALONE_BANNER } from '../packages/glitter-harness/s
 const temporary = await mkdtemp(join(tmpdir(), 'glitter-browser-tests-'));
 const outfile = join(temporary, 'browser.mjs');
 await writeFile(join(temporary, 'entry.ts'), `
-  export { BrowserManager, browserExtension, browserViewKey, normalizeBrowserUrl, parseBrowserControl } from ${JSON.stringify(resolve('packages/glitter-harness/src/browser.ts'))};
+  export { BrowserManager, browserExtension, browserViewKey, comparePngBuffers, computeInspectCrop, decodePng, encodePng, formatElementInspectionText, formatPostEditBrowserErrors, formatVisualDiffPrompt, formatVisualDiffText, isSensitiveFieldMeta, isUiFilePath, normalizeBrowserUrl, parseBrowserControl, sanitizeElementInspection } from ${JSON.stringify(resolve('packages/glitter-harness/src/browser.ts'))};
+  export { browserResultProduced, lazyBrowserExtension } from ${JSON.stringify(resolve('packages/glitter-harness/src/browser-tool.ts'))};
   export { ExtensionRegistry } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/registry.ts'))};
   export { decide } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/permission/policy.ts'))};
   export { covers, scopesFor } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/permission/grants.ts'))};
   export { anthropicMessages, openAiMessages } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/wire.ts'))};
   export { estimateRequestTokens, fitHistory } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/context.ts'))};
   export { SessionStore } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/store.ts'))};
-  export { browserPoint, normalizeBrowserAddress } from ${JSON.stringify(resolve('apps/desktop/src/lib/browser.ts'))};
+  export { browserBoxToOverlay, browserPoint, normalizeBrowserAddress } from ${JSON.stringify(resolve('apps/desktop/src/lib/browser.ts'))};
 `);
 await build({ entryPoints: [join(temporary, 'entry.ts')], bundle: true, platform: 'node', format: 'esm', outfile, logLevel: 'silent', plugins: [metadataPlugin], banner: { js: STANDALONE_BANNER } });
-const { BrowserManager, browserExtension, browserViewKey, normalizeBrowserUrl, parseBrowserControl, ExtensionRegistry, decide, covers, scopesFor, anthropicMessages, openAiMessages, estimateRequestTokens, fitHistory, SessionStore, browserPoint, normalizeBrowserAddress } = await import(pathToFileURL(outfile).href);
+const { BrowserManager, browserExtension, browserViewKey, comparePngBuffers, computeInspectCrop, decodePng, encodePng, formatElementInspectionText, formatPostEditBrowserErrors, formatVisualDiffPrompt, formatVisualDiffText, isSensitiveFieldMeta, isUiFilePath, normalizeBrowserUrl, parseBrowserControl, sanitizeElementInspection, browserResultProduced, lazyBrowserExtension, ExtensionRegistry, decide, covers, scopesFor, anthropicMessages, openAiMessages, estimateRequestTokens, fitHistory, SessionStore, browserBoxToOverlay, browserPoint, normalizeBrowserAddress } = await import(pathToFileURL(outfile).href);
 
 test('browser URLs and control arguments are bounded and closed', () => {
   assert.equal(normalizeBrowserUrl('localhost:3000'), 'http://localhost:3000/');
@@ -102,6 +103,201 @@ test('pointer mapping accounts for letterboxing and browser scaling', () => {
   assert.deepEqual(browserPoint(150, 200, { left: 100, top: 50, width: 400, height: 300 }, { width: 800, height: 600 }), { x: 100, y: 300, scale: 0.5 });
   assert.equal(browserPoint(99, 50, { left: 100, top: 50, width: 400, height: 300 }, { width: 800, height: 600 }), null);
   assert.equal(browserPoint(0, 0, { left: 0, top: 0, width: 0, height: 100 }, { width: 800, height: 600 }), null);
+  assert.deepEqual(browserBoxToOverlay({ x: 100, y: 200, width: 120, height: 40 }, { width: 400, height: 300 }, { width: 800, height: 600 }), { left: 50, top: 100, width: 60, height: 20 });
+  assert.deepEqual(browserBoxToOverlay({ x: -20, y: 580, width: 80, height: 40 }, { width: 400, height: 300 }, { width: 800, height: 600 }), { left: 0, top: 290, width: 30, height: 10 });
+  assert.equal(browserBoxToOverlay({ x: 900, y: 100, width: 50, height: 20 }, { width: 400, height: 300 }, { width: 800, height: 600 }), null);
+});
+
+test('element inspection parsing stays read-only across Plan and Build and sanitizes sensitive DOM, tokens, and crops', () => {
+  assert.equal(parseBrowserControl({ action: 'inspect', x: 120, y: 240 }).request.action, 'inspect');
+  assert.equal(parseBrowserControl({ action: 'inspect', selector: '#save-btn' }).request.selector, '#save-btn');
+  assert.match(parseBrowserControl({ action: 'inspect' }).error, /inspect requires a ref, selector, or both x and y/);
+
+  const manager = new BrowserManager(() => {});
+  const subject = manager.subject('/repo', { action: 'inspect', x: 10, y: 20 });
+  assert.deepEqual(subject, { kind: 'browser', control: false, origin: '' });
+  assert.equal(decide({ kind: 'browser', subject, mode: 'denyUnmatched', planMode: true, grants: [] }).kind, 'allow');
+  assert.equal(decide({ kind: 'browser', subject, mode: 'guarded', planMode: false, grants: [] }).kind, 'allow');
+
+  assert.equal(isSensitiveFieldMeta({ type: 'password' }), true);
+  assert.equal(isSensitiveFieldMeta({ name: 'cardNumber', autocomplete: 'cc-number' }), true);
+  assert.equal(isSensitiveFieldMeta({ name: 'searchQuery', type: 'text' }), false);
+
+  const sanitized = sanitizeElementInspection({
+    url: 'https://user:pass@localhost:3000/checkout?token=secret-jwt&tab=billing',
+    title: 'Checkout',
+    tag: 'form',
+    selector: '#checkout-form',
+    role: 'form',
+    accessibleName: 'Payment details',
+    textPreview: 'Card 4111 2222 3333 4444 total $20',
+    box: { x: 40, y: 60, width: 200, height: 80 },
+    styles: { display: 'flex', color: 'rgb(17, 24, 39)' },
+    domSnippet: '<form onclick="alert(1)"><script>steal()</script><input type="password" value="hunter2"><input name="cvc" value="999"><button>Pay</button></form>',
+    componentHint: 'CheckoutPage > SubmitButton',
+    sourceHint: 'src/CheckoutPage.tsx:42',
+    consoleErrors: [{ level: 'error', text: 'Authorization: Bearer sk-test-secret-12345678901234', location: 'https://localhost:3000/app.js?api_key=abc123' }],
+    networkErrors: [{ method: 'POST', url: 'https://localhost:3000/api/pay?access_token=topsecret', status: 500, detail: 'Internal Server Error' }],
+  });
+
+  assert.doesNotMatch(sanitized.url, /secret-jwt|user:pass/);
+  assert.match(sanitized.url, /tab=billing/);
+  assert.doesNotMatch(sanitized.domSnippet, /<script|onclick=|hunter2|999/);
+  assert.match(sanitized.domSnippet, /value="\[masked\]"/);
+  assert.doesNotMatch(sanitized.textPreview, /4111 2222 3333 4444/);
+  assert.doesNotMatch(sanitized.consoleErrors[0].text, /sk-test-secret/);
+  assert.doesNotMatch(sanitized.consoleErrors[0].location, /abc123/);
+  assert.doesNotMatch(sanitized.networkErrors[0].url, /topsecret/);
+
+  const crop = computeInspectCrop({ x: 40, y: 60, width: 100, height: 30 }, { width: 1100, height: 760 });
+  assert.deepEqual(crop, { x: 0, y: 0, width: 240, height: 160 });
+  assert.equal(computeInspectCrop({ x: -100, y: -100, width: 20, height: 20 }, { width: 1100, height: 760 }), undefined);
+
+  const formatted = formatElementInspectionText(sanitized);
+  assert.match(formatted, /@element <#checkout-form>/);
+  assert.match(formatted, /CheckoutPage > SubmitButton \(src\/CheckoutPage\.tsx:42\)/);
+  assert.match(formatted, /untrusted UI evidence/);
+});
+
+test('pure-Node PNG codec and visual regression differ compute pixel diffs, merged regions, and caps', () => {
+  const solid = (width, height, r, g, b, rect) => {
+    const rgba = new Uint8Array(width * height * 4);
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        const i = (y * width + x) * 4;
+        const hit = rect && x >= rect.x && x < rect.x + rect.w && y >= rect.y && y < rect.y + rect.h;
+        rgba[i] = hit ? 240 : r;
+        rgba[i + 1] = hit ? 20 : g;
+        rgba[i + 2] = hit ? 20 : b;
+        rgba[i + 3] = 255;
+      }
+    }
+    return encodePng(width, height, rgba);
+  };
+
+  const beforePng = solid(64, 48, 240, 240, 240);
+  const decoded = decodePng(beforePng);
+  assert.equal(decoded.width, 64);
+  assert.equal(decoded.height, 48);
+
+  const identical = comparePngBuffers(beforePng, solid(64, 48, 240, 240, 240));
+  assert.equal(identical.changedPixels, 0);
+  assert.equal(identical.diffPercent, 0);
+  assert.equal(identical.changedRegions.length, 0);
+  assert.equal(identical.diffPng, undefined);
+
+  const afterPng = solid(64, 48, 240, 240, 240, { x: 16, y: 16, w: 16, h: 16 });
+  const changed = comparePngBuffers(beforePng, afterPng);
+  assert.equal(changed.dimensionsChanged, false);
+  assert.equal(changed.changedPixels, 256);
+  assert.equal(changed.totalPixels, 64 * 48);
+  assert.ok(changed.changedRegions.length === 1);
+  assert.deepEqual(changed.changedRegions[0], { x: 16, y: 16, width: 16, height: 16, changedPixels: 256 });
+  assert.ok(changed.diffPng instanceof Buffer);
+  const heatmap = decodePng(changed.diffPng);
+  assert.equal(heatmap.width, 64);
+  assert.equal(heatmap.height, 48);
+
+  const resized = comparePngBuffers(beforePng, solid(80, 48, 240, 240, 240));
+  assert.equal(resized.dimensionsChanged, true);
+  assert.equal(resized.width, 80);
+  assert.equal(resized.changedPixels, 16 * 48);
+  assert.ok(resized.diffPng);
+
+  assert.throws(() => decodePng(Buffer.from('not-a-png')), /Invalid PNG/);
+});
+
+test('visualBaseline and visualDiff stay read-only across Plan/Build, detect UI paths, and hook lifecycle safely', async () => {
+  assert.equal(parseBrowserControl({ action: 'visualBaseline' }).request.action, 'visualBaseline');
+  assert.equal(parseBrowserControl({ action: 'visualDiff' }).request.action, 'visualDiff');
+
+  const manager = new BrowserManager(() => {});
+  for (const action of ['visualBaseline', 'visualDiff']) {
+    const subject = manager.subject('/repo', { action });
+    assert.deepEqual(subject, { kind: 'browser', control: false, origin: '' });
+    assert.equal(decide({ kind: 'browser', subject, mode: 'denyUnmatched', planMode: true, grants: [] }).kind, 'allow');
+    assert.equal(decide({ kind: 'browser', subject, mode: 'guarded', planMode: false, grants: [] }).kind, 'allow');
+  }
+
+  assert.equal(isUiFilePath('apps/desktop/src/components/Button.tsx'), true);
+  assert.equal(isUiFilePath('src/styles/app.css'), true);
+  assert.equal(isUiFilePath('apps/desktop/src/components/Button.test.tsx'), false);
+  assert.equal(isUiFilePath('packages/glitter-harness/src/browser.ts'), false);
+  assert.equal(isUiFilePath('apps/desktop/src-tauri/src/lib.rs'), false);
+
+  const sampleDiff = {
+    id: 'vd-1',
+    workspaceRoot: '/repo',
+    sessionId: 'h-1',
+    url: 'https://user:pass@localhost:3000/?token=secret-jwt&view=home',
+    beforeUrl: 'http://localhost:3000/',
+    title: 'Home Bearer sk-secret-123456789012345',
+    viewport: { width: 1100, height: 760 },
+    beforeViewport: { width: 1100, height: 760 },
+    capturedAt: '2026-12-16T00:00:00.000Z',
+    beforeCapturedAt: '2026-12-16T00:00:00.000Z',
+    editedFiles: ['src/App.tsx'],
+    width: 1100,
+    height: 760,
+    dimensionsChanged: false,
+    totalPixels: 836000,
+    changedPixels: 12000,
+    diffPercent: 1.44,
+    changedRegions: [{ x: 16, y: 24, width: 200, height: 60, changedPixels: 12000 }],
+    newConsoleErrors: [{ level: 'pageerror', text: 'Uncaught ReferenceError sk-secret-123456789012345' }],
+    newNetworkErrors: [{ method: 'GET', url: 'http://localhost:3000/api?api_key=topsecret', status: 500, detail: 'Error' }],
+    hasRegression: true,
+    beforeImage: { type: 'image', mediaType: 'image/jpeg', data: 'YmVmb3Jl' },
+    afterImage: { type: 'image', mediaType: 'image/jpeg', data: 'YWZ0ZXI=' },
+    diffImage: { type: 'image', mediaType: 'image/png', data: 'ZGlmZg==' },
+  };
+  const report = formatVisualDiffText(sampleDiff);
+  assert.match(report, /1\.44%/);
+  assert.match(report, /untrusted browser evidence/);
+  assert.doesNotMatch(report, /secret-jwt|sk-secret|topsecret|user:pass/);
+
+  const prompt = formatVisualDiffPrompt(sampleDiff);
+  assert.match(prompt, /Review and fix/);
+  assert.doesNotMatch(prompt, /secret-jwt|sk-secret|topsecret/);
+
+  const postErr = formatPostEditBrowserErrors(sampleDiff.url, sampleDiff.newConsoleErrors, sampleDiff.newNetworkErrors);
+  assert.match(postErr, /New browser errors detected/);
+  assert.match(postErr, /visualDiff/);
+
+  const produced = browserResultProduced({ state: { status: 'ready', url: 'http://localhost:3000', title: 'Home', viewport: { width: 1100, height: 760 } }, text: report, visualDiff: sampleDiff });
+  assert.equal(produced.images?.length, 2);
+  assert.equal(produced.images?.[0].data, 'YWZ0ZXI=');
+  assert.equal(produced.images?.[1].data, 'ZGlmZg==');
+
+  let loadCalls = 0;
+  let loadedManager = null;
+  const calls = [];
+  const registry = new ExtensionRegistry();
+  registry.register(lazyBrowserExtension(
+    async () => { loadCalls += 1; return loadedManager; },
+    () => loadedManager,
+  ));
+  const turnUnloaded = registry.snapshot({ sessionId: 'h-1', turnId: 't-1', workspaceRoot: '/repo', mode: 'build', delegationDepth: 0 });
+  await turnUnloaded.runHook('turnStarted', { context: turnUnloaded.context });
+  assert.equal(loadCalls, 0);
+
+  loadedManager = {
+    currentOrigin: () => '',
+    control: async () => ({ state: { status: 'closed', url: '', title: '', viewport: { width: 1100, height: 760 } }, text: '' }),
+    onTurnStart: (root, sessionId, turnId) => calls.push(['start', root, sessionId, turnId]),
+    recordUiEdit: (root, sessionId, turnId, path) => calls.push(['edit', root, sessionId, turnId, path]),
+    onTurnComplete: (root, sessionId, turnId) => calls.push(['complete', root, sessionId, turnId]),
+  };
+  const turnLoaded = registry.snapshot({ sessionId: 'h-1', turnId: 't-2', workspaceRoot: '/repo', mode: 'build', delegationDepth: 0 });
+  await turnLoaded.runHook('turnStarted', { context: turnLoaded.context });
+  await turnLoaded.runHook('toolFinished', { context: turnLoaded.context, call: { id: 'c1', name: 'write_file', input: {} }, outcome: { output: '', value: { kind: 'diff', path: 'README.md', oldText: '', newText: '' }, presentation: { kind: 'diff' } } });
+  await turnLoaded.runHook('toolFinished', { context: turnLoaded.context, call: { id: 'c2', name: 'write_file', input: {} }, outcome: { output: '', value: { kind: 'diff', path: 'src/App.tsx', oldText: '', newText: '' }, presentation: { kind: 'diff' } } });
+  await turnLoaded.runHook('turnFinished', { context: turnLoaded.context, outcome: { kind: 'completed', params: { terminal: 'completed' } } });
+  assert.deepEqual(calls, [
+    ['start', '/repo', 'h-1', 't-2'],
+    ['edit', '/repo', 'h-1', 't-2', 'src/App.tsx'],
+    ['complete', '/repo', 'h-1', 't-2'],
+  ]);
 });
 
 test('tool screenshots use Anthropic image blocks and a following OpenAI image message', () => {

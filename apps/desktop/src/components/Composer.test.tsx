@@ -314,6 +314,39 @@ describe("prompt history and agent capabilities", () => {
     expect(refreshModels).toHaveBeenCalled();
     expect(startHost).not.toHaveBeenCalled();
   });
+
+  it("renders attached browser element chips and composes @element blocks", async () => {
+    const { composePrompt } = await import("../lib/format");
+    const element = {
+      url: "http://localhost:3000/settings",
+      title: "Settings",
+      tag: "button",
+      selector: "#save-btn",
+      box: { x: 10, y: 20, width: 80, height: 32 },
+      styles: { display: "inline-flex" },
+      domSnippet: "<button id=\"save-btn\">Save</button>",
+      componentHint: "SaveButton",
+      sourceHint: "src/SaveButton.tsx:12",
+      consoleErrors: [],
+      networkErrors: [],
+    };
+    seedStore({
+      contextRefs: [
+        { id: "f-1", kind: "file", path: "src/App.tsx" },
+        { id: "el-1", kind: "element", path: "SaveButton (#save-btn)", element },
+      ],
+    });
+    const user = userEvent.setup();
+    render(<Composer />);
+    expect(screen.getByText("SaveButton (#save-btn)")).toBeInTheDocument();
+    const prompt = composePrompt("Fix button alignment", useAppStore.getState().contextRefs);
+    expect(prompt).toContain("@src/App.tsx");
+    expect(prompt).toContain("@element <#save-btn> (http://localhost:3000/settings)");
+    expect(prompt).toContain("SaveButton (src/SaveButton.tsx:12)");
+
+    await user.click(screen.getByRole("button", { name: "Remove element SaveButton (#save-btn)" }));
+    expect(useAppStore.getState().contextRefs.map((r) => r.id)).toEqual(["f-1"]);
+  });
 });
 
 describe("worktree thread", () => {

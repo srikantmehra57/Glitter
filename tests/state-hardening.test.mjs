@@ -98,7 +98,7 @@ const storeReplacements = {
     export const gitPush=async(...args)=>globalThis.pushBranch(...args);export const gitPullRequest=async(...args)=>globalThis.readPullRequest(...args);
     export const setInterfaceZoom=async(level)=>{(globalThis.zoomCalls??=[]).push(level);};
     export const setWindowAppearance=async(theme)=>{(globalThis.appearanceCalls??=[]).push(theme);};
-    export const gitPull=async(...args)=>globalThis.pullBranch(...args);export const gitWorktreeHandoff=async(...args)=>globalThis.handoffWorktree(...args);
+    export const gitPull=async(...args)=>globalThis.pullBranch(...args);export const gitWorktreeHandoff=async(...args)=>globalThis.handoffWorktree(...args);export const gitWorktreeCherryPick=async(...args)=>globalThis.cherryPickWorktree?.(...args) ?? {path:"",hunk:null,alreadyApplied:false,snapshot:{repository:true,branch:"main",dirty:false,files:[],diff:""}};
     export const setMenuShortcuts=async(map)=>{(globalThis.menuShortcutCalls??=[]).push(map);};
     export const mockWorktree=(base)=>({grantId:'preview-worktree',path:'/preview/worktree',branch:'muse/preview',base:base||'main'});
     export const gitInit=async(...args)=>{globalThis.initCalls.push(args);if(globalThis.initError)throw globalThis.initError;return globalThis.initResult ?? globalThis.mutationGit;};

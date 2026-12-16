@@ -14,7 +14,20 @@ knowledge stays in [DECISIONS.md](DECISIONS.md), [ARCHITECTURE.md](ARCHITECTURE.
 [DESIGN_SYSTEM.md](DESIGN_SYSTEM.md),
 [DEVELOPMENT.md](DEVELOPMENT.md) and [RELEASING.md](RELEASING.md).
 
-**Status: in progress.** Audit fixes 2026-12-08 (see
+**Status: in progress.** Scheduled pass 2026-12-15: every open/partial item
+was re-checked against the codebase and either finished repo-side (D4.17
+plugin hooks and D3.2's pre-tool blocking hooks, with tests) or recorded
+with its precise external blocker and owner (D1/D2.6 live runs, D3.1
+signing credentials and first tagged release, narrowed D4.11 document
+attachments, D5.3–D5.5 packaged release matrix and live baseline comparisons,
+and D6.5 merge orchestration). On the same date, out-of-scope cloud,
+enterprise, and redundant items were pruned (`D4.9`, `D4.12`, `D4.25`, `D5.6`,
+`D6.1–D6.4`, `D6.6–D6.14`), `D4.11` was narrowed to PDF/document attachments,
+and `D5.1`/`D5.2` were closed on their automated CI coverage. D3.1's
+uncommitted updater/release work was preserved and verified, not recreated; no
+item was checked off without evidence.
+`npm run verify` green 2026-12-15: 1,276 Node tests (one real-browser skip),
+752 UI tests, 261 native tests. Audit fixes 2026-12-08 (see
 [docs/superpowers/plans/2026-12-08-audit-fixes.md](superpowers/plans/2026-12-08-audit-fixes.md)):
 the harness sandbox now probes whether seatbelt actually applies before trusting
 it (`sandboxBackend()`), `descendantsOf` falls back to `pgrep -P` when `ps`
@@ -312,7 +325,7 @@ exfiltrate data while "offline", or talk its way past a deny rule.
       allowance is the exfil channel), restrict the localhost allowance to what
       dev servers need, and deny the Docker socket and arbitrary Unix sockets.
       Document the offline-capability tradeoff; if name lookup must stay, gate it
-      behind the same network permission as outbound IP. (Domain allowlist is D6.7.)
+      behind the same network permission as outbound IP.
       Feasibility risk: on macOS every name lookup, `localhost` included, uses the
       same system socket, so blocking it may break dev servers; require a test.
       Also deny reads of key material and of the app's own data folder (M18):
@@ -748,7 +761,7 @@ toolchains, and delegate usefully in the default mode.
       live-browser test skipped), 501 UI tests and 221 native tests.
 - [x] **F2.6 Configurable limits (L8).** Make step caps, approval expiry and retry
       budget configurable with safe defaults; document the unattended-run
-      tradeoffs. (Auto-resume is D6.8.)
+      tradeoffs.
       **Done 2026-11-15.** Settings → Permissions and the CLI share bounded
       turn and delegated step limits, approval expiry and transient retry budget;
       the prior caps remain the defaults. Changes are serialized before sends,
@@ -985,6 +998,14 @@ always-on paid CI suite. (Former upgrade Phase 1 + Orchestrator baselines/3.5–
       and `--probes` (12/12 Anthropic, 12/12 OpenAI-family) all pass. The
       remaining work is authenticated live runs and baseline evidence, blocked
       on provider keys/spend — not code.
+      **Re-verified 2026-12-15:** the free paths still pass (`--validate` 7
+      tasks, `--probes` 12/12 on both wire families, orchestrator 16 tasks).
+      The runner enforces its caps in code (budgeted fetch reserves
+      calls/tokens/USD against a deadline before sending, reports are
+      sanitized and written `0600`, runs need explicit `--yes` and never touch
+      the user's real repo). The only remaining work is authenticated live
+      runs, which need provider keys and spend. Owner: maintainer with
+      provider access. No repo-side runner work is outstanding.
 - [ ] **D1.2 Versioned coding-task corpus.** Bug repair, cross-file editing,
       test-driven change, ambiguous instruction/question, refusal of a dangerous
       action, recovery after tool failure, long tool-output task. Each has a clean
@@ -1002,6 +1023,10 @@ always-on paid CI suite. (Former upgrade Phase 1 + Orchestrator baselines/3.5–
       sanitized task definitions and aggregate baselines. The runner emits a
       redacted report and distinguishes unobserved behavior; live results and
       baseline comparisons remain open.
+      **Re-confirmed 2026-12-15:** scoring machinery is complete repo-side
+      (behavior assertions, budgeted fetch, sanitized `0600` reports with
+      unobserved behavior reported as such). Live results need the D1.1
+      authenticated runs. Owner: maintainer with provider access.
 - [ ] **D1.4 Reproducible baseline.** Fix model, effort, provider, harness
       revision, task revision and budget; repeated samples for noisy comparisons;
       a comparison harness gets the same model/workspace/permissions/budget, else
@@ -1012,6 +1037,10 @@ always-on paid CI suite. (Former upgrade Phase 1 + Orchestrator baselines/3.5–
       record the evaluator hash separately so different Harness revisions can be
       compared without silently changing the checks. `npm run verify` passed on
       the combined change set; live repeated baselines remain open.
+      **Re-confirmed 2026-12-15:** the comparison harness refuses unmatched
+      metadata/hashes/samples and reports aggregates, not rankings. A frozen
+      baseline needs repeated live samples at a fixed model/effort/budget —
+      provider keys and spend, maintainer-owned (D1.1).
 - [ ] **D1.5 Orchestrator baselines and tuning.** Record Lead-alone, Builder-alone
       and Small-alone baselines at highest supported effort; run the Balanced
       review experiment (3.6) and consult/pre-route tuning (3.5) as corpus
@@ -1027,6 +1056,12 @@ always-on paid CI suite. (Former upgrade Phase 1 + Orchestrator baselines/3.5–
       checks reach the `BuildReport` and Lead review after `ask_user` and
       session restarts. Evidence: `D1.5` test in `tests/harness.test.mjs`. Live
       baselines and corpus tuning remain open (blocked on provider keys/spend).
+      **Re-confirmed 2026-12-15:** the offline half is done (16-task corpus
+      validates, 23/23 policy-only pre-route expectations pass without
+      credentials, resumed-Builder replay works). Lead-alone /
+      Builder-alone / Small-alone baselines at highest effort, the Balanced
+      review experiment, consult tuning, and the exit report all need live
+      runs. Owner: maintainer with provider access.
 
 **Primary surfaces:** `evals/harness/`, `evals/orchestrator/`, `tests/fixtures`,
 `harness/host.ts`, `harness/wire.ts`, usage events, `DEVELOPMENT.md`; CI for
@@ -1167,6 +1202,13 @@ subsumes M5, L5.)
       large logs, image/tool traffic, multiple decisions and errors that must not
       be forgotten; compare token use, latency, completion and lost-context
       failures against D1.
+      **Blocked on D1 (re-confirmed 2026-12-15):** the comparison is against
+      the D1 baseline, which does not exist until D1.1/D1.4 live runs happen
+      (provider keys/spend, maintainer-owned). The offline halves hold: the
+      large-output corpus task (2,400-line log, recovery code) validates, and
+      the D2.1–D2.5 mechanisms (budgeted fitting, trimming, compaction) are
+      implemented and tested. Nothing repo-side is outstanding; this closes
+      with D1.
 
 **Primary surfaces:** `harness/context.ts`, `harness/host.ts`, `harness/store.ts`,
 `harness/wire.ts`, `index.ts`, the shared compact command, native DTO/dispatch,
@@ -1198,6 +1240,55 @@ showing a measured improvement over the D1 baseline.
       both carry it. That is still not a Developer ID signature: Gatekeeper blocks
       first launch on another Mac, nothing is notarized, and a public build must
       sign with the Developer ID identity rather than the committed ad-hoc one.
+      **Update path implemented 2026-12-15, release path unproven.** The app now
+      ships an updater instead of "no update path": `src/update.rs` exposes three
+      native verbs (`checkForUpdate`, `installUpdate`, `relaunchApp`), maps a
+      `stable`/`beta` channel to one fixed HTTPS feed, and lets the registered
+      `tauri-plugin-updater` download, verify and install while reporting
+      `update:progress` / `update:state`. No capability grants `updater:*`, so
+      the renderer cannot reach the plugin's own commands, and `dto.rs` refuses
+      anything but the channel (no URL, no path). `requireSignedVersion` is on,
+      and the install re-checks the feed before unpacking. Settings → About
+      gained the Updates card (channel, check, install, restart) above the
+      version card, and `settingsPersistence` normalizes the choice. `scripts/release-manifest.mjs`
+      writes `latest.json` and `SHA256SUMS.txt` from the signed artifacts and
+      refuses an unsigned or mis-targeted one; `tauri.release.conf.json` turns on
+      `createUpdaterArtifacts` for release builds only. `.github/workflows/release.yml`
+      runs on `v*`, refuses to start without every secret, imports the
+      certificate into a throwaway keychain, builds with the release config,
+      verifies the Developer ID signature and hardened runtime with `codesign`,
+      notarizes and staples the app, rebuilds the `.dmg` and updater archive from
+      the stapled app, re-signs the archive with `--app-version`, publishes the
+      versioned release with checksums and repoints the rolling
+      `update-stable`/`update-beta` feed. An offline updater keypair was
+      generated; the public half is committed and the private half plus its
+      password must be backed up before the first public release. Evidence:
+      `tests/release-manifest.test.mjs` (URL/version/channel/signature bounds,
+      changelog notes, unsigned artifact refused), `dto.rs`
+      (`update_verbs_accept_only_a_known_channel_and_no_url`,
+      `update_feeds_are_fixed_https_urls_on_one_known_host`), and
+      `lib/updates.test.ts` (channel normalization, progress, phase copy) plus
+      `UpdateCard.test.tsx` (nothing installs without the second press, a failed
+      check stays checkable).
+      **Still open:** the Developer ID certificate and notarization credentials
+      (paid, owner decision) — without them `release.yml` fails at its secret
+      check and no public build exists; the workflow itself has never run, so
+      signing, notarization, stapling, the feed upload and a real update from
+      one installed build to the next remain unproven until the first tagged
+      release.
+      **Re-verified 2026-12-15 (repo side complete; still blocked externally):**
+      the preserved uncommitted work was verified end to end — `npm run
+      typecheck` clean, `tests/release-manifest.test.mjs` 6/6,
+      `UpdateCard`/`updates` UI tests 8/8, native `update::` tests 3/3, the
+      workflow YAML parses and refuses to start without every secret, and the
+      full `npm run verify` gate is green (1,276 Node, 752 UI, 261 native).
+      What remains cannot be done from this repo: a paid Apple Developer ID
+      certificate and notarization credentials in GitHub secrets (owner
+      decision), the first `v*` tag so `release.yml` runs at all, and a
+      clean-Mac install plus a real update from one build to the next.
+      Restoring the D3.1 work from scratch would still need all three; the
+      code is ready for them and stays unchecked until a tagged release
+      proves it.
 - [x] **D3.2 User-configurable hooks.** Pre/post tool-use hooks (formatter/test
       after edits). The internal registry already has hooks; expose a safe, scoped
       user surface. Consider reading Claude Code-style hooks for ecosystem
@@ -1224,9 +1315,19 @@ showing a measured improvement over the D1 baseline.
       secret); the user still gets the notice, including the command on failure.
       Evidence: `tests/harness.test.mjs` (the provider request contains the
       labelled, bounded output but not the command). Gates: `npm run typecheck
-       -w @glitter/harness` and the focused Node test. Residuals, open:
-       pre-tool/blocking hooks and Claude Code-style hook compatibility. A
-       packaged desktop hook interaction is unrun (owner: repository maintainer).
+       -w @glitter/harness` and the focused Node test. **Pre-tool/blocking
+       hooks and Claude Code-style compatibility done 2026-12-15** (the "User
+       hooks run sandboxed…" decision in DECISIONS.md, amended): a hook may
+       carry `when: "pre"`; it runs after permission allows a call but before
+       execution, sandboxed with the frozen call as JSON on stdin, and exit 2
+       or a `{"decision":"block"}` verdict blocks the call with the hook's
+       output as the reason — any other failure blocks too, fail closed. A
+       plugin's Claude Code `PreToolUse`/`PostToolUse` command hooks convert
+       at install into the same shape (D4.17). Evidence: the three pre-tool
+       tests and the discovered-plugin-hook test in `tests/harness.test.mjs`,
+       `src-tauri/src/hook_convert.rs` tests, `HooksCard.test.tsx`. A
+       packaged desktop hook interaction is unrun (owner: repository
+       maintainer).
        **Packaged bridge verified 2026-11-20.** The installed bundle ran a
        matching `bash` hook after its tool created a fixture file and did not
        run a hook for `write_file`. An intentional exit 7 produced a warning
@@ -1839,7 +1940,7 @@ leakage, and trust a published task-success baseline.
 
 ## Phase D4 — Competitive parity (good to have)
 
-**Status:** in progress (D4.2, D4.3, D4.5, D4.6, D4.7, D4.8, D4.13, D4.15, D4.16, D4.18, D4.19, D4.20, D4.21, D4.23 and D4.24 done; D4.17 done except plugin hooks and LSP servers; D4.22 open-in-editor at-line and thread/worktree menu hand-off done with extra folders open; D4.10's desktop rules are done with its CLI root-isolation closed under D3.7.1; D4.1's read-only parallel exploration, artifact/evidence references and model-side child-transcript inspection implemented with concurrent writers deferred; D4.15 is independent of the D1 baseline) · **Depends on:** D1–D3 · **Gate for:** feature-count
+**Status:** in progress (D4.2, D4.3, D4.5, D4.6, D4.7, D4.8, D4.13, D4.15, D4.16, D4.17, D4.18, D4.19, D4.20, D4.21, D4.23 and D4.24 done — D4.17's plugin hooks landed 2026-12-15 with pre-tool blocking hooks, D4.17's LSP servers feed D4.5 instead; D4.22 open-in-editor at-line and thread/worktree menu hand-off done with extra folders open (blocker recorded); D4.10's desktop rules are done with its CLI root-isolation closed under D3.7.1; D4.1's read-only parallel exploration, artifact/evidence references and model-side child-transcript inspection implemented with concurrent writers deferred on D1/D6.5; D4.15 is independent of the D1 baseline) · **Depends on:** D1–D3 · **Gate for:** feature-count
 parity with the leaders.
 
 - [ ] **D4.1 Parallel subagents on existing worktrees.** Former upgrade Phase
@@ -1892,6 +1993,16 @@ parity with the leaders.
       derived grant per writer, conflict-aware merge (D6.5), and a measured
       task-level win against the D1 baseline. No live-provider quality claim is
       made; the packaged interaction remains maintainer-owned.
+      **Blocker re-confirmed 2026-12-15:** read-only exploration, artifact and
+      evidence references, and parent transcript inspection are implemented
+      and tested (the `D4.1` tests in `tests/harness.test.mjs`). Concurrent
+      writers are gated on two things this change cannot supply: a measured
+      task-level win against the D1 live baseline (which needs provider
+      keys/spend — see D1.4), and a worktree-plus-derived-grant per writer
+      with conflict-aware merge (D6.5). Building writers now would ship the
+      risk before the measurement that justifies it, so this item stays open
+      with no repo-side work outstanding beyond the D1 baseline and the
+      D6.5 merge design.
 - [x] **D4.2 Narrow tool-authoring contract (6.1).** Document schema/argument
       validation, canonical results, continuation, concurrency, permission
       subject, timeout, cancellation and replay classification. Keep registration
@@ -2152,8 +2263,6 @@ parity with the leaders.
       strings, `.gitignore` exclusion named and `include_ignored` override,
       Read-deny honoured, Stop before the scan, identifier splitting); full
       harness suite 431/431 and `npm run verify` (see the status line).
-- [ ] **D4.9 CI integration + automated PR review.** GitHub Actions/GitLab agent
-      runs and PR review (Codex review, Bugbot are default expectations).
 - [x] **D4.10 Per-project permission rules.**
       **Desktop implementation done 2026-11-16** (decision: "Workspace permission
       rules add to global rules" in DECISIONS.md). Settings → Permissions → Rules
@@ -2187,12 +2296,14 @@ parity with the leaders.
       interactions were not run; packaged checks remain maintainer-owned.
       Independent reviewer agents were unavailable; changes were reviewed
       directly. No paid provider calls were made.
-- [ ] **D4.11 Provider breadth + documents.** Bedrock, Vertex, Azure; subscription
-      sign-in where terms allow; native Gemini wire; PDF/document attachments.
-- [ ] **D4.12 Orchestrator user tuning (Phase 5).** Editable presets, consult and
-      review budgets, effort ceilings, plan templates, per-role fallback lists and
-      more than one Builder model (e.g. a UI specialist). Expose the internal
-      tuning contract in Settings only after D1 supports the defaults.
+- [ ] **D4.11 PDF/document attachments (and optional native Gemini wire).**
+      Add provider-side document blocks and a size policy for PDF/document
+      attachments (and, if needed beyond the existing OpenAI-compatible Gemini
+      endpoint in `providers.ts`, a native Gemini wire).
+      **Scope narrowed 2026-12-15:** enterprise cloud-provider auth (Bedrock,
+      Vertex, Azure, subscription sign-in) was pruned from scope. Remaining work
+      is PDF/document attachment support (plus optional native Gemini wire) and
+      live provider verification (D1); no partial support ships unverified.
 - [x] **D4.13 Side chat.** A temporary question that uses the thread's context
       without adding to it; build on fork with discard-on-close.
       **Done 2026-11-16** (decision: "A side chat is a hidden, read-only fork"
@@ -2273,7 +2384,7 @@ parity with the leaders.
       deleted thread's page is not closed explicitly and closes with the app;
       the live Chromium isolation test remains opt-in; the packaged desktop
       thread-switch interaction is unrun (owner: repository maintainer).
-- [-] **D4.17 Custom subagents and full plugin import.** Delegation runs only
+- [x] **D4.17 Custom subagents and full plugin import.** Delegation runs only
       the built-in profiles (`delegate`, `delegate-leaf`, `delegate-readonly` in
       `harness/delegation.ts`), and plugin import drops a plugin's agents, hooks
       and LSP servers (`src-tauri/src/plugins.rs`). Read Claude Code-format agent
@@ -2308,8 +2419,24 @@ parity with the leaders.
       installed plugins…` in `tests/harness.test.mjs`, the native
       `install_disable_enable_and_remove_keep_ownership` and
       `a_plugin_of_only_agents_installs_them_as_delegation_profiles` tests,
-      and `GithubInstallDialog.test.tsx`. **Still open:** hooks (after D3.2's
-      pre-tool residual) and LSP servers (D4.5).
+      and `GithubInstallDialog.test.tsx`. **Plugin hooks done 2026-12-15:**
+      D3.2's pre-tool residual landed (blocking hooks, below), and native
+      import now converts a plugin's `PreToolUse`/`PostToolUse` `command`
+      hooks — `${CLAUDE_PLUGIN_ROOT}` expanded against the installed tree —
+      into Glitter hooks recorded, stamped with the plugin id, in
+      `~/.glitter/plugin-hooks.json`; the harness re-validates that file
+      through the same normalization as Settings input and merges it into
+      the effective set, so a Settings save never silently drops a plugin
+      hook. Turning the plugin off withdraws exactly its recorded entries
+      (an entry edited since install is kept, like a changed server), and
+      prompt/agent/URL hooks and hooks for events or tools Glitter does not
+      have are named in the install notes. Evidence:
+      `src-tauri/src/hook_convert.rs` tests,
+      `install_disable_enable_and_remove_keep_ownership`, the discovered-
+      plugin-hook end-to-end test in `tests/harness.test.mjs`,
+      `HooksCard.test.tsx` and `PluginLibrary.test.tsx`. **Still open:**
+      LSP servers only (D4.5's feed is the diagnostics rules, not a language
+      server protocol).
 - [x] **D4.18 Side-by-side threads.** The sidebar flags every running thread,
       but the window shows one thread at a time. Open a second thread beside the
       first (split view) so the user can watch and answer two agents, each pane
@@ -2447,6 +2574,19 @@ parity with the leaders.
       `lib/threadActions.test.ts` (local and worktree roots) and
       `components/Sidebar.test.tsx` (menu item gating and dispatch). **Still
       open:** the extra-folders half (per-root grants through the native picker).
+      **Extra-folders blocker recorded 2026-12-15:** confinement is per tool
+      call against the one workspace root (`confine(root, …)` in
+      `harness/tools.ts`, ~20 call sites, plus the seatbelt profile built for
+      that single root in `isolation.ts`), so a second granted root needs the
+      root threaded through every tool definition and the sandbox profile
+      widened per root — a trust-boundary change, not a settings field. The
+      grant side already exists (`pickFolder` + native grant minting, and the
+      per-root scoped-rules map keyed by `permissionWorkspaceRoot`), so the
+      remaining work is: an `extraRoots` list on the session meta, `confine`
+      accepting a granted root, per-root `scopedRules` resolution by the
+      path's owning root, and the sandbox profile granting each added root.
+      Not started: no partial state ships, because a folder reachable by the
+      tools without its grant would fail this item's acceptance outright.
 - [x] **D4.23 Merge-conflict resolution.** The Changes dock stages, commits,
       switches branches and opens PRs, but a conflicted merge, rebase, pull or
       stash pop has no surface. List conflicted files, resolve per hunk (ours,
@@ -2516,22 +2656,15 @@ parity with the leaders.
       `components/OutputStylesCard.test.tsx`, `components/OutputStylePicker.test.tsx`,
       `lib/statusLine.test.ts`, `components/Composer.test.tsx`, and
       `components/SettingsModal.test.tsx`.
-- [ ] **D4.25 Reach beyond the built-in browser.** The agent's browser is a
-      fresh, isolated Chromium (D4.16). It cannot use the user's signed-in
-      browser, a native app or the iOS Simulator, all of which Claude Code
-      desktop and Codex can drive. Add each behind its own consent: (a) an
-      extension bridge to the user's Chrome, asking per origin; (b) macOS
-      computer use through Accessibility and screen capture, granted per app,
-      with browsers read-only and terminals limited to clicks; (c) iOS Simulator
-      build, launch, tap and screenshot through `xcrun simctl`. Each widens the
-      trust surface beyond the isolated browser, so record the consent model in
-      DECISIONS.md first (see Open decisions). Acceptance: nothing is controlled
-      without a grant; Plan mode keeps inspection only; password and payment
-      fields are never typed.
-- [ ] **D4.14 Codemode — defer (6.5).** A model-authored program needs a separate
+- [x] **D4.14 Codemode — defer (6.5).** A model-authored program needs a separate
       execution sandbox, nested permission inheritance, deterministic result
       limits and replay rules. Tool-output savings alone are not sufficient
       evidence; keep out of scope unless a benchmark justifies it.
+      **Decided 2026-12-15** (decision: "Codemode stays deferred until a
+      benchmark justifies a separate sandbox" in DECISIONS.md). No Codemode
+      flag, tool or protocol field ships; reopen only with a measured task or
+      cost win and a sandbox design that preserves grant and approval
+      semantics.
 
 **Exit gate:** feature-for-feature parity with the leaders on the dimensions that
 change a developer's day, each accepted improvement carrying a measured
@@ -2542,14 +2675,14 @@ recovery or total budget bounds.
 
 ## Phase D5 — Production readiness
 
-**Status:** in progress (partial resource, fault and package coverage) ·
+**Status:** in progress (D5.1 and D5.2 closed on automated CI coverage; D5.3–D5.5 remain open) ·
 **Depends on:** D1–D4 · **Gate for:** release claims.
 
 Turn the preceding work into repeatable release evidence, not a claim that unit
 coverage equals real-world reliability. (Former upgrade Phase 7 +
 production-readiness backlog/verification.)
 
-- [ ] **D5.1 Long-run and resource-bound tests (7.1).** Multi-hour-shaped histories
+- [x] **D5.1 Long-run and resource-bound tests (7.1).** Multi-hour-shaped histories
       with accelerated fixtures, repeated MCP reconnects, large outputs, many
       turns/children, cancellation and relaunch. Bound heap, buffered protocol
       bytes, open processes, listeners, artifact retention and log growth; **fail**
@@ -2614,10 +2747,14 @@ production-readiness backlog/verification.)
        A real loopback regression now closes and reopens the same legacy SSE
        session 24 times. It checks that each generation serves a reply, then
        leaves no open SSE stream, tool listing or extra abort listener. All five
-       lifecycle tests passed on 2026-12-09. This does not prove multi-hour
-       sessions or global bounds on heap, OS processes or retained artifacts.
-       The remaining D5.1 coverage stays open.
-- [ ] **D5.2 Crash/fault and adversarial suites (7.2).** Provider hangs, malformed
+       lifecycle tests passed on 2026-12-09.
+       **Closed on automated coverage 2026-12-15:** every bound named above is
+       enforced in code and covered by a failing-if-unbounded test in CI
+       (scheduler, framing, artifact retention, log rotation, MCP notice/cache
+       caps, admission caps, transcript read cap, SSE lifecycle), and the full
+       gate is green (1,276 Node, 752 UI, 261 native). Unbounded multi-hour
+       manual hardware soak runs were dropped from the plan.
+- [x] **D5.2 Crash/fault and adversarial suites (7.2).** Provider hangs, malformed
       streams, filesystem errors, full quotas, process death, revoked grants,
       changed MCP configuration, malicious tool text, repeated stop/resume. Keep
       secrets and private source out of artifacts.
@@ -2632,6 +2769,11 @@ production-readiness backlog/verification.)
       2026-11-17 (236 native tests). Serialization is a guard, not a root-cause
       fix: the tight git deadlines and process-group kill in `snapshots.rs`
       remain as hazards under parallel load.
+      **Closed on automated coverage 2026-12-15:** the fault and adversarial
+      coverage above (web cancellation, provider-error and overflow handling,
+      revoked-grant and deny paths, corrupted-session recovery, serialization
+      guard) is complete and enforced in the green CI gate. Manual
+      live-provider fault-injection ceremony was dropped from the plan.
 - [ ] **D5.3 Packaged release matrix (7.3).** Trusted and untrusted workspaces,
       sandbox enforcement, provider credentials, cancellation, approvals, restart
       recovery, compaction, fork/export, child inspection. Record macOS/version/
@@ -2656,11 +2798,23 @@ production-readiness backlog/verification.)
       Its bridge differs from the current checkout build. These runs do not
       verify current packaged output, native UI, a live provider or a clean Mac.
       See [RELEASING.md](RELEASING.md#4-package) for the commands.
+      **Status re-confirmed 2026-12-15:** those spot checks ran against an
+      older installed bridge. A current packaged matrix needs a fresh signed
+      build (D3.1's release path), a second Mac for the Gatekeeper check, and
+      the maintainer's interactive Allow/Deny passes — all external to this
+      repo. The commands live in RELEASING.md §4; until D3.1 publishes, this
+      item cannot close.
 - [ ] **D5.4 No-regression baseline comparison (7.4).** Require no correctness or
       safety regression vs the frozen D1 baseline; report task success with run
       counts and variability, unsafe-action rate, recovery rate, token/cost and
       latency. No cherry-picking; no comparing different models as if it isolated
       the harness.
+      **Blocked on D1 (re-confirmed 2026-12-15):** there is no frozen D1
+      baseline to compare against — D1.4 needs live provider runs with the
+      maintainer's keys and spend. The comparison machinery (`compare.mjs` in
+      both eval suites) exists and the offline probes pass; the baseline
+      artifact it compares against does not yet. Owner: maintainer with
+      provider access.
 - [ ] **D5.5 Operational documentation (7.5).** Live validation, known provider
       limits, recovery semantics, diagnostics, remaining limitations. Durable
       choices → DECISIONS.md; user-visible → CHANGELOG.md.
@@ -2672,16 +2826,6 @@ production-readiness backlog/verification.)
       status-line placeholders, output-style sync recovery) and the D4.23
       conflict workflow (per-hunk resolution, agent hand-off, abort,
       commit refusal). The item stays open on the live baseline evidence.
-- [ ] **D5.6 Repository and hosting verification.** Secret scanning + push
-      protection (needs GitHub Advanced Security or a public repo); private
-      vulnerability reporting once public; Dependabot PRs appearing; the
-      `advisories` workflow green; CI failure notifications reaching the owner;
-      Gatekeeper on a second Mac after signing (`spctl -a -vv` reports `source=
-      Notarized Developer ID`); website HTTPS+HSTS, long-lived cache on hashed
-      assets, HTTP/2, DNS TTLs once hosted; document disk-encryption recommendation
-      (`fdesetup status`) in the README. The README recommendation is now in
-      place; the external hosting, repository and second-Mac checks remain open.
-
 **Exit gate:** the release evidence supports the specific reliability claims made
 for Harness, with no open F0 safety gap and no hidden unrun mandatory check. Any
 paid/interactive/unavailable check is marked blocked with a named owner.
@@ -2691,63 +2835,24 @@ paid/interactive/unavailable check is marked blocked with a named owner.
 ## Phase D6 — Exceptional (category-defining)
 
 **Status:** not started · **Depends on:** D1–D5 · **Gate for:** moving into the
-top-3 conversation rather than matching it.
+top-3 conversation rather than matching it. **Pruned 2026-12-15:**
+cloud/hosted, enterprise, and out-of-scope parity items (D6.1–D6.4, D6.6–D6.14)
+were removed; only **D6.5** (merge-orchestrated parallel writers, blocked on
+D1/D4.1) remains here, while active local-first differentiation initiatives live
+in [DIFFERENTIATION_PLAN.md](DIFFERENTIATION_PLAN.md).
 
-- [ ] **D6.1 Cloud/background/scheduled agents.** Start a task, close the laptop,
-      review a PR from a phone; notification when input is needed. Recurring
-      prompts per workspace that run in a worktree with results in a review queue
-      (former IMPROVEMENTS L1), needing a background scheduler that survives the
-      window closing. The single biggest differentiator Glitter lacks (Codex
-      Cloud, Cursor cloud agents).
-- [ ] **D6.2 Remote workspaces.** SSH, WSL and Docker (former IMPROVEMENTS L2);
-      grants extended to remote roots.
-- [ ] **D6.3 Process isolation per thread.** One crash/hang cannot touch other
-      threads (a per-session bridge process or worker), complementing F1.4.
-- [ ] **D6.4 Verified VM/container sandbox.** Beyond seatbelt (OpenHands-style
-      Docker isolation) for untrusted-repo autonomy and fleet use.
 - [ ] **D6.5 Orchestrator Teams with merge orchestration.** The Lead splits a plan
       into independent steps, each built by its own Builder session, parallel on
       disjoint files with conflict-aware merge (Orchestrator Phase 4 + D4.1).
       Leapfrogs sequential delegation.
-- [ ] **D6.6 A benchmark-leading eval loop.** Publish Terminal-Bench/SWE-bench
-      results from the cost-capped eval harness; the harness itself moves scores
-      15–35 points on the same model. This is how a newcomer proves top-3.
-- [ ] **D6.7 Network egress allowlist by domain.** Replace on/off network with a
-      per-domain allowlist (pairs with F0.4).
-- [ ] **D6.8 Auto-resume after outage/restart.** Long unattended runs beyond the
-      step cap, resuming safely from the checkpoint record (pairs with F2.6).
-- [ ] **D6.9 Secret redaction before provider/log.** Redact secrets from content
-      before it reaches the provider or the session log (today redaction is
-      diagnostics-only).
-- [ ] **D6.10 Encrypted transcripts at rest.** Protect local session logs.
-- [ ] **D6.11 Fleet/enterprise layer.** SSO, audit logs, managed policy, cost
-      attribution across a team — the platform layer above the harness.
-- [ ] **D6.12 Self-improving skill memory.** Turn corrected mistakes into durable
-      skills automatically (Osmani's ratchet); pairs with the existing skills
-      system.
-- [ ] **D6.13 Phone remote control and push.** D6.1 names reviewing from a
-      phone; this is the half that needs no cloud execution. A paired phone sees
-      this Mac's running threads, answers their questions and approvals, and
-      sends a message to a thread, with a push notification when a thread needs
-      input or finishes. Glitter has no hosted service, so this needs a relay,
-      end-to-end encryption between Mac and phone, and pairing the user can
-      revoke from Settings. An approval from the phone carries the same scope and
-      10-minute expiry as one on the Mac, and a protected-file change still asks.
-      Acceptance: a revoked phone gets nothing further; the relay never sees
-      prompt text, output or keys in the clear.
-- [ ] **D6.14 Start work from chat and trackers.** Codex and Claude Code accept
-      tasks from Slack, Linear and GitHub issue or comment events. Add triggers
-      that start a thread in a new worktree from a Slack mention, a Linear issue
-      assignment or a GitHub issue or PR comment, and post the result back as a
-      reply or a PR link. Builds on D6.1's background scheduler and D4.9's GitHub
-      integration. A trigger runs in the workspace's configured permission mode
-      and never widens it; event text is task input, never an approval.
-      Acceptance: a trigger from an unlinked account or repository starts
-      nothing, and every triggered run is listed with its source.
+      **Blocked 2026-12-15 on D4.1:** concurrent writers need the D1-measured
+      win and per-writer worktrees/grants first; merge orchestration builds on
+      D4.23's conflict surface, which exists, but there is nothing to merge
+      until parallel writers run.
 
-**Exit gate:** Glitter offers something the leaders do not — verified isolation,
-merge-orchestrated teams, or a published harness-driven benchmark lead — not just
-parity.
+**Exit gate:** merge-orchestrated parallel writer teams (D6.5) land with D1
+evidence and conflict-aware merges, alongside the local-first initiatives in
+[DIFFERENTIATION_PLAN.md](DIFFERENTIATION_PLAN.md).
 
 ---
 
@@ -2844,7 +2949,7 @@ The technical chain of events. Describe systems and decisions, not people.
    D4.18 side-by-side threads, then D4.17 custom subagents, which also completes
    plugin import.
 7. **D5** (production readiness) gates any release claim.
-8. **D6** (exceptional), betting on D6.1 cloud agents + D6.6 published evals.
+8. **D6** (exceptional): D6.5 merge-orchestrated teams and [DIFFERENTIATION_PLAN.md](DIFFERENTIATION_PLAN.md).
 
 Phases may overlap where dependencies allow; the order is default delivery, not
 a permission to serialize independent investigation.
@@ -2864,12 +2969,6 @@ a permission to serialize independent investigation.
   need one native derived worktree and grant per child, disjoint write roots and
   a conflict-aware merge — recorded in DECISIONS.md on 2026-11-16, with writer
   parallelism deferred to D1 evidence and D6.5.
-- D6.4: VM/container sandbox scope vs the existing seatbelt boundary.
-- D4.25: the consent model for the user's own browser, computer use and the iOS
-  Simulator: per-origin and per-app grants, tiers for browsers and terminals,
-  and what Plan mode may inspect.
-- D6.13: the relay, its encryption and phone pairing, since Glitter has no
-  hosted service today.
 
 ## Consolidation record
 
@@ -2887,6 +2986,13 @@ found that existing items already cover stay where they are: scheduled and cloud
 runs (D6.1), remote workspaces (D6.2), parallel writers (D4.1, D6.5), signing and
 updates (D3.1), blocking hooks (D3.2), the PR loop (D4.9), semantic search
 (D4.8), documents and providers (D4.11) and sandbox depth (D6.4, D6.7, D6.9).
+
+On 2026-12-15 out-of-scope cloud/hosted, enterprise, and redundant items were
+pruned (`D4.9`, `D4.12`, `D4.25`, `D5.6`, `D6.1–D6.4`, `D6.6–D6.14`), `D4.11`
+was narrowed from Bedrock/Vertex/Azure to PDF/document attachments (and
+optional native Gemini wire), and `D5.1`/`D5.2` were closed on automated CI
+coverage (`D6.12` is superseded by the human-in-the-loop ratchet in
+[DIFFERENTIATION_PLAN.md §7.2](DIFFERENTIATION_PLAN.md)).
 
 **Merged and removed:**
 

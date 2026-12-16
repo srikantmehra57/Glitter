@@ -524,3 +524,224 @@ it("closing the dock mid-drag restores the body's prior styles", async () => {
   document.body.style.userSelect = "";
   document.body.style.cursor = "";
 });
+
+it("surfaces visual regression check in Changes and interactive slider/split/diff comparison in Visual diff", async () => {
+  const sampleDiff = {
+    id: "vd-ui-1",
+    workspaceRoot: "/repo",
+    url: "http://localhost:3000/",
+    beforeUrl: "http://localhost:3000/",
+    title: "App",
+    viewport: { width: 1100, height: 760 },
+    beforeViewport: { width: 1100, height: 760 },
+    capturedAt: "2026-12-16T00:01:00.000Z",
+    beforeCapturedAt: "2026-12-16T00:00:00.000Z",
+    editedFiles: ["src/App.tsx"],
+    width: 1100,
+    height: 760,
+    dimensionsChanged: false,
+    totalPixels: 836000,
+    changedPixels: 18420,
+    diffPercent: 2.2,
+    changedRegions: [{ x: 32, y: 48, width: 320, height: 96, changedPixels: 18420 }],
+    newConsoleErrors: [{ level: "pageerror", text: "ReferenceError: badge is undefined", location: "http://localhost:3000/src/App.tsx:12" }],
+    newNetworkErrors: [{ method: "GET", url: "http://localhost:3000/api/stats", status: 500, detail: "Internal Server Error" }],
+    hasRegression: true,
+    beforeImage: { type: "image" as const, mediaType: "image/jpeg" as const, data: "YmVmb3Jl" },
+    afterImage: { type: "image" as const, mediaType: "image/jpeg" as const, data: "YWZ0ZXI=" },
+    diffImage: { type: "image" as const, mediaType: "image/png" as const, data: "aGVhdG1hcA==" },
+  };
+  seedStore({
+    dockOpen: true,
+    inspectorTab: "changes",
+    browserVisualDiffs: { "/repo": sampleDiff },
+  });
+  render(<ReviewDock />);
+
+  const strip = screen.getByRole("region", { name: "Visual check" });
+  expect(strip).toHaveTextContent("Visual regression detected");
+  expect(strip).toHaveTextContent("2.20% changed · +2 errors");
+
+  fireEvent.click(within(strip).getByRole("button", { name: "Compare" }));
+  expect(useAppStore.getState().inspectorTab).toBe("visual");
+  // Changes tab remains selected because Visual diff is a detail state of Changes.
+  expect(screen.getByRole("tab", { name: /^Changes/ })).toHaveAttribute("aria-selected", "true");
+  expect(screen.getByRole("tabpanel", { name: "Visual diff" })).toBeInTheDocument();
+
+  const slider = screen.getByRole("slider", { name: "Before and after split position" });
+  fireEvent.change(slider, { target: { value: "25" } });
+  const beforeImg = screen.getByAltText("Before browser screenshot");
+  expect(beforeImg).toHaveStyle({ clipPath: "inset(0 75% 0 0)" });
+
+  fireEvent.click(screen.getByRole("button", { name: "Split" }));
+  expect(screen.getByRole("button", { name: "Expand before screenshot" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Expand after screenshot" })).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole("button", { name: "Diff" }));
+  expect(screen.getByAltText("Visual pixel diff heatmap")).toBeInTheDocument();
+
+  expect(screen.getByText("ReferenceError: badge is undefined")).toBeInTheDocument();
+  expect(screen.getByText("http://localhost:3000/api/stats")).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole("button", { name: "Send regressions to agent" }));
+  expect(useAppStore.getState().composer).toContain("2.20% changed");
+  expect(useAppStore.getState().composer).toContain("ReferenceError: badge is undefined");
+  expect(useAppStore.getState().images.map((img) => img.base64Data)).toEqual(["YWZ0ZXI=", "aGVhdG1hcA=="]);
+
+  fireEvent.click(screen.getByRole("button", { name: "Back to changes" }));
+  expect(useAppStore.getState().inspectorTab).toBe("changes");
+  fireEvent.click(screen.getByRole("button", { name: "Dismiss visual check" }));
+  expect(useAppStore.getState().browserVisualDiffs["/repo"]).toBeUndefined();
+});
+
+it("switches between Arena candidates and cherry-picks hunks and files into Local", async () => {
+  const sampleDiff = [
+    "diff --git a/src/App.tsx b/src/App.tsx",
+    "--- a/src/App.tsx",
+    "+++ b/src/App.tsx",
+    "@@ -1,3 +1,3 @@",
+    "-const a = 1;",
+    "+const a = 2;",
+    " const mid = true;",
+    "@@ -20,3 +20,3 @@",
+    "-const b = 1;",
+    "+const b = 2;",
+    " const end = true;",
+  ].join("\n");
+
+  const inspectArenaCandidate = vi.fn(async () => {});
+  const inspectArenaLocal = vi.fn();
+  const adoptArenaCandidate = vi.fn(async () => {});
+  const openArena = vi.fn();
+  const cherryPickWorktreeChange = vi.fn(async (input: {
+    grantId: string;
+    path: string;
+    hunk?: number | null;
+  }) => {
+    const key = `${input.grantId}:${input.path}:${input.hunk == null ? "file" : input.hunk}`;
+    useAppStore.setState({
+      arenaPickedHunks: {
+        ...useAppStore.getState().arenaPickedHunks,
+        [key]: { key, grantId: input.grantId, path: input.path, hunk: input.hunk ?? null, appliedAt: 100 },
+      },
+    });
+    return { path: input.path, hunk: input.hunk ?? null, alreadyApplied: false, snapshot: useAppStore.getState().git! };
+  });
+
+  seedStore({
+    dockOpen: true,
+    inspectorTab: "diff",
+    diffTabs: ["src/App.tsx"],
+    diffActive: "src/App.tsx",
+    git: git({
+      branch: "glitter/cand-1",
+      files: [{ path: "src/App.tsx", status: " M", added: 2, removed: 2 }],
+      diff: sampleDiff,
+    }),
+    threads: [{
+      sessionId: "h-1",
+      agentId: "harness",
+      workspacePath: "/repo",
+      worktree: { grantId: "wg-1", path: "/wt/1", branch: "glitter/cand-1", base: "main", workspaceId: "w" },
+      title: "Arena · Sonnet",
+      updatedAt: new Date().toISOString(),
+      status: "idle",
+      unread: false,
+      opened: true,
+      items: [],
+    }],
+    selectedSessionId: "h-1",
+    arenaRace: {
+      id: "arena-1",
+      workspaceId: "w",
+      workspacePath: "/repo",
+      workspaceGrantId: "g",
+      prompt: "Refactor App",
+      base: "main",
+      verifyCommand: "npm test",
+      spendCapUsd: null,
+      spendCapTripped: false,
+      status: "completed",
+      createdAt: 1,
+      winnerId: "cand-1",
+      candidates: [
+        {
+          id: "cand-1",
+          label: "Sonnet",
+          modelId: "anthropic/claude-sonnet-5",
+          worktree: { grantId: "wg-1", path: "/wt/1", branch: "glitter/cand-1", base: "main", workspaceId: "w" },
+          sessionId: "h-1",
+          status: "completed",
+          startedAt: 1,
+          verification: { ok: true, exitCode: 0, timedOut: false, durationMs: 100, output: "ok" },
+        },
+        {
+          id: "cand-2",
+          label: "GPT-5",
+          modelId: "openai/gpt-5",
+          worktree: { grantId: "wg-2", path: "/wt/2", branch: "glitter/cand-2", base: "main", workspaceId: "w" },
+          sessionId: "h-2",
+          status: "completed",
+          startedAt: 1,
+          verification: { ok: false, exitCode: 1, timedOut: false, durationMs: 120, output: "fail" },
+        },
+      ],
+    },
+    inspectArenaCandidate,
+    inspectArenaLocal,
+    adoptArenaCandidate,
+    openArena,
+    cherryPickWorktreeChange,
+  });
+
+  render(<ReviewDock />);
+
+  const bar = screen.getByRole("region", { name: "Arena candidates" });
+  expect(within(bar).getByRole("button", { name: "Local" })).toHaveAttribute("aria-pressed", "false");
+  expect(within(bar).getByRole("button", { name: /#1 Sonnet/ })).toHaveAttribute("aria-pressed", "true");
+  expect(within(bar).getByRole("button", { name: /#2 GPT-5/ })).toBeInTheDocument();
+
+  fireEvent.click(within(bar).getByRole("button", { name: /#2 GPT-5/ }));
+  expect(inspectArenaCandidate).toHaveBeenCalledWith("cand-2", { openDiff: true });
+
+  fireEvent.click(within(bar).getByRole("button", { name: "Local" }));
+  expect(inspectArenaLocal).toHaveBeenCalledTimes(1);
+
+  fireEvent.click(within(bar).getByRole("button", { name: "Adopt all" }));
+  await waitFor(() => expect(adoptArenaCandidate).toHaveBeenCalledWith("cand-1"));
+
+  fireEvent.click(within(bar).getByRole("button", { name: "Scorecard" }));
+  expect(openArena).toHaveBeenCalledTimes(1);
+
+  // Cherry-pick first hunk into Local.
+  const pickHunk1 = screen.getByRole("button", { name: "Cherry-pick hunk 1 of src/App.tsx to Local" });
+  fireEvent.click(pickHunk1);
+  await waitFor(() => expect(cherryPickWorktreeChange).toHaveBeenCalledWith({
+    grantId: "wg-1",
+    path: "src/App.tsx",
+    hunk: 0,
+    scope: "all",
+    candidateId: "cand-1",
+    candidateLabel: "Sonnet",
+  }));
+  expect(screen.getByRole("status")).toHaveTextContent("Cherry-picked hunk 1 of src/App.tsx into repo.");
+  expect(pickHunk1).toHaveTextContent("Cherry-picked");
+
+  // Cherry-pick whole file from toolbar.
+  const pickFileBtn = screen.getByRole("button", { name: "Cherry-pick src/App.tsx to Local" });
+  fireEvent.click(pickFileBtn);
+  await waitFor(() => expect(cherryPickWorktreeChange).toHaveBeenCalledWith({
+    grantId: "wg-1",
+    path: "src/App.tsx",
+    hunk: null,
+    scope: "all",
+    candidateId: "cand-1",
+    candidateLabel: "Sonnet",
+  }));
+  expect(pickFileBtn).toHaveTextContent("Cherry-picked file");
+
+  // Conflicts surface clearly in the banner alert without altering state.
+  cherryPickWorktreeChange.mockRejectedValueOnce(new Error("Hunk 2 of src/App.tsx conflicts with the current workspace edits. Nothing was changed."));
+  fireEvent.click(screen.getByRole("button", { name: "Cherry-pick hunk 2 of src/App.tsx to Local" }));
+  await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(/conflicts with the current workspace edits/));
+});

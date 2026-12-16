@@ -47,6 +47,23 @@ describe("HooksCard", () => {
     expect(onChange).not.toHaveBeenCalled();
   });
 
+  it("adds a pre-tool hook with its timing, and lists it under Before tools", () => {
+    const { onChange } = mount({ hooks: [] });
+    fireEvent.change(screen.getByRole("combobox", { name: "Run the hook before or after the tool" }), { target: { value: "pre" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "Tool to run a hook before" }), { target: { value: "bash" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "Command to run before the tool" }), { target: { value: "exit 2" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add hook" }));
+    expect(onChange).toHaveBeenCalledWith([{ tool: "bash", command: "exit 2", when: "pre" }]);
+  });
+
+  it("removes a pre-tool hook with its own label", () => {
+    const pre: UserHook[] = [{ tool: "bash", command: "exit 2", when: "pre" }];
+    const { onChange } = mount({ hooks: pre });
+    expect(screen.getByText(/Before bash/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Remove hook before bash" }));
+    expect(onChange).toHaveBeenCalledWith([]);
+  });
+
   it("shows a sync error with a retry action", () => {
     const onRetry = vi.fn();
     mount({ syncError: "Could not apply the hooks.", onRetry });

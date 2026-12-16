@@ -5,7 +5,7 @@ export type CliApprovalMode = Exclude<ApprovalMode, "guarded">;
 export type PermissionRuleEffect = "allow" | "deny";
 export type PermissionRule = { effect: PermissionRuleEffect; rule: string };
 /** A post-tool hook: a shell command run in the workspace sandbox after a matching tool. */
-export type UserHook = { tool: string; command: string };
+export type UserHook = { tool: string; command: string; when?: "pre" | "post" };
 /** A post-edit diagnostics rule: a sandbox command run after an edit to a matching file. */
 export type DiagnosticRule = { extensions: string[]; command: string };
 export type DiagnosticsSettings = { enabled: boolean; rules: DiagnosticRule[] };
@@ -27,8 +27,8 @@ export const THINKING_ORBS = ["auto", "working", "searching", "solving", "listen
 export type ThinkingOrbStyle = (typeof THINKING_ORBS)[number];
 import type { UserInputRequest, UserInputResponse, UserInputAnswer } from "../../../../packages/glitter-harness/src/protocol";
 export type { UserInputRequest, UserInputResponse, UserInputAnswer };
-import type { BrowserControlInput, BrowserControlResult, BrowserFrame, BrowserState, BrowserStateEvent, BrowserViewport } from "../../../../packages/glitter-harness/src/browser-types";
-export type { BrowserControlInput, BrowserControlResult, BrowserFrame, BrowserState, BrowserStateEvent, BrowserViewport };
+import type { BrowserConsoleError, BrowserControlInput, BrowserControlResult, BrowserDiffImage, BrowserElementBox, BrowserElementInspection, BrowserFrame, BrowserImage, BrowserNetworkError, BrowserState, BrowserStateEvent, BrowserViewport, BrowserVisualBaseline, BrowserVisualDiff, BrowserVisualRegion } from "../../../../packages/glitter-harness/src/browser-types";
+export type { BrowserConsoleError, BrowserControlInput, BrowserControlResult, BrowserDiffImage, BrowserElementBox, BrowserElementInspection, BrowserFrame, BrowserImage, BrowserNetworkError, BrowserState, BrowserStateEvent, BrowserViewport, BrowserVisualBaseline, BrowserVisualDiff, BrowserVisualRegion };
 
 import type { ShortcutOverrides } from "./shortcuts";
 import type { StatusLineField } from "./statusLine";
@@ -298,6 +298,8 @@ export type InstalledPlugin = Omit<PluginAnalysis, "skills" | "commands" | "serv
   skills: string[];
   commands: string[];
   servers: string[];
+  /** Converted hooks installed now, as "tool (when)" labels. */
+  installedHooks: string[];
   serverDetails: PluginServerInfo[];
   notes: string[];
   folder: string;
@@ -355,7 +357,9 @@ export type ApprovalRequest = {
 export type ComposerImage = { mediaType: string; base64Data: string; name: string };
 /** One file from a native OS drop, inspected by the Rust shell. */
 export type DroppedFile = { path: string; name: string; isDir: boolean; size: number; mediaType?: string | null; base64Data?: string | null; error?: string | null };
-export type ContextRef = { id: string; kind: "file" | "folder"; path: string };
+export type ContextRef =
+  | { id: string; kind: "file" | "folder"; path: string }
+  | { id: string; kind: "element"; path: string; element: BrowserElementInspection };
 export type SessionConfig = { agentId?: AgentId; modelId?: string; providerId?: string; approvalMode?: ApprovalMode; effort?: ReasoningEffort; mode?: string; orchestrator?: OrchestratorConfig | null; /** This thread's output style name; "" (or absent on change) clears to the app-wide choice. */
   outputStyleId?: string | null };
 
@@ -619,8 +623,8 @@ export type WorktreeRemoval = { branch?: string | null; branchKept: boolean };
 export type GitBranch = { name: string; current: boolean; upstream?: string };
 /** The current branch's pull request as `gh` reports it. `unavailable` says why there can be none here. */
 export type PullRequest = { unavailable?: string; url?: string; number?: number; state?: string; checks?: "passing" | "failing" | "pending" | "none" };
-/** The side panel's views. Changes owns two detail states, `diff` and `graph` (History); `activity` is Overview. */
-export type DockTab = "changes" | "diff" | "files" | "activity" | "graph";
+/** The side panel's views. Changes owns detail states (`diff`, `graph`, `visual`); `activity` is Overview. */
+export type DockTab = "changes" | "diff" | "files" | "activity" | "graph" | "visual";
 /** One file as the read-only viewer shows it. `content` is absent when `skipped` says why. */
 export type WorkspaceFile = { path: string; content?: string; size: number; truncated: boolean; skipped?: string };
 export type SnapshotRestore = { snapshot: TurnSnapshot; conflicts: string[] };
@@ -838,6 +842,8 @@ export type Settings = {
   statusLineFields?: StatusLineField[];
   /** Optional sandboxed shell command whose first stdout line joins the composer's status line. */
   statusLineCommand?: string;
+  /** Which update feed this app follows. Absent means stable. */
+  updateChannel?: "stable" | "beta";
   /** Show the composer's dictation button where the webview can listen. Absent means shown when available. */
   dictationEnabled?: boolean;
   /** Model override for suggestions; absent means the cheapest catalog model. */
@@ -891,6 +897,7 @@ export const DEFAULT_SETTINGS: Settings = {
   suggestionsEnabled: false,
   statusLineFields: [],
   statusLineCommand: undefined,
+  updateChannel: "stable",
   dictationEnabled: true,
   suggestionsModelId: undefined,
   shortcutOverrides: {},
@@ -963,4 +970,193 @@ export type MemorySnapshot = {
   projectRoot?: string;
   projectTrusted: boolean;
   maxEntriesPerScope: number;
+};
+
+export type ContextCategoryId =
+  | "system_core"
+  | "memory"
+  | "skills"
+  | "mcp_catalog"
+  | "tools_builtin"
+  | "tools_mcp"
+  | "system_volatile"
+  | "conversation"
+  | "tool_outputs"
+  | "images";
+
+export type ContextCategory = {
+  id: ContextCategoryId;
+  label: string;
+  placement: "stable" | "volatile" | "history";
+  tokens: number;
+  share: number;
+};
+
+export type ContextCacheStatus = "warm" | "cold" | "shifted" | "unknown";
+
+export type ContextCacheHealth = {
+  status: ContextCacheStatus;
+  hitRate: number | null;
+  lastInputTokens?: number;
+  lastCacheReadTokens?: number;
+  lastCacheWriteTokens?: number;
+  shifts: string[];
+  projectedShift?: string;
+};
+
+export type ContextPinKind = "tool" | "assistant";
+
+export type ContextPinSummary = {
+  id: string;
+  kind: ContextPinKind;
+  label: string;
+  tool?: string;
+  callId?: string;
+  tokens: number;
+  truncated: boolean;
+  carriedOver: boolean;
+};
+
+export type ContextMessageEntry = {
+  index: number;
+  endIndex: number;
+  role: "user" | "assistant" | "tool";
+  label: string;
+  tokens: number;
+  pinId?: string;
+  pinned: boolean;
+  toolCount?: number;
+  isCompactionSummary?: boolean;
+};
+
+export type ContextHeavyItem = {
+  callId: string;
+  pinId: string;
+  tool: string;
+  label: string;
+  originalTokens: number;
+  effectiveTokens: number;
+  savedTokens: number;
+  rung: "full" | "head_tail" | "skeleton" | "evicted";
+  evicted: boolean;
+  pinned: boolean;
+  recoverable: boolean;
+  inCachedPrefix: boolean;
+  hasImages: boolean;
+  messageIndex: number;
+};
+
+export type ContextInspection = {
+  sessionId: string;
+  modelId?: string;
+  providerWire?: string;
+  windowTokens: number | null;
+  provisional: boolean;
+  inputBudget: number;
+  outputReserve: number;
+  estimatedTotal: number;
+  savedTokens: number;
+  utilization: number;
+  evictedCount: number;
+  pinnedCount: number;
+  pinnedTokens: number;
+  pinCapChars: number;
+  pinnedItems: ContextPinSummary[];
+  messages: ContextMessageEntry[];
+  canCompactSpan: boolean;
+  categories: ContextCategory[];
+  cache: ContextCacheHealth;
+  heavyItems: ContextHeavyItem[];
+};
+
+export type ArenaCandidateStatus = "pending" | "running" | "verifying" | "completed" | "failed" | "stopped" | "discarded";
+
+export type VerifyWorkspaceResult = {
+  ok: boolean;
+  exitCode: number;
+  timedOut: boolean;
+  durationMs: number;
+  output: string;
+};
+
+export type ArenaVerificationResult = VerifyWorkspaceResult;
+
+export type ArenaDiffStat = {
+  files: number;
+  added: number;
+  removed: number;
+};
+
+export type ArenaCandidate = {
+  id: string;
+  label: string;
+  modelId: string;
+  providerId?: string;
+  planNote?: string;
+  sessionId: string;
+  worktree: ThreadWorktree;
+  status: ArenaCandidateStatus;
+  startedAt: number;
+  finishedAt?: number;
+  durationMs?: number;
+  estimatedSpendUsd?: number;
+  spendPartial?: boolean;
+  diffStat?: ArenaDiffStat;
+  verification?: ArenaVerificationResult;
+  screenshot?: BrowserImage;
+  screenshotUrl?: string;
+  error?: string;
+  adopted?: boolean;
+};
+
+export type ArenaRace = {
+  id: string;
+  workspaceId: string;
+  workspacePath: string;
+  workspaceGrantId: string;
+  prompt: string;
+  sourcePlan?: string;
+  base: string;
+  verifyCommand: string;
+  spendCapUsd: number | null;
+  spendCapTripped: boolean;
+  status: "running" | "completed" | "stopped";
+  createdAt: number;
+  winnerId?: string;
+  candidates: ArenaCandidate[];
+};
+
+export type ArenaDraftCandidate = {
+  label: string;
+  modelId: string;
+  providerId?: string;
+  planNote: string;
+};
+
+export type ArenaDraft = {
+  prompt: string;
+  sourcePlan?: string;
+  base: string;
+  verifyCommand: string;
+  spendCapUsd: number | null;
+  candidates: ArenaDraftCandidate[];
+};
+
+export type ArenaLaunchInput = ArenaDraft;
+
+export type WorktreeCherryPickResult = {
+  path: string;
+  hunk: number | null;
+  alreadyApplied: boolean;
+  snapshot: GitSnapshot;
+};
+
+export type ArenaPickedHunk = {
+  key: string;
+  candidateId?: string;
+  candidateLabel?: string;
+  grantId: string;
+  path: string;
+  hunk: number | null;
+  appliedAt: number;
 };

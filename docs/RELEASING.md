@@ -10,10 +10,41 @@ here is optional for a public build.
 |---|---|---|
 | Apple Developer ID Application certificate | ❌ missing | An Apple Developer Program membership |
 | Notarisation credentials | ❌ missing | An App Store Connect API key or app-specific password for `notarytool` |
-| Update feed + signing key | ❌ missing | `tauri-plugin-updater` needs a `pubkey`, a JSON feed, and signed artifacts |
+| Update feed signing key | ✅ generated locally | `TAURI_SIGNING_PRIVATE_KEY` + `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` in the repository secrets (see below) |
 
 Until the first two rows are satisfied, Gatekeeper blocks first launch on any
 other Mac. Do **not** describe a build as production-ready while they are empty.
+The release workflow enforces this: a tag with a missing secret fails before it
+builds, and a bundle that is not signed with a Developer ID Application
+certificate fails before it uploads.
+
+### The updater signing key
+
+The key is **not** in this repository and must never be. It was generated once,
+outside the tree, with:
+
+```bash
+npx tauri signer generate -w <offline-path>/glitter-updater.key
+```
+
+The public half is committed in `apps/desktop/src-tauri/tauri.conf.json` →
+`plugins.updater.pubkey`. **Losing the private key or its password permanently
+breaks auto-updates for every installed copy**, because an artifact signed with
+a new key is rejected by the old public key. Keep two copies of the private key
+and its password in separate places (a password manager and an offline backup)
+before the first public release.
+
+| Secret | Value |
+|---|---|
+| `TAURI_SIGNING_PRIVATE_KEY` | the private key file's contents |
+| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | its password |
+
+`tauri build` signs the updater archive with `--app-version`, so the signature's
+trusted comment names the version it was built for. The app sets
+`requireSignedVersion`, which rejects a feed that pairs an inflated version with
+an older signed artifact. Sign updater artifacts by hand only with
+`npx tauri signer sign --app-version <version> <file>`, or that check will
+refuse them.
 
 ### Adding signing and notarisation
 
@@ -27,21 +58,12 @@ export APPLE_SIGNING_IDENTITY="Developer ID Application: …"
 export APPLE_ID / APPLE_PASSWORD / APPLE_TEAM_ID   # notarisation
 ```
 
-Then `tauri.conf.json` → `bundle.macOS.signingIdentity` and
-`notarize` must be enabled. `npm run build` produces a signed, notarised `.dmg`.
-
-### Adding the auto-updater
-
-1. `cargo add tauri-plugin-updater tauri-plugin-process` in `apps/desktop/src-tauri`,
-   and the matching `@tauri-apps/plugin-updater` for the renderer.
-2. Generate a keypair with `tauri signer generate`, publish the **public** key as
-   `plugins.updater.pubkey`, and keep the private key as a CI secret.
-3. Host `latest.json` over HTTPS with per-platform URLs and `signatures`.
-4. Publish only signed artifacts. Never ship an updater that cannot verify its
-   own payload.
-
-An updater is not a substitute for signing: without a Developer ID certificate there is no
-signature for the updater to chain to.
+`tauri.conf.json` keeps `bundle.macOS.signingIdentity: "-"` (ad-hoc) so a local
+`npm run build` still produces a runnable app. `APPLE_SIGNING_IDENTITY` replaces
+it for a release build; if it does not, the workflow's `codesign -dv` check fails
+the run instead of publishing an ad-hoc bundle. Notarisation is done by the
+workflow (`notarytool` + `stapler`), not by the bundler, so the stapled app is
+the app that ships in both the `.dmg` and the updater archive.
 
 ## 1. Version bump
 
@@ -72,13 +94,46 @@ explicit models, credentials and cost bounds when release evidence is available.
 
 ## 4. Package
 
+A public build is one tag. `release.yml` refuses to run without every secret in
+§0, so the only step a person takes is the bump, the commit and the tag:
+
 ```bash
-npm run build
+npm run check:versions
+git tag v0.2.0 && git push origin v0.2.0
 ```
+
+A tag with a prerelease suffix (`v0.2.0-beta.1`) publishes to the **beta** feed
+and is not marked latest; a plain version publishes to **stable**. The tag must
+equal `v` + the version in `tauri.conf.json`: the workflow refuses a mismatch,
+because the updater archive's signature names the version it was built for.
+
+The workflow, in order:
+
+1. `npm ci`, stage the Node sidecar, import the certificate into a throwaway
+   keychain.
+2. `npm run build:release`, which adds
+   `apps/desktop/src-tauri/tauri.release.conf.json` so the bundle also produces
+   the signed `.app.tar.gz` updater archive.
+3. `codesign --verify --deep --strict`, then refuse the run unless the dumped
+   signature names `Developer ID Application` and the hardened runtime.
+4. `node scripts/verify-macos-package.mjs`.
+5. Notarise and staple the `.app`, then rebuild the `.dmg` and the updater
+   archive **from the stapled app** so both carry the ticket. The archive is
+   re-signed with `--app-version`.
+6. `node scripts/release-manifest.mjs` writes `latest.json` and `SHA256SUMS.txt`
+   from the artifacts, refusing an unsigned or mis-targeted one.
+7. Create the draft release with the `.dmg`, the archive, its `.sig`, the
+   checksums and the feed; publish it; then upload `latest.json` to the rolling
+   `update-stable` or `update-beta` release the app reads.
+
+Locally, `npm run build` still produces an unsigned, ad-hoc app for checking UI
+work; it is not a release.
 
 | Host | Artifact | Verified by |
 |---|---|---|
 | macOS | `.app` / `.dmg` | `node scripts/verify-macos-package.mjs` (CI runs this) |
+| macOS | `Glitter.app.tar.gz` + `.sig` | signature checked by the app before install |
+| macOS | `latest.json` + `SHA256SUMS.txt` | `tests/release-manifest.test.mjs` |
 
 Run the delegated approval and thread lifecycle smoke check against a macOS bundle:
 
@@ -138,18 +193,38 @@ These cannot be automated in CI and must be signed off by a person:
 
 ## 6. Publish and roll back
 
-Rollback is **restore the previous artifact**, because there is no downgrade path
-in the updater:
+Publishing is automatic once the tag's job is green (§4). Rollback is
+**restore the previous artifact**, because the updater only moves forward:
 
-1. Pull the previous release artifact from the store/archive.
-2. Replace the feed entry so `latest.json` points at it, and revoke the bad
-   build's signature so it cannot be reinstalled.
-3. Users on the bad build must be told to reinstall manually — the updater only
-   moves forward.
-4. Post the incident in `CHANGELOG.md` under the offending version.
+1. Pull the previous release's `latest.json` from its versioned release (every
+   release keeps its own copy, so the feed a build was shipped with is
+   recoverable).
+2. Upload it back over the rolling feed with
+   `gh release upload update-stable latest.json --clobber`, so no user is
+   offered the bad build again.
+3. Delete or unpublish the bad release so its `.dmg` and updater archive cannot
+   be downloaded.
+4. Users already on the bad build must reinstall manually — there is no
+   downgrade path.
+5. Post the incident in `CHANGELOG.md` under the offending version.
 
-Because rollback is manual and destructive to user state, prefer shipping behind
-a staged rollout once the updater exists.
+Because rollback is manual and destructive to user state, ship behind a staged
+rollout once more than one build is in the wild: the updater always asks before
+installing, so a feed mistake reaches only people who press **Install now**
+during the window before step 2.
+
+### What the app does with the feed
+
+Settings → About → Updates shows the running version and the channel. Checking
+asks the native side, which reads only the feed constant for that channel
+(`apps/desktop/src-tauri/src/update.rs`); the renderer cannot name a URL. A found
+release is described, and nothing is downloaded until **Install now**. The app
+verifies the signature, installs in place and then says **Restart Glitter**;
+it never restarts for you. Progress and failures arrive as `update:progress` and
+`update:state` events, and a failed install leaves the current app untouched.
+
+The app never polls and never checks at launch: a check is a request the person
+makes, so installing Glitter does not add a network call nobody asked for.
 
 For recovery and safe diagnostic collection, see [Operating Glitter](OPERATIONS.md).
 

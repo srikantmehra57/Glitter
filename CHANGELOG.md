@@ -15,6 +15,58 @@ superseded, including the retired Muse and ACP integrations.
 
 ### Added
 
+- **Cross-candidate hunk cherry-pick & merge.** Browse Arena race candidates
+  directly inside the **Changes** panel via the inline **Arena candidates**
+  switcher (`Local`, `#1`..`#N`, **Adopt all**, **Scorecard**) or via
+  **Cherry-pick** on a Worktree Arena card, and selectively apply individual
+  diff hunks or whole files across candidates into the local workspace via
+  hardened native `git apply --check` / `git apply` (`git_worktree_cherry_pick`),
+  confining paths, ignoring repository hooks and filter drivers, detecting
+  already-applied patches, and refusing conflicting hunks without altering local
+  files.
+
+- **Parallel worktree race & verifiable scorecard.** Launch 2–3 models (or
+  competing approach notes against a single model/plan) from the composer,
+  `/race`, the Command Palette, or **Race models…** on a plan review card.
+  Each candidate runs inside its own derived Git worktree with an exclusive
+  native single-writer lease under an optional shared USD spend cap and offline
+  sandboxed verification command (`verifyWorkspace`). A ranked **Worktree Arena**
+  scorecard compares verification pass/fail and redacted output, diff churn,
+  duration, estimated spend, and optional before/after browser snapshots, with
+  one-click actions to inspect in Changes, open a side-by-side split pane,
+  re-verify, adopt into the local workspace, or discard losing worktrees along
+  with their unmerged `glitter/` branches.
+
+- **Automatic before/after visual regression diffs.** When the in-app **Browser**
+  has an active page, UI-editing turns automatically capture a pre-edit
+  viewport baseline and error watermark, inject new console/network errors back
+  to the agent mid-turn, and compute a local lossless pixel/region diff on turn
+  completion (zero external services, capped at 10 MB / 8000 px). Use the
+  **Compare visual diff** toolbar button in **Browser** or the **Visual check**
+  banner in **Changes** to scrub an interactive before/after slider, view
+  side-by-side splits or pixel heatmaps, inspect new runtime errors, and send
+  regressions directly into the next composer turn.
+
+- **Click-to-Code (`@element` Inspector).** Toggle the crosshair picker in the
+  **Browser** pane and click any rendered element to inspect its selector,
+  sanitized DOM snippet, computed styles, React/component hint, and recent
+  console/network errors, attaching an `@element` chip and cropped viewport
+  image to the composer with sensitive password/payment fields masked.
+
+- **Context pins across compaction and targeted span compaction.** Pin key
+  tool outputs or assistant turns inside **Context X-Ray** so auto-trimming,
+  `/compact`, and forks keep them verbatim under bounded safety caps, or choose
+  an earlier `From` / `Through` message range with **Compact span** to
+  collapse just that historical slice inline while leaving newer messages untouched.
+
+- **Context X-Ray and surgical eviction.** Click **Inspect** in the composer's
+  context popover, run `/context`, or use the Command Palette to inspect the
+  next request's exact token attribution (system & rules, memory, skills, MCP
+  catalog, tool schemas, conversation, tool outputs, and images), diagnose why
+  the prompt cache warmed or shifted, and non-destructively evict or restore
+  individual heavy tool outputs (or all recoverable outputs at once) without
+  altering the saved transcript.
+
 - **Split view.** Choose Open beside in a thread's menu, or ⌥-click it, to
   watch a second thread next to the one you're in. The other pane shows its
   thread live and flags when it needs your approval or answer; click it to
@@ -275,6 +327,19 @@ superseded, including the retired Muse and ACP integrations.
   Settings → General, each thread's menu gains **Open in <editor>**, which
   opens that thread's own folder — its worktree checkout when it has one —
   rather than the workspace. It sits beside Open in Finder.
+- **Glitter updates itself.** Settings → About shows the running version, and
+  its **Updates** group lets you follow **Stable** or **Beta**. **Check now**
+  reads the feed for that channel; a newer release is described, and nothing
+  downloads until you press **Install now**. The download is verified against a
+  signing key that ships with the app, so a tampered or unsigned build is
+  refused, and the app never restarts on its own: it says **Restart Glitter**
+  once the new version is in place. A failure leaves the copy you have
+  untouched.
+- **Releases are one tagged commit.** A `v*` tag builds, signs, notarizes and
+  staples the Mac app on a clean runner, publishes the disk image and the signed
+  updater archive with SHA-256 checksums, and points the update feed for that
+  channel at the new build. The job refuses to start without the signing
+  secrets, so an unsigned build can never be published by accident.
 - **Local state stops growing without bound.** Oversized tool output still
   spills to an artifact file, but its directory now prunes to a fixed file and
   byte cap. The security-audit log bounds every line, an MCP server that

@@ -8,6 +8,16 @@ import type { ApprovalMode } from "./permission/policy.js";
 import type { OrchestratorPlan } from "./orchestrator/handoffs.js";
 import type { OrchestratorSettings, RouteRecord } from "./orchestrator/types.js";
 import { checklistItem, checklistRows } from "./checklist.js";
+import {
+  MAX_CONTEXT_EVICTIONS,
+  MAX_CONTEXT_PINS,
+  MAX_EVICTION_ID_CHARS,
+  MAX_PIN_CHARS,
+  MAX_PIN_ID_CHARS,
+  MAX_TOTAL_PIN_CHARS,
+  safePrefixEnd,
+  type ContextPin,
+} from "./context.js";
 import type { ChatMessage, ContentPart, ToolCall } from "./wire.js";
 import { TRANSCRIPT_PAGE_MAX, TRANSCRIPT_PAGE_SIZE } from "../protocol.js";
 
@@ -64,7 +74,7 @@ function cleanForkMessage(message: ChatMessage): ChatMessage {
  * steers and tool pairing stay correct. The source must be a settled manual
  * thread.
  */
-const FORK_KEEP = new Set<Record_["type"]>(["message", "item", "compaction", "route", "workspaceRestores", "steer", "steerSettled", "question", "questionSettled", "leadMessage", "leadReset", "builderStart", "builderMessage", "builderEnd"]);
+const FORK_KEEP = new Set<Record_["type"]>(["message", "item", "compaction", "contextEviction", "contextPin", "route", "workspaceRestores", "steer", "steerSettled", "question", "questionSettled", "leadMessage", "leadReset", "builderStart", "builderMessage", "builderEnd"]);
 function cleanForkRecord(record: Record_): Record_ {
   if (record.type === "message") return { ...record, message: cleanForkMessage(record.message) };
   if (record.type === "leadMessage" || record.type === "builderMessage") return { ...record, message: cleanForkMessage(record.message) };
@@ -171,6 +181,10 @@ type Record_ =
   | { type: "builderEnd"; planId: string }
   /** The model history was compacted: from here on it starts over from these messages. The transcript items stay. */
   | { type: "compaction"; version?: number; messages: ChatMessage[] }
+  /** Tool call ids collapsed in the model's request view without altering the saved transcript. */
+  | { type: "contextEviction"; callIds: string[] }
+  /** Pinned tool outputs or assistant turns preserved across trimming and compaction. */
+  | { type: "contextPin"; pins: ContextPin[] }
   /**
    * Enough to reconcile an interruption. A later record for the same turn or
    * call replaces the earlier one. This is not a second transcript.
@@ -823,7 +837,7 @@ export class SessionStore {
   }
 
   /** Messages for the model and items for the transcript. A torn last line (a crash mid-write) is skipped. */
-  async read(sessionId: string, options?: { maxBytes?: number; requirePresent?: boolean }): Promise<{ messages: ChatMessage[]; items: Array<Record<string, unknown>>; workspaceRestoreIds?: string[]; steering?: PendingSteer[]; question?: PendingQuestion; delegation?: DelegationPolicy; routes?: Array<{ turnId: string; route: RouteRecord }>; leadMessages?: ChatMessage[]; builder?: BuilderSessionRecord; damaged?: { lines: number; tornTail: boolean }; checkpoint: { turn?: TurnCheckpoint; approvals: ApprovalCheckpoint[] } }> {
+  async read(sessionId: string, options?: { maxBytes?: number; requirePresent?: boolean }): Promise<{ messages: ChatMessage[]; items: Array<Record<string, unknown>>; workspaceRestoreIds?: string[]; evictedToolIds?: string[]; pinnedContext?: ContextPin[]; steering?: PendingSteer[]; question?: PendingQuestion; delegation?: DelegationPolicy; routes?: Array<{ turnId: string; route: RouteRecord }>; leadMessages?: ChatMessage[]; builder?: BuilderSessionRecord; damaged?: { lines: number; tornTail: boolean }; checkpoint: { turn?: TurnCheckpoint; approvals: ApprovalCheckpoint[] } }> {
     const path = this.file(sessionId);
     if (await this.isDeleted(sessionId)) {
       if (options?.requirePresent) throw new Error("This thread's saved conversation has been deleted.");
@@ -837,6 +851,8 @@ export class SessionStore {
     let delegation: DelegationPolicy | undefined;
     const messages: ChatMessage[] = [];
     const workspaceRestoreIds = new Set<string>();
+    let evictedToolIds: string[] = [];
+    let pinnedContext: ContextPin[] = [];
     const leadMessages: ChatMessage[] = [];
     let builder: BuilderSessionRecord | undefined;
     const builderObservations = new Map<string, StoredBuilderObservation>();
@@ -868,7 +884,57 @@ export class SessionStore {
         // A newer schema is reported, not silently applied or dropped: the full
         // pre-compaction history stays, and the reader says an entry was skipped.
         if (record.version !== undefined && record.version !== COMPACTION_RECORD_VERSION) unreadable += 1;
-        else messages.splice(0, messages.length, ...record.messages);
+        else {
+          messages.splice(0, messages.length, ...record.messages);
+          evictedToolIds = [];
+        }
+      }
+      else if (record.type === "contextEviction" && Array.isArray(record.callIds)) {
+        const cleaned = new Set<string>();
+        for (const id of record.callIds) {
+          if (typeof id !== "string") continue;
+          const trimmed = id.trim();
+          if (!trimmed || trimmed.length > MAX_EVICTION_ID_CHARS || /[\u0000-\u001f\u007f]/.test(trimmed)) continue;
+          cleaned.add(trimmed);
+          if (cleaned.size >= MAX_CONTEXT_EVICTIONS) break;
+        }
+        evictedToolIds = [...cleaned];
+      }
+      else if (record.type === "contextPin" && Array.isArray(record.pins)) {
+        const seen = new Set<string>();
+        const cleaned: ContextPin[] = [];
+        let totalChars = 0;
+        for (const raw of record.pins) {
+          if (!raw || typeof raw !== "object") continue;
+          const id = typeof raw.id === "string" ? raw.id.trim() : "";
+          if (!id || id.length > MAX_PIN_ID_CHARS || /[\u0000-\u001f\u007f]/.test(id) || seen.has(id)) continue;
+          if (raw.kind !== "tool" && raw.kind !== "assistant") continue;
+          if (typeof raw.content !== "string") continue;
+          const content = raw.content.length <= MAX_PIN_CHARS
+            ? raw.content
+            : `${raw.content.slice(0, safePrefixEnd(raw.content, MAX_PIN_CHARS - 64))}\n… [Pinned excerpt truncated at 32,000 chars]`;
+          if (totalChars + content.length > MAX_TOTAL_PIN_CHARS) continue;
+          const rawLabel = typeof raw.label === "string" ? raw.label.replace(/\s+/g, " ").trim() : "";
+          const label = (rawLabel ? rawLabel.slice(0, safePrefixEnd(rawLabel, 120)) : "") || (raw.kind === "tool" ? "Pinned tool" : "Pinned assistant note");
+          const tokens = typeof raw.tokens === "number" && Number.isFinite(raw.tokens) && raw.tokens >= 0
+            ? Math.floor(raw.tokens)
+            : Math.ceil(content.length / 4);
+          seen.add(id);
+          totalChars += content.length;
+          cleaned.push({
+            id,
+            kind: raw.kind,
+            label,
+            ...(raw.kind === "tool" && typeof raw.tool === "string" && raw.tool.trim() ? { tool: raw.tool.trim() } : {}),
+            ...(raw.kind === "tool" && typeof raw.callId === "string" && raw.callId.trim() ? { callId: raw.callId.trim() } : {}),
+            content,
+            tokens,
+            ...(raw.truncated === true || raw.content.length > MAX_PIN_CHARS ? { truncated: true } : {}),
+            ...(typeof raw.carriedOver === "boolean" ? { carriedOver: raw.carriedOver } : {}),
+          });
+          if (cleaned.length >= MAX_CONTEXT_PINS) break;
+        }
+        pinnedContext = cleaned;
       }
       else if (record.type === "leadMessage" && record.message) leadMessages.push(record.message);
       else if (record.type === "leadReset") leadMessages.length = 0;
@@ -950,7 +1016,7 @@ export class SessionStore {
       stamp(builder.messages);
       if (builderObservations.size) builder.observations = [...builderObservations.values()];
     }
-    return { messages, items: [...items.values()], ...(workspaceRestoreIds.size ? { workspaceRestoreIds: [...workspaceRestoreIds] } : {}), ...(unreadable || tornTail ? { damaged: { lines: unreadable, tornTail } } : {}), checkpoint: { ...(turn ? { turn } : {}), approvals: [...approvals.values()] }, ...(steering.size ? { steering: [...steering.values()] } : {}), ...(question ? { question } : {}), ...(delegation ? { delegation } : {}), ...(routes.length ? { routes } : {}), ...(leadMessages.length ? { leadMessages } : {}), ...(builder ? { builder } : {}) };
+    return { messages, items: [...items.values()], ...(workspaceRestoreIds.size ? { workspaceRestoreIds: [...workspaceRestoreIds] } : {}), ...(evictedToolIds.length ? { evictedToolIds } : {}), ...(pinnedContext.length ? { pinnedContext } : {}), ...(unreadable || tornTail ? { damaged: { lines: unreadable, tornTail } } : {}), checkpoint: { ...(turn ? { turn } : {}), approvals: [...approvals.values()] }, ...(steering.size ? { steering: [...steering.values()] } : {}), ...(question ? { question } : {}), ...(delegation ? { delegation } : {}), ...(routes.length ? { routes } : {}), ...(leadMessages.length ? { leadMessages } : {}), ...(builder ? { builder } : {}) };
   }
 
   /**

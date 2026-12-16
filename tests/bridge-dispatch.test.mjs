@@ -63,6 +63,10 @@ export class HarnessHost {
   decideApproval(options) { return { decided: options.approvalId, choice: options.choiceId }; }
   async respondUserInput() { return { status: 'accepted' }; }
   async compactSession(options) { return { status: 'compacting', via: 'harness', sessionId: options.sessionId }; }
+  async compactSpan(options) { return { status: 'compacting', via: 'harness', sessionId: options.sessionId, startIndex: options.startIndex, endIndex: options.endIndex, instructions: options.instructions }; }
+  async inspectContext(options) { return { sessionId: options.sessionId, windowTokens: 200000, provisional: false, inputBudget: 180000, outputReserve: 20000, estimatedTotal: 1000, savedTokens: 0, utilization: 0.005, evictedCount: 0, pinnedCount: 0, pinnedTokens: 0, pinCapChars: 80000, pinnedItems: [], messages: [], canCompactSpan: false, categories: [], cache: { status: 'unknown', hitRate: null, shifts: [] }, heavyItems: [] }; }
+  async setContextEvictions(options) { return { sessionId: options.sessionId, windowTokens: 200000, provisional: false, inputBudget: 180000, outputReserve: 20000, estimatedTotal: 900, savedTokens: 100, utilization: 0.0045, evictedCount: options.callIds.length, pinnedCount: 0, pinnedTokens: 0, pinCapChars: 80000, pinnedItems: [], messages: [], canCompactSpan: false, categories: [], cache: { status: 'unknown', hitRate: null, shifts: [] }, heavyItems: [], callIds: options.callIds }; }
+  async setContextPins(options) { return { sessionId: options.sessionId, windowTokens: 200000, provisional: false, inputBudget: 180000, outputReserve: 20000, estimatedTotal: 1000, savedTokens: 0, utilization: 0.005, evictedCount: 0, pinnedCount: options.pinIds.length, pinnedTokens: 400, pinCapChars: 80000, pinnedItems: [], messages: [], canCompactSpan: false, categories: [], cache: { status: 'unknown', hitRate: null, shifts: [] }, heavyItems: [], pinIds: options.pinIds }; }
   async setOrchestrator(options) { return { status: 'accepted', via: 'harness', orchestrator: options.orchestrator }; }
   async setModel(options) { return { model: options.modelId }; }
   async setOption(sessionId, option, value) { return { option, value }; }
@@ -72,6 +76,7 @@ export class HarnessHost {
   setWorkingStyle(style) { return { applied: true, leanLoop: style.leanLoop !== false, outputStyles: Array.isArray(style.outputStyles) ? style.outputStyles.length : 0, outputStyleId: typeof style.outputStyleId === "string" ? style.outputStyleId : null }; }
   setDiagnostics(settings) { return { ...settings, rules: settings.rules.filter((rule) => Array.isArray(rule.extensions) && typeof rule.command === 'string') }; }
   async runStatusCommand(options) { return { ok: true, text: 'branch-ok', options }; }
+  async runVerifyCommand(options) { return { ok: true, exitCode: 0, timedOut: false, durationMs: 12, output: '3 passed', options }; }
   async memoryList(options) { return { op: 'list', options }; }
   async memorySave(options) { return { op: 'save', options }; }
   async memoryDelete(options) { return { op: 'delete', options }; }
@@ -688,5 +693,52 @@ test('statusLineRun routes workspaceRoot, command, and timeoutMs to the host', a
       text: 'branch-ok',
       options: { workspaceRoot: '/repo', command: 'git rev-parse --short HEAD', timeoutMs: 1200 },
     });
+  });
+});
+
+test('verifyWorkspace routes workspaceRoot, command, and timeoutMs to the host', async () => {
+  await withBridge(async (bridge) => {
+    const res = await bridge.request('verifyWorkspace', {
+      workspaceRoot: '/worktree-a',
+      command: 'npm test',
+      timeoutMs: 30_000,
+    });
+    assert.equal(res.ok, true);
+    assert.deepEqual(res.result, {
+      ok: true,
+      exitCode: 0,
+      timedOut: false,
+      durationMs: 12,
+      output: '3 passed',
+      options: { workspaceRoot: '/worktree-a', command: 'npm test', timeoutMs: 30_000 },
+    });
+  });
+});
+
+test('inspectContext and setContextEvictions route sessionId and callIds to the host', async () => {
+  await withBridge(async (bridge) => {
+    const inspected = await bridge.request('inspectContext', { sessionId: 'h-xray-1' });
+    assert.equal(inspected.ok, true);
+    assert.equal(inspected.result.sessionId, 'h-xray-1');
+
+    const updated = await bridge.request('setContextEvictions', { sessionId: 'h-xray-1', callIds: ['call-1', 42, 'call-2'] });
+    assert.equal(updated.ok, true);
+    assert.equal(updated.result.sessionId, 'h-xray-1');
+    assert.deepEqual(updated.result.callIds, ['call-1', 'call-2']);
+    assert.equal(updated.result.evictedCount, 2);
+  });
+});
+
+test('setContextPins and compactSpan route pinIds and span boundaries to the host', async () => {
+  await withBridge(async (bridge) => {
+    const pinned = await bridge.request('setContextPins', { sessionId: 'h-xray-2', pinIds: ['tool:call-1', 99, 'msg:abc'] });
+    assert.equal(pinned.ok, true);
+    assert.equal(pinned.result.sessionId, 'h-xray-2');
+    assert.deepEqual(pinned.result.pinIds, ['tool:call-1', 'msg:abc']);
+    assert.equal(pinned.result.pinnedCount, 2);
+
+    const compacted = await bridge.request('compactSpan', { sessionId: 'h-xray-2', startIndex: 0, endIndex: 3, instructions: 'Keep file paths' });
+    assert.equal(compacted.ok, true);
+    assert.deepEqual(compacted.result, { status: 'compacting', via: 'harness', sessionId: 'h-xray-2', startIndex: 0, endIndex: 3, instructions: 'Keep file paths' });
   });
 });

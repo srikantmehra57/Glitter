@@ -126,12 +126,16 @@ export function OverviewPanel() {
       if (!collected.has(`file:${path}`)) collected.set(`file:${path}`, { key: `file:${path}`, kind: "file", name: fileName(path), path, origin });
     };
     for (const item of thread?.items ?? []) {
-      for (const ref of item.refs ?? []) addFile(ref.path, "Attached");
+      for (const ref of item.refs ?? []) {
+        if (ref.kind !== "element") addFile(ref.path, "Attached");
+      }
       for (const [index, image] of (item.images ?? []).entries()) collected.set(`image:${item.itemId}:${index}`, { key: `image:${item.itemId}:${index}`, kind: "image", name: image.name, src: `data:${image.mediaType};base64,${image.base64Data}` });
       const artifact = item.presentation?.artifactPath?.trim();
       if (artifact) addFile(artifact, "Output");
     }
-    for (const ref of s.contextRefs) addFile(ref.path, "Attached");
+    for (const ref of s.contextRefs) {
+      if (ref.kind !== "element") addFile(ref.path, "Attached");
+    }
     for (const [index, image] of s.images.entries()) collected.set(`image:draft:${index}`, { key: `image:draft:${index}`, kind: "image", name: image.name, src: `data:${image.mediaType};base64,${image.base64Data}` });
     return [...collected.values()];
   }, [thread?.items, s.contextRefs, s.images]);

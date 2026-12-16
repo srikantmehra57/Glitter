@@ -528,6 +528,9 @@ pub struct PluginAnalysis {
     /// Each agent's file, relative to the plugin root, in `agents` order.
     #[serde(skip)]
     pub agent_files: Vec<String>,
+    /// What converting this plugin's hooks could not carry, for the preview.
+    #[serde(skip)]
+    pub hook_notes: Vec<String>,
 }
 
 impl PluginAnalysis {
@@ -901,6 +904,22 @@ pub fn analyze_plugin(root: &Path, entry: Option<&Value>, fallback_name: &str, i
             Some(Value::String(_)) | Some(Value::Array(_)) => true,
             _ => false,
         });
+    // Claude Code command hooks for PreToolUse/PostToolUse convert into
+    // Glitter hooks at install time (D4.17, closing D3.2's residual). The
+    // preview names what did not convert; the converted commands themselves
+    // carry absolute paths under the installed source root and are written
+    // only by `apply`, which re-reads the hooks document from that tree and
+    // stamps ownership with the plugin id.
+    let mut hook_documents: Vec<Value> = sources.iter().filter_map(|value| value.get("hooks").filter(|value| value.is_object()).cloned()).collect();
+    if is_plain_file(&root.join("hooks/hooks.json")) {
+        if let Some(document) = read_json(&root.join("hooks/hooks.json"))? {
+            hook_documents.push(document);
+        }
+    }
+    for document in &hook_documents {
+        let (_, conversion_notes) = crate::hook_convert::convert_hooks(document, "", Path::new(install_root));
+        analysis.hook_notes.extend(conversion_notes);
+    }
     analysis.lsp = is_plain_file(&root.join(".lsp.json")) || sources.iter().any(|value| value.get("lspServers").is_some());
     analysis.icon = [text_field(interface, "logo"), text_field(interface, "composerIcon")]
         .into_iter()
@@ -1355,6 +1374,10 @@ struct PluginRecord {
     commands: Vec<String>,
     #[serde(default)]
     servers: Vec<InstalledServer>,
+    /// The hooks this plugin converted at install, exactly as written, so
+    /// withdrawal takes back only what it installed (D4.17).
+    #[serde(default)]
+    hooks: Vec<crate::hook_convert::ConvertedHook>,
     #[serde(default)]
     icon: Option<String>,
 }
@@ -1367,6 +1390,8 @@ pub struct InstallOutcome {
     pub commands: Vec<String>,
     pub servers: Vec<String>,
     pub agents: Vec<String>,
+    /// Converted hooks installed, as "tool (when)" labels.
+    pub hooks: Vec<String>,
     pub problems: Vec<String>,
 }
 
@@ -1400,6 +1425,9 @@ pub struct InstalledPlugin {
     pub server_details: Vec<ServerInfo>,
     pub agents: Vec<String>,
     pub hooks: bool,
+    /// Converted hooks installed now, as "tool (when)" labels (D4.17).
+    #[serde(default)]
+    pub installed_hooks: Vec<String>,
     pub lsp: bool,
     pub notes: Vec<String>,
     pub folder: String,
@@ -1585,6 +1613,7 @@ fn apply(home: &Path, record: &mut PluginRecord, analysis: &PluginAnalysis, sour
     record.skills.clear();
     record.commands.clear();
     record.servers.clear();
+    record.hooks.clear();
     let selected = record.selected.clone();
     let wanted = |name: &str| selected.as_ref().is_none_or(|selected| selected.iter().any(|item| item == name));
     for skill in &analysis.skills {
@@ -1669,11 +1698,101 @@ fn apply(home: &Path, record: &mut PluginRecord, analysis: &PluginAnalysis, sour
             Err(problem) => outcome.problems.push(problem),
         }
     }
+    // Hooks (D4.17): re-read the Claude Code hooks documents from the
+    // installed tree — never the preview — convert them with absolute paths
+    // under that tree, and stamp them with this plugin's id.
+    let mut hook_documents: Vec<Value> = Vec::new();
+    if let Some(manifest) = read_json(&source.join(".claude-plugin/plugin.json")).ok().flatten()
+        .and_then(|value| value.get("hooks").filter(|value| value.is_object()).cloned())
+    {
+        hook_documents.push(manifest);
+    }
+    if is_plain_file(&source.join("hooks/hooks.json")) {
+        if let Ok(Some(document)) = read_json(&source.join("hooks/hooks.json")) {
+            hook_documents.push(document);
+        }
+    }
+    let mut converted: Vec<crate::hook_convert::ConvertedHook> = Vec::new();
+    for document in &hook_documents {
+        let (mut hooks, conversion_notes) = crate::hook_convert::convert_hooks(document, &record.id, source);
+        outcome.problems.extend(conversion_notes);
+        converted.append(&mut hooks);
+    }
+    if !converted.is_empty() {
+        match write_plugin_hooks(home, &record.id, &converted) {
+            Ok(()) => {
+                record.hooks = converted;
+                outcome.hooks = record.hooks.iter().map(|hook| format!("{} ({})", hook.tool, hook.when)).collect();
+            }
+            Err(problem) => outcome.problems.push(problem),
+        }
+    }
     outcome
 }
 
 fn agents_root(home: &Path) -> PathBuf {
     join(home, &AGENTS_DIR)
+}
+
+/// Claude Code plugin hooks (D4.17): converted command hooks live, owned by
+/// the installing plugin, in one shared file the harness reads beside the
+/// user's own hooks. Turning a plugin off takes exactly its recorded
+/// entries back out; an entry the user edited since install is kept, like
+/// a server the user changed.
+const PLUGIN_HOOKS_FILE: &str = "plugin-hooks.json";
+
+fn plugin_hooks_path(home: &Path) -> PathBuf {
+    home.join(".glitter").join(PLUGIN_HOOKS_FILE)
+}
+
+fn read_plugin_hooks(home: &Path) -> Vec<Value> {
+    let Some(text) = read_text(&plugin_hooks_path(home), crate::hook_convert::MAX_HOOKS_BYTES * 4) else { return Vec::new() };
+    serde_json::from_str::<Value>(&text).ok().and_then(|value| value.as_array().cloned()).unwrap_or_default()
+}
+
+fn write_plugin_hooks(home: &Path, id: &str, hooks: &[crate::hook_convert::ConvertedHook]) -> Result<(), String> {
+    let mut entries: Vec<Value> = read_plugin_hooks(home).into_iter().filter(|entry| entry.get("plugin").and_then(Value::as_str) != Some(id)).collect();
+    for hook in hooks {
+        entries.push(serde_json::to_value(hook).map_err(|error| error.to_string())?);
+    }
+    let file = plugin_hooks_path(home);
+    if let Some(parent) = file.parent() {
+        fs::create_dir_all(parent).map_err(|error| format!("Could not create {}: {error}", parent.display()))?;
+    }
+    let staging = file.with_extension(format!("{}.tmp", uuid::Uuid::new_v4().simple()));
+    let text = serde_json::to_string_pretty(&Value::Array(entries)).map_err(|error| error.to_string())?;
+    fs::write(&staging, text).map_err(|error| format!("Could not write {}: {error}", file.display()))?;
+    fs::rename(&staging, &file).map_err(|error| format!("Could not install the hooks: {error}"))?;
+    Ok(())
+}
+
+fn withdraw_plugin_hooks(home: &Path, id: &str, owned: &[crate::hook_convert::ConvertedHook]) -> Vec<String> {
+    let owned_values: Vec<Value> = owned.iter().map(|hook| serde_json::to_value(hook).unwrap_or(Value::Null)).collect();
+    let entries = read_plugin_hooks(home);
+    let kept_count = entries.iter().filter(|entry| entry.get("plugin").and_then(Value::as_str) == Some(id) && !owned_values.contains(entry)).count();
+    let remaining: Vec<Value> = entries.into_iter().filter(|entry| {
+        entry.get("plugin").and_then(Value::as_str) != Some(id) || !owned_values.contains(entry)
+    }).collect();
+    let file = plugin_hooks_path(home);
+    let mut problems = Vec::new();
+    if kept_count > 0 {
+        let plural = kept_count != 1;
+        problems.push(format!("{} hook{} in {} {} changed after installing, so {} kept.", kept_count, if plural { "s" } else { "" }, file.display(), if plural { "were" } else { "was" }, if plural { "they were" } else { "it was" }));
+    }
+    let write = (|| -> Result<(), String> {
+        if let Some(parent) = file.parent() {
+            fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+        let staging = file.with_extension(format!("{}.tmp", uuid::Uuid::new_v4().simple()));
+        let text = serde_json::to_string_pretty(&Value::Array(remaining)).map_err(|error| error.to_string())?;
+        fs::write(&staging, text).map_err(|error| error.to_string())?;
+        fs::rename(&staging, &file).map_err(|error| error.to_string())?;
+        Ok(())
+    })();
+    if let Err(problem) = write {
+        problems.push(format!("Could not remove the plugin's hooks from {}: {problem}", file.display()));
+    }
+    problems
 }
 
 /// Copy a plugin's agent files into its own folder under `~/.glitter/agents`,
@@ -1750,9 +1869,11 @@ fn withdraw(home: &Path, record: &mut PluginRecord) -> Vec<String> {
             Err(problem) => problems.push(problem),
         }
     }
+    problems.extend(withdraw_plugin_hooks(home, &record.id, &record.hooks));
     record.skills.clear();
     record.commands.clear();
     record.servers.clear();
+    record.hooks.clear();
     problems
 }
 
@@ -1827,6 +1948,7 @@ pub fn install(home: &Path, token: &str, selected: Option<Vec<String>>) -> Resul
             skills: Vec::new(),
             commands: Vec::new(),
             servers: Vec::new(),
+            hooks: Vec::new(),
             icon: None,
         },
     };
@@ -1926,6 +2048,7 @@ fn installed_view(home: &Path, record: &PluginRecord) -> InstalledPlugin {
         server_details: analysis.servers.clone(),
         agents: analysis.agents.clone(),
         hooks: analysis.hooks,
+        installed_hooks: record.hooks.iter().map(|hook| format!("{} ({})", hook.tool, hook.when)).collect(),
         lsp: analysis.lsp,
         notes,
         folder: folder.to_string_lossy().into_owned(),
@@ -2251,7 +2374,7 @@ mod tests {
         write(root, "skills/nodesc/SKILL.md", "---\nname: nodesc\n---\nBody");
         write(root, "commands/ship.md", "---\ndescription: Ship it\nallowed-tools: Bash\n---\nRun the release.");
         write(root, "agents/helper.md", "---\nname: helper\n---\n");
-        write(root, "hooks/hooks.json", "{}");
+        write(root, "hooks/hooks.json", r#"{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"${CLAUDE_PLUGIN_ROOT}/bin/guard.sh"}]}],"PostToolUse":[{"matcher":"Edit","hooks":[{"type":"command","command":"npm run format"}]}]}"#);
         write(root, ".mcp.json", r#"{"mcpServers":{"docs":{"command":"${CLAUDE_PLUGIN_ROOT}/bin/docs","args":["--token","${DOCS_TOKEN}","--port","${PORT:-8080}"]},"remote":{"type":"http","url":"https://example.com/mcp"},"old":{"type":"sse","url":"https://example.com/sse"}}}"#);
     }
 
@@ -2363,7 +2486,15 @@ mod tests {
 
         let outcome = install(&home.0, &preview.token, None).unwrap();
         assert_eq!(outcome.skills, vec!["review"]);
-        assert!(outcome.commands.is_empty(), "the user's own ship skill is kept");
+        assert_eq!(outcome.hooks.len(), 2, "{outcome:?}");
+        let installed_hooks: Value = serde_json::from_str(&fs::read_to_string(home.0.join(".glitter/plugin-hooks.json")).unwrap()).unwrap();
+        let hook_entries = installed_hooks.as_array().unwrap();
+        assert_eq!(hook_entries.len(), 2);
+        let guard = hook_entries.iter().find(|entry| entry["when"] == "pre").expect("the pre hook");
+        assert_eq!(guard["tool"], "bash");
+        assert_eq!(guard["plugin"], "review-kit");
+        assert!(guard["command"].as_str().unwrap().ends_with("/bin/guard.sh"), "the plugin root is expanded: {}", guard["command"]);
+        assert!(hook_entries.iter().any(|entry| entry["tool"] == "edit_file" && entry["when"] == "post"));
         assert!(outcome.problems.iter().any(|problem| problem.contains("ship")));
         assert_eq!(outcome.servers, vec!["docs", "remote"]);
         let skill = home.0.join(".agents/skills/review");
@@ -2387,6 +2518,8 @@ mod tests {
         set_enabled(&home.0, "review-kit", false).unwrap();
         assert!(!skill.exists());
         assert!(!agent.exists(), "turning the plugin off takes its agents back");
+        let remaining_hooks: Value = serde_json::from_str(&fs::read_to_string(home.0.join(".glitter/plugin-hooks.json")).unwrap()).unwrap();
+        assert_eq!(remaining_hooks.as_array().unwrap().len(), 0, "turning the plugin off takes its hooks back");
         let config: Value = serde_json::from_str(&fs::read_to_string(home.0.join(".glitter/mcp.json")).unwrap()).unwrap();
         assert!(config["mcpServers"].get("docs").is_none());
         assert_eq!(config["mcpServers"]["mine"]["command"], "x");
@@ -2395,6 +2528,7 @@ mod tests {
         let back = set_enabled(&home.0, "review-kit", true).unwrap();
         assert_eq!(back.skills, vec!["review"]);
         assert_eq!(back.agents, vec!["helper"]);
+        assert_eq!(back.hooks.len(), 2, "turning it back on reinstalls its hooks");
         assert!(skill.join("SKILL.md").is_file() && agent.is_file());
 
         // A server the user edited after install is kept on removal.
@@ -2406,6 +2540,8 @@ mod tests {
         assert!(!skill.exists());
         assert!(!home.0.join(".glitter/plugins/review-kit").exists());
         assert!(!home.0.join(".glitter/agents/review-kit").exists(), "removal takes the agents folder too");
+        let after_remove: Value = serde_json::from_str(&fs::read_to_string(home.0.join(".glitter/plugin-hooks.json")).unwrap()).unwrap();
+        assert_eq!(after_remove.as_array().unwrap().len(), 0, "removal takes the hooks too");
         let config: Value = serde_json::from_str(&fs::read_to_string(home.0.join(".glitter/mcp.json")).unwrap()).unwrap();
         assert!(config["mcpServers"].get("docs").is_none());
         assert_eq!(config["mcpServers"]["remote"]["url"], "https://changed.example/mcp");

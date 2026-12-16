@@ -18,6 +18,7 @@ const FEEDBACK_LIMIT = 4000;
  */
 export function PlanReviewCard({ request, disabled, closing = false, agentName = "Harness" }: { request: UserInputRequest; disabled: boolean; closing?: boolean; agentName?: string }) {
   const respond = useAppStore((state) => state.respondUserInput);
+  const openArena = useAppStore((state) => state.openArena);
   const [feedback, setFeedback] = useState("");
   const [copied, setCopied] = useState(false);
   const copyTimer = useRef<number | null>(null);
@@ -85,6 +86,7 @@ export function PlanReviewCard({ request, disabled, closing = false, agentName =
         <span className="grow" />
         <div className="approval-allow">
           <button type="button" className="secondary" disabled={locked || !feedback.trim()} onClick={() => send({ action: "clarify", text: feedback.trim() })}>Send feedback</button>
+          <button type="button" className="secondary" disabled={locked || !plan.trim()} title="Launch 2–3 models in isolated worktrees against this plan" onClick={() => openArena({ prompt: "Execute the approved plan below cleanly and verify every step.", sourcePlan: plan })}>Race models…</button>
           <button type="button" className="primary accent" disabled={locked} onClick={() => send({ action: "answer", answers: [{ questionId: question, selectedLabel: APPROVE }] })}>Approve and build</button>
         </div>
       </div>

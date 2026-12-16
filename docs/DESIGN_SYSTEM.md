@@ -784,7 +784,9 @@ offers a quiet **Continue** before Undo and Review. Undone wins over Ended early
 When a turn pauses for permission or plan sign-off, a single `role="alertdialog"`
 borderless tonal card sits inline in the transcript — softly warning-tinted for
 tool approvals or `--chat-fill` for plan review, with a recessed body, optional
-feedback textarea with `⌘↵` submission, and decline/allow actions in the footer.
+feedback textarea with `⌘↵` submission, and decline/allow actions in the footer
+(on plan review, **Race models…** sits beside **Approve and build** to open
+**Worktree Arena** pre-seeded with the proposed plan).
 
 When the agent asks one or more **Questions**, a compact OpenCode-style
 `role="alertdialog"` panel (`.question-card`) docks directly **above the
@@ -825,9 +827,26 @@ window, and the figure beside it is used/window and that share. When cache
 reads and writes add up to the used count, the bar splits into Prompt, Cached
 and Cache write, and the card shows the average cache hit rate. Estimated cost
 stays when the model has a price. Today lists the models used on this Mac
-today, each with its share of that total. Compact stays on a thread that can
-compact; once the window is filling (warning or full) **Hand off** sits beside
-it, each half of the card's last row, and says so in the card's advice. The selectors are one family of 28px borderless
+today, each with its share of that total. The last row always offers **Inspect**
+(opening **Context X-Ray**), **Compact** stays on a live thread that can compact,
+and once the window is filling (warning or full) **Hand off** sits beside it,
+sharing the row, and says so in the card's advice.
+
+**Context X-Ray** (`ContextXRayDialog.tsx`, opened from **Inspect**, `/context`,
+or the Command Palette) uses the borderless `--pop-bg` / `--pop-recessed` /
+`--pop-band` surface ladder to show the next request's per-category token
+breakdown (system & rules, memory, skills, MCP catalog, built-in and MCP tool
+schemas, volatile prompt, conversation, tool outputs, images), prompt-cache
+prefix health (`Warm`, `Cold`, `Prefix shifted`, `No calls yet`, concrete shift
+causes, and one-time rewrite projections), **Pinned across compaction** items
+(which survive trimming and `/compact` as verbatim carried-over context, with
+`Carried over` and `Truncated` badges and one-click **Unpin**), heavy tool
+outputs with **Pin** / **Unpin**, non-destructive **Evict** / **Restore**
+toggles, bulk **Evict recoverable** / **Restore all** actions, and **History
+spans & assistant pins** (`From` / `Through` span pickers and **Compact span**
+to fold an earlier conversation slice into an inline summary while preserving
+newer messages verbatim and pinning individual assistant turns). The selectors
+are one family of 28px borderless
 controls (`.picker-trigger`, and `.select-trigger` inside `.composer-foot`)
 that fill a capsule on hover; short 16px hairlines separate model, effort and
 permissions, as one separates attach and mention from them. The model control
@@ -884,6 +903,9 @@ draft dims and is read-only, the glyph breathes in the accent on
 the draft only if the draft is unchanged; the row then says **Enhanced — read
 it over, then send.** with **Restore original**. Nothing is sent for the user.
 A failure keeps the draft as it was and offers Retry in the warning tone.
+**Race models in worktrees** sits immediately before **Enhance prompt** whenever
+a workspace is open (active in `--accent-soft` / `--accent-text` while a race
+runs); `/race` and the Command Palette open the same **Worktree Arena** dialog.
 
 The transcript and the composer share `--composer-inset` and an 860px
 `--content-max` on `.thread-main`. The composer shows the Enter shortcut when
@@ -1077,7 +1099,7 @@ that what the agent may do and how a run behaves each have a name to look for.
 | 2 | Agent | Lean Loop; Spend cap per thread | Lean Loop · Run limits · Memory · Hooks · Diagnostics |
 | 2 | Extensions | Discover, Installed, Sources | (the extension's own detail) |
 | 3 | Usage | Tokens and estimated spend on this Mac | — |
-| 3 | About | Version, status, help and privacy | — |
+| 3 | About | Version, updates, status, help and privacy | — |
 
 A page from an earlier build that a saved preference still names opens the
 page that now holds its settings (`Models & providers`, `Providers`,
@@ -1322,10 +1344,17 @@ diagnostics, saving a connection and similar confirmations use the same toast.
   tokens.
 
 - **About**: a centred card with the Glitter mark, the version and one
-  sentence on what Glitter is; **Status** (the agent, and the command sandbox
-  with its platform); **Help** (**Copy diagnostics**, which copies redacted
-  diagnostics and says so, and **Open logs**); **Privacy** (where prompts and
-  code go, and that keys, threads, usage and logs stay on this Mac).
+  sentence on what Glitter is; **Updates** (the channel as a `Segmented` of
+  **Stable** and **Beta**, **Check now**, and the status line — *Not checked
+  yet*, *You are up to date* or the offered version; **Install now** appears
+  only once a release is offered, the status line follows it with *Downloading
+  42%…* and the size, and **Restart Glitter** only after it is installed; the
+  footer says nothing installs or restarts without a press, and release notes,
+  when the feed has them, sit in their own row); **Status** (the agent, and the
+  command sandbox with its platform); **Help** (**Copy diagnostics**, which
+  copies redacted diagnostics and says so, and **Open logs**); **Privacy**
+  (where prompts and code go, and that keys, threads, usage and logs stay on
+  this Mac).
 
 New-thread defaults read the model library when Models opens and never reuse
 or replace a conversation's model list. They show loading and errors, name a
@@ -1477,16 +1506,33 @@ Home and End move and choose) — with Expand and Close at its end. Tabs are
 quiet text; the chosen tab is a flat `--chat-fill-strong` tile in `--ink`.
 Changes carries its file count in the sans, which folds first below 320px. The
 header has no rule under it; a 40px toolbar row follows on the same surface.
-Diff and **History** (the Git graph) are detail states of Changes, never tabs:
+Diff, **History** (the Git graph) and **Visual diff** (before/after browser comparisons) are detail states of Changes, never tabs:
 the Changes tab stays chosen, their toolbar starts with **Back to changes**, and
 choosing the Changes tab also returns to the list. The panel content is a
-`tabpanel` named for the current view. There is no More views menu, Monitor or
+`tabpanel` named for the current view. When an automatic or manual visual
+diff is held for the active thread or workspace, Changes surfaces a flat,
+borderless `.visual-check-strip` banner above the file groups (tinted warning
+when regressions or new errors are detected) with **Compare**, **Send to
+agent**, and **Dismiss** controls. Opening **Visual diff** swaps the panel
+content to the comparison toolbar (**Slider**, **Split**, **Diff** segmented
+modes, **Reset visual baseline**, **Re-capture visual diff**), an interactive
+slider / side-by-side / pixel heatmap stage on `--console`, changed pixel
+regions, new console/network errors, and a bottom `.dock-foot` strip with
+**Send regressions to agent** (or **Send to agent**). There is no More views menu, Monitor or
 Environment view: what they repeated (branch, change counts, task status) lives
 once, in Changes and the title bar.
 
 **Changes toolbar.** The scope selector (All changes), then Stage all, Refresh
 and the icon-only **Git actions** menu: Commit and push, Pull, Push, Create pull
-request and History.
+request and History. When a Worktree Arena race is active for the current
+workspace, an inline **Arena candidates** strip (`.arena-dock-bar`) sits under
+the toolbar in Changes and Diff so the user can switch between **Local** and
+ranked candidates, adopt the active candidate whole (**Adopt all**), or reopen
+the **Scorecard** without adding extra tabs. In any worktree Changes or Diff
+view (All changes, Staged, Unstaged, or Branch), file rows and diff
+toolbars/hunk headers offer **Cherry-pick file** and per-hunk **Cherry-pick**
+(`Cherry-picked` once applied) actions to merge selective hunks from competing
+candidates into Local after clean `--check` validation.
 
 **Commit bar.** While there are changes, the foot of Changes is a quiet
 `--chat-fill-band` strip: the file count and +/- totals in the sans on the left, and
@@ -1595,10 +1641,20 @@ is hidden while Browser is open so it cannot offer a dead Thread action.
 
 The 44px header is the shared side-panel header: the globe, an engraved
 **Browser**, the current page title, an optional working
-spinner and Close. A borderless second navigation row has Back, Forward, Reload, a
+spinner and Close. A borderless second navigation row has Back, Forward, Reload,
+a borderless **Pick element to attach** crosshair toggle (`.browser-pick-btn`,
+tinted `--accent-soft` / `--accent-text` while active), a borderless
+**Compare visual diff** action (`.browser-visual-btn`, capturing a baseline
+screenshot on first press or opening **Visual diff** in the side panel once a
+diff is computed), a
 recessed `--chat-fill-recessed` address field and Go, with borderless warning-tinted notices when present. The page itself is a JPEG viewport inset by
 8px on `--console` with no inner border and `--r-lg` corners, like a sheet laid in a
-tray, fitted with `object-fit: contain`, at 5 fps only while visible. No
+tray, fitted with `object-fit: contain`, at 5 fps only while visible. Activating
+the crosshair shows a subtle bottom pill (`Click an element to attach to composer ·
+Esc to cancel`), tracks a borderless pointer reticle over the frame, inspects the
+target element on click (attaching its `@element` chip in `--accent-soft` and a
+tight viewport crop to the composer without replacing the live browser frame),
+and highlights the matched box briefly in `--accent`. No
 remote HTML, DOM or script enters the app renderer. Pointer coordinates account
 for letterboxing; a click focuses an invisible, labelled keyboard capture for
 text and special keys. Tab remains in Glitter rather than trapping keyboard
@@ -1609,7 +1665,7 @@ while the agent tests at that size.
 Empty and failure states name what happened and offer the next action. The
 empty pane shows setup instructions when no Chromium executable is available.
 A short footnote says that agent inspection shares page content and screenshots with
-the selected model provider. Frames are transient store state, never settings,
+the selected model provider. Frames and visual regression diffs are transient store state, never settings,
 thread history or session memory. Closing the header closes this thread's browser;
 hiding the panel stops only its stream and leaves agent work able to continue.
 
@@ -1664,6 +1720,20 @@ control (Worktree needs a Git repository), Cancel, and an ink **Start thread**
 with ⌘↵. The new thread is named, links back with **From**, and sends the brief
 as its first message. The backdrop closes the dialog only while there is no
 brief to lose.
+
+**Worktree Arena** (`ArenaDialog`, 760px, `.arena-dialog`) launches 2–3 models
+or competing plan notes against the same task prompt and base commit in derived
+Git worktrees, then compares them in a ranked scorecard. It opens from the
+Composer's **Race models in worktrees** action, `/race`, the Command Palette, or
+**Race models…** on a plan review card. The setup form sits on `--pop-bg` with
+borderless `--pop-recessed` fields and `--pop-subtle` candidate cards (model,
+label, optional competing approach note, base branch/commit, offline single-line
+verification command, and shared USD spend cap). Once launched, each card in
+the scorecard ranks candidates by verification pass state, cost, churn, and
+duration, displaying status and verification pills, scrollable `--pop-bg`
+verification output, diff counts, spend, and optional browser snapshot
+thumbnails alongside **Inspect**, **Cherry-pick**, **Compare split**, **Re-verify**, **Adopt to
+Local**, **Discard**, and **Discard losing worktrees** controls.
 
 ---
 

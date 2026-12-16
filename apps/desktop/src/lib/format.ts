@@ -1,4 +1,5 @@
-import type { Thread, TranscriptItem } from "./types";
+import { formatElementInspectionText } from "../../../../packages/glitter-harness/src/browser-inspect";
+import type { BrowserElementInspection, Thread, TranscriptItem } from "./types";
 
 export function uid(): string {
   return crypto.randomUUID();
@@ -229,10 +230,14 @@ export function summarizeArgs(toolName: string, args?: string): string {
   }
 }
 
-export function composePrompt(text: string, refs?: { path: string }[]): string {
-  const listed = (refs ?? []).map((ref) => `@${ref.path}`).filter(Boolean);
+export function composePrompt(text: string, refs?: Array<{ path: string; kind?: string; element?: BrowserElementInspection }>): string {
+  const listed = (refs ?? []).map((ref) => (
+    ref.kind === "element" && ref.element
+      ? formatElementInspectionText(ref.element)
+      : `@${ref.path}`
+  )).filter(Boolean);
   if (!listed.length) return text;
-  return text.trim() ? `${listed.join("\n")}\n\n${text}` : listed.join("\n");
+  return text.trim() ? `${listed.join("\n\n")}\n\n${text}` : listed.join("\n\n");
 }
 
 export function workspaceName(path: string): string {

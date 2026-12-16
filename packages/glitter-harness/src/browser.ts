@@ -1,20 +1,112 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
+import { chromium, type Browser, type BrowserContext, type ElementHandle, type Page } from "playwright-core";
 import { filterChildEnv } from "./isolation.js";
 import type { Subject } from "./harness/permission/grants.js";
 import type { Extension } from "./harness/registry.js";
 import type { ToolDefinition, ToolProduced } from "./harness/tools.js";
-import type { BrowserAction, BrowserControlInput, BrowserControlResult, BrowserEvent, BrowserFrame, BrowserImage, BrowserState, BrowserStateEvent, BrowserViewport } from "./browser-types.js";
-import { BROWSER_PROMPT, BROWSER_TOOL_SCHEMA, browserControlSubject, browserOrigin, browserResultProduced, browserViewKey, normalizeBrowserUrl, parseBrowserControl } from "./browser-tool.js";
+import type {
+  BrowserAction,
+  BrowserConsoleError,
+  BrowserControlInput,
+  BrowserControlResult,
+  BrowserDiffImage,
+  BrowserElementInspection,
+  BrowserEvent,
+  BrowserFrame,
+  BrowserImage,
+  BrowserNetworkError,
+  BrowserState,
+  BrowserStateEvent,
+  BrowserViewport,
+  BrowserVisualBaseline,
+  BrowserVisualDiff,
+  BrowserVisualRegion,
+} from "./browser-types.js";
+import {
+  SENSITIVE_FIELD_PATTERN,
+  computeInspectCrop,
+  formatElementInspectionText,
+  maskSensitiveText,
+  sanitizeElementInspection,
+  sanitizeNetworkUrl,
+} from "./browser-inspect.js";
+import {
+  MAX_VISUAL_EDGE,
+  MAX_VISUAL_IMAGE_BYTES,
+  formatPostEditBrowserErrors,
+  formatVisualDiffPrompt,
+  formatVisualDiffText,
+  isUiFilePath,
+  visualDiffHeadline,
+} from "./browser-visual-format.js";
+import { comparePngBuffers, decodePng, encodePng } from "./browser-visual.js";
+import { BROWSER_PROMPT, BROWSER_TOOL_SCHEMA, browserControlSubject, browserExtensionHooks, browserOrigin, browserResultProduced, browserViewKey, normalizeBrowserUrl, parseBrowserControl } from "./browser-tool.js";
 export { BROWSER_ACTIONS } from "./browser-types.js";
-export type { BrowserAction, BrowserControlInput, BrowserControlResult, BrowserEvent, BrowserFrame, BrowserImage, BrowserState, BrowserStateEvent, BrowserViewport } from "./browser-types.js";
+export type {
+  BrowserAction,
+  BrowserConsoleError,
+  BrowserControlInput,
+  BrowserControlResult,
+  BrowserDiffImage,
+  BrowserElementBox,
+  BrowserElementInspection,
+  BrowserEvent,
+  BrowserFrame,
+  BrowserImage,
+  BrowserNetworkError,
+  BrowserState,
+  BrowserStateEvent,
+  BrowserViewport,
+  BrowserVisualBaseline,
+  BrowserVisualDiff,
+  BrowserVisualRegion,
+} from "./browser-types.js";
+export {
+  computeInspectCrop,
+  elementDisplayLabel,
+  formatElementInspectionText,
+  isSensitiveFieldMeta,
+  maskSensitiveText,
+  sanitizeDomSnippet,
+  sanitizeElementInspection,
+  sanitizeNetworkUrl,
+} from "./browser-inspect.js";
+export {
+  MAX_VISUAL_EDGE,
+  MAX_VISUAL_IMAGE_BYTES,
+  formatPostEditBrowserErrors,
+  formatVisualDiffPrompt,
+  formatVisualDiffText,
+  isUiFilePath,
+  visualDiffHeadline,
+} from "./browser-visual-format.js";
+export { comparePngBuffers, decodePng, encodePng } from "./browser-visual.js";
 export { browserViewKey, normalizeBrowserUrl, parseBrowserControl } from "./browser-tool.js";
 
 /** One browser page per workspace, or per thread when a session is named. */
-type Emit = (event: BrowserEvent, payload: BrowserStateEvent | BrowserFrame) => void;
-type ConsoleEntry = { level: string; text: string; location?: string };
+type Emit = (event: BrowserEvent, payload: BrowserStateEvent | BrowserFrame | BrowserVisualDiff) => void;
+type ConsoleEntry = { seq: number; level: string; text: string; location?: string };
+type NetworkErrorEntry = BrowserNetworkError & { seq: number };
+type StoredVisualBaseline = {
+  id: string;
+  url: string;
+  title: string;
+  viewport: BrowserViewport;
+  capturedAt: string;
+  png: Buffer;
+  image: BrowserImage;
+  logSeq: number;
+  networkErrorSeq: number;
+};
+type TurnVisualState = {
+  turnId: string;
+  baseline: StoredVisualBaseline | null;
+  editedFiles: Set<string>;
+  reportedLogSeq: number;
+  reportedNetworkSeq: number;
+};
 type View = { root: string; sessionId?: string; key: string };
 type Session = {
   context: BrowserContext;
@@ -23,6 +115,12 @@ type Session = {
   viewport: BrowserViewport;
   fixedViewport?: boolean;
   logs: ConsoleEntry[];
+  logSeq: number;
+  networkErrors: NetworkErrorEntry[];
+  networkErrorSeq: number;
+  visualBaseline?: StoredVisualBaseline;
+  turnVisual?: TurnVisualState;
+  lastVisualDiff?: BrowserVisualDiff;
   streaming: boolean;
   stateSeq: number;
   frameSeq: number;
@@ -36,6 +134,7 @@ const DEFAULT_VIEWPORT: BrowserViewport = { width: 1100, height: 760 };
 const BROWSER_INSTALL = "Install Google Chrome or run \"npx playwright install chromium\", then restart Glitter.";
 const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
 const MAX_LOGS = 100;
+const MAX_NETWORK_ERRORS = 40;
 const MAX_SNAPSHOT_CHARS = 24_000;
 const MAX_RESULT_CHARS = 24_000;
 const NAV_TIMEOUT_MS = 20_000;
@@ -199,7 +298,7 @@ export class BrowserManager {
         return route.abort("blockedbyclient");
       });
       const page = await context.newPage();
-      const session: Session = { context, page, view, viewport: size, logs: [], streaming: false, stateSeq: 0, frameSeq: 0, closing: false };
+      const session: Session = { context, page, view, viewport: size, logs: [], logSeq: 0, networkErrors: [], networkErrorSeq: 0, streaming: false, stateSeq: 0, frameSeq: 0, closing: false };
       this.sessions.set(view.key, session);
       this.attachPage(view, session, page);
       return { session, created: true };
@@ -219,6 +318,23 @@ export class BrowserManager {
       this.log(session, { level: message.type(), text: message.text(), ...(location.url ? { location: `${location.url}:${location.lineNumber}:${location.columnNumber}` } : {}) });
     });
     page.on("pageerror", (error) => this.log(session, { level: "pageerror", text: error.message }));
+    page.on("requestfailed", (req) => {
+      this.networkError(session, {
+        method: req.method(),
+        url: sanitizeNetworkUrl(req.url()),
+        status: 0,
+        detail: req.failure()?.errorText || "Request failed",
+      });
+    });
+    page.on("response", (response) => {
+      if (response.status() < 400) return;
+      this.networkError(session, {
+        method: response.request().method(),
+        url: sanitizeNetworkUrl(response.url()),
+        status: response.status(),
+        detail: response.statusText() || `HTTP ${response.status()}`,
+      });
+    });
     page.on("crash", () => this.log(session, { level: "pageerror", text: "The page crashed." }));
     page.on("popup", (popup) => {
       this.log(session, { level: "info", text: "A popup was closed; this browser uses one tab." });
@@ -239,9 +355,18 @@ export class BrowserManager {
     });
   }
 
-  private log(session: Session, entry: ConsoleEntry) {
-    session.logs.push({ ...entry, text: entry.text.slice(0, 2_000) });
+  private log(session: Session, entry: Omit<ConsoleEntry, "seq">) {
+    const seq = ++session.logSeq;
+    session.logs.push({ ...entry, seq, text: entry.text.slice(0, 2_000) });
     if (session.logs.length > MAX_LOGS) session.logs.splice(0, session.logs.length - MAX_LOGS);
+  }
+
+  private networkError(session: Session, entry: BrowserNetworkError) {
+    const seq = ++session.networkErrorSeq;
+    session.networkErrors.push({ ...entry, seq });
+    if (session.networkErrors.length > MAX_NETWORK_ERRORS) {
+      session.networkErrors.splice(0, session.networkErrors.length - MAX_NETWORK_ERRORS);
+    }
   }
 
   private async closeSession(view: View, session: Session) {
@@ -356,10 +481,426 @@ export class BrowserManager {
     return this.withAbort(view, session, this.perform(view, session, request, reveal && created, reveal), signal);
   }
 
+  private async inspectElement(session: Session, request: BrowserControlInput): Promise<Omit<BrowserElementInspection, "consoleErrors" | "networkErrors"> | null> {
+    const rawHandle = request.x !== undefined && request.y !== undefined
+      ? await session.page.evaluateHandle(({ x, y }) => {
+        let el: Element | null = document.elementFromPoint(x, y);
+        while (el && el.shadowRoot) {
+          const deeper = el.shadowRoot.elementFromPoint(x, y);
+          if (!deeper || deeper === el) break;
+          el = deeper;
+        }
+        return el;
+      }, { x: request.x, y: request.y })
+      : await this.locate(session, request).elementHandle({ timeout: ACTION_TIMEOUT_MS });
+    const handle = (rawHandle?.asElement() ?? null) as ElementHandle<Element> | null;
+    if (!handle) {
+      if (rawHandle) await rawHandle.dispose().catch(() => {});
+      return null;
+    }
+    try {
+      return await handle.evaluate((target: Element, sensitivePatternSrc: string): Omit<BrowserElementInspection, "consoleErrors" | "networkErrors"> => {
+        const sensitiveRe = new RegExp(sensitivePatternSrc, "i");
+        const esc = (value: string) => typeof CSS !== "undefined" && typeof CSS.escape === "function"
+          ? CSS.escape(value)
+          : value.replace(/[^a-zA-Z0-9_-]/g, "\\$&");
+        const isSensitiveEl = (el: Element): boolean => {
+          if (el.hasAttribute("data-sensitive") || el.hasAttribute("data-mask") || el.hasAttribute("data-private")) return true;
+          const tag = el.tagName.toLowerCase();
+          if (tag === "input" && (el.getAttribute("type") || "").toLowerCase() === "password") return true;
+          for (const attr of ["name", "id", "autocomplete", "aria-label", "placeholder"]) {
+            const val = el.getAttribute(attr);
+            if (val && sensitiveRe.test(val)) return true;
+          }
+          return false;
+        };
+        const uniqueCount = (sel: string): number => {
+          try { return document.querySelectorAll(sel).length; } catch { return 0; }
+        };
+        const buildSelector = (el: Element): string => {
+          const testId = el.getAttribute("data-testid") || el.getAttribute("data-test-id");
+          if (testId) {
+            const sel = `[data-testid="${testId.replace(/"/g, '\\"')}"]`;
+            if (uniqueCount(sel) === 1) return sel;
+          }
+          if (el.id && uniqueCount(`#${esc(el.id)}`) === 1) return `#${esc(el.id)}`;
+          const parts: string[] = [];
+          let cur: Element | null = el;
+          for (let depth = 0; cur && cur.nodeType === 1 && depth < 4; depth += 1) {
+            const tag = cur.tagName.toLowerCase();
+            if (tag === "body" || tag === "html") {
+              parts.unshift(tag);
+              break;
+            }
+            if (cur.id && uniqueCount(`#${esc(cur.id)}`) === 1) {
+              parts.unshift(`#${esc(cur.id)}`);
+              break;
+            }
+            let seg = tag;
+            const classes = [...cur.classList]
+              .filter((cls) => cls && cls.length <= 32 && !/^(hover|focus|active|ng-|jsx-|css-|sc-)/.test(cls))
+              .slice(0, 2);
+            if (classes.length) seg += `.${classes.map(esc).join(".")}`;
+            const parent: HTMLElement | null = cur.parentElement;
+            if (parent) {
+              const sameTag = [...parent.children].filter((child) => child.tagName === cur!.tagName);
+              if (sameTag.length > 1) seg += `:nth-of-type(${sameTag.indexOf(cur) + 1})`;
+            }
+            parts.unshift(seg);
+            const joined = parts.join(" > ");
+            if (uniqueCount(joined) === 1) return joined;
+            cur = parent;
+          }
+          return parts.join(" > ") || el.tagName.toLowerCase();
+        };
+
+        const styleProps = [
+          "display", "position", "boxSizing", "width", "height", "margin", "padding",
+          "gap", "flexDirection", "alignItems", "justifyContent", "gridTemplateColumns",
+          "color", "backgroundColor", "fontFamily", "fontSize", "fontWeight", "lineHeight",
+          "borderRadius", "border", "opacity", "zIndex", "overflow",
+        ] as const;
+        const noiseDefaults = new Set(["none", "normal", "auto", "0px", "rgba(0, 0, 0, 0)", "static", "visible", "content-box", "row", "stretch", "1"]);
+        const computed = window.getComputedStyle(target);
+        const styles: Record<string, string> = {};
+        for (const prop of styleProps) {
+          const val = computed[prop];
+          if (typeof val !== "string" || !val || noiseDefaults.has(val)) continue;
+          if (prop === "border" && val.startsWith("0px ")) continue;
+          const kebab = prop.replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`);
+          styles[kebab] = val;
+        }
+
+        const skipTags = new Set(["script", "style", "noscript", "template"]);
+        const nodeCounter = { count: 0 };
+        const serializeNode = (node: Node, depth: number): string => {
+          if (nodeCounter.count >= 24) return "";
+          if (node.nodeType === 3) return (node.textContent || "").replace(/\s+/g, " ");
+          if (node.nodeType !== 1) return "";
+          const el = node as Element;
+          const tag = el.tagName.toLowerCase();
+          if (skipTags.has(tag)) return "";
+          nodeCounter.count += 1;
+          const sensitive = isSensitiveEl(el);
+          const attrs: string[] = [];
+          for (const attr of [...el.attributes]) {
+            const name = attr.name.toLowerCase();
+            if (name.startsWith("on") || name.startsWith("data-glitter-")) continue;
+            const val = (name === "value" && sensitive) ? "[masked]" : attr.value;
+            attrs.push(val === "" ? attr.name : `${attr.name}="${val.replace(/"/g, "&quot;").slice(0, 120)}"`);
+          }
+          if (tag === "input" && sensitive && !el.hasAttribute("value") && (el as HTMLInputElement).value) {
+            attrs.push('value="[masked]"');
+          }
+          const open = `<${tag}${attrs.length ? ` ${attrs.join(" ")}` : ""}>`;
+          if (["input", "img", "br", "hr", "meta", "link"].includes(tag)) return open;
+          if (sensitive && tag === "textarea") return `${open}${(el as HTMLTextAreaElement).value ? "[masked]" : ""}</${tag}>`;
+          if (depth >= 4) return `${open}…</${tag}>`;
+          const children = [...el.childNodes].map((child) => serializeNode(child, depth + 1)).filter(Boolean).join("");
+          return `${open}${children}</${tag}>`;
+        };
+
+        const findComponent = (el: Element): { componentHint?: string; sourceHint?: string } => {
+          const names: string[] = [];
+          let sourceHint: string | undefined;
+          const fiberKey = Object.keys(el).find((k) => k.startsWith("__reactFiber$") || k.startsWith("__reactInternalInstance$"));
+          if (fiberKey) {
+            let fiber = (el as unknown as Record<string, unknown>)[fiberKey] as {
+              type?: unknown;
+              _debugSource?: { fileName?: string; lineNumber?: number };
+              return?: unknown;
+            } | null | undefined;
+            for (let step = 0; fiber && step < 15 && names.length < 3; step += 1) {
+              const type = fiber.type as { displayName?: string; name?: string; render?: { displayName?: string; name?: string } } | string | undefined;
+              if (typeof type !== "string" && type) {
+                const name = type.displayName || type.name || type.render?.displayName || type.render?.name;
+                if (name && !/^(Fragment|Suspense|StrictMode|Provider|Consumer)$/.test(name) && !names.includes(name)) {
+                  names.unshift(name);
+                }
+              }
+              if (!sourceHint && fiber._debugSource?.fileName) {
+                sourceHint = fiber._debugSource.lineNumber
+                  ? `${fiber._debugSource.fileName}:${fiber._debugSource.lineNumber}`
+                  : fiber._debugSource.fileName;
+              }
+              fiber = fiber.return as typeof fiber;
+            }
+          }
+          const vueKey = Object.keys(el).find((k) => k === "__vueParentComponent");
+          if (!names.length && vueKey) {
+            const comp = (el as unknown as Record<string, unknown>)[vueKey] as { type?: { name?: string; __name?: string; __file?: string } } | undefined;
+            const vName = comp?.type?.name || comp?.type?.__name;
+            if (vName) names.push(vName);
+            if (!sourceHint && comp?.type?.__file) sourceHint = comp.type.__file;
+          }
+          const dataComponent = el.getAttribute("data-component");
+          if (!names.length && dataComponent) names.push(dataComponent);
+          const dataSource = el.getAttribute("data-source");
+          if (!sourceHint && dataSource) sourceHint = dataSource;
+          return {
+            ...(names.length ? { componentHint: names.join(" > ") } : {}),
+            ...(sourceHint ? { sourceHint } : {}),
+          };
+        };
+
+        const rect = target.getBoundingClientRect();
+        const targetSensitive = isSensitiveEl(target);
+        const rawText = targetSensitive
+          ? ((target as HTMLInputElement).value ? "[masked]" : "")
+          : (target.textContent || "").replace(/\s+/g, " ").trim();
+        const accessibleName = target.getAttribute("aria-label")
+          || target.getAttribute("alt")
+          || target.getAttribute("title")
+          || undefined;
+        const role = target.getAttribute("role") || undefined;
+        const { componentHint, sourceHint } = findComponent(target);
+        return {
+          url: window.location.href,
+          title: document.title,
+          tag: target.tagName.toLowerCase(),
+          selector: buildSelector(target),
+          ...(role ? { role } : {}),
+          ...(accessibleName ? { accessibleName } : {}),
+          ...(rawText ? { textPreview: rawText } : {}),
+          box: {
+            x: Math.round(rect.left),
+            y: Math.round(rect.top),
+            width: Math.round(rect.width),
+            height: Math.round(rect.height),
+          },
+          styles,
+          domSnippet: serializeNode(target, 0),
+          ...(componentHint ? { componentHint } : {}),
+          ...(sourceHint ? { sourceHint } : {}),
+        };
+      }, SENSITIVE_FIELD_PATTERN.source);
+    } finally {
+      await handle.dispose().catch(() => {});
+    }
+  }
+
+  private toPublicBaseline(session: Session, baseline: StoredVisualBaseline): BrowserVisualBaseline {
+    return {
+      id: baseline.id,
+      url: baseline.url,
+      title: baseline.title,
+      viewport: { ...baseline.viewport },
+      capturedAt: baseline.capturedAt,
+      consoleErrorCount: session.logs.filter((entry) => entry.level === "error" || entry.level === "pageerror").length,
+      networkErrorCount: session.networkErrors.length,
+    };
+  }
+
+  private async captureVisualImages(session: Session): Promise<{ png: Buffer; image: BrowserImage; url: string; title: string; viewport: BrowserViewport }> {
+    const viewport = { ...session.viewport };
+    if (viewport.width > MAX_VISUAL_EDGE || viewport.height > MAX_VISUAL_EDGE) {
+      throw new Error(`Viewport ${viewport.width}×${viewport.height} exceeds the ${MAX_VISUAL_EDGE}px visual diff limit.`);
+    }
+    const png = await session.page.screenshot({ type: "png", timeout: 4_000 });
+    const jpeg = await session.page.screenshot({ type: "jpeg", quality: 76, timeout: 4_000 });
+    if (jpeg.length > MAX_VISUAL_IMAGE_BYTES) {
+      throw new Error("Viewport screenshot exceeds the 10 MB visual diff limit. Resize the browser and retry.");
+    }
+    const title = maskSensitiveText((await session.page.title().catch(() => "")).replace(/\s+/g, " ").trim()).slice(0, 160);
+    const url = sanitizeNetworkUrl(session.page.url());
+    return {
+      png,
+      image: { type: "image", mediaType: "image/jpeg", data: jpeg.toString("base64") },
+      url,
+      title,
+      viewport,
+    };
+  }
+
+  private async captureStoredBaseline(session: Session): Promise<StoredVisualBaseline> {
+    const logSeq = session.logSeq;
+    const networkErrorSeq = session.networkErrorSeq;
+    const captured = await this.captureVisualImages(session);
+    return {
+      id: randomUUID(),
+      url: captured.url,
+      title: captured.title,
+      viewport: captured.viewport,
+      capturedAt: new Date().toISOString(),
+      png: captured.png,
+      image: captured.image,
+      logSeq,
+      networkErrorSeq,
+    };
+  }
+
+  private collectErrorsSince(
+    session: Session,
+    sinceLogSeq: number,
+    sinceNetworkSeq: number,
+  ): { consoleErrors: BrowserConsoleError[]; networkErrors: BrowserNetworkError[] } {
+    const consoleErrors: BrowserConsoleError[] = session.logs
+      .filter((entry) => entry.seq > sinceLogSeq && (entry.level === "error" || entry.level === "pageerror"))
+      .slice(-10)
+      .map((entry) => ({
+        level: String(entry.level || "error").slice(0, 24),
+        text: maskSensitiveText(entry.text.replace(/\s+/g, " ").trim()).slice(0, 240),
+        ...(entry.location ? { location: sanitizeNetworkUrl(entry.location) } : {}),
+      }));
+    const networkErrors: BrowserNetworkError[] = session.networkErrors
+      .filter((entry) => entry.seq > sinceNetworkSeq)
+      .slice(-10)
+      .map((entry) => ({
+        method: String(entry.method || "GET").slice(0, 16),
+        url: sanitizeNetworkUrl(entry.url),
+        status: Number.isFinite(entry.status) ? Math.max(0, Math.floor(entry.status)) : 0,
+        detail: maskSensitiveText(entry.detail.replace(/\s+/g, " ").trim()).slice(0, 160),
+      }));
+    return { consoleErrors, networkErrors };
+  }
+
+  private async computeAndEmitVisualDiff(
+    view: View,
+    session: Session,
+    baseline: StoredVisualBaseline,
+    options: { turnId?: string; editedFiles?: string[]; allowReloadFallback?: boolean } = {},
+  ): Promise<BrowserVisualDiff> {
+    let after = await this.captureVisualImages(session);
+    let diff = comparePngBuffers(baseline.png, after.png);
+    let errors = this.collectErrorsSince(session, baseline.logSeq, baseline.networkErrorSeq);
+
+    if (
+      options.allowReloadFallback
+      && diff.changedPixels === 0
+      && !diff.dimensionsChanged
+      && errors.consoleErrors.length === 0
+      && errors.networkErrors.length === 0
+      && /^https?:\/\//i.test(session.page.url())
+    ) {
+      await session.page.reload({ waitUntil: "domcontentloaded", timeout: 6_000 }).catch(() => {});
+      await session.page.waitForTimeout(250).catch(() => {});
+      if (!session.closing && !session.page.isClosed()) {
+        after = await this.captureVisualImages(session);
+        diff = comparePngBuffers(baseline.png, after.png);
+        errors = this.collectErrorsSince(session, baseline.logSeq, baseline.networkErrorSeq);
+      }
+    }
+
+    const hasRegression = errors.consoleErrors.length > 0
+      || errors.networkErrors.length > 0
+      || diff.dimensionsChanged
+      || diff.diffPercent >= 0.5;
+
+    const visualDiff: BrowserVisualDiff = {
+      id: randomUUID(),
+      ...scopeOf(view),
+      ...(options.turnId ? { turnId: options.turnId } : {}),
+      url: after.url,
+      beforeUrl: baseline.url,
+      title: after.title,
+      viewport: after.viewport,
+      beforeViewport: { ...baseline.viewport },
+      capturedAt: new Date().toISOString(),
+      beforeCapturedAt: baseline.capturedAt,
+      editedFiles: [...(options.editedFiles ?? [])],
+      width: diff.width,
+      height: diff.height,
+      dimensionsChanged: diff.dimensionsChanged,
+      totalPixels: diff.totalPixels,
+      changedPixels: diff.changedPixels,
+      diffPercent: diff.diffPercent,
+      changedRegions: diff.changedRegions,
+      newConsoleErrors: errors.consoleErrors,
+      newNetworkErrors: errors.networkErrors,
+      hasRegression,
+      beforeImage: baseline.image,
+      afterImage: after.image,
+      ...(diff.diffPng ? { diffImage: { type: "image", mediaType: "image/png", data: diff.diffPng.toString("base64") } } : {}),
+    };
+
+    session.lastVisualDiff = visualDiff;
+    this.emit("browserVisualDiff", visualDiff);
+    return visualDiff;
+  }
+
+  onTurnStart(root: string, sessionId: string | undefined, turnId: string): void {
+    const key = browserViewKey(root, sessionId);
+    const session = this.sessions.get(key);
+    if (!session || this.closing || session.closing || session.page.isClosed()) return;
+    if (!/^https?:\/\//i.test(session.page.url())) {
+      session.turnVisual = undefined;
+      return;
+    }
+    const tracker: TurnVisualState = {
+      turnId,
+      baseline: null,
+      editedFiles: new Set(),
+      reportedLogSeq: session.logSeq,
+      reportedNetworkSeq: session.networkErrorSeq,
+    };
+    session.turnVisual = tracker;
+    void this.enqueue(session.view, async () => {
+      if (this.closing || session.closing || session.page.isClosed() || session.turnVisual !== tracker) return;
+      const baseline = await this.captureStoredBaseline(session);
+      if (session.turnVisual === tracker) {
+        tracker.baseline = baseline;
+        tracker.reportedLogSeq = baseline.logSeq;
+        tracker.reportedNetworkSeq = baseline.networkErrorSeq;
+        session.visualBaseline = baseline;
+      }
+    }).catch(() => {});
+  }
+
+  recordUiEdit(root: string, sessionId: string | undefined, turnId: string, path: string): void {
+    const session = this.sessions.get(browserViewKey(root, sessionId));
+    if (!session || session.closing || !session.turnVisual || session.turnVisual.turnId !== turnId) return;
+    if (isUiFilePath(path)) session.turnVisual.editedFiles.add(path);
+  }
+
+  onTurnComplete(root: string, sessionId: string | undefined, turnId: string): void {
+    const session = this.sessions.get(browserViewKey(root, sessionId));
+    const tracker = session?.turnVisual;
+    if (!session || !tracker || tracker.turnId !== turnId) return;
+    if (tracker.editedFiles.size === 0) {
+      session.turnVisual = undefined;
+      return;
+    }
+    const editedFiles = [...tracker.editedFiles];
+    void this.enqueue(session.view, async () => {
+      try {
+        if (this.closing || session.closing || session.page.isClosed() || session.turnVisual !== tracker) return;
+        const baseline = tracker.baseline ?? session.visualBaseline;
+        if (!baseline) return;
+        await session.page.waitForTimeout(350).catch(() => {});
+        if (this.closing || session.closing || session.page.isClosed() || session.turnVisual !== tracker) return;
+        await this.computeAndEmitVisualDiff(session.view, session, baseline, {
+          turnId,
+          editedFiles,
+          allowReloadFallback: true,
+        });
+      } finally {
+        if (session.turnVisual === tracker) session.turnVisual = undefined;
+      }
+    }).catch(() => {});
+  }
+
+  postEditFeedback(root: string, sessionId: string | undefined, turnId: string, path: string): string {
+    if (!isUiFilePath(path)) return "";
+    const session = this.sessions.get(browserViewKey(root, sessionId));
+    const tracker = session?.turnVisual;
+    if (!session || session.closing || !tracker || tracker.turnId !== turnId) return "";
+    const { consoleErrors, networkErrors } = this.collectErrorsSince(
+      session,
+      tracker.reportedLogSeq,
+      tracker.reportedNetworkSeq,
+    );
+    tracker.reportedLogSeq = session.logSeq;
+    tracker.reportedNetworkSeq = session.networkErrorSeq;
+    return formatPostEditBrowserErrors(session.page.url(), consoleErrors, networkErrors);
+  }
+
   private async perform(view: View, session: Session, request: BrowserControlInput, reveal: boolean, agent = false): Promise<BrowserControlResult> {
     const action = request.action;
     let resultText = "";
     let image: BrowserImage | undefined;
+    let element: BrowserElementInspection | undefined;
+    let visualBaseline: BrowserVisualBaseline | undefined;
+    let visualDiff: BrowserVisualDiff | undefined;
     switch (action) {
       case "open":
       case "navigate": {
@@ -379,6 +920,100 @@ export class BrowserManager {
         image = { type: "image", mediaType: "image/jpeg", data: bytes.toString("base64") };
         this.emitFrame(view, session, image.data);
         resultText = `Screenshot captured from ${await session.page.title()} (${session.page.url()}). The image is attached to this tool result.`;
+        break;
+      }
+      case "inspect": {
+        const raw = await this.inspectElement(session, request);
+        if (!raw) throw new Error("No element was found at that location on the page.");
+        const consoleErrors = session.logs.filter((entry) => entry.level === "error" || entry.level === "pageerror");
+        element = sanitizeElementInspection({
+          ...raw,
+          consoleErrors,
+          networkErrors: session.networkErrors,
+        });
+        const crop = computeInspectCrop(element.box, session.viewport);
+        if (element.box.width > 0 && element.box.height > 0) {
+          await session.page.evaluate(({ box, label }) => {
+            document.querySelectorAll("[data-glitter-inspect-overlay]").forEach((node) => node.remove());
+            const overlay = document.createElement("div");
+            overlay.setAttribute("data-glitter-inspect-overlay", "1");
+            Object.assign(overlay.style, {
+              position: "fixed",
+              left: `${box.x}px`,
+              top: `${box.y}px`,
+              width: `${box.width}px`,
+              height: `${box.height}px`,
+              border: "2px solid #2563eb",
+              borderRadius: "4px",
+              background: "rgba(37, 99, 235, 0.12)",
+              pointerEvents: "none",
+              zIndex: "2147483647",
+              boxSizing: "border-box",
+            });
+            const badge = document.createElement("div");
+            badge.textContent = label;
+            Object.assign(badge.style, {
+              position: "absolute",
+              left: "0",
+              top: box.y >= 22 ? "-20px" : "2px",
+              padding: "1px 6px",
+              borderRadius: "4px",
+              background: "#2563eb",
+              color: "#ffffff",
+              font: "600 11px/16px ui-monospace, SFMono-Regular, monospace",
+              whiteSpace: "nowrap",
+              pointerEvents: "none",
+            });
+            overlay.appendChild(badge);
+            (document.body ?? document.documentElement)?.appendChild(overlay);
+          }, { box: element.box, label: element.selector.slice(0, 40) }).catch(() => {});
+        }
+        try {
+          const bytes = await session.page.screenshot({
+            type: "jpeg",
+            quality: 82,
+            ...(crop ? { clip: crop } : {}),
+            timeout: 10_000,
+          });
+          if (bytes.length <= MAX_IMAGE_BYTES) {
+            image = { type: "image", mediaType: "image/jpeg", data: bytes.toString("base64") };
+          }
+        } finally {
+          await session.page.evaluate(() => {
+            document.querySelectorAll("[data-glitter-inspect-overlay]").forEach((node) => node.remove());
+          }).catch(() => {});
+        }
+        resultText = formatElementInspectionText(element);
+        break;
+      }
+      case "visualBaseline": {
+        const baseline = await this.captureStoredBaseline(session);
+        session.visualBaseline = baseline;
+        if (session.turnVisual) {
+          session.turnVisual.baseline = baseline;
+          session.turnVisual.reportedLogSeq = baseline.logSeq;
+          session.turnVisual.reportedNetworkSeq = baseline.networkErrorSeq;
+        }
+        visualBaseline = this.toPublicBaseline(session, baseline);
+        resultText = `Visual baseline captured for ${visualBaseline.url} (${visualBaseline.viewport.width}×${visualBaseline.viewport.height}).`;
+        break;
+      }
+      case "visualDiff": {
+        const baseline = session.turnVisual?.baseline ?? session.visualBaseline;
+        if (!baseline) {
+          const captured = await this.captureStoredBaseline(session);
+          session.visualBaseline = captured;
+          visualBaseline = this.toPublicBaseline(session, captured);
+          resultText = `Visual baseline captured for ${visualBaseline.url} (${visualBaseline.viewport.width}×${visualBaseline.viewport.height}). Make UI edits and run visualDiff again to compare.`;
+          break;
+        }
+        visualDiff = await this.computeAndEmitVisualDiff(view, session, baseline, {
+          ...(session.turnVisual ? {
+            turnId: session.turnVisual.turnId,
+            editedFiles: [...session.turnVisual.editedFiles],
+          } : {}),
+        });
+        resultText = formatVisualDiffText(visualDiff);
         break;
       }
       case "click":
@@ -450,7 +1085,14 @@ export class BrowserManager {
         throw new Error(`Unsupported browser action: ${action}`);
     }
     const state = await this.publish(view, session, reveal);
-    return { state, text: resultText, ...(image ? { image } : {}) };
+    return {
+      state,
+      text: resultText,
+      ...(image ? { image } : {}),
+      ...(element ? { element } : {}),
+      ...(visualBaseline ? { visualBaseline } : {}),
+      ...(visualDiff ? { visualDiff } : {}),
+    };
   }
 
   async closeWorkspace(root: string) {
@@ -487,6 +1129,7 @@ export function browserExtension(browser: BrowserManager, visibleSessionId = (se
     id: "browser",
     tools: [(context) => context.delegationDepth > 0 && context.mode !== "build"
       ? undefined : browser.definition(context.workspaceRoot, visibleSessionId(context.sessionId))],
+    hooks: browserExtensionHooks(() => browser, visibleSessionId),
     prompt: [{
       placement: "stable",
       text: BROWSER_PROMPT,

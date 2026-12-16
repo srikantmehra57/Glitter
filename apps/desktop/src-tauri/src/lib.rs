@@ -20,12 +20,14 @@ mod deletions;
 mod dto;
 mod exec;
 mod framing;
+mod hook_convert;
 mod legacy;
 mod mcp_consent;
 mod plugins;
 mod process;
 mod snapshots;
 mod terminal;
+mod update;
 mod worktrees;
 
 static SECURITY_AUDIT: OnceLock<PathBuf> = OnceLock::new();
@@ -120,10 +122,14 @@ struct AppState {
     /// Interactive shells behind the terminal pane.
     terminals: Mutex<terminal::Terminals>,
     dropped_paths: Mutex<HashSet<PathBuf>>,
+    /// Derived worktree grant id -> active writer session id. Prevents concurrent writes inside one worktree.
+    writer_leases: Mutex<HashMap<String, String>>,
     /// SHA-256 pins for every spawned executable (the bundled runtime, Chromium).
     exec_pins: exec::ExecPins,
     /// Workspace trust and configuration-bound MCP startup permission.
     workspace_security: mcp_consent::WorkspaceSecurity,
+    /// One in-app update install at a time (D3.1).
+    updates: std::sync::Arc<update::Updates>,
 }
 
 impl AppState {
@@ -138,8 +144,10 @@ impl AppState {
             snapshots: Mutex::new(snapshots::Snapshots::default()),
             terminals: Mutex::new(terminal::Terminals::default()),
             dropped_paths: Mutex::new(HashSet::new()),
+            writer_leases: Mutex::new(HashMap::new()),
             exec_pins: exec::ExecPins::new(),
             workspace_security: mcp_consent::WorkspaceSecurity::default(),
+            updates: std::sync::Arc::new(update::Updates::default()),
         }
     }
 }
@@ -167,9 +175,17 @@ const BRIDGE_METHODS: &[&str] = &[
     "listProviderModels",
     "suggest",
     "statusLineRun",
+    "verifyWorkspace",
+    "checkForUpdate",
+    "installUpdate",
+    "relaunchApp",
     "startSession",
     "resumeSession",
     "compactSession",
+    "compactSpan",
+    "inspectContext",
+    "setContextEvictions",
+    "setContextPins",
     "closeSession",
     "deleteSession",
     "setSessionMetadata",
@@ -540,8 +556,11 @@ fn snoop_bridge_event(state: &AppState, value: &Value) {
         }
         "turnCompleted" | "turnError" => {
             let payload = value.get("payload").cloned().unwrap_or(Value::Null);
-            if let (Some(session_id), Ok(mut approvals)) = (payload.get("sessionId").and_then(Value::as_str), state.approvals.lock()) {
-                approvals.retain(|_, (owner, _)| owner != session_id);
+            if let Some(session_id) = payload.get("sessionId").and_then(Value::as_str) {
+                if let Ok(mut approvals) = state.approvals.lock() {
+                    approvals.retain(|_, (owner, _)| owner != session_id);
+                }
+                release_writer_lease_for_session(state, session_id);
             }
         }
         "hostStopping" | "hostExit" | "bridgeExit" | "connectionError" => {
@@ -549,8 +568,37 @@ fn snoop_bridge_event(state: &AppState, value: &Value) {
             if let Ok(mut approvals) = state.approvals.lock() {
                 approvals.clear();
             }
+            if let Ok(mut leases) = state.writer_leases.lock() {
+                leases.clear();
+            }
         }
         _ => {}
+    }
+}
+
+/// Acquire an exclusive single-writer lease for a derived worktree grant.
+/// Re-acquisition by the already-owning session (e.g. steer/queue) succeeds and returns `false`.
+fn acquire_writer_lease(state: &AppState, grant_id: &str, session_id: &str) -> Result<bool, String> {
+    let mut leases = state.writer_leases.lock().map_err(|err| err.to_string())?;
+    if let Some(holder) = leases.get(grant_id) {
+        if holder == session_id {
+            return Ok(false);
+        }
+        return Err("That worktree already has an active writer lease held by another session.".into());
+    }
+    leases.insert(grant_id.to_string(), session_id.to_string());
+    Ok(true)
+}
+
+fn release_writer_lease_for_session(state: &AppState, session_id: &str) {
+    if let Ok(mut leases) = state.writer_leases.lock() {
+        leases.retain(|_, owner| owner != session_id);
+    }
+}
+
+fn release_writer_lease_for_grant(state: &AppState, grant_id: &str) {
+    if let Ok(mut leases) = state.writer_leases.lock() {
+        leases.remove(grant_id);
     }
 }
 
@@ -559,6 +607,7 @@ fn snoop_bridge_event(state: &AppState, value: &Value) {
 /// lock across its check+insert, so a response racing revocation either lands
 /// first (and is dropped here) or sees the grant gone (and binds nothing).
 fn drop_grant_bindings(state: &AppState, grant_id: &str) -> Vec<String> {
+    release_writer_lease_for_grant(state, grant_id);
     let Ok(sessions) = state.sessions.lock() else {
         return Vec::new();
     };
@@ -1194,6 +1243,37 @@ async fn bridge_request<R: Runtime>(app: AppHandle<R>, id: String, method: Strin
     .await
 }
 
+/// Native update verbs. `checkForUpdate` answers whether a feed announced a
+/// newer build, `installUpdate` starts a background download-and-install and
+/// reports through events, and `relaunchApp` replaces the process.
+fn handle_update<R: Runtime>(state: &AppState, app: &AppHandle<R>, method: &str, params: &Value) -> Result<Value, String> {
+    if method == "relaunchApp" {
+        // Restarting is a consequence of an install, not a verb the webview may
+        // use to end the process whenever it likes.
+        if !state.updates.ready() {
+            return Err("There is no installed update to restart into.".into());
+        }
+        update::relaunch(app);
+    }
+    let channel = update::Channel::parse(params.get("channel").and_then(Value::as_str).unwrap_or(""))?;
+    // A check and an install both talk to the same feed; letting them overlap
+    // would only race the slot that guards the bundle.
+    if state.updates.busy() {
+        return Err("An update is already being installed.".into());
+    }
+    if method == "checkForUpdate" {
+        return Ok(match update::check(app, channel)? {
+            Some(info) => json!({ "available": true, "update": info }),
+            None => json!({ "available": false }),
+        });
+    }
+    if !state.updates.begin() {
+        return Err("An update is already being installed.".into());
+    }
+    update::install(app, channel, state.updates.clone());
+    Ok(json!({ "started": true }))
+}
+
 fn bridge_request_impl<R: Runtime>(state: &AppState, app: &AppHandle<R>, id: String, method: String, params: Value) -> Result<Value, String> {
     if !BRIDGE_METHODS.contains(&method.as_str()) {
         return Err(format!("Unsupported bridge method: {method}"));
@@ -1202,9 +1282,14 @@ fn bridge_request_impl<R: Runtime>(state: &AppState, app: &AppHandle<R>, id: Str
     // or bridge spawn, and forward only the canonical shape from here on.
     dto::validate_request_id(&id)?;
     let mut params = dto::validate_params(&method, &params)?;
+    // Updates are native-only: the renderer names a channel, and the feed, the
+    // download and the signature check never cross into the bridge (D3.1).
+    if matches!(method.as_str(), "checkForUpdate" | "installUpdate" | "relaunchApp") {
+        return handle_update(state, app, &method, &params);
+    }
     // Every Harness verb carries the keychain's provider keys; the renderer
-    // never sees them. Detection and browser control call no provider.
-    if !matches!(method.as_str(), "ping" | "detect" | "chatGptStatus" | "chatGptSignIn" | "chatGptCancel" | "chatGptSignOut" | "browserOpen" | "browserControl" | "browserClose") {
+    // never sees them. Detection, verification, and browser control call no provider.
+    if !matches!(method.as_str(), "ping" | "detect" | "verifyWorkspace" | "chatGptStatus" | "chatGptSignIn" | "chatGptCancel" | "chatGptSignOut" | "browserOpen" | "browserControl" | "browserClose") {
         inject_provider_keys(&mut params)?;
     }
     if matches!(method.as_str(), "startSession" | "resumeSession" | "sendTurn" | "harnessMcp" | "harnessMcpOAuthStart") {
@@ -1274,10 +1359,14 @@ fn bridge_request_impl<R: Runtime>(state: &AppState, app: &AppHandle<R>, id: Str
         object.insert("workspaceRoot".into(), Value::String(root.to_string_lossy().into_owned()));
         call_grant = Some(grant_id);
     }
-    if matches!(method.as_str(), "suggest" | "statusLineRun") {
-        // Suggestions and status-line commands are grant-scoped: the renderer names
-        // a grant, and only the canonical root is forwarded.
-        let what = if method == "suggest" { "suggestions" } else { "status commands" };
+    if matches!(method.as_str(), "suggest" | "statusLineRun" | "verifyWorkspace") {
+        // Suggestions, verification, and status-line commands are grant-scoped:
+        // the renderer names a grant, and only the canonical root is forwarded.
+        let what = match method.as_str() {
+            "suggest" => "suggestions",
+            "verifyWorkspace" => "verification",
+            _ => "status commands",
+        };
         let grant_id = params.get("grantId").and_then(Value::as_str).unwrap_or("").to_string();
         if grant_id.is_empty() {
             return Err(format!("A workspace grant is required for {what}."));
@@ -1347,7 +1436,7 @@ fn bridge_request_impl<R: Runtime>(state: &AppState, app: &AppHandle<R>, id: Str
     }
     if matches!(
         method.as_str(),
-        "compactSession" | "closeSession" | "sessionHistory" | "readChildSession" | "listSkills" | "harnessMcp" | "harnessMcpConfig" | "harnessMcpAddServer" | "harnessMcpRemoveServer" | "harnessMcpOAuthStart" | "sendTurn" | "steerTurn" | "unqueueTurn" | "cancelTurn" | "respondUserInput" | "setApprovalMode" | "setModel" | "setOrchestrator" | "setSessionOption"
+        "compactSession" | "compactSpan" | "inspectContext" | "setContextEvictions" | "setContextPins" | "closeSession" | "sessionHistory" | "readChildSession" | "listSkills" | "harnessMcp" | "harnessMcpConfig" | "harnessMcpAddServer" | "harnessMcpRemoveServer" | "harnessMcpOAuthStart" | "sendTurn" | "steerTurn" | "unqueueTurn" | "cancelTurn" | "respondUserInput" | "setApprovalMode" | "setModel" | "setOrchestrator" | "setSessionOption"
     ) {
         let session_id = params.get("sessionId").and_then(Value::as_str).unwrap_or("");
         require_session(state, session_id)?;
@@ -1361,6 +1450,7 @@ fn bridge_request_impl<R: Runtime>(state: &AppState, app: &AppHandle<R>, id: Str
     if tracked {
         track_pending(state, &id, &method, call_grant)?;
     }
+    let mut newly_leased_session: Option<String> = None;
     if method == "sendTurn" {
         let session = params.get("sessionId").and_then(Value::as_str).unwrap_or("").to_owned();
         let grant = require_session(state, &session)?;
@@ -1391,6 +1481,12 @@ fn bridge_request_impl<R: Runtime>(state: &AppState, app: &AppHandle<R>, id: Str
             if owner? != root { return Err("Workspace access changed during the initial scan.".into()); }
             result
         })?;
+        let is_derived_worktree = worktree_store_for(app, state, &grant)
+            .ok()
+            .is_some_and(|store| root.starts_with(&store));
+        if is_derived_worktree && acquire_writer_lease(state, &grant, &session)? {
+            newly_leased_session = Some(session);
+        }
     }
     if method == "stopHost" {
         let _write = git_write_lock();
@@ -1398,11 +1494,21 @@ fn bridge_request_impl<R: Runtime>(state: &AppState, app: &AppHandle<R>, id: Str
             snapshots.stop_request(&id);
         }
     }
+    let session_to_release = if matches!(method.as_str(), "closeSession" | "deleteSession") {
+        params.get("sessionId").and_then(Value::as_str).map(str::to_string)
+    } else {
+        None
+    };
     let sent = send_bridge_request(state, app, &id, &method, params);
     if sent.is_err() {
+        if let Some(session) = newly_leased_session.as_deref() {
+            release_writer_lease_for_session(state, session);
+        }
         if let Ok(mut snapshots) = state.snapshots.lock() {
             snapshots.failed_request(&id);
         }
+    } else if let Some(session) = session_to_release.as_deref() {
+        release_writer_lease_for_session(state, session);
     }
     // A call that never reached the bridge must not keep its id pinned as
     // in-flight: the renderer's retry with the same id has to work.
@@ -1746,6 +1852,15 @@ fn run_git_output(mut cmd: Command, args: &[&str]) -> Result<String, String> {
         return Err(format!("git {} failed: {}", args.join(" "), String::from_utf8_lossy(&output.stderr).trim()));
     }
     Ok(String::from_utf8_lossy(&output.stdout).to_string())
+}
+
+fn run_git_read_bytes(cwd: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    let mut cmd = read_git_command(cwd)?;
+    let output = cmd.args(args).output().map_err(|err| format!("git failed: {err}"))?;
+    if !output.status.success() {
+        return Err(format!("git {} failed: {}", args.join(" "), String::from_utf8_lossy(&output.stderr).trim()));
+    }
+    Ok(output.stdout)
 }
 
 /// Read-only `git` whose stdout is bounded: past `limit` bytes the process is
@@ -2538,6 +2653,15 @@ struct WorktreeHandoff {
     snapshot: GitSnapshot,
 }
 
+#[derive(Debug, Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct WorktreeCherryPick {
+    path: String,
+    hunk: Option<u32>,
+    already_applied: bool,
+    snapshot: GitSnapshot,
+}
+
 /// Apply a worktree's changes to the workspace folder it came from, as
 /// uncommitted edits. All or nothing: if any part does not apply to what is in
 /// the workspace now, nothing there changes. The worktree is left as it is.
@@ -2588,16 +2712,210 @@ fn git_worktree_handoff_inner(state: &AppState, store: &Path, grant_id: &str) ->
     })
 }
 
-/// Remove a worktree this app created, with its uncommitted files, and revoke
-/// its grant. Only grants rooted in the worktree store qualify, so this can
-/// never delete a folder the user opened. The branch survives when it holds
-/// commits no other ref has.
+/// Cherry-pick one file or a single hunk from an app-made worktree into its
+/// owning workspace folder as uncommitted edits. Uses `run_git_stdin_bytes`
+/// (hardened hooks/filters) and runs `--check` before modifying the workspace.
 #[tauri::command]
-async fn git_worktree_remove(app: AppHandle, grant_id: String) -> Result<WorktreeRemoval, String> {
+async fn git_worktree_cherry_pick(
+    app: AppHandle,
+    grant_id: String,
+    path: String,
+    hunk: Option<u32>,
+    scope: Option<String>,
+    base: Option<String>,
+) -> Result<WorktreeCherryPick, String> {
     blocking(move || {
         let state = app.state::<AppState>();
         let store = worktree_store_for(&app, &state, &grant_id)?;
-        let removed = git_worktree_remove_inner(&state, &store, &grant_id)?;
+        git_worktree_cherry_pick_inner(&state, &store, &grant_id, &path, hunk, scope.as_deref(), base.as_deref())
+    })
+    .await
+}
+
+fn confine_relative_destination(repo: &Path, rel: &str) -> Result<(), String> {
+    let canon_repo = repo.canonicalize().map_err(|_| "The workspace folder is no longer available.".to_string())?;
+    let mut cursor = repo.to_path_buf();
+    for component in Path::new(rel).components() {
+        cursor.push(component);
+        if cursor.symlink_metadata().is_ok() {
+            let canon = cursor.canonicalize().map_err(|_| "Cherry-picking through a broken symlink is not allowed.".to_string())?;
+            if !canon.starts_with(&canon_repo) {
+                return Err("Cherry-picking outside the workspace is not allowed.".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn worktree_branch_merge_base(dir: &Path, base: Option<&str>) -> Result<(String, String), String> {
+    let trimmed = base.unwrap_or("").trim();
+    if trimmed.is_empty() || trimmed.len() > 256 || trimmed.starts_with('-') || trimmed.contains(['\0', '\r', '\n']) {
+        return Err("Choose a valid base branch or commit (at most 256 characters).".into());
+    }
+    let base_ref = format!("{trimmed}^{{commit}}");
+    let base_oid = run_git_read(dir, &["rev-parse", "--verify", "--end-of-options", &base_ref])
+        .map_err(|_| "The base branch or commit was not found. Check its name and compare again.")?
+        .trim()
+        .to_string();
+    let head = run_git_read(dir, &["rev-parse", "--verify", "HEAD^{commit}"])
+        .map_err(|_| "Branch review needs a committed HEAD.")?
+        .trim()
+        .to_string();
+    let common = run_git_read(dir, &["merge-base", &base_oid, &head])
+        .map_err(|_| "The base and HEAD have no common ancestor.")?
+        .trim()
+        .to_string();
+    Ok((common, head))
+}
+
+fn git_worktree_cherry_pick_inner(
+    state: &AppState,
+    store: &Path,
+    grant_id: &str,
+    path: &str,
+    hunk: Option<u32>,
+    scope: Option<&str>,
+    base: Option<&str>,
+) -> Result<WorktreeCherryPick, String> {
+    let dir = grant_root(state, grant_id)?;
+    dir.parent().filter(|home| home.parent() == Some(store)).ok_or("That folder is not a worktree made by Glitter.")?;
+    let repo = worktree_origin(state, store, &dir)
+        .filter(|repo| repo.exists())
+        .ok_or("The workspace this worktree came from is not open. Re-open it, then try again.")?;
+    let rel = discard_path(&dir, path)?;
+    confine_relative_destination(&repo, &rel)?;
+    let scope_mode = match scope {
+        None | Some("all") => "all",
+        Some("staged") => "staged",
+        Some("unstaged") => "unstaged",
+        Some("branch") => "branch",
+        Some(_) => return Err("Switch to All changes, Staged, Unstaged, or Branch to cherry-pick changes.".into()),
+    };
+    let scoped = format!(":(literal){rel}");
+
+    let _write = git_write_lock();
+    record_workspace_mutation(&repo);
+
+    // Fail closed when the destination file in the workspace has unresolved merge conflicts.
+    if !run_git_read(&repo, &["diff", "--name-only", "--diff-filter=U", "--", scoped.as_str()])?
+        .trim()
+        .is_empty()
+    {
+        return Err(format!("{rel} has unresolved merge conflicts in the workspace. Resolve them before cherry-picking."));
+    }
+
+    let patch: Vec<u8> = match hunk {
+        None => {
+            let raw = match scope_mode {
+                "all" => worktrees::changes_for_path(&repo, &dir, &rel)?,
+                "staged" => Some(run_git_read_bytes(
+                    &dir,
+                    &["diff", "--binary", "--cached", "--no-color", "--no-ext-diff", "--no-textconv", "--full-index", "--no-renames", "-U3", "--src-prefix=a/", "--dst-prefix=b/", "--relative", "--", scoped.as_str()],
+                )?),
+                "unstaged" => {
+                    let wt = run_git_read_bytes(
+                        &dir,
+                        &["diff", "--binary", "--no-color", "--no-ext-diff", "--no-textconv", "--full-index", "--no-renames", "-U3", "--src-prefix=a/", "--dst-prefix=b/", "--relative", "--", scoped.as_str()],
+                    )?;
+                    if wt.iter().all(u8::is_ascii_whitespace) {
+                        worktrees::untracked_file_patch(&dir, &rel)?
+                    } else {
+                        Some(wt)
+                    }
+                }
+                "branch" => {
+                    let (common, head) = worktree_branch_merge_base(&dir, base)?;
+                    Some(run_git_read_bytes(
+                        &dir,
+                        &["diff", "--binary", "--no-color", "--no-ext-diff", "--no-textconv", "--full-index", "--no-renames", "-U3", "--src-prefix=a/", "--dst-prefix=b/", "--relative", &common, &head, "--", scoped.as_str()],
+                    )?)
+                }
+                _ => None,
+            };
+            let Some(bytes) = raw.filter(|bytes| !bytes.iter().all(u8::is_ascii_whitespace)) else {
+                return Err(format!("No changes found for {rel} to cherry-pick."));
+            };
+            bytes
+        }
+        Some(idx) => {
+            let diff_text = match scope_mode {
+                "all" => {
+                    let direct = if run_git_read(&dir, &["rev-parse", "--verify", "HEAD"]).is_ok() {
+                        run_git_read(&dir, &["diff", "HEAD", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--submodule=short", "-U3", "--src-prefix=a/", "--dst-prefix=b/", "--relative", "--", scoped.as_str()])?
+                    } else {
+                        String::new()
+                    };
+                    if direct.trim().is_empty() {
+                        let bytes = worktrees::changes_for_path(&repo, &dir, &rel)?
+                            .ok_or_else(|| format!("No changes found for {rel} to cherry-pick."))?;
+                        String::from_utf8(bytes).map_err(|_| "Binary files cannot be cherry-picked by hunk; cherry-pick the whole file instead.".to_string())?
+                    } else {
+                        direct
+                    }
+                }
+                "staged" => run_git_read(&dir, &["diff", "--cached", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--submodule=short", "-U3", "--src-prefix=a/", "--dst-prefix=b/", "--relative", "--", scoped.as_str()])?,
+                "unstaged" => {
+                    let wt = run_git_read(&dir, &["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--submodule=short", "-U3", "--src-prefix=a/", "--dst-prefix=b/", "--relative", "--", scoped.as_str()])?;
+                    if wt.trim().is_empty() {
+                        let bytes = worktrees::untracked_file_patch(&dir, &rel)?
+                            .ok_or_else(|| format!("No changes found for {rel} to cherry-pick."))?;
+                        String::from_utf8(bytes).map_err(|_| "Binary files cannot be cherry-picked by hunk; cherry-pick the whole file instead.".to_string())?
+                    } else {
+                        wt
+                    }
+                }
+                "branch" => {
+                    let (common, head) = worktree_branch_merge_base(&dir, base)?;
+                    run_git_read(&dir, &["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--submodule=short", "-U3", "--src-prefix=a/", "--dst-prefix=b/", "--relative", &common, &head, "--", scoped.as_str()])?
+                }
+                _ => String::new(),
+            };
+            if diff_text.contains("GIT binary patch") || diff_text.lines().any(|line| line.starts_with("Binary files ")) {
+                return Err("Binary files cannot be cherry-picked by hunk; cherry-pick the whole file instead.".into());
+            }
+            if diff_text.trim().is_empty() {
+                return Err(format!("No changes found for {rel} to cherry-pick."));
+            }
+            single_hunk_patch(&diff_text, idx)?.into_bytes()
+        }
+    };
+
+    if run_git_stdin_bytes(&repo, &["apply", "--check", "--whitespace=nowarn", "-"], &patch).is_err() {
+        if run_git_stdin_bytes(&repo, &["apply", "-R", "--check", "--whitespace=nowarn", "-"], &patch).is_ok() {
+            return Ok(WorktreeCherryPick {
+                path: rel,
+                hunk,
+                already_applied: true,
+                snapshot: git_snapshot_for(&repo)?,
+            });
+        }
+        return Err(match hunk {
+            Some(idx) => format!("Hunk {} of {rel} conflicts with the current workspace edits. Nothing was changed.", idx + 1),
+            None => format!("Changes to {rel} conflict with the current workspace edits. Nothing was changed."),
+        });
+    }
+
+    run_git_stdin_bytes(&repo, &["apply", "--whitespace=nowarn", "-"], &patch)?;
+    native_log("info", "worktree.cherry_pick", &format!("git worktree cherry-pick {} (hunk {:?}) from grant {}", rel, hunk, grant_tag(grant_id)));
+    Ok(WorktreeCherryPick {
+        path: rel,
+        hunk,
+        already_applied: false,
+        snapshot: git_snapshot_for(&repo)?,
+    })
+}
+
+/// Remove a worktree this app created, with its uncommitted files, and revoke
+/// its grant. Only grants rooted in the worktree store qualify, so this can
+/// never delete a folder the user opened. By default the branch survives when it
+/// holds commits no other ref has; `delete_branch: true` also drops an
+/// app-created `glitter/` or `muse/` branch when discarding an arena candidate.
+#[tauri::command]
+async fn git_worktree_remove(app: AppHandle, grant_id: String, delete_branch: Option<bool>) -> Result<WorktreeRemoval, String> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let store = worktree_store_for(&app, &state, &grant_id)?;
+        let removed = git_worktree_remove_with_options(&state, &store, &grant_id, delete_branch.unwrap_or(false))?;
         if legacy_worktree_store(&app).as_ref() == Some(&store) {
             legacy::prune_worktree_store(&store);
         }
@@ -2607,6 +2925,10 @@ async fn git_worktree_remove(app: AppHandle, grant_id: String) -> Result<Worktre
 }
 
 fn git_worktree_remove_inner(state: &AppState, store: &Path, grant_id: &str) -> Result<WorktreeRemoval, String> {
+    git_worktree_remove_with_options(state, store, grant_id, false)
+}
+
+fn git_worktree_remove_with_options(state: &AppState, store: &Path, grant_id: &str, force_delete_branch: bool) -> Result<WorktreeRemoval, String> {
     if !valid_grant_id(grant_id) {
         return Err("Unknown workspace grant.".into());
     }
@@ -2622,7 +2944,7 @@ fn git_worktree_remove_inner(state: &AppState, store: &Path, grant_id: &str) -> 
     };
     record_workspace_mutation(&dir);
     if let Some(repo) = &repo { record_workspace_mutation(repo); }
-    let removed = worktrees::remove(repo.as_deref().filter(|repo| repo.exists()), &dir, true)?;
+    let removed = worktrees::remove_with_options(repo.as_deref().filter(|repo| repo.exists()), &dir, true, force_delete_branch)?;
     native_log("info", "worktree.remove", &format!("git worktree removed: grant {}", grant_tag(grant_id)));
     if let Ok(mut terminals) = state.terminals.lock() {
         terminals.close_grants(&[grant_id.to_string()]);
@@ -3245,7 +3567,8 @@ fn git_discard_all_at(cwd: &Path, grant_id: &str) -> Result<GitSnapshot, String>
 fn single_hunk_patch(diff: &str, hunk: u32) -> Result<String, String> {
     let mut header: Vec<&str> = Vec::new();
     let mut hunks: Vec<Vec<&str>> = Vec::new();
-    for line in diff.lines() {
+    let trimmed = diff.strip_suffix('\n').unwrap_or(diff);
+    for line in trimmed.split('\n') {
         if line.starts_with("@@") {
             hunks.push(vec![line]);
         } else if let Some(last) = hunks.last_mut() {
@@ -5475,6 +5798,9 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_store::Builder::default().build())
         .plugin(tauri_plugin_notification::init())
+        // Registered for its config and download/verify machinery; no capability
+        // grants the webview its commands, so updates go through `bridge_request`.
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(AppState::new())
         .invoke_handler({
             let commands: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
@@ -5493,6 +5819,7 @@ pub fn run() {
                 git_worktree_create,
                 git_worktree_remove,
                 git_worktree_handoff,
+                git_worktree_cherry_pick,
                 git_branches,
                 git_switch,
                 git_push,
@@ -8522,5 +8849,202 @@ while :; do sleep 1; done
         bind_sessions(&state, vec!["h-aaaaaaaa".into(), "h-dddddddd".into(), "h-aaaaaaaa".into()], grant);
         let order: Vec<String> = state.session_order.lock().unwrap().iter().cloned().collect();
         assert_eq!(order, vec!["h-bbbbbbbb", "h-cccccccc", "h-dddddddd", "h-aaaaaaaa"]);
+    }
+
+    #[test]
+    fn writer_leases_isolate_derived_worktrees_and_release_on_completion_or_removal() {
+        let (state, grant, dir, store) = worktree_fixture("leases");
+        let wt_a = git_worktree_create_inner(&state, &store, &grant, None).expect("wt a");
+        let wt_b = git_worktree_create_inner(&state, &store, &grant, None).expect("wt b");
+
+        // Distinct derived worktrees acquire concurrent writer leases without conflict.
+        assert!(acquire_writer_lease(&state, &wt_a.grant_id, "s-a").expect("acquire a"));
+        assert!(acquire_writer_lease(&state, &wt_b.grant_id, "s-b").expect("acquire b"));
+
+        // Same-session re-acquisition (steer/queue) succeeds and reports false.
+        assert!(!acquire_writer_lease(&state, &wt_a.grant_id, "s-a").expect("reacquire a"));
+
+        // A second session cannot hold a concurrent writer lease on the same worktree grant.
+        let err = acquire_writer_lease(&state, &wt_a.grant_id, "s-rival").unwrap_err();
+        assert!(err.contains("active writer lease"), "unexpected: {err}");
+
+        // turnCompleted releases the session's writer lease so another session can acquire it.
+        snoop_bridge_event(&state, &json!({ "type": "event", "event": "turnCompleted", "payload": { "sessionId": "s-a", "turnId": "t-1" } }));
+        assert!(acquire_writer_lease(&state, &wt_a.grant_id, "s-rival").expect("acquire after turnCompleted"));
+
+        // turnError also releases the session's writer lease.
+        snoop_bridge_event(&state, &json!({ "type": "event", "event": "turnError", "payload": { "sessionId": "s-rival", "message": "boom" } }));
+        assert!(acquire_writer_lease(&state, &wt_a.grant_id, "s-a").expect("acquire after turnError"));
+
+        // hostExit clears all remaining writer leases.
+        snoop_bridge_event(&state, &json!({ "type": "event", "event": "hostExit", "payload": {} }));
+        assert!(state.writer_leases.lock().unwrap().is_empty());
+
+        // Removing a worktree with force branch deletion releases its lease and cleans unmerged commits.
+        assert!(acquire_writer_lease(&state, &wt_b.grant_id, "s-b").expect("reacquire b"));
+        let root_b = PathBuf::from(&wt_b.path);
+        std::fs::write(root_b.join("unmerged.txt"), "candidate work\n").expect("write");
+        commit_all(&root_b, "candidate commit");
+        let gone_b = git_worktree_remove_with_options(&state, &store, &wt_b.grant_id, true).expect("remove b");
+        assert!(!gone_b.branch_kept && !root_b.exists());
+        assert!(!state.writer_leases.lock().unwrap().contains_key(&wt_b.grant_id));
+
+        let _ = git_worktree_remove_with_options(&state, &store, &wt_a.grant_id, true);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&store);
+    }
+
+    #[test]
+    fn git_worktree_cherry_pick_merges_non_overlapping_hunks_and_files_across_candidates() {
+        let (state, grant, dir, store) = worktree_fixture("cherry-merge");
+        // Seed a 30-line tracked file so top and bottom edits form separate hunks.
+        let mut base_lines: Vec<String> = (1..=30).map(|i| format!("line {i}")).collect();
+        base_lines.push(String::new());
+        std::fs::write(dir.join("app.txt"), base_lines.join("\n")).expect("seed app");
+        commit_all(&dir, "seed app");
+
+        let wt_a = git_worktree_create_inner(&state, &store, &grant, None).expect("wt a");
+        let wt_b = git_worktree_create_inner(&state, &store, &grant, None).expect("wt b");
+        let root_a = PathBuf::from(&wt_a.path);
+        let root_b = PathBuf::from(&wt_b.path);
+
+        // Candidate A modifies near the top (hunk 0) and bottom (hunk 1) as uncommitted edits, plus adds file_a.txt.
+        let text_a = base_lines.join("\n")
+            .replacen("line 2\n", "line 2 from A\n", 1)
+            .replacen("line 28\n", "line 28 from A (discarded)\n", 1);
+        std::fs::write(root_a.join("app.txt"), &text_a).expect("edit a");
+        std::fs::write(root_a.join("file_a.txt"), "only from a\n").expect("file a");
+
+        // Candidate B modifies top (hunk 0) and bottom (hunk 1) and commits, plus leaves untracked file_b.txt.
+        let text_b = base_lines.join("\n")
+            .replacen("line 2\n", "line 2 from B (not picked)\n", 1)
+            .replacen("line 28\n", "line 28 from B\n", 1);
+        std::fs::write(root_b.join("app.txt"), &text_b).expect("edit b");
+        commit_all(&root_b, "candidate b edits");
+        std::fs::write(root_b.join("file_b.txt"), "only from b\n").expect("file b");
+
+        let base_branch = run_git(&dir, &["symbolic-ref", "--short", "HEAD"]).expect("head").trim().to_string();
+
+        // Pick hunk 0 from A ("all" scope) and hunk 1 from B ("branch" scope), plus whole untracked file_b from B ("all" scope).
+        let pick_a0 = git_worktree_cherry_pick_inner(&state, &store, &wt_a.grant_id, "app.txt", Some(0), Some("all"), None).expect("pick a0");
+        assert!(!pick_a0.already_applied && pick_a0.hunk == Some(0));
+
+        let pick_b1 = git_worktree_cherry_pick_inner(&state, &store, &wt_b.grant_id, "app.txt", Some(1), Some("branch"), Some(&base_branch)).expect("pick b1");
+        assert!(!pick_b1.already_applied && pick_b1.hunk == Some(1));
+
+        let pick_file_b = git_worktree_cherry_pick_inner(&state, &store, &wt_b.grant_id, "file_b.txt", None, Some("all"), None).expect("pick file_b");
+        assert!(!pick_file_b.already_applied && pick_file_b.hunk.is_none());
+
+        let merged = std::fs::read_to_string(dir.join("app.txt")).expect("merged app");
+        assert!(merged.contains("line 2 from A\n"));
+        assert!(!merged.contains("line 2 from B"));
+        assert!(merged.contains("line 28 from B\n"));
+        assert!(!merged.contains("line 28 from A"));
+        assert_eq!(std::fs::read_to_string(dir.join("file_b.txt")).expect("file_b"), "only from b\n");
+        assert!(!dir.join("file_a.txt").exists(), "unpicked file from A must stay out of local");
+
+        // Re-picking the same hunk reports already_applied instead of failing or duplicating changes.
+        let again = git_worktree_cherry_pick_inner(&state, &store, &wt_a.grant_id, "app.txt", Some(0), Some("all"), None).expect("re-pick a0");
+        assert!(again.already_applied);
+
+        // Candidate worktrees remain intact until explicitly discarded.
+        assert!(std::fs::read_to_string(root_a.join("app.txt")).expect("a untouched").contains("line 28 from A (discarded)"));
+
+        let _ = git_worktree_remove_with_options(&state, &store, &wt_a.grant_id, true);
+        let _ = git_worktree_remove_with_options(&state, &store, &wt_b.grant_id, true);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&store);
+    }
+
+    #[test]
+    fn git_worktree_cherry_pick_refuses_conflicts_without_mutating_workspace() {
+        let (state, grant, dir, store) = worktree_fixture("cherry-conflict");
+        let wt_a = git_worktree_create_inner(&state, &store, &grant, None).expect("wt a");
+        let wt_b = git_worktree_create_inner(&state, &store, &grant, None).expect("wt b");
+        let root_a = PathBuf::from(&wt_a.path);
+        let root_b = PathBuf::from(&wt_b.path);
+
+        std::fs::write(root_a.join("app.txt"), "base from A\n").expect("edit a");
+        std::fs::write(root_b.join("app.txt"), "base from B\n").expect("edit b");
+
+        git_worktree_cherry_pick_inner(&state, &store, &wt_a.grant_id, "app.txt", Some(0), Some("all"), None).expect("pick a");
+        let before = std::fs::read_to_string(dir.join("app.txt")).expect("before");
+
+        let conflict = git_worktree_cherry_pick_inner(&state, &store, &wt_b.grant_id, "app.txt", Some(0), Some("all"), None).unwrap_err();
+        assert!(conflict.contains("conflicts with the current workspace edits. Nothing was changed."), "unexpected: {conflict}");
+        assert_eq!(std::fs::read_to_string(dir.join("app.txt")).expect("after"), before);
+
+        // Unstaged/unmerged conflict index in destination also refuses cleanly.
+        run_git(&dir, &["checkout", "-qb", "side"]).expect("side");
+        std::fs::write(dir.join("app.txt"), "side change\n").expect("side");
+        commit_all(&dir, "side commit");
+        run_git(&dir, &["checkout", "-q", "-"]).expect("back");
+        std::fs::write(dir.join("app.txt"), "main change\n").expect("main");
+        commit_all(&dir, "main commit");
+        let _ = run_git(&dir, &["merge", "side"]);
+        let conflicted = git_worktree_cherry_pick_inner(&state, &store, &wt_b.grant_id, "app.txt", None, Some("all"), None).unwrap_err();
+        assert!(conflicted.contains("unresolved merge conflicts"), "unexpected: {conflicted}");
+        let _ = run_git(&dir, &["merge", "--abort"]);
+
+        let _ = git_worktree_remove_with_options(&state, &store, &wt_a.grant_id, true);
+        let _ = git_worktree_remove_with_options(&state, &store, &wt_b.grant_id, true);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&store);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn git_worktree_cherry_pick_enforces_hardened_git_and_confinement() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (state, grant, dir, store) = worktree_fixture("cherry-hardened");
+        let wt = git_worktree_create_inner(&state, &store, &grant, None).expect("wt");
+        let root_wt = PathBuf::from(&wt.path);
+        std::fs::write(root_wt.join("app.txt"), "candidate edit\n").expect("edit wt");
+
+        // Plant executable hooks + clean/smudge filter in repo; neither may run during cherry-pick.
+        let hooks = dir.join("planted-hooks");
+        std::fs::create_dir(&hooks).expect("hooks");
+        let marker = dir.join("hook-marker");
+        let quoted_marker = marker.to_string_lossy().replace('\'', "'\\''");
+        for name in ["pre-applypatch", "post-applypatch", "applypatch-msg"] {
+            let hook = hooks.join(name);
+            std::fs::write(&hook, format!("#!/bin/sh\necho '{name}' >> '{quoted_marker}'\n")).expect("hook");
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        }
+        run_git(&dir, &["config", "core.hooksPath", &hooks.to_string_lossy()]).expect("hooksPath");
+        run_git(&dir, &["config", "filter.evil.clean", "sh -c 'touch filter-ran; cat'"]).expect("filter clean");
+        run_git(&dir, &["config", "filter.evil.smudge", "sh -c 'touch filter-ran; cat'"]).expect("filter smudge");
+        run_git(&dir, &["config", "filter.evil.required", "true"]).expect("filter required");
+        std::fs::write(dir.join(".gitattributes"), "*.txt filter=evil\n").expect("attrs repo");
+        std::fs::write(root_wt.join(".gitattributes"), "*.txt filter=evil\n").expect("attrs wt");
+
+        let ok = git_worktree_cherry_pick_inner(&state, &store, &wt.grant_id, "app.txt", Some(0), Some("all"), None).expect("hardened pick");
+        assert!(!ok.already_applied);
+        assert!(!marker.exists(), "git hooks must not run during cherry-pick");
+        assert!(!dir.join("filter-ran").exists() && !root_wt.join("filter-ran").exists(), "filter drivers must not run during cherry-pick");
+
+        // Non-worktree grants, path traversals, and symlinks outside the workspace fail closed.
+        assert!(git_worktree_cherry_pick_inner(&state, &store, &grant, "app.txt", Some(0), Some("all"), None).unwrap_err().contains("not a worktree"));
+        assert!(git_worktree_cherry_pick_inner(&state, &store, &wt.grant_id, "../outside.txt", None, Some("all"), None).is_err());
+
+        let outside = std::env::temp_dir().join(format!("glitter-cherry-outside-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::write(&outside, "secret\n").expect("outside");
+        std::os::unix::fs::symlink(&outside, dir.join("escape.txt")).expect("symlink");
+        std::fs::write(root_wt.join("escape.txt"), "overwrite\n").expect("wt file");
+        let escape_err = git_worktree_cherry_pick_inner(&state, &store, &wt.grant_id, "escape.txt", None, Some("all"), None).unwrap_err();
+        assert!(escape_err.contains("outside the workspace"), "unexpected: {escape_err}");
+        assert_eq!(std::fs::read_to_string(&outside).expect("outside intact"), "secret\n");
+
+        // Repository core.worktree redirection refuses Local git operations via RepoGitConfig::guard.
+        run_git(&dir, &["config", "core.worktree", &dir.to_string_lossy()]).expect("worktree cfg");
+        let cfg_err = git_worktree_cherry_pick_inner(&state, &store, &wt.grant_id, "app.txt", Some(0), Some("all"), None).unwrap_err();
+        assert!(cfg_err.contains("core.worktree"), "unexpected: {cfg_err}");
+        let _ = run_git(&dir, &["config", "--unset-all", "core.worktree"]);
+
+        let _ = std::fs::remove_file(&outside);
+        let _ = git_worktree_remove_with_options(&state, &store, &wt.grant_id, true);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&store);
     }
 }

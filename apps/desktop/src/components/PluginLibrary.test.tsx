@@ -9,7 +9,7 @@ const plugin = (partial: Partial<InstalledPlugin> = {}): InstalledPlugin => ({
   id: "superpowers", name: "superpowers", displayName: "Superpowers", description: "Planning and TDD.", longDescription: null, version: "7.0.2", author: "Jesse Vincent", homepage: null, license: "MIT", category: null, keywords: [], brandColor: null,
   formats: ["Claude Code", "Agent Skills"], icon: null, avatar: null, origin, enabled: true, installedAt: Date.now(), updatedAt: Date.now(),
   availableSkills: [{ name: "brainstorming", description: "Ideas", folder: "skills/brainstorming" }, { name: "writing-plans", description: "Plans", folder: "skills/writing-plans" }],
-  skills: ["brainstorming", "writing-plans"], commands: [], servers: [], serverDetails: [], agents: [], hooks: true, lsp: false, notes: [], folder: "~/.glitter/plugins/superpowers",
+  skills: ["brainstorming", "writing-plans"], commands: [], servers: [], serverDetails: [], agents: [], hooks: true, installedHooks: [], lsp: false, notes: [], folder: "~/.glitter/plugins/superpowers",
   ...partial,
 });
 const source = (partial: Partial<MarketplaceSource> = {}): MarketplaceSource => ({

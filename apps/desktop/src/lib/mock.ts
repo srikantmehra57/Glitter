@@ -1,4 +1,4 @@
-import type { AgentInfo, GithubPreview, InstalledPlugin, MarketplaceAnalysis, MarketplacePlugin, MarketplaceSource, Model, ModelCall, PluginAnalysis, PluginInstallOutcome, PluginLibrary, PluginOrigin } from "./types";
+import type { AgentInfo, ContextHeavyItem, ContextInspection, ContextMessageEntry, GithubPreview, InstalledPlugin, MarketplaceAnalysis, MarketplacePlugin, MarketplaceSource, Model, ModelCall, PluginAnalysis, PluginInstallOutcome, PluginLibrary, PluginOrigin } from "./types";
 import type { GitGraph, GitReview, GitReviewRequest, GitSnapshot, Thread, ThreadWorktree, TranscriptItem, WorkspaceFile } from "./types";
 import { parseUnifiedDiff } from "./diff";
 import { dayKey, type UsageDay, type UsageLedger, type UsageTurn } from "./usageLedger";
@@ -758,7 +758,7 @@ export async function mockGithubInstall(token: string, selected?: string[] | nul
   const installed: InstalledPlugin = {
     ...plugin, id: plugin.name, icon: staged.preview.icon, avatar: staged.preview.avatar, origin: staged.preview.origin, enabled: true, installedAt: at, updatedAt: at,
     availableSkills: [...plugin.skills, ...plugin.commands.map((row) => ({ name: row.name, description: row.description, folder: row.file }))],
-    skills, commands, servers, serverDetails: plugin.servers, notes: plugin.notes, folder: `~/.glitter/plugins/${plugin.name}`,
+    skills, commands, servers, serverDetails: plugin.servers, installedHooks: [], notes: plugin.notes, folder: `~/.glitter/plugins/${plugin.name}`,
   };
   mockLibrary = { ...mockLibrary, plugins: [...mockLibrary.plugins.filter((row) => row.id !== installed.id), installed] };
   mockStaged.delete(token);
@@ -824,4 +824,154 @@ export function mockRefreshMarketplace(id: string): MarketplaceSource {
   const refreshed = { ...source, refreshedAt: Date.now() };
   mockLibrary = { ...mockLibrary, marketplaces: mockLibrary.marketplaces.map((row) => row.id === id ? refreshed : row) };
   return refreshed;
+}
+
+export function mockContextInspection(
+  sessionId: string,
+  evictedIds: readonly string[] = [],
+  pinnedIds: readonly string[] = [],
+  compactedSpans: ReadonlyArray<{ startIndex: number; endIndex: number }> = [],
+): ContextInspection {
+  const evicted = new Set(evictedIds);
+  const pinned = new Set(pinnedIds);
+  const rawHeavy = [
+    { callId: "preview-call-1", tool: "read_file", label: "apps/desktop/src/lib/store.ts", originalTokens: 14800, collapsedTokens: 85, recoverable: true, inCachedPrefix: true, hasImages: false, messageIndex: 2 },
+    { callId: "preview-call-2", tool: "bash", label: "npm run verify", originalTokens: 9600, collapsedTokens: 90, recoverable: false, inCachedPrefix: true, hasImages: false, messageIndex: 2 },
+    { callId: "preview-call-3", tool: "codebase_search", label: "context window fitting and cache prefix", originalTokens: 4300, collapsedTokens: 80, recoverable: true, inCachedPrefix: false, hasImages: false, messageIndex: 4 },
+    { callId: "preview-call-4", tool: "grep", label: "sessionFacts", originalTokens: 2150, collapsedTokens: 75, recoverable: true, inCachedPrefix: false, messageIndex: 4 },
+  ];
+  const lastCompacted = compactedSpans.length ? compactedSpans[compactedSpans.length - 1] : undefined;
+  const visibleHeavy = lastCompacted
+    ? rawHeavy.filter((entry) => entry.messageIndex < lastCompacted.startIndex || entry.messageIndex > lastCompacted.endIndex)
+    : rawHeavy;
+  const heavyItems: ContextHeavyItem[] = visibleHeavy.map((entry) => {
+    const pinId = `tool:${entry.callId}`;
+    const isPinned = pinned.has(pinId);
+    const isEvicted = !isPinned && evicted.has(entry.callId);
+    const effectiveTokens = isEvicted ? entry.collapsedTokens : entry.originalTokens;
+    return {
+      callId: entry.callId,
+      pinId,
+      tool: entry.tool,
+      label: entry.label,
+      originalTokens: entry.originalTokens,
+      effectiveTokens,
+      savedTokens: isEvicted ? Math.max(0, entry.originalTokens - effectiveTokens) : 0,
+      rung: isEvicted ? "evicted" : "full",
+      evicted: isEvicted,
+      pinned: isPinned,
+      recoverable: entry.recoverable,
+      inCachedPrefix: entry.inCachedPrefix,
+      hasImages: Boolean(entry.hasImages),
+      messageIndex: entry.messageIndex,
+    };
+  });
+
+  const baseMessages: Array<Omit<ContextMessageEntry, "pinned">> = [
+    { index: 0, endIndex: 0, role: "user", label: "Audit context budgeting and prompt-cache prefix stability", tokens: 320 },
+    { index: 1, endIndex: 2, role: "assistant", label: "Read store.ts and verified the harness build", tokens: 15100, pinId: "msg:preview-1", toolCount: 2 },
+    { index: 3, endIndex: 4, role: "assistant", label: "Searched context-fitting logic and traced cache shifts", tokens: 6450, pinId: "msg:preview-2", toolCount: 2 },
+    { index: 5, endIndex: 5, role: "user", label: "Add surgical eviction without touching the transcript", tokens: 180 },
+    { index: 6, endIndex: 6, role: "assistant", label: "Implemented Context X-Ray and verified all tests", tokens: 1900, pinId: "msg:preview-3" },
+  ];
+  const rawMessages: Array<Omit<ContextMessageEntry, "pinned">> = lastCompacted
+    ? [
+      ...baseMessages.filter((entry) => entry.endIndex < lastCompacted.startIndex),
+      {
+        index: lastCompacted.startIndex,
+        endIndex: lastCompacted.startIndex,
+        role: "user",
+        label: `Compacted earlier span (messages ${lastCompacted.startIndex + 1}–${lastCompacted.endIndex + 1}) inline`,
+        tokens: 260,
+        isCompactionSummary: true,
+      },
+      ...baseMessages.filter((entry) => entry.index > lastCompacted.endIndex),
+    ]
+    : baseMessages;
+  const messages: ContextMessageEntry[] = rawMessages.map((entry, idx) => ({
+    ...entry,
+    index: lastCompacted ? idx : entry.index,
+    endIndex: lastCompacted ? idx : entry.endIndex,
+    pinned: Boolean(entry.pinId && pinned.has(entry.pinId)),
+  }));
+
+  const livePinIds = new Set<string>([
+    ...visibleHeavy.map((entry) => `tool:${entry.callId}`),
+    ...messages.map((entry) => entry.pinId).filter((id): id is string => Boolean(id)),
+  ]);
+  const pinnedItems = pinnedIds.map((id) => {
+    const heavy = rawHeavy.find((entry) => `tool:${entry.callId}` === id);
+    if (heavy) {
+      return {
+        id,
+        kind: "tool" as const,
+        label: heavy.label,
+        tool: heavy.tool,
+        callId: heavy.callId,
+        tokens: heavy.originalTokens,
+        truncated: false,
+        carriedOver: !livePinIds.has(id),
+      };
+    }
+    const msg = baseMessages.find((entry) => entry.pinId === id);
+    return {
+      id,
+      kind: "assistant" as const,
+      label: msg?.label ?? "Pinned assistant note",
+      tokens: msg?.tokens ?? 450,
+      truncated: false,
+      carriedOver: !livePinIds.has(id),
+    };
+  });
+
+  const savedTokens = heavyItems.reduce((sum, item) => sum + item.savedTokens, 0);
+  const pinnedTokens = pinnedItems.reduce((sum, item) => sum + item.tokens, 0);
+  const spanReduction = lastCompacted ? 9_000 : 0;
+  const toolOutputs = Math.max(400, 32600 - savedTokens - spanReduction);
+  const rawCategories = [
+    { id: "system_core" as const, label: "System & rules", placement: "stable" as const, tokens: 3400 },
+    { id: "memory" as const, label: "Memory", placement: "stable" as const, tokens: 620 },
+    { id: "skills" as const, label: "Skills", placement: "stable" as const, tokens: 1180 },
+    { id: "mcp_catalog" as const, label: "MCP catalog", placement: "stable" as const, tokens: 540 },
+    { id: "tools_builtin" as const, label: "Built-in tools", placement: "stable" as const, tokens: 4200 },
+    { id: "tools_mcp" as const, label: "MCP tools", placement: "stable" as const, tokens: 1450 },
+    { id: "system_volatile" as const, label: "Volatile prompt", placement: "volatile" as const, tokens: 90 },
+    { id: "conversation" as const, label: "Conversation", placement: "history" as const, tokens: 18400 },
+    { id: "tool_outputs" as const, label: "Tool outputs", placement: "history" as const, tokens: toolOutputs },
+  ];
+  const estimatedTotal = rawCategories.reduce((sum, entry) => sum + entry.tokens, 0);
+  const windowTokens = 200_000;
+  const outputReserve = 20_000;
+  const cachedEvicted = heavyItems.some((item) => item.evicted && item.inCachedPrefix);
+  const canCompactSpan = messages.length >= 2 && messages[messages.length - 2].endIndex >= 1;
+  return {
+    sessionId,
+    modelId: "anthropic/claude-sonnet-5",
+    providerWire: "anthropic",
+    windowTokens,
+    provisional: false,
+    inputBudget: windowTokens - outputReserve,
+    outputReserve,
+    estimatedTotal,
+    savedTokens,
+    utilization: Math.min(1, estimatedTotal / windowTokens),
+    evictedCount: heavyItems.filter((item) => item.evicted).length,
+    pinnedCount: pinnedItems.length,
+    pinnedTokens,
+    pinCapChars: 80_000,
+    pinnedItems,
+    messages,
+    canCompactSpan,
+    categories: rawCategories.map((entry) => ({ ...entry, share: entry.tokens / Math.max(1, estimatedTotal) })),
+    cache: {
+      status: "warm",
+      hitRate: 0.78,
+      lastInputTokens: 61200,
+      lastCacheReadTokens: 47736,
+      lastCacheWriteTokens: 13464,
+      shifts: ["Tool definitions changed (e.g. an MCP tool was activated)."],
+      ...(cachedEvicted ? { projectedShift: "Next turn will rewrite the cached prefix once (earlier messages changed), then re-stabilize." } : {}),
+    },
+    heavyItems,
+  };
 }

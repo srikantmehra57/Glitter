@@ -1,0 +1,229 @@
+name: release
+
+# D3.1: a tag is the only thing that publishes. Nothing here runs on a branch,
+# and the job refuses to build a public artifact without a Developer ID
+# certificate — an unsigned dmg is worse than no release, because users learn to
+# bypass Gatekeeper. See docs/RELEASING.md.
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: release (macos)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: apps/desktop/src-tauri
+          cache-on-failure: true
+
+      # Every secret this job needs, checked before a 20-minute build. A public
+      # release without signing is refused rather than uploaded.
+      - name: Check release secrets
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          missing=""
+          for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID TAURI_SIGNING_PRIVATE_KEY; do
+            eval "value=\$$name"
+            [ -n "$value" ] || missing="$missing $name"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::Missing release secrets:$missing"
+            echo "A tag cannot publish an unsigned build. See docs/RELEASING.md §0."
+            exit 1
+          fi
+
+      - run: npm ci
+
+      # `tauri build` signs the updater archive for the version in
+      # tauri.conf.json, and `requireSignedVersion` makes the app reject a feed
+      # that announces any other version.
+      - name: Check the tag matches the build version
+        run: |
+          version="$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version")"
+          node scripts/check-versions.mjs
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match the build version $version."
+            exit 1
+          fi
+
+      - name: Stage bridge sidecar
+        run: npm run build:sidecar -w @glitter/harness
+
+      # The certificate lives only in a throwaway keychain, and is deleted with
+      # the runner.
+      - name: Import Developer ID certificate
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/glitter-signing.keychain-db"
+          password="$(openssl rand -base64 24)"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          echo "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -k "$password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          rm -f "$RUNNER_TEMP/certificate.p12"
+          echo "Signing identity: ${{ secrets.APPLE_SIGNING_IDENTITY }}"
+          security find-identity -v -p codesigning "$keychain"
+
+      - name: Build signed app with updater artifacts
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: npm run build:release
+
+      - name: Verify the bundle is genuinely signed
+        run: |
+          app="apps/desktop/src-tauri/target/release/bundle/macos/Glitter.app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          # An ad-hoc or missing signature fails Gatekeeper on every other Mac.
+          codesign -dv --verbose=4 "$app" 2>&1 | tee "$RUNNER_TEMP/codesign.txt"
+          grep -q "Authority=Developer ID Application" "$RUNNER_TEMP/codesign.txt" || {
+            echo "::error::The bundle is not signed with a Developer ID Application certificate."
+            exit 1
+          }
+          grep -q "flags=.*runtime" "$RUNNER_TEMP/codesign.txt" || {
+            echo "::error::The bundle is not signed with the hardened runtime."
+            exit 1
+          }
+
+      - name: Verify packaged bundle
+        run: node scripts/verify-macos-package.mjs
+
+      # Notarise the app, staple it, then rebuild the dmg and the updater
+      # archive from the stapled app so every artifact ships the ticket.
+      - name: Notarize and staple the app
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          bundle="apps/desktop/src-tauri/target/release/bundle/macos"
+          app="$bundle/Glitter.app"
+          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/Glitter-app.zip"
+          xcrun notarytool submit "$RUNNER_TEMP/Glitter-app.zip" \
+            --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" \
+            --wait --timeout 30m
+          xcrun stapler staple "$app"
+          xcrun stapler validate "$app"
+          spctl --assess --type execute --verbose=4 "$app"
+
+      - name: Rebuild dmg and updater archive from the stapled app
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          bundle="apps/desktop/src-tauri/target/release/bundle/macos"
+          app="$bundle/Glitter.app"
+          version="${GITHUB_REF_NAME#v}"
+
+          rm -f "$bundle/Glitter.app.tar.gz" "$bundle/Glitter.app.tar.gz.sig" "$bundle/Glitter.dmg"
+          # Match the archive the bundler would have written: the app at the
+          # archive root, executable bits intact, no Finder metadata.
+          COPYFILE_DISABLE=1 tar -C "$bundle" -czf "$bundle/Glitter.app.tar.gz" Glitter.app
+          npx tauri signer sign \
+            --app-version "$version" \
+            "$bundle/Glitter.app.tar.gz"
+
+          # A fresh dmg over the stapled app, with the usual drag-to-Applications
+          # shortcut, signed and notarized in turn.
+          staging="$RUNNER_TEMP/dmg"
+          rm -rf "$staging"
+          mkdir -p "$staging"
+          ditto "$app" "$staging/Glitter.app"
+          ln -s /Applications "$staging/Applications"
+          hdiutil create -volname Glitter -srcfolder "$staging" -ov -format UDZO "$bundle/Glitter.dmg"
+          codesign --force --sign "$APPLE_SIGNING_IDENTITY" "$bundle/Glitter.dmg"
+          xcrun notarytool submit "$bundle/Glitter.dmg" \
+            --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" \
+            --wait --timeout 30m
+          xcrun stapler staple "$bundle/Glitter.dmg"
+          xcrun stapler validate "$bundle/Glitter.dmg"
+
+      - name: Build the feed manifest and checksums
+        run: |
+          # The updater looks for darwin-<arch> of the running build, so the
+          # manifest has to name the architecture this runner produced.
+          case "$(uname -m)" in
+            arm64 | aarch64) target="darwin-aarch64" ;;
+            x86_64) target="darwin-x86_64" ;;
+            *) echo "::error::Unsupported runner architecture: $(uname -m)"; exit 1 ;;
+          esac
+          node scripts/release-manifest.mjs \
+            --dir apps/desktop/src-tauri/target/release/bundle/macos \
+            --version "${GITHUB_REF_NAME#v}" \
+            --tag "$GITHUB_REF_NAME" \
+            --target "$target" \
+            --channel "${{ contains(github.ref_name, '-') && 'beta' || 'stable' }}" \
+            --notes-out apps/desktop/src-tauri/target/release/bundle/macos/RELEASE_NOTES.md
+
+      - name: Publish the versioned release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          bundle="apps/desktop/src-tauri/target/release/bundle/macos"
+          gh release create "$GITHUB_REF_NAME" \
+            --title "Glitter ${GITHUB_REF_NAME#v}" \
+            --notes-file "$bundle/RELEASE_NOTES.md" \
+            --draft \
+            "$bundle/Glitter.dmg" \
+            "$bundle/Glitter.app.tar.gz" \
+            "$bundle/Glitter.app.tar.gz.sig" \
+            "$bundle/SHA256SUMS.txt" \
+            "$bundle/latest.json"
+          gh release edit "$GITHUB_REF_NAME" --draft=false --latest="${{ !contains(github.ref_name, '-') }}"
+
+      # The feed is a rolling release, so the app reads one fixed HTTPS URL. The
+      # previous latest.json stays on the versioned release for rollback.
+      - name: Update the channel feed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          channel="${{ contains(github.ref_name, '-') && 'beta' || 'stable' }}"
+          rolling="update-$channel"
+          bundle="apps/desktop/src-tauri/target/release/bundle/macos"
+          gh release view "$rolling" > /dev/null 2>&1 || gh release create "$rolling" \
+            --title "Glitter $channel update feed" \
+            --notes "Machine-readable updater feed. The app reads latest.json from here; do not delete." \
+            --latest=false
+          gh release upload "$rolling" "$bundle/latest.json" --clobber
+          echo "Feed https://github.com/$GITHUB_REPOSITORY/releases/download/$rolling/latest.json"

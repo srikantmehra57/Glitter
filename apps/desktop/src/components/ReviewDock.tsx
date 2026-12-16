@@ -1,9 +1,12 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type * as React from "react";
 import { describeError } from "../lib/errors";
-import { Check, ChevronLeft, Copy, Download, Ellipsis, ExternalLink, GitGraph, GitPullRequest, Maximize2, Upload, Minimize2, RefreshCw, Undo2, X } from "lucide-react";
+import { Check, ChevronLeft, Copy, Download, Ellipsis, ExternalLink, GitGraph, GitMerge, GitPullRequest, Maximize2, Upload, Minimize2, RefreshCw, Undo2, X } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
+import { isArenaHunkPicked, rankArenaCandidates } from "../lib/arena";
 import { parseUnifiedDiff, reviewTarget, type DiffLine, type FileDiff } from "../lib/diff";
+import { browserViewKey } from "../../../../packages/glitter-harness/src/browser-types";
+import { visualDiffHeadline } from "../../../../packages/glitter-harness/src/browser-visual-format";
 import { DiffLines } from "./DiffLines";
 import { commentContext, commentTarget, type LineComment } from "../lib/lineComments";
 import { openPath, openUrl, readWorkspaceFile, saveOutputText } from "../lib/bridge";
@@ -22,6 +25,7 @@ import { ConflictHunks } from "./ConflictHunks";
 import type { ConflictChoice } from "../lib/conflicts";
 import { GitGraphPanel } from "./GitGraphPanel";
 import { SelectMenu, type SelectMenuOption } from "./SelectMenu";
+import { VisualDiffPanel } from "./VisualDiffPanel";
 
 const NO_PATHS: string[] = [];
 const NO_COMMENTS: LineComment[] = [];
@@ -100,11 +104,38 @@ export function ReviewDock() {
     pullRequest: state.pullRequest,
     pullRequestLoading: state.pullRequestLoading,
     refreshPullRequest: state.refreshPullRequest,
+    browserVisualDiffs: state.browserVisualDiffs,
+    controlBrowser: state.controlBrowser,
+    dismissVisualDiff: state.dismissVisualDiff,
+    sendVisualDiffToAgent: state.sendVisualDiffToAgent,
+    openViewer: state.openViewer,
     confirm: state.confirm,
+    arenaRace: state.arenaRace,
+    arenaPickedHunks: state.arenaPickedHunks,
+    openArena: state.openArena,
+    inspectArenaCandidate: state.inspectArenaCandidate,
+    inspectArenaLocal: state.inspectArenaLocal,
+    adoptArenaCandidate: state.adoptArenaCandidate,
+    cherryPickWorktreeChange: state.cherryPickWorktreeChange,
   }); }));
   // A worktree thread reviews its own checkout, not the workspace folder.
   const worktree = useAppStore((state) => currentThread(state)?.worktree);
-  const workspace = useMemo(() => inWorktree(currentWorkspace(s), worktree), [s.workspaces, s.selectedWorkspaceId, worktree]);
+  const baseWorkspace = currentWorkspace(s);
+  const workspace = useMemo(() => inWorktree(baseWorkspace, worktree), [baseWorkspace, worktree]);
+  const activeArenaRace = useMemo(() => (
+    s.arenaRace && baseWorkspace && s.arenaRace.workspaceId === baseWorkspace.id ? s.arenaRace : null
+  ), [s.arenaRace, baseWorkspace]);
+  const arenaCandidates = useMemo(() => (
+    activeArenaRace ? rankArenaCandidates(activeArenaRace.candidates).filter((cand) => cand.status !== "discarded") : []
+  ), [activeArenaRace]);
+  const activeArenaCandidate = useMemo(() => (
+    worktree ? arenaCandidates.find((cand) => cand.worktree.grantId === worktree.grantId) ?? null : null
+  ), [worktree, arenaCandidates]);
+  const arenaPickedCount = useMemo(() => {
+    if (!arenaCandidates.length) return 0;
+    const grants = new Set(arenaCandidates.map((cand) => cand.worktree.grantId));
+    return Object.values(s.arenaPickedHunks).filter((entry) => grants.has(entry.grantId)).length;
+  }, [arenaCandidates, s.arenaPickedHunks]);
   // Files the agent edited in this thread. The dock used to subscribe to *every*
   // thread and re-derive this from the whole transcript on each streamed token;
   // now it selects just the (usually unchanging) list, and only while it is open.
@@ -354,6 +385,43 @@ export function ReviewDock() {
       setBusy(null);
     }
   };
+  const cherryPickFile = async (path: string) => {
+    if (!worktree || !workspace || !granted() || busy) return;
+    if (s.inspectorTab === "diff" && s.reviewScope === "lastTurn") return;
+    const scope = s.inspectorTab === "diff" ? s.reviewScope : "all";
+    const targetName = baseWorkspace?.name ?? "Local";
+    await run(`pick:${path}`, `Could not cherry-pick ${path}`, async () => {
+      const res = await s.cherryPickWorktreeChange({
+        grantId: worktree.grantId,
+        path,
+        hunk: null,
+        scope,
+        ...(scope === "branch" ? { base: s.reviewBase } : {}),
+        ...(activeArenaCandidate ? { candidateId: activeArenaCandidate.id, candidateLabel: activeArenaCandidate.label } : {}),
+      });
+      setNotice(res.alreadyApplied
+        ? `${path} is already applied in ${targetName}.`
+        : `Cherry-picked ${path} into ${targetName}.`);
+    });
+  };
+  const cherryPickHunk = async (path: string, hunk: number) => {
+    if (!worktree || !workspace || !granted() || busy) return;
+    if (s.reviewScope === "lastTurn") return;
+    const targetName = baseWorkspace?.name ?? "Local";
+    await run(`pick:${path}#${hunk}`, `Could not cherry-pick hunk ${hunk + 1} of ${path}`, async () => {
+      const res = await s.cherryPickWorktreeChange({
+        grantId: worktree.grantId,
+        path,
+        hunk,
+        scope: s.reviewScope,
+        ...(s.reviewScope === "branch" ? { base: s.reviewBase } : {}),
+        ...(activeArenaCandidate ? { candidateId: activeArenaCandidate.id, candidateLabel: activeArenaCandidate.label } : {}),
+      });
+      setNotice(res.alreadyApplied
+        ? `Hunk ${hunk + 1} of ${path} is already applied in ${targetName}.`
+        : `Cherry-picked hunk ${hunk + 1} of ${path} into ${targetName}.`);
+    });
+  };
   const discardAll = async () => {
     if (!workspace || !fileCount || !granted() || busy) return;
     if (!(await s.confirm({ title: `Discard all ${fileCount} uncommitted change${fileCount === 1 ? "" : "s"}?`, body: "Tracked files restore, new files are deleted. This cannot be undone.", confirmLabel: "Discard all", danger: true }))) return;
@@ -413,12 +481,15 @@ export function ReviewDock() {
         {file.status !== "??" && <><span className={`add${file.added ? "" : " zero"}`}>+{file.added}</span><span className={`del${file.removed ? "" : " zero"}`}>−{file.removed}</span></>}
       </button>
       <button type="button" className="file-stage" role="checkbox" aria-label={`Stage ${file.path}`} title={staged ? "Unstage file" : "Stage file"} aria-checked={staged} disabled={busy === file.path} onClick={() => void toggleStage(file)}><span aria-hidden="true">{staged ? <Check size={11} strokeWidth={2.5} /> : null}</span></button>
+      {worktree ? <button type="button" className={`icon-btn small file-cherry-pick${isArenaHunkPicked(s.arenaPickedHunks, worktree.grantId, file.path, null) ? " picked" : ""}`} aria-label={`Cherry-pick ${file.path} to Local`} data-tooltip-align="end" data-tooltip={isArenaHunkPicked(s.arenaPickedHunks, worktree.grantId, file.path, null) ? "Cherry-picked to Local" : "Cherry-pick file to Local"} disabled={busy === `pick:${file.path}`} onClick={() => void cherryPickFile(file.path)}><GitMerge size={12} /></button> : null}
       <button className="icon-btn small file-discard" aria-label={`Discard changes to ${file.path}`} data-tooltip-align="end" data-tooltip="Discard changes" disabled={busy === file.path} onClick={() => void discardOne(file)}><Undo2 size={13} /></button>
     </div>
     );
   };
   const unstagedPaths = (s.git?.files ?? []).filter((file) => file.status === "??" || (file.status[1] ?? " ") !== " ").map((file) => file.path);
-  const viewTitle = s.inspectorTab === "activity" ? "Overview" : s.inspectorTab === "files" ? "Files" : s.inspectorTab === "graph" ? "History" : "Changes";
+  const activeVisualKey = workspace ? browserViewKey(workspace.path, s.selectedSessionId ?? undefined) : "";
+  const activeVisualDiff = activeVisualKey ? s.browserVisualDiffs[activeVisualKey] ?? null : null;
+  const viewTitle = s.inspectorTab === "activity" ? "Overview" : s.inspectorTab === "files" ? "Files" : s.inspectorTab === "graph" ? "History" : s.inspectorTab === "visual" ? "Visual diff" : "Changes";
   const panelTab: PanelTab = s.inspectorTab === "activity" || s.inspectorTab === "files" ? s.inspectorTab : "changes";
   // Arrow keys move between tabs and choose them, as a tab strip does.
   const tabKey = (event: React.KeyboardEvent<HTMLButtonElement>) => {
@@ -508,8 +579,59 @@ export function ReviewDock() {
         <button type="submit" className="ghost-btn small" disabled={!baseDraft.trim()}>Compare</button>
       </form> : null}
       {s.inspectorTab === "diff" && scoped ? <p className="review-note review-scope-note">{s.reviewNotice ?? (s.reviewScope === "lastTurn" ? "Saved changes during the last finished run, including shell or other app edits made during that run." : s.reviewScope === "branch" ? `Committed changes since the common ancestor with ${s.reviewBase}.` : s.reviewScope === "staged" ? "Changes staged for the next commit." : "Edits not yet staged, including new files.")}</p> : null}
+      {arenaCandidates.length > 0 ? <section className="arena-dock-bar" aria-label="Arena candidates">
+        <div className="arena-dock-pills" role="group" aria-label="Switch review target">
+          <button type="button" className={`arena-dock-pill${!worktree ? " active" : ""}`} aria-pressed={!worktree} onClick={() => s.inspectArenaLocal()}>Local</button>
+          {arenaCandidates.map((cand, index) => {
+            const active = activeArenaCandidate?.id === cand.id;
+            const verifyClass = cand.verification ? (cand.verification.ok ? " pass" : " fail") : "";
+            return (
+              <button
+                key={cand.id}
+                type="button"
+                className={`arena-dock-pill${active ? " active" : ""}`}
+                aria-pressed={active}
+                onClick={() => void s.inspectArenaCandidate(cand.id, { openDiff: s.inspectorTab === "diff" })}
+              >
+                {verifyClass ? <span className={`arena-dock-dot${verifyClass}`} aria-hidden="true" /> : null}
+                <span>#{index + 1} {cand.label}</span>
+              </button>
+            );
+          })}
+        </div>
+        <div className="arena-dock-actions">
+          {activeArenaCandidate && activeArenaCandidate.status !== "running" && activeArenaCandidate.status !== "pending" ? (
+            <button
+              type="button"
+              className="ghost-btn small"
+              disabled={Boolean(busy) || activeArenaCandidate.adopted}
+              onClick={() => void run(`adopt:${activeArenaCandidate.id}`, `Could not adopt ${activeArenaCandidate.label}`, () => s.adoptArenaCandidate(activeArenaCandidate.id))}
+            >
+              <Upload size={11} aria-hidden="true" />
+              {activeArenaCandidate.adopted ? "Adopted" : "Adopt all"}
+            </button>
+          ) : !worktree && arenaPickedCount > 0 ? (
+            <span className="arena-picked-count">{arenaPickedCount} picked</span>
+          ) : null}
+          <button type="button" className="ghost-btn small" onClick={() => s.openArena()}>Scorecard</button>
+        </div>
+      </section> : null}
     </> : null}
-    {s.inspectorTab === "files" ? <FilesPanel workspace={workspace} /> : s.inspectorTab === "activity" ? <OverviewPanel /> : s.inspectorTab === "graph" ? <GitGraphPanel /> : s.git?.repository === false && !scoped ? <div className="nonrepo">
+    {s.inspectorTab === "files" ? <FilesPanel workspace={workspace} /> : s.inspectorTab === "activity" ? <OverviewPanel /> : s.inspectorTab === "graph" ? <GitGraphPanel /> : s.inspectorTab === "visual" ? <VisualDiffPanel
+      diff={activeVisualDiff}
+      busy={busy === "visual"}
+      backButton={backButton}
+      onCaptureDiff={() => void run("visual", "Could not capture visual diff", async () => {
+        const res = await s.controlBrowser({ action: "visualDiff" });
+        if (res?.visualBaseline && !res.visualDiff) setNotice("Baseline updated from the current page. Make edits and re-capture to compare.");
+      })}
+      onResetBaseline={() => void run("visual", "Could not reset visual baseline", async () => {
+        const res = await s.controlBrowser({ action: "visualBaseline" });
+        if (res?.visualBaseline) setNotice("Visual baseline reset to the current page.");
+      })}
+      onSendToAgent={s.sendVisualDiffToAgent}
+      onOpenImages={s.openViewer}
+    /> : s.git?.repository === false && !scoped ? <div className="nonrepo">
       <p className="review-note">Changes needs git to review edits in {workspace?.name ?? "this workspace"}.</p>
       <button className="primary nonrepo-init" disabled={busy === "init" || s.gitLoading} onClick={() => void initRepo()}>
         {busy === "init" || s.gitLoading ? "Initializing…" : "Initialize repository"}
@@ -538,6 +660,20 @@ export function ReviewDock() {
         <span>{s.pullRequest.state === "MERGED" ? "merged" : s.pullRequest.state === "CLOSED" ? "closed" : s.pullRequest.checks === "none" || !s.pullRequest.checks ? "no checks" : `checks ${s.pullRequest.checks}`}</span>
         <button type="button" className="icon-btn small" aria-label="Refresh pull request status" data-tooltip-align="end" data-tooltip="Refresh pull request status" disabled={s.pullRequestLoading} onClick={() => void run("pr-refresh", "Could not read the pull request", () => s.refreshPullRequest(false))}><RefreshCw size={12} className={s.pullRequestLoading ? "spin" : ""} /></button>
       </p> : null}
+      {activeVisualDiff ? <section className={`visual-check-strip${activeVisualDiff.hasRegression ? " regression" : ""}`} aria-label="Visual check">
+        <div className="visual-check-copy">
+          <strong>{activeVisualDiff.hasRegression ? "Visual regression detected" : "Visual check"}</strong>
+          <span>{visualDiffHeadline(activeVisualDiff)}</span>
+          <span className="visual-check-url" title={activeVisualDiff.url}>{activeVisualDiff.url}</span>
+        </div>
+        <div className="visual-check-actions">
+          <button type="button" className="ghost-btn small" onClick={() => s.setInspectorTab("visual")}>Compare</button>
+          {activeVisualDiff.hasRegression || activeVisualDiff.diffPercent > 0 ? (
+            <button type="button" className="ghost-btn small" onClick={() => s.sendVisualDiffToAgent(activeVisualDiff)}>Send to agent</button>
+          ) : null}
+          <button type="button" className="icon-btn small" aria-label="Dismiss visual check" data-tooltip="Dismiss visual check" onClick={() => s.dismissVisualDiff(activeVisualKey)}><X size={12} aria-hidden="true" /></button>
+        </div>
+      </section> : null}
       {sessionFiles.length ? <>
         <h3 className="dock-group">This thread</h3>
         {sessionFiles.map(renderRow)}
@@ -579,6 +715,20 @@ export function ReviewDock() {
             <button className={diffMode === "split" ? "active" : ""} aria-pressed={diffMode === "split"} onClick={() => setDiffMode("split")}>Split</button>
           </div> : null}
           <span className="grow" />
+          {worktree && s.reviewScope !== "lastTurn" ? (() => {
+            const pickedFile = isArenaHunkPicked(s.arenaPickedHunks, worktree.grantId, activeTab.path, null);
+            return (
+              <button
+                type="button"
+                className={`ghost-btn small hunk-pick-btn${pickedFile ? " picked" : ""}`}
+                aria-label={`Cherry-pick ${activeTab.path} to Local`}
+                disabled={busy === `pick:${activeTab.path}`}
+                onClick={() => void cherryPickFile(activeTab.path)}
+              >
+                {pickedFile ? <><Check size={12} aria-hidden="true" /> Cherry-picked file</> : <><GitMerge size={12} aria-hidden="true" /> Cherry-pick file</>}
+              </button>
+            );
+          })() : null}
           <button className="icon-btn small" aria-label={scoped ? "Open current file" : "Open file"} data-tooltip-align="end" data-tooltip={scoped ? "Open current file" : "Open file"} onClick={() => { if (!workspace) return; if (!workspace.grantId && isTauri()) { setError("This folder is not granted. Re-open it to restore access."); return; } void openPath(`${workspace.path}/${activeTab.path}`, workspace.grantId ?? "preview", useAppStore.getState().editor).catch((cause) => setError(describeError(`Could not open ${activeTab.path}`, cause))); }}><ExternalLink size={13} /></button>
           {activeFile ? <button className="icon-btn small" aria-label="Copy patch" data-tooltip-align="end" data-tooltip="Copy patch" onClick={() => void navigator.clipboard.writeText(activeFile.patch)}><Copy size={13} /></button> : null}
           {activeFile ? <button className="icon-btn small" aria-label="Export patch" data-tooltip-align="end" data-tooltip="Export patch" onClick={() => { const name = activeTab.path.split("/").pop() ?? "patch"; void saveOutputText(`${name}.patch`, activeFile.patch, false).catch((cause) => setError(describeError(`Could not export ${name}.patch`, cause))); }}><Download size={13} /></button> : null}
@@ -587,9 +737,25 @@ export function ReviewDock() {
         {diffMode === "split" && !splitReady && activeFile ? <p className="review-note">Widen Changes to use split view</p> : null}
         {activeFile?.header.some((line) => line.startsWith("old mode")) ? <p className="review-note">{activeFile.header.filter((line) => /^(old|new) mode /.test(line)).join(" · ")}</p> : null}
         {!lines.length && !s.reviewNotice && !visibleError && <p className="review-note">{scoped && !diffData ? reviewLoading || s.gitLoading ? "Loading review…" : "" : skippedReason ?? (activeFile?.header.some((line) => line.startsWith("new file mode")) ? "This new file is empty." : activeFile?.header.some((line) => line.startsWith("old mode")) ? "File mode changed." : activeTab && !activeFile ? "This file has no diff preview." : parsed.files.length && !openFileTabs.length ? "No file open. Choose a file above." : scoped ? `No ${s.reviewScope === "lastTurn" ? "saved changes in the last turn" : s.reviewScope === "branch" ? "committed changes against this base" : `${SCOPE_LABELS[s.reviewScope].toLowerCase()} changes`}.` : s.git?.dirty ? "Changed files are untracked or non-text. See Changes." : "No uncommitted changes.")}</p>}
-        {renderedHunks.map((group) => (
+        {renderedHunks.map((group) => {
+          const pickedHunk = worktree ? isArenaHunkPicked(s.arenaPickedHunks, worktree.grantId, activeTab?.path ?? "", group.index) : false;
+          return (
           <div key={group.start} className="hunk-block">
-            <div className="hunk hunk-head"><span>{group.header.text}</span>{activeFile && !scoped && activeEntry?.status !== "??" ? <button className="icon-btn small" aria-label={`Discard hunk ${group.index + 1} of ${activeTab?.path}`} data-tooltip-align="end" data-tooltip="Discard hunk (unstages the file)" disabled={busy === `${activeTab?.path}#${group.index}`} onClick={() => { if (activeTab) void discardHunk(activeTab.path, group.index); }}><Undo2 size={11} /></button> : null}</div>
+            <div className="hunk hunk-head">
+              <span>{group.header.text}</span>
+              {worktree && activeTab && s.reviewScope !== "lastTurn" ? (
+                <button
+                  type="button"
+                  className={`ghost-btn small hunk-pick-btn${pickedHunk ? " picked" : ""}`}
+                  aria-label={`Cherry-pick hunk ${group.index + 1} of ${activeTab.path} to Local`}
+                  disabled={busy === `pick:${activeTab.path}#${group.index}`}
+                  onClick={() => void cherryPickHunk(activeTab.path, group.index)}
+                >
+                  {pickedHunk ? <><Check size={11} aria-hidden="true" /> Cherry-picked</> : <><GitMerge size={11} aria-hidden="true" /> Cherry-pick</>}
+                </button>
+              ) : null}
+              {activeFile && !scoped && activeEntry?.status !== "??" ? <button className="icon-btn small" aria-label={`Discard hunk ${group.index + 1} of ${activeTab?.path}`} data-tooltip-align="end" data-tooltip="Discard hunk (unstages the file)" disabled={busy === `${activeTab?.path}#${group.index}`} onClick={() => { if (activeTab) void discardHunk(activeTab.path, group.index); }}><Undo2 size={11} /></button> : null}
+            </div>
             <DiffLines lines={group.lines} mode={splitReady ? "split" : "unified"} path={activeTab?.path} onComment={activeTab ? (line) => {
               const target = commentTarget(line);
               if (target) setCommenting({ path: activeTab.path, ...target, context: commentContext(group.header.text, group.lines, line), text: "" });
@@ -600,7 +766,8 @@ export function ReviewDock() {
               void openPath(`${workspace.path}/${activeTab.path}`, workspace.grantId ?? "preview", useAppStore.getState().editor, target.line).catch((cause) => setError(describeError(`Could not open ${activeTab.path}`, cause)));
             } : undefined} />
           </div>
-        ))}
+          );
+        })}
         {renderedHunks.length < hunks.length ? <p className="review-note">Showing the first hunks of this file.</p> : null}
       </div>
       {commenting ? <form className="line-comment-form" onSubmit={(event) => {

@@ -70,4 +70,12 @@ describe("PlanReviewCard", () => {
     fireEvent.keyDown(field, { key: "Enter", metaKey: true });
     expect(respond).toHaveBeenLastCalledWith("s1", "q-1", { action: "clarify", text: "Keep migration backward compatible." });
   });
+
+  it("opens Worktree Arena seeded with the proposed plan when Race models… is clicked", () => {
+    mount(review());
+    fireEvent.click(screen.getByRole("button", { name: "Race models…" }));
+    const state = useAppStore.getState();
+    expect(state.arenaOpen).toBe(true);
+    expect(state.arenaDraft?.sourcePlan).toBe(plan);
+  });
 });

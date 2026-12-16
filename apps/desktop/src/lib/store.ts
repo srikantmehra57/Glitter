@@ -19,9 +19,10 @@ import { menuAccelerators } from "./shortcuts";
 import { buildSuggestionPrompt, cheapestModel, parseSuggestions, suggestionSignature, SUGGESTION_BRIDGE_TIMEOUT_MS, SUGGESTION_BUDGET_MS, SUGGESTION_MIN_GAP_MS, SUGGESTION_TTL_MS } from "./suggestions";
 import { stepZoom } from "./zoom";
 import { asLedger, compact, EMPTY_LEDGER, recordTurn, turnEntry, type UsageLedger } from "./usageLedger";
-import { formatCost, usageSpendUsd } from "./cost";
+import { estimateCallCost, estimateUsageCost, formatCost, usageSpendUsd } from "./cost";
+import { arenaPickKey, buildArenaCandidatePrompt, computeArenaTotalSpend, defaultArenaCandidates, diffStatFromSnapshot, rankArenaCandidates, shouldTripSpendCap, validateArenaLaunch } from "./arena";
 import { persistableDrafts, rememberPrompt, NewerSessionMemoryError, SessionMemoryPersistence, SESSION_MEMORY_VERSION, type Draft, type SessionMemory, type ThreadMeta } from "./sessionMemory";
-import { bridge, catalogInstall, catalogList, catalogRemove, githubInstall, libraryCheckUpdates, libraryList, libraryRemove, librarySetEnabled, marketplaceAdd, marketplaceAvatars, marketplaceRefresh, marketplaceRemove, gitCommit, gitAbortOperation, gitResolveConflict, gitDiscardAll, gitDiscardFiles, gitDiscardHunk, gitGraph as readGitGraph, gitInit, gitReview, gitBranches, gitPull, gitPullRequest, gitPush, gitSnapshot, gitStage, gitSwitch, gitWorktreeCreate, gitWorktreeHandoff, gitWorktreeRemove, turnSnapshots, restoreTurnSnapshot, rewindSnapshotStep, listSessionsNative, listWorkspaceFiles, listProviderModels, mcpOAuthDisconnect, mcpOAuthStatus as readMcpOAuthStatus, modelLibraryList, modelLibraryPut, modelLibraryRemove, MOCK_FILES, mockThreads, mockWorkspaceFile, mockWorktree, openUrl, providerKeysGet, readWorkspaceFile, onBridgeEvent, onWindowCloseRequested, persistStoreDocument, preserveLegacyMuseKey, pickFolder, readDroppedPaths, removeGrant, repairStoreDocument, setInterfaceZoom, setWindowAppearance, setMenuShortcuts, setWorkspaceTrust, trustPreview, verifyGrants, type BridgeEventPayloads } from "./bridge";
+import { bridge, catalogInstall, catalogList, catalogRemove, githubInstall, libraryCheckUpdates, libraryList, libraryRemove, librarySetEnabled, marketplaceAdd, marketplaceAvatars, marketplaceRefresh, marketplaceRemove, gitCommit, gitAbortOperation, gitResolveConflict, gitDiscardAll, gitDiscardFiles, gitDiscardHunk, gitGraph as readGitGraph, gitInit, gitReview, gitBranches, gitPull, gitPullRequest, gitPush, gitSnapshot, gitStage, gitSwitch, gitWorktreeCherryPick, gitWorktreeCreate, gitWorktreeHandoff, gitWorktreeRemove, turnSnapshots, restoreTurnSnapshot, rewindSnapshotStep, listSessionsNative, listWorkspaceFiles, listProviderModels, mcpOAuthDisconnect, mcpOAuthStatus as readMcpOAuthStatus, modelLibraryList, modelLibraryPut, modelLibraryRemove, MOCK_FILES, mockThreads, mockWorkspaceFile, mockWorktree, openUrl, providerKeysGet, readWorkspaceFile, onBridgeEvent, onWindowCloseRequested, persistStoreDocument, preserveLegacyMuseKey, pickFolder, readDroppedPaths, removeGrant, repairStoreDocument, setInterfaceZoom, setWindowAppearance, setMenuShortcuts, setWorkspaceTrust, trustPreview, verifyGrants, type BridgeEventPayloads } from "./bridge";
 import { MOCK_AGENTS, MOCK_GIT, MOCK_GIT_GRAPH, mockGitReview } from "./mock";
 import { isCustomProviderId, KEYED_PROVIDER_IDS, withChatGptProvider, type ProviderStatus } from "./providers";
 import { clampTier, modelFor, tiersFor } from "./effort";
@@ -32,6 +33,9 @@ import { describeError, isGrantError, timeoutUnknown } from "./errors";
 import { log } from "./logger";
 import { commitDraftPrompt, commitSubjectFromReply, parseSkillInvocation } from "./composerText";
 import { continuationPrompt } from "./continuation";
+import { elementDisplayLabel } from "../../../../packages/glitter-harness/src/browser-inspect";
+import { browserViewKey } from "../../../../packages/glitter-harness/src/browser-types";
+import { MAX_VISUAL_IMAGE_BYTES, formatVisualDiffPrompt } from "../../../../packages/glitter-harness/src/browser-visual-format";
 import { composePrompt, humanizeToolName, isMacPlatform, isTauri, nextAttentionThread, timeFilterCutoff, titleFromText, uid, untitledThreadTitle, workspaceName } from "./format";
 import { notify, shouldNotify } from "./notify";
 import { DOCK_DEFAULT_WIDTH, normalizeDockWidth, normalizeSidebarWidth } from "./reviewLayout";
@@ -57,8 +61,9 @@ import {
   type ThreadWorktree,
   type WorkspaceFile,
   type Workspace,
-  type ComposerImage, type ContextRef, type HostInfo, type Model, type ModelTestResult, type SessionConfig, type SessionMetadata, type SessionPreview, type UserModelEntry,
-  type UserInputResponse, type TokenUsage, type SubagentResult, type Suggestion, type TrustPreview, type SkillRow, type HarnessMcpStatus, type HarnessMcpConfig, type HarnessMcpOAuthStatus, type HarnessMcpScope, type HarnessMcpServerInput, type MemoryKind, type MemoryScope, type MemorySnapshot, type CatalogEntry, type CatalogInstallResult, type CatalogRemoveResult, type MarketplaceSource, type PluginInstallOutcome, type PluginLibrary, type PluginUpdate, type SettingsTab, type BrowserControlInput, type BrowserControlResult, type BrowserFrame, type BrowserState, type BrowserStateEvent, type OrchestratorModel, type OrchestratorProbeResult, type OrchestratorRole, type OrchestratorRoute, type OrchestratorShape,
+  type ComposerImage, type ContextInspection, type ContextRef, type HostInfo, type Model, type ModelTestResult, type SessionConfig, type SessionMetadata, type SessionPreview, type UserModelEntry,
+  type UserInputResponse, type TokenUsage, type SubagentResult, type Suggestion, type TrustPreview, type SkillRow, type HarnessMcpStatus, type HarnessMcpConfig, type HarnessMcpOAuthStatus, type HarnessMcpScope, type HarnessMcpServerInput, type MemoryKind, type MemoryScope, type MemorySnapshot, type CatalogEntry, type CatalogInstallResult, type CatalogRemoveResult, type MarketplaceSource, type PluginInstallOutcome, type PluginLibrary, type PluginUpdate, type SettingsTab, type BrowserControlInput, type BrowserControlResult, type BrowserElementInspection, type BrowserFrame, type BrowserImage, type BrowserState, type BrowserStateEvent, type BrowserVisualDiff, type OrchestratorModel, type OrchestratorProbeResult, type OrchestratorRole, type OrchestratorRoute, type OrchestratorShape,
+  type ArenaCandidate, type ArenaDraft, type ArenaLaunchInput, type ArenaPickedHunk, type ArenaRace, type VerifyWorkspaceResult, type WorktreeCherryPickResult,
 } from "./types";
 
 const persist = isTauri() ? new LazyStore("glitter.json", { autoSave: false, defaults: {} }) : null;
@@ -107,6 +112,23 @@ let harnessFallbacksQueue: Promise<void> = Promise.resolve();
 let harnessWorkingStyleApplied: string | null = null;
 let harnessWorkingStyleQueue: Promise<void> = Promise.resolve();
 const deletingThreads = new Set<string>();
+const MAX_STORED_VISUAL_DIFFS = 8;
+
+function recordVisualDiff(
+  diffs: Record<string, BrowserVisualDiff>,
+  diff: BrowserVisualDiff,
+): Record<string, BrowserVisualDiff> {
+  const key = browserViewKey(diff.workspaceRoot, diff.sessionId);
+  const next: Record<string, BrowserVisualDiff> = { ...diffs };
+  delete next[key];
+  next[key] = diff;
+  const keys = Object.keys(next);
+  while (keys.length > MAX_STORED_VISUAL_DIFFS) {
+    const oldest = keys.shift();
+    if (oldest) delete next[oldest];
+  }
+  return next;
+}
 /**
  * The newest agent detection still running. The UI no longer waits for it at
  * launch, so anything that needs to know which agents exist (listing threads,
@@ -183,6 +205,7 @@ async function readModelCatalog(agentId: AgentId, preview: boolean, sessionId?: 
   return { models: result.models ?? [], ...(preview ? { modes: { modes: HARNESS_MODES, defaultMode: "build" } } : result.modes?.length ? { modes: { modes: result.modes, defaultMode: result.defaultMode } } : {}) };
 }
 let selectionVersion = 0;
+let contextXRayVersion = 0;
 let gitVersion = 0;
 let gitGraphVersion = 0;
 let reviewVersion = 0;
@@ -539,6 +562,7 @@ type AppStore = Settings & {
   images: ComposerImage[];
   contextRefs: ContextRef[];
   addContextRefs: (refs: ContextRef[]) => void;
+  attachBrowserElement: (element: BrowserElementInspection, image?: BrowserImage) => void;
   removeContextRef: (id: string) => void;
   retryLast: () => Promise<void>;
   continueThread: () => Promise<void>;
@@ -608,6 +632,17 @@ type AppStore = Settings & {
   /** Restore workspace files to the checkpoint captured at one tool call inside a turn. */
   rewindToStep: (sessionId: string, turnId: string, itemId: string) => Promise<boolean>;
   compactThread: () => Promise<void>;
+  /** Context X-Ray modal state: live token breakdown, cache diagnostics, and surgical evictions. */
+  contextXRayOpen: boolean;
+  contextXRay: ContextInspection | null;
+  contextXRayLoading: boolean;
+  contextXRayError: string | null;
+  openContextXRay: () => Promise<void>;
+  refreshContextXRay: () => Promise<void>;
+  closeContextXRay: () => void;
+  setContextEvictions: (callIds: string[]) => Promise<void>;
+  setContextPins: (pinIds: string[]) => Promise<void>;
+  compactSpan: (startIndex: number, endIndex: number, instructions?: string) => Promise<void>;
   /** Load the transcript page immediately older than the loaded window (`sessionHistory`). */
   loadEarlierHistory: (sessionId: string) => Promise<void>;
   /** Child drill-down: a delegated child's result and transcript (`readChildSession`). */
@@ -630,10 +665,14 @@ type AppStore = Settings & {
   browserFrame: BrowserFrame | null;
   browserBusy: boolean;
   browserError: string | null;
+  browserVisualDiffs: Record<string, BrowserVisualDiff>;
   setBrowserOpen: (open: boolean) => void;
   openBrowser: (url?: string, viewport?: { width: number; height: number }) => Promise<void>;
   controlBrowser: (input: BrowserControlInput) => Promise<BrowserControlResult | null>;
   closeBrowser: () => Promise<void>;
+  openVisualDiff: () => void;
+  dismissVisualDiff: (viewKey?: string) => void;
+  sendVisualDiffToAgent: (diff: BrowserVisualDiff) => void;
   /** The find bar over the open thread. `findFocus` bumps on every request so an open bar takes focus again. */
   findOpen: boolean;
   findFocus: number;
@@ -704,6 +743,34 @@ type AppStore = Settings & {
   sendLineComments: () => Promise<void>;
   /** Apply the open worktree thread's changes to its workspace folder, after a confirm. */
   handoffWorktree: () => Promise<void>;
+  /** Transient Parallel Worktree Arena state (Phase 3.1–3.2). */
+  arenaOpen: boolean;
+  arenaDraft: ArenaDraft | null;
+  arenaRace: ArenaRace | null;
+  arenaBusy: boolean;
+  arenaPickedHunks: Record<string, ArenaPickedHunk>;
+  openArena: (seed?: Partial<ArenaDraft>) => void;
+  closeArena: () => void;
+  resetArenaRace: () => void;
+  startArenaRace: (input: ArenaLaunchInput) => Promise<void>;
+  scoreArenaCandidate: (raceId: string, candidateId: string) => Promise<void>;
+  reverifyArenaCandidate: (candidateId: string) => Promise<void>;
+  stopArenaRace: () => Promise<void>;
+  inspectArenaCandidate: (candidateId: string, options?: { openDiff?: boolean }) => Promise<void>;
+  inspectArenaLocal: () => void;
+  compareArenaCandidates: (firstId: string, secondId: string) => Promise<void>;
+  adoptArenaCandidate: (candidateId: string) => Promise<void>;
+  cherryPickWorktreeChange: (input: {
+    grantId: string;
+    path: string;
+    hunk?: number | null;
+    scope?: ReviewScope;
+    base?: string;
+    candidateId?: string;
+    candidateLabel?: string;
+  }) => Promise<WorktreeCherryPickResult>;
+  discardArenaCandidate: (candidateId: string) => Promise<void>;
+  discardLosingArenaCandidates: (keepCandidateId?: string) => Promise<void>;
   /** Local branches of the folder in view, loaded when the branch menu opens. */
   branches: GitBranch[] | null;
   refreshBranches: () => Promise<void>;
@@ -921,6 +988,118 @@ function stopForSpendCap(sessionId: string) {
     });
   }
   void cancelSession(sessionId, thread.activeTurnId ?? undefined);
+}
+
+function candidateSpendFromThread(models: readonly Model[], candidate: ArenaCandidate, thread: Thread | undefined): { estimatedSpendUsd?: number; spendPartial?: boolean } {
+  const model = models.find((entry) => entry.modelId === candidate.modelId);
+  if (thread?.usage) {
+    const est = estimateUsageCost(thread.usage, model?.cost);
+    if (est && est.currency === "USD") {
+      const next = typeof candidate.estimatedSpendUsd === "number" ? Math.max(candidate.estimatedSpendUsd, est.amount) : est.amount;
+      return { estimatedSpendUsd: next, ...(est.partial ? { spendPartial: true } : {}) };
+    }
+  }
+  const calls = thread?.turnCalls ?? [];
+  if (calls.length) {
+    let total = 0;
+    let priced = false;
+    let partial = false;
+    for (const call of calls) {
+      const est = estimateCallCost(call, model?.cost);
+      if (est && est.currency === "USD") {
+        total += est.amount;
+        priced = true;
+        if (est.partial) partial = true;
+      } else {
+        partial = true;
+      }
+    }
+    if (priced) {
+      const next = typeof candidate.estimatedSpendUsd === "number" ? Math.max(candidate.estimatedSpendUsd, total) : total;
+      return { estimatedSpendUsd: next, ...(partial ? { spendPartial: true } : {}) };
+    }
+  }
+  return {
+    ...(candidate.estimatedSpendUsd !== undefined ? { estimatedSpendUsd: candidate.estimatedSpendUsd } : {}),
+    ...(candidate.spendPartial ? { spendPartial: true } : {}),
+  };
+}
+
+function settleRaceStatus(candidates: readonly ArenaCandidate[], spendCapTripped: boolean): ArenaRace["status"] {
+  if (candidates.some((cand) => cand.status === "pending" || cand.status === "running" || cand.status === "verifying")) {
+    return "running";
+  }
+  if (spendCapTripped) return "stopped";
+  return candidates.some((cand) => cand.status === "completed") ? "completed" : "stopped";
+}
+
+function syncArenaSpend(sessionId: string) {
+  const state = useAppStore.getState();
+  const race = state.arenaRace;
+  if (!race) return;
+  const target = race.candidates.find((cand) => cand.sessionId === sessionId);
+  if (!target || target.status === "discarded") return;
+  const thread = state.threads.find((item) => item.sessionId === sessionId);
+  const spendPatch = candidateSpendFromThread(state.models, target, thread);
+  const updatedCandidates = race.candidates.map((cand) => (cand.sessionId === sessionId ? { ...cand, ...spendPatch } : cand));
+  const updatedRace: ArenaRace = { ...race, candidates: updatedCandidates };
+  if (!updatedRace.spendCapTripped && shouldTripSpendCap(updatedRace)) {
+    const active = updatedCandidates.filter((cand) => cand.status === "pending" || cand.status === "running");
+    const { totalUsd } = computeArenaTotalSpend(updatedCandidates);
+    const reason = `Stopped at Arena spend cap (${formatCost(totalUsd)}).`;
+    useAppStore.setState({
+      arenaRace: {
+        ...updatedRace,
+        spendCapTripped: true,
+        status: "stopped",
+        candidates: updatedCandidates.map((cand) => (
+          cand.status === "pending" || cand.status === "running"
+            ? { ...cand, status: "stopped", finishedAt: Date.now(), durationMs: Math.max(0, Date.now() - cand.startedAt), error: reason }
+            : cand
+        )),
+      },
+      threads: state.threads.map((item) => active.some((cand) => cand.sessionId === item.sessionId)
+        ? { ...item, cancelRequested: true, notice: { level: "warning" as const, message: reason, key: "arenaSpendCap" } }
+        : item),
+    });
+    if (!state.preview) {
+      for (const cand of active) void cancelSession(cand.sessionId);
+    }
+    return;
+  }
+  useAppStore.setState({ arenaRace: updatedRace });
+}
+
+function settleArenaTurn(sessionId: string, outcome: { cancelled?: boolean; failed?: boolean; error?: string }) {
+  const state = useAppStore.getState();
+  const race = state.arenaRace;
+  if (!race) return;
+  const target = race.candidates.find((cand) => cand.sessionId === sessionId);
+  if (!target || target.status === "discarded") return;
+  const thread = state.threads.find((item) => item.sessionId === sessionId);
+  const spendPatch = candidateSpendFromThread(state.models, target, thread);
+  const finishedAt = target.finishedAt ?? Date.now();
+  const durationMs = target.durationMs ?? Math.max(0, finishedAt - target.startedAt);
+  if (outcome.cancelled || race.spendCapTripped) {
+    const nextCandidates = race.candidates.map((cand) => cand.id === target.id
+      ? { ...cand, ...spendPatch, status: "stopped" as const, finishedAt, durationMs, ...(race.spendCapTripped && !cand.error ? { error: "Stopped at shared spend cap." } : {}) }
+      : cand);
+    useAppStore.setState({ arenaRace: { ...race, candidates: nextCandidates, status: settleRaceStatus(nextCandidates, race.spendCapTripped) } });
+    return;
+  }
+  if (outcome.failed) {
+    const nextCandidates = race.candidates.map((cand) => cand.id === target.id
+      ? { ...cand, ...spendPatch, status: "failed" as const, finishedAt, durationMs, error: outcome.error ?? "Candidate turn failed." }
+      : cand);
+    useAppStore.setState({ arenaRace: { ...race, candidates: nextCandidates, status: settleRaceStatus(nextCandidates, race.spendCapTripped) } });
+    return;
+  }
+  const hasVerify = Boolean(race.verifyCommand.trim());
+  const nextCandidates = race.candidates.map((cand) => cand.id === target.id
+    ? { ...cand, ...spendPatch, status: hasVerify ? ("verifying" as const) : ("completed" as const), finishedAt, durationMs }
+    : cand);
+  useAppStore.setState({ arenaRace: { ...race, candidates: nextCandidates } });
+  void useAppStore.getState().scoreArenaCandidate(race.id, target.id);
 }
 
 /**
@@ -2209,8 +2388,25 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const workspaces = get().workspaces.filter((workspace) => workspace.id !== id);
     const threadMeta = { ...get().threadMeta };
     for (const thread of removedThreads) threadMeta[thread.sessionId] = { ...threadMeta[thread.sessionId], deleted: true, archived: true };
+    const browserVisualDiffs = { ...get().browserVisualDiffs };
+    if (removed) {
+      const prefix = `${removed.path}\u0000`;
+      for (const key of Object.keys(browserVisualDiffs)) {
+        if (key === removed.path || key.startsWith(prefix)) delete browserVisualDiffs[key];
+      }
+    }
+    const arenaRace = get().arenaRace;
+    const clearingArena = arenaRace?.workspaceId === id;
     ++selectionVersion;
-    set({ workspaces, ...(get().selectedWorkspaceId === id ? switchDraft(get(), workspaces[0]?.id ?? null, null) : {}), threads: get().threads.filter((thread) => workspaces.some((workspace) => workspace.path === thread.workspacePath)), threadMeta });
+    set({
+      workspaces,
+      ...(get().selectedWorkspaceId === id ? switchDraft(get(), workspaces[0]?.id ?? null, null) : {}),
+      ...(get().selectedWorkspaceId === id && get().inspectorTab === "visual" ? { inspectorTab: "changes", dockTab: "changes" } : {}),
+      ...(clearingArena ? { arenaRace: null, arenaOpen: false, arenaPickedHunks: {} } : {}),
+      threads: get().threads.filter((thread) => workspaces.some((workspace) => workspace.path === thread.workspacePath)),
+      threadMeta,
+      browserVisualDiffs,
+    });
     void get().save();
     void persistMemory(get());
     void get().refreshGit();
@@ -2322,12 +2518,16 @@ export const useAppStore = create<AppStore>((set, get) => ({
     delete lineComments[`thread:${sessionId}`];
     const next = selected ? switchDraft(get(), get().selectedWorkspaceId, null) : null;
     const split = get().split;
+    const browserVisualDiffs = { ...get().browserVisualDiffs };
+    delete browserVisualDiffs[browserViewKey(removed.workspacePath, sessionId)];
     set({
       lineComments,
       threads: get().threads.filter((thread) => thread.sessionId !== sessionId),
       drafts,
+      browserVisualDiffs,
       threadMeta: { ...get().threadMeta, [sessionId]: { ...get().threadMeta[sessionId], deleted: true, archived: true } },
       ...(next ?? {}),
+      ...(selected && get().inspectorTab === "visual" ? { inspectorTab: "changes", dockTab: "changes" } : {}),
       ...(split?.sessionId === sessionId || (selected && split) ? { split: null } : {}),
     });
     scheduleMemory(get);
@@ -2515,6 +2715,108 @@ export const useAppStore = create<AppStore>((set, get) => ({
       }
     } catch (error) {
       set({ threads: get().threads.map((item) => item.sessionId === thread.sessionId ? { ...item, ...(item.notice?.key === "compacting" ? { notice: null } : {}), error: describeError("Could not compact the thread", error) } : item) });
+    }
+  },
+
+  contextXRayOpen: false,
+  contextXRay: null,
+  contextXRayLoading: false,
+  contextXRayError: null,
+  openContextXRay: async () => {
+    const thread = currentThread(get());
+    if (!thread) return;
+    const sessionId = thread.sessionId;
+    const version = ++contextXRayVersion;
+    set({
+      contextXRayOpen: true,
+      contextXRayLoading: true,
+      contextXRayError: null,
+      contextXRay: get().contextXRay?.sessionId === sessionId ? get().contextXRay : null,
+    });
+    try {
+      const inspection = await bridge<ContextInspection>("inspectContext", { agentId: "harness", sessionId });
+      if (version !== contextXRayVersion || get().selectedSessionId !== sessionId) return;
+      set({ contextXRay: inspection, contextXRayLoading: false });
+    } catch (error) {
+      if (version !== contextXRayVersion || get().selectedSessionId !== sessionId) return;
+      set({ contextXRayLoading: false, contextXRayError: describeError("Could not inspect context", error) });
+    }
+  },
+  refreshContextXRay: async () => {
+    const thread = currentThread(get());
+    if (!thread || !get().contextXRayOpen) return;
+    const sessionId = thread.sessionId;
+    const version = ++contextXRayVersion;
+    set({ contextXRayLoading: true, contextXRayError: null });
+    try {
+      const inspection = await bridge<ContextInspection>("inspectContext", { agentId: "harness", sessionId });
+      if (version !== contextXRayVersion || get().selectedSessionId !== sessionId) return;
+      set({ contextXRay: inspection, contextXRayLoading: false });
+    } catch (error) {
+      if (version !== contextXRayVersion || get().selectedSessionId !== sessionId) return;
+      set({ contextXRayLoading: false, contextXRayError: describeError("Could not inspect context", error) });
+    }
+  },
+  closeContextXRay: () => {
+    ++contextXRayVersion;
+    set({ contextXRayOpen: false, contextXRayLoading: false, contextXRayError: null });
+  },
+  setContextEvictions: async (callIds) => {
+    const thread = currentThread(get());
+    if (!thread) return;
+    const sessionId = thread.sessionId;
+    const version = ++contextXRayVersion;
+    set({ contextXRayLoading: true, contextXRayError: null });
+    try {
+      const inspection = await bridge<ContextInspection>("setContextEvictions", { agentId: "harness", sessionId, callIds });
+      if (version !== contextXRayVersion || get().selectedSessionId !== sessionId) return;
+      set({ contextXRay: inspection, contextXRayLoading: false });
+    } catch (error) {
+      if (version !== contextXRayVersion || get().selectedSessionId !== sessionId) return;
+      set({ contextXRayLoading: false, contextXRayError: describeError("Could not update context evictions", error) });
+    }
+  },
+  setContextPins: async (pinIds) => {
+    const thread = currentThread(get());
+    if (!thread) return;
+    const sessionId = thread.sessionId;
+    const version = ++contextXRayVersion;
+    set({ contextXRayLoading: true, contextXRayError: null });
+    try {
+      const inspection = await bridge<ContextInspection>("setContextPins", { agentId: "harness", sessionId, pinIds });
+      if (version !== contextXRayVersion || get().selectedSessionId !== sessionId) return;
+      set({ contextXRay: inspection, contextXRayLoading: false });
+    } catch (error) {
+      if (version !== contextXRayVersion || get().selectedSessionId !== sessionId) return;
+      set({ contextXRayLoading: false, contextXRayError: describeError("Could not update context pins", error) });
+    }
+  },
+  compactSpan: async (startIndex, endIndex, instructions) => {
+    const thread = currentThread(get());
+    if (!thread || thread.status === "running") return;
+    const sessionId = thread.sessionId;
+    if (get().preview) {
+      await bridge("compactSpan", { agentId: "harness", sessionId, startIndex, endIndex, ...(instructions ? { instructions } : {}) });
+      if (get().contextXRayOpen && get().selectedSessionId === sessionId) await get().refreshContextXRay();
+      return;
+    }
+    set({
+      contextXRayError: null,
+      threads: get().threads.map((item) => item.sessionId === sessionId ? { ...item, notice: { level: "info", message: "Compacting selected span…", key: "compacting" } } : item),
+    });
+    try {
+      await bridge<{ status: string }>("compactSpan", {
+        agentId: "harness",
+        sessionId,
+        startIndex,
+        endIndex,
+        ...(instructions ? { instructions } : {}),
+      });
+    } catch (error) {
+      set({
+        contextXRayError: describeError("Could not compact span", error),
+        threads: get().threads.map((item) => item.sessionId === sessionId ? { ...item, ...(item.notice?.key === "compacting" ? { notice: null } : {}) } : item),
+      });
     }
   },
 
@@ -3096,7 +3398,45 @@ export const useAppStore = create<AppStore>((set, get) => ({
   browserFrame: null,
   browserBusy: false,
   browserError: null,
+  browserVisualDiffs: {},
   setBrowserOpen: (open) => set({ browserOpen: open, ...(open ? { dockOpen: false, dockExpanded: false, terminalOpen: false } : {}) }),
+  openVisualDiff: () => set({ dockOpen: true, terminalOpen: false, browserOpen: false, dockTab: "visual", inspectorTab: "visual" }),
+  dismissVisualDiff: (viewKey) => {
+    const scope = activeWorkspace(get());
+    const key = viewKey ?? (scope ? browserViewKey(scope.path, get().selectedSessionId ?? undefined) : "");
+    if (!key || !get().browserVisualDiffs[key]) return;
+    const next = { ...get().browserVisualDiffs };
+    delete next[key];
+    set({
+      browserVisualDiffs: next,
+      ...(get().inspectorTab === "visual" ? { inspectorTab: "changes", dockTab: "changes" } : {}),
+    });
+  },
+  sendVisualDiffToAgent: (diff) => {
+    const state = get();
+    const prompt = formatVisualDiffPrompt(diff);
+    const nextText = state.composer.trim() ? `${state.composer.trimEnd()}\n\n${prompt}` : prompt;
+    const deduped = state.images.filter((entry) => !entry.name.startsWith("visual-diff-"));
+    const candidates: Array<{ mediaType: string; base64Data: string; name: string }> = diff.diffImage
+      ? [
+          { mediaType: diff.afterImage.mediaType, base64Data: diff.afterImage.data, name: "visual-diff-after.jpg" },
+          { mediaType: diff.diffImage.mediaType, base64Data: diff.diffImage.data, name: "visual-diff-heatmap.png" },
+        ]
+      : [
+          { mediaType: diff.beforeImage.mediaType, base64Data: diff.beforeImage.data, name: "visual-diff-before.jpg" },
+          { mediaType: diff.afterImage.mediaType, base64Data: diff.afterImage.data, name: "visual-diff-after.jpg" },
+        ];
+    const maxEncodedChars = 4 * Math.ceil(MAX_VISUAL_IMAGE_BYTES / 3);
+    const valid = candidates.filter((img) => img.base64Data.length > 0 && img.base64Data.length <= maxEncodedChars);
+    const room = Math.max(0, 20 - deduped.length);
+    const nextImages = [...deduped, ...valid.slice(0, room)];
+    set({
+      composer: nextText,
+      images: nextImages,
+      composerFocus: state.composerFocus + 1,
+    });
+    scheduleMemory(get);
+  },
   openBrowser: async (url, viewport) => {
     const scope = activeWorkspace(get());
     const sessionId = get().selectedSessionId ?? undefined;
@@ -3133,7 +3473,10 @@ export const useAppStore = create<AppStore>((set, get) => ({
       if (current()) set({
         browserState: result.state,
         browserError: result.state.error ?? null,
-        ...(result.image ? { browserFrame: { workspaceRoot: root, ...(sessionId ? { sessionId } : {}), mediaType: result.image.mediaType, data: result.image.data, url: result.state.url, sequence: (get().browserFrame?.sequence ?? 0) + 1 } } : {}),
+        ...(result.image && input.action !== "inspect" && input.action !== "visualDiff" && input.action !== "visualBaseline"
+          ? { browserFrame: { workspaceRoot: root, ...(sessionId ? { sessionId } : {}), mediaType: result.image.mediaType, data: result.image.data, url: result.state.url, sequence: (get().browserFrame?.sequence ?? 0) + 1 } }
+          : {}),
+        ...(result.visualDiff ? { browserVisualDiffs: recordVisualDiff(get().browserVisualDiffs, result.visualDiff) } : {}),
       });
       return result;
     } catch (error) {
@@ -3147,14 +3490,37 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const scope = activeWorkspace(get());
     const root = scope?.path;
     const sessionId = get().selectedSessionId ?? undefined;
+    const clearDiff = () => {
+      if (!root) return undefined;
+      const key = browserViewKey(root, sessionId);
+      if (!get().browserVisualDiffs[key]) return undefined;
+      const next = { ...get().browserVisualDiffs };
+      delete next[key];
+      return next;
+    };
     if (!scope?.grantId || !root) {
+      const nextDiffs = clearDiff();
       get().setBrowserOpen(false);
-      set({ browserState: null, browserFrame: null });
+      set({
+        browserState: null,
+        browserFrame: null,
+        ...(nextDiffs ? { browserVisualDiffs: nextDiffs } : {}),
+      });
       return;
     }
     try {
       await bridge<BrowserControlResult>("browserClose", { grantId: scope.grantId, ...(sessionId ? { sessionId } : {}) });
-      if (activeWorkspace(get())?.path === root && (get().selectedSessionId ?? undefined) === sessionId) set({ browserState: null, browserFrame: null, browserError: null, browserBusy: false });
+      const nextDiffs = clearDiff();
+      if (activeWorkspace(get())?.path === root && (get().selectedSessionId ?? undefined) === sessionId) {
+        set({
+          browserState: null,
+          browserFrame: null,
+          browserError: null,
+          browserBusy: false,
+          ...(nextDiffs ? { browserVisualDiffs: nextDiffs } : {}),
+          ...(get().inspectorTab === "visual" ? { inspectorTab: "changes", dockTab: "changes" } : {}),
+        });
+      }
       get().setBrowserOpen(false);
     } catch (error) {
       if (activeWorkspace(get())?.path === root && (get().selectedSessionId ?? undefined) === sessionId) set({ browserError: describeError("Could not close Browser", error) });
@@ -3232,7 +3598,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const scope = activeWorkspace(get())?.grantId;
     ++selectionVersion;
     ++reviewVersion;
-    set({ ...switchDraft(get(), workspace.id, sessionId), error: null, review: null, reviewError: null, reviewLoading: null, ...(viewChanged ? { browserState: null, browserFrame: null, browserBusy: false, browserError: null } : {}), ...(workspaceChanged || get().reviewScope === "lastTurn" ? { diffTabs: null, diffActive: null } : {}), ...(workspaceChanged ? { git: null, gitError: null, gitGraph: null, gitGraphLoading: null, gitGraphError: null, reviewBase: "" } : {}), threads: get().threads.map((item) => item.sessionId === sessionId ? { ...item, unread: false } : item) });
+    if (viewChanged) ++contextXRayVersion;
+    set({ ...switchDraft(get(), workspace.id, sessionId), error: null, review: null, reviewError: null, reviewLoading: null, ...(viewChanged ? { browserState: null, browserFrame: null, browserBusy: false, browserError: null, contextXRayOpen: false, contextXRay: null, contextXRayLoading: false, contextXRayError: null } : {}), ...(workspaceChanged || get().reviewScope === "lastTurn" ? { diffTabs: null, diffActive: null } : {}), ...(workspaceChanged ? { git: null, gitError: null, gitGraph: null, gitGraphLoading: null, gitGraphError: null, reviewBase: "" } : {}), threads: get().threads.map((item) => item.sessionId === sessionId ? { ...item, unread: false } : item) });
     scheduleMemory(get);
     if (workspaceChanged) void get().refreshGit();
     else rescope(get, set, scope);
@@ -3330,7 +3697,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
       const next = switchDraft(get(), workspace.id, null);
       // Like a fresh session, the draft starts from the defaults rather than
       // whatever agent or model an earlier draft left behind.
-      set({ ...next, drafts: { ...next.drafts, [projectKey]: { ...next.drafts[projectKey], text: next.composer, images: next.images, config: undefined } }, browserState: null, browserFrame: null, browserBusy: false, browserError: null, error: null });
+      ++contextXRayVersion;
+      set({ ...next, drafts: { ...next.drafts, [projectKey]: { ...next.drafts[projectKey], text: next.composer, images: next.images, config: undefined } }, browserState: null, browserFrame: null, browserBusy: false, browserError: null, contextXRayOpen: false, contextXRay: null, contextXRayLoading: false, contextXRayError: null, error: null });
       scheduleMemory(get);
       if (!get().models.length) void get().refreshModels();
       rescope(get, set, scope);
@@ -4027,6 +4395,473 @@ export const useAppStore = create<AppStore>((set, get) => ({
       note("info", files ? `Applied ${files} file${files === 1 ? "" : "s"} to ${workspace.name} as uncommitted changes. Open a Local thread to review them.` : "This worktree has no changes to apply.");
     } catch (error) { note("warning", describeError("Could not apply the changes", error)); }
   },
+  arenaOpen: false,
+  arenaDraft: null,
+  arenaRace: null,
+  arenaBusy: false,
+  arenaPickedHunks: {},
+  openArena: (seed) => {
+    const state = get();
+    const workspace = currentWorkspace(state);
+    const thread = currentThread(state);
+    const prevDraft = state.arenaDraft;
+    const currentModelId = thread?.config?.modelId ?? state.defaultModel ?? state.models.find((m) => m.isActive || m.isDefault)?.modelId;
+    const prompt = seed?.prompt ?? (state.composer.trim() || prevDraft?.prompt || "");
+    const draft: ArenaDraft = {
+      prompt,
+      ...(seed?.sourcePlan !== undefined ? { sourcePlan: seed.sourcePlan } : prevDraft?.sourcePlan ? { sourcePlan: prevDraft.sourcePlan } : {}),
+      base: seed?.base ?? prevDraft?.base ?? "",
+      verifyCommand: seed?.verifyCommand ?? prevDraft?.verifyCommand ?? "",
+      spendCapUsd: seed?.spendCapUsd !== undefined ? seed.spendCapUsd : (prevDraft?.spendCapUsd ?? state.spendCapUsd ?? null),
+      candidates: seed?.candidates?.length ? seed.candidates : (prevDraft?.candidates?.length ? prevDraft.candidates : defaultArenaCandidates(state.models, currentModelId)),
+    };
+    set({ arenaOpen: true, arenaDraft: draft });
+    if (workspace && !state.git && !state.gitLoading) void state.refreshGit();
+  },
+  closeArena: () => set({ arenaOpen: false }),
+  resetArenaRace: () => {
+    const race = get().arenaRace;
+    if (race && race.status === "running") return;
+    set({ arenaRace: null, arenaPickedHunks: {} });
+  },
+  startArenaRace: async (input) => {
+    const state = get();
+    const workspace = activeWorkspace(state);
+    const repository = Boolean(workspace) && state.git?.repository !== false;
+    const problem = validateArenaLaunch({
+      hasWorkspace: Boolean(workspace),
+      isRepository: repository,
+      prompt: input.prompt,
+      candidates: input.candidates,
+      verifyCommand: input.verifyCommand,
+      spendCapUsd: input.spendCapUsd,
+    });
+    if (problem) throw new Error(problem);
+    if (!workspace) return;
+    if (!workspace.grantId && isTauri() && !state.preview) {
+      throw new Error(UNGRANTED_ERROR);
+    }
+    if (state.arenaRace?.status === "running" || state.arenaBusy) {
+      throw new Error("An Arena race is already running.");
+    }
+    set({ arenaBusy: true, arenaDraft: input });
+    const preview = state.preview;
+    const workspaceGrantId = workspace.grantId ?? "preview";
+    const approvalMode = approvalModeForAgent("harness", state.defaultApprovalMode) ?? "promptUnmatched";
+    const created: Array<{
+      id: string;
+      label: string;
+      modelId: string;
+      providerId?: string;
+      planNote?: string;
+      sessionId: string;
+      worktree: ThreadWorktree;
+    }> = [];
+    try {
+      if (!preview) {
+        await trustMirrored;
+        await Promise.all([
+          get().applyHarnessRules(),
+          get().applyHarnessLimits(),
+          get().applyHarnessHooks(),
+          get().applyHarnessDiagnostics(),
+          get().applyHarnessFallbacks(),
+          get().applyHarnessWorkingStyle(),
+        ]);
+      }
+      for (const [index, spec] of input.candidates.entries()) {
+        const made = preview
+          ? mockWorktree(input.base)
+          : await gitWorktreeCreate(workspaceGrantId, input.base);
+        const worktree: ThreadWorktree = {
+          grantId: made.grantId,
+          path: made.path,
+          branch: made.branch,
+          base: made.base,
+          workspaceId: workspace.id,
+        };
+        try {
+          const opened = preview
+            ? { sessionId: `preview-arena-${uid()}` }
+            : await bridge<{ sessionId: string }>("startSession", {
+                agentId: "harness",
+                grantId: worktree.grantId,
+                modelId: spec.modelId,
+                mode: "build",
+                approvalMode,
+              });
+          created.push({
+            id: `cand-${index + 1}-${uid()}`,
+            label: spec.label.trim() || spec.modelId.split("/").pop() || `Candidate ${index + 1}`,
+            modelId: spec.modelId,
+            ...(spec.providerId ? { providerId: spec.providerId } : {}),
+            ...(spec.planNote.trim() ? { planNote: spec.planNote.trim() } : {}),
+            sessionId: opened.sessionId,
+            worktree,
+          });
+        } catch (err) {
+          if (!preview) await gitWorktreeRemove(worktree.grantId, { deleteBranch: true }).catch(() => {});
+          throw err;
+        }
+      }
+    } catch (error) {
+      for (const entry of created) {
+        if (!preview) {
+          await bridge("deleteSession", { sessionId: entry.sessionId }).catch(() => {});
+          await gitWorktreeRemove(entry.worktree.grantId, { deleteBranch: true }).catch(() => {});
+        }
+      }
+      set({ arenaBusy: false });
+      throw error;
+    }
+
+    const now = Date.now();
+    const candidates: ArenaCandidate[] = created.map((entry) => ({
+      ...entry,
+      status: "running",
+      startedAt: now,
+    }));
+    const race: ArenaRace = {
+      id: `arena-${uid()}`,
+      workspaceId: workspace.id,
+      workspacePath: workspace.path,
+      workspaceGrantId,
+      prompt: input.prompt.trim(),
+      ...(input.sourcePlan?.trim() ? { sourcePlan: input.sourcePlan.trim() } : {}),
+      base: input.base.trim(),
+      verifyCommand: input.verifyCommand.trim(),
+      spendCapUsd: input.spendCapUsd,
+      spendCapTripped: false,
+      status: "running",
+      createdAt: now,
+      candidates,
+    };
+    const newThreads: Thread[] = created.map((entry, idx) => ({
+      sessionId: entry.sessionId,
+      agentId: "harness",
+      workspacePath: workspace.path,
+      worktree: entry.worktree,
+      title: `Arena · ${entry.label}`,
+      order: now - idx,
+      updatedAt: new Date(now).toISOString(),
+      status: "running",
+      unread: true,
+      items: [],
+      opened: true,
+      historyExhausted: true,
+      config: {
+        agentId: "harness",
+        modelId: entry.modelId,
+        ...(entry.providerId ? { providerId: entry.providerId } : {}),
+        mode: "build",
+        approvalMode,
+      },
+      modes: HARNESS_MODES,
+      turnStartedAt: now,
+    }));
+    set({
+      arenaBusy: false,
+      arenaOpen: true,
+      arenaRace: race,
+      arenaPickedHunks: {},
+      threads: [...newThreads, ...get().threads],
+    });
+    scheduleMemory(get);
+
+    await Promise.allSettled(created.map(async (entry, idx) => {
+      const prompt = buildArenaCandidatePrompt(race.prompt, race.sourcePlan, entry.planNote);
+      if (preview) {
+        await new Promise((resolve) => window.setTimeout(resolve, 40 + idx * 25));
+        const liveRace = get().arenaRace;
+        const liveCand = liveRace?.candidates.find((c) => c.id === entry.id);
+        if (!liveRace || liveRace.id !== race.id || !liveCand || liveCand.status === "stopped" || liveCand.status === "discarded") return;
+        const finishedAt = Date.now();
+        const spend = Number((0.02 + idx * 0.01).toFixed(4));
+        const nextCandidates = liveRace.candidates.map((cand) => cand.id === entry.id
+          ? {
+              ...cand,
+              status: liveRace.verifyCommand ? ("verifying" as const) : ("completed" as const),
+              finishedAt,
+              durationMs: Math.max(40, finishedAt - cand.startedAt),
+              estimatedSpendUsd: spend,
+              diffStat: { files: 1 + idx, added: 18 + idx * 9, removed: 4 + idx * 2 },
+            }
+          : cand);
+        set({
+          arenaRace: { ...liveRace, candidates: nextCandidates },
+          threads: get().threads.map((item) => item.sessionId === entry.sessionId
+            ? {
+                ...item,
+                status: "idle",
+                lastOutcome: "completed",
+                items: [
+                  { itemId: `u-${entry.id}`, kind: "userMessage", status: "completed", text: prompt },
+                  { itemId: `a-${entry.id}`, kind: "agentMessage", status: "completed", text: `Preview candidate ${entry.label} completed changes in worktree ${entry.worktree.branch}.` },
+                ],
+              }
+            : item),
+        });
+        syncArenaSpend(entry.sessionId);
+        const postCap = get().arenaRace;
+        const afterCapCand = postCap?.candidates.find((c) => c.id === entry.id);
+        if (postCap && afterCapCand && afterCapCand.status !== "stopped" && afterCapCand.status !== "discarded") {
+          await get().scoreArenaCandidate(race.id, entry.id);
+        }
+        return;
+      }
+      try {
+        await bridge("sendTurn", {
+          agentId: "harness",
+          sessionId: entry.sessionId,
+          text: prompt,
+        });
+      } catch (err) {
+        settleArenaTurn(entry.sessionId, { failed: true, error: describeError("Could not start candidate turn", err) });
+      }
+    }));
+  },
+  scoreArenaCandidate: async (raceId, candidateId) => {
+    const initial = get().arenaRace;
+    const cand = initial?.candidates.find((c) => c.id === candidateId);
+    if (!initial || initial.id !== raceId || !cand || cand.status === "discarded") return;
+
+    let diffStat = cand.diffStat;
+    if (!get().preview) {
+      try {
+        const snapshot = await gitSnapshot(cand.worktree.grantId);
+        diffStat = diffStatFromSnapshot(snapshot);
+      } catch {
+        // Non-fatal: keep previous diffStat if git snapshot failed.
+      }
+    }
+
+    const visual =
+      get().browserVisualDiffs[browserViewKey(cand.worktree.path, cand.sessionId)]
+      ?? get().browserVisualDiffs[browserViewKey(initial.workspacePath, cand.sessionId)];
+    const screenshot = visual?.afterImage ?? cand.screenshot;
+    const screenshotUrl = visual?.url ?? cand.screenshotUrl;
+
+    let verification: VerifyWorkspaceResult | undefined = cand.verification;
+    if (initial.verifyCommand.trim()) {
+      try {
+        verification = await bridge<VerifyWorkspaceResult>("verifyWorkspace", {
+          agentId: "harness",
+          grantId: cand.worktree.grantId,
+          command: initial.verifyCommand.trim(),
+        });
+      } catch (err) {
+        verification = {
+          ok: false,
+          exitCode: 1,
+          timedOut: false,
+          durationMs: 0,
+          output: describeError("Verification failed", err),
+        };
+      }
+    }
+
+    const latest = get().arenaRace;
+    if (!latest || latest.id !== raceId) return;
+    const nextCandidates = latest.candidates.map((item) => item.id === candidateId && item.status !== "discarded"
+      ? {
+          ...item,
+          status: item.status === "stopped" ? ("stopped" as const) : ("completed" as const),
+          ...(diffStat ? { diffStat } : {}),
+          ...(verification ? { verification } : {}),
+          ...(screenshot ? { screenshot } : {}),
+          ...(screenshotUrl ? { screenshotUrl } : {}),
+        }
+      : item);
+    const ranked = rankArenaCandidates(nextCandidates);
+    const topCompleted = ranked.find((item) => item.status === "completed");
+    const adopted = nextCandidates.find((item) => item.adopted && item.status !== "discarded");
+    const nextWinnerId = adopted
+      ? adopted.id
+      : topCompleted && (!latest.verifyCommand.trim() || topCompleted.verification?.ok)
+        ? topCompleted.id
+        : undefined;
+    set({
+      arenaRace: {
+        ...latest,
+        candidates: nextCandidates,
+        status: settleRaceStatus(nextCandidates, latest.spendCapTripped),
+        winnerId: nextWinnerId,
+      },
+    });
+  },
+  reverifyArenaCandidate: async (candidateId) => {
+    const race = get().arenaRace;
+    const cand = race?.candidates.find((item) => item.id === candidateId);
+    if (!race || !cand || cand.status === "discarded" || cand.status === "running" || cand.status === "verifying") return;
+    set({
+      arenaRace: {
+        ...race,
+        candidates: race.candidates.map((item) => item.id === candidateId ? { ...item, status: "verifying" } : item),
+      },
+    });
+    await get().scoreArenaCandidate(race.id, candidateId);
+  },
+  stopArenaRace: async () => {
+    const race = get().arenaRace;
+    if (!race) return;
+    const active = race.candidates.filter((c) => c.status === "pending" || c.status === "running" || c.status === "verifying");
+    const now = Date.now();
+    set({
+      arenaRace: {
+        ...race,
+        status: "stopped",
+        candidates: race.candidates.map((c) => c.status === "pending" || c.status === "running" || c.status === "verifying"
+          ? { ...c, status: "stopped", finishedAt: c.finishedAt ?? now, durationMs: c.durationMs ?? Math.max(0, now - c.startedAt) }
+          : c),
+      },
+    });
+    if (!get().preview) {
+      await Promise.allSettled(active.map((c) => bridge("cancelTurn", { sessionId: c.sessionId })));
+    }
+  },
+  inspectArenaCandidate: async (candidateId, options) => {
+    const race = get().arenaRace;
+    const cand = race?.candidates.find((item) => item.id === candidateId);
+    if (!race || !cand) return;
+    const tab = options?.openDiff ? "diff" : "changes";
+    set({
+      arenaOpen: false,
+      dockOpen: true,
+      inspectorTab: tab,
+      dockTab: tab,
+      ...(options?.openDiff ? { reviewScope: "all" } : {}),
+      browserOpen: false,
+      terminalOpen: false,
+    });
+    await get().selectThread(cand.sessionId);
+  },
+  inspectArenaLocal: () => {
+    const race = get().arenaRace;
+    const workspace = race
+      ? get().workspaces.find((w) => w.id === race.workspaceId)
+      : currentWorkspace(get());
+    if (!workspace) return;
+    const scope = activeWorkspace(get())?.grantId;
+    const localThread = get().threads
+      .filter((t) => t.workspacePath === workspace.path && !t.worktree && !t.archived && !t.sideChat)
+      .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))[0];
+    set({
+      arenaOpen: false,
+      dockOpen: true,
+      browserOpen: false,
+      terminalOpen: false,
+      ...switchDraft(get(), workspace.id, localThread?.sessionId ?? null),
+    });
+    rescope(get, set, scope);
+  },
+  compareArenaCandidates: async (firstId, secondId) => {
+    const race = get().arenaRace;
+    const first = race?.candidates.find((item) => item.id === firstId && item.status !== "discarded");
+    const second = race?.candidates.find((item) => item.id === secondId && item.status !== "discarded" && item.id !== firstId);
+    if (!race || !first || !second) return;
+    set({ arenaOpen: false });
+    await get().selectThread(first.sessionId);
+    await get().openBeside(second.sessionId);
+  },
+  adoptArenaCandidate: async (candidateId) => {
+    const race = get().arenaRace;
+    const cand = race?.candidates.find((item) => item.id === candidateId && item.status !== "discarded");
+    const workspace = race ? get().workspaces.find((w) => w.id === race.workspaceId) : undefined;
+    if (!race || !cand || !workspace) return;
+    const confirmed = await get().confirm({
+      title: `Adopt ${cand.label} to ${workspace.name}?`,
+      body: "Its commits and uncommitted edits are applied to the workspace folder as uncommitted changes. If any part does not apply cleanly, nothing there changes.",
+      confirmLabel: "Adopt to Local",
+    });
+    if (!confirmed) return;
+    if (!get().preview) {
+      await gitWorktreeHandoff(cand.worktree.grantId);
+    }
+    const latest = get().arenaRace;
+    if (!latest || latest.id !== race.id) return;
+    set({
+      arenaRace: {
+        ...latest,
+        winnerId: cand.id,
+        candidates: latest.candidates.map((item) => ({ ...item, adopted: item.id === cand.id })),
+      },
+    });
+    if (!get().preview) void get().refreshGit();
+  },
+  cherryPickWorktreeChange: async ({ grantId, path, hunk = null, scope, base, candidateId, candidateLabel }) => {
+    const result: WorktreeCherryPickResult = get().preview
+      ? { path, hunk, alreadyApplied: false, snapshot: get().git ?? MOCK_GIT }
+      : await gitWorktreeCherryPick(grantId, path, { hunk, scope, base });
+    const key = arenaPickKey(grantId, path, hunk);
+    set({
+      arenaPickedHunks: {
+        ...get().arenaPickedHunks,
+        [key]: {
+          key,
+          grantId,
+          path,
+          hunk,
+          appliedAt: Date.now(),
+          ...(candidateId ? { candidateId } : {}),
+          ...(candidateLabel ? { candidateLabel } : {}),
+        },
+      },
+    });
+    return result;
+  },
+  discardArenaCandidate: async (candidateId) => {
+    const race = get().arenaRace;
+    const cand = race?.candidates.find((item) => item.id === candidateId);
+    if (!race || !cand || cand.status === "discarded") return;
+    if (!get().preview) {
+      if (cand.status === "pending" || cand.status === "running") {
+        await bridge("cancelTurn", { sessionId: cand.sessionId }).catch(() => {});
+      }
+      await bridge("deleteSession", { sessionId: cand.sessionId }).catch(() => {});
+      await gitWorktreeRemove(cand.worktree.grantId, { deleteBranch: true }).catch(() => {});
+    }
+    const selected = get().selectedSessionId === cand.sessionId;
+    const split = get().split;
+    const drafts = { ...get().drafts };
+    delete drafts[`thread:${cand.sessionId}`];
+    const lineComments = { ...get().lineComments };
+    delete lineComments[`thread:${cand.sessionId}`];
+    const browserVisualDiffs = { ...get().browserVisualDiffs };
+    delete browserVisualDiffs[browserViewKey(cand.worktree.path, cand.sessionId)];
+    delete browserVisualDiffs[browserViewKey(race.workspacePath, cand.sessionId)];
+    const latest = get().arenaRace;
+    const nextCandidates = latest
+      ? latest.candidates.map((item) => item.id === cand.id ? { ...item, status: "discarded" as const } : item)
+      : [];
+    set({
+      drafts,
+      lineComments,
+      browserVisualDiffs,
+      threads: get().threads.filter((item) => item.sessionId !== cand.sessionId),
+      threadMeta: { ...get().threadMeta, [cand.sessionId]: { ...get().threadMeta[cand.sessionId], deleted: true, archived: true } },
+      ...(selected ? switchDraft(get(), race.workspaceId, null) : {}),
+      ...(split?.sessionId === cand.sessionId || (selected && split) ? { split: null } : {}),
+      ...(latest && latest.id === race.id
+        ? {
+            arenaRace: {
+              ...latest,
+              ...(latest.winnerId === cand.id ? { winnerId: undefined } : {}),
+              candidates: nextCandidates,
+              status: settleRaceStatus(nextCandidates, latest.spendCapTripped),
+            },
+          }
+        : {}),
+    });
+    scheduleMemory(get);
+  },
+  discardLosingArenaCandidates: async (keepCandidateId) => {
+    const race = get().arenaRace;
+    if (!race) return;
+    const keepId = keepCandidateId ?? race.winnerId;
+    if (!keepId) return;
+    const targets = race.candidates.filter((c) => c.status !== "discarded" && c.id !== keepId);
+    await Promise.all(targets.map((c) => get().discardArenaCandidate(c.id)));
+  },
   branches: null,
   refreshBranches: async () => {
     const workspace = activeWorkspace(get());
@@ -4171,6 +5006,27 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const next = refs.filter((ref) => ref.path && !seen.has(ref.path));
     if (!next.length) return;
     set({ contextRefs: [...get().contextRefs, ...next] });
+    scheduleMemory(get);
+  },
+  attachBrowserElement: (element, image) => {
+    const label = elementDisplayLabel(element);
+    const state = get();
+    const filteredRefs = state.contextRefs.filter((ref) => !(ref.kind === "element" && ref.element.selector === element.selector && ref.element.url === element.url));
+    const nextRefs: ContextRef[] = [...filteredRefs, { id: uid(), kind: "element", path: label, element }];
+    let nextImages = state.images;
+    if (image?.data) {
+      const slug = element.selector.replace(/[^a-zA-Z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32) || element.tag;
+      const imageName = `element-${slug}.jpg`;
+      const deduped = state.images.filter((entry) => entry.name !== imageName);
+      if (deduped.length < 20) {
+        nextImages = [...deduped, { mediaType: image.mediaType, base64Data: image.data, name: imageName }];
+      }
+    }
+    set({
+      contextRefs: nextRefs,
+      images: nextImages,
+      composerFocus: state.composerFocus + 1,
+    });
     scheduleMemory(get);
   },
   removeContextRef: (id) => {
@@ -4785,7 +5641,9 @@ export function bindBridgeEvents() {
           delete lineComments[`thread:${sessionId}`];
           threadMeta[sessionId] = { ...threadMeta[sessionId], deleted: true, archived: true };
         }
-        return { ...switched, drafts, lineComments, threadMeta, threads: state.threads.filter((thread) => !ids.has(thread.sessionId)) };
+        const xRayDropped = state.contextXRay && ids.has(state.contextXRay.sessionId);
+        if (xRayDropped) ++contextXRayVersion;
+        return { ...switched, drafts, lineComments, threadMeta, ...(xRayDropped ? { contextXRayOpen: false, contextXRay: null, contextXRayLoading: false, contextXRayError: null } : {}), threads: state.threads.filter((thread) => !ids.has(thread.sessionId)) };
       });
       scheduleMemory(useAppStore.getState);
       rescope(useAppStore.getState, useAppStore.setState, scope);
@@ -4900,11 +5758,13 @@ export function bindBridgeEvents() {
       // Usage reported after the turn ended replaces that turn's estimate in the ledger.
       if (data.usage) recordUsage(useAppStore.getState, useAppStore.setState, data.sessionId);
       if (data.usage) stopForSpendCap(data.sessionId);
+      if (data.usage) syncArenaSpend(data.sessionId);
     }
     if (event === "modelCall") {
       const data = payload as BridgeEventPayloads["modelCall"];
       // The turn's own calls, gathered until it finishes and the ledger counts them.
       update(data.sessionId, (thread) => ({ ...thread, turnCalls: [...(thread.turnCalls ?? []), data.call] }));
+      syncArenaSpend(data.sessionId);
     }
     if (event === "route") {
       const data = payload as BridgeEventPayloads["route"];
@@ -4947,6 +5807,10 @@ export function bindBridgeEvents() {
         const compacted = incoming.kind === "compaction" && incoming.status !== "inProgress" && thread.notice?.key === "compacting";
         return { ...next, ...(compacted ? { notice: null } : {}), unread: store.selectedSessionId !== data.sessionId && !thread.opening, activity: thread.status === "running" ? incoming.kind === "agentMessage" ? "composing" : "working" : undefined };
       });
+      if (data.item.kind === "compaction" && store.contextXRayOpen && store.selectedSessionId === data.sessionId) {
+        if (data.item.status === "completed") void useAppStore.getState().refreshContextXRay();
+        else if (data.item.status === "failed") useAppStore.setState({ contextXRayError: data.item.reason ?? "Compaction failed." });
+      }
     }
     if (event === "approval") {
       const request = payload as BridgeEventPayloads["approval"];
@@ -5025,11 +5889,16 @@ export function bindBridgeEvents() {
       if (store.browserFrame && data.sequence <= store.browserFrame.sequence) return;
       useAppStore.setState({ browserFrame: data });
     }
+    if (event === "browserVisualDiff") {
+      const data = payload as BrowserVisualDiff;
+      useAppStore.setState({ browserVisualDiffs: recordVisualDiff(store.browserVisualDiffs, data) });
+    }
     if (event === "turnError") {
       const data = payload as BridgeEventPayloads["turnError"];
       const stopped = data.code === "interrupted" || data.code === "cancelled";
       if (!stopped) maybeNotify(data.sessionId, "Turn failed");
       update(data.sessionId, (thread) => ({ ...thread, ...finishTurn(thread, data.turnId), status: stopped ? "idle" : "error", error: stopped ? null : data.error ?? "Turn stream failed", retry: null, activeTurnId: null, pendingTurnKey: null, items: stopped ? settleItems(thread.items, "cancelled", true) : settleItems(thread.items, "failed"), pendingApproval: null, queuedApprovals: [], userInputs: [], userInputPending: undefined, cancelRequested: false, activity: undefined, lastTurnId: data.turnId, ...(stopped ? { lastOutcome: "cancelled" as const } : {}) }));
+      settleArenaTurn(data.sessionId, { cancelled: stopped, failed: !stopped, ...(data.error ? { error: data.error } : {}) });
       if (store.commitDrafting === data.sessionId) useAppStore.setState({ commitDrafting: null });
     }
     if (event === "gapError") {
@@ -5116,10 +5985,16 @@ export function bindBridgeEvents() {
         unread: store.selectedSessionId !== data.sessionId,
       }));
       recordUsage(useAppStore.getState, useAppStore.setState, data.sessionId);
+      settleArenaTurn(data.sessionId, {
+        cancelled,
+        failed,
+        ...(failed ? { error: data.outcome.params?.error?.message ?? data.outcome.params?.reason ?? `Turn ended: ${data.outcome.kind}` } : {}),
+      });
       if (!cancelled && !failed) void deliverApprovalFeedback(data.sessionId);
       else update(data.sessionId, (thread) => ({ ...thread, approvalFeedback: thread.approvalFeedback?.map((entry) => entry.state === "queued" ? { ...entry, state: "failed" as const, error: "Turn ended. Feedback was not sent." } : entry) }));
       scheduleMemory(useAppStore.getState);
       if (sharesActiveScope(store, store.threads.find((thread) => thread.sessionId === data.sessionId))) void store.refreshGit();
+      if (store.contextXRayOpen && store.selectedSessionId === data.sessionId) void useAppStore.getState().refreshContextXRay();
       if (failed && /model access is disabled/i.test(data.outcome.params?.error?.message ?? "")) void useAppStore.getState().refreshModels();
     }
   });

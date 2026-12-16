@@ -790,9 +790,30 @@ must respect. Don't log routine changes here; they belong in git history and
   hook's exit status is also included for the model, and a hook that cannot run
   reports that briefly. The notice remains the source for the user; the model
   gets only what it needs to react.
-- **Scope:** Post-tool only; pre-tool/blocking hooks and Claude Code-style hook
-  compatibility remain open. Whether hooks improve task outcomes is unmeasured
-  (D1).
+- **Pre-tool hooks (2026-12-15):** A hook may now carry `when: "pre"`. It runs
+  after permission allows a call but before the call executes, sandboxed with
+  no network like a post hook, and receives the frozen call as JSON on stdin
+  (`{ toolName, toolInput }`). Exit 0 allows; exit 2 blocks with stdout as the
+  reason; a `{"decision":"block","reason":…}` verdict on stdout blocks on a
+  clean exit, matching the Claude Code PreToolUse contract. Any other
+  failure — another exit code, a spawn failure, a timeout — also blocks: a
+  guard that cannot answer does not wave the call through. A post hook stays
+  advisory and never fails the turn; a pre hook is a guard the user asked
+  for, so its block lands exactly like a deny. Hooks saved before the field
+  existed read as post, unchanged.
+- **Claude Code plugin hooks (2026-12-15):** Installing a Claude Code plugin
+  converts its `PreToolUse`/`PostToolUse` `command` hooks into Glitter hooks
+  (absolute paths under the installed tree, `${CLAUDE_PLUGIN_ROOT}` expanded)
+  and records them, stamped with the plugin id, in
+  `~/.glitter/plugin-hooks.json`. The harness re-validates that file through
+  the same normalization as Settings input and merges it into the effective
+  hook set, so a plugin hook runs under the same sandbox and bounds as one
+  typed by hand, in any workspace. Turning the plugin off withdraws exactly
+  its recorded entries — an entry edited since install is kept, like a
+  changed server. Prompt, agent and URL hooks, and hooks for events or
+  tools Glitter does not have, are named in the install notes, never dropped
+  silently.
+- **Scope:** Whether hooks improve task outcomes is unmeasured (D1).
 
 ### Diagnostics are opt-in commands matched to edited file extensions
 
@@ -3206,3 +3227,57 @@ must respect. Don't log routine changes here; they belong in git history and
   get no routing key: an unknown field can fail a strict gateway's request with
   an error that does not name it. Whether hit rates rise under live traffic is
   measured by the usage ledger's cached share, not asserted here.
+
+---
+
+### The app updates from one signed feed it cannot name
+
+- **Date:** 2026-12-15
+- **Decision:** In-app updates go through three native bridge verbs —
+  `checkForUpdate`, `installUpdate` and `relaunchApp` — not through
+  `tauri-plugin-updater`'s own webview commands. The renderer names a channel
+  (`stable` or `beta`) and nothing else; `src/update.rs` maps it to one fixed
+  HTTPS feed on the project's GitHub releases, and `dto.rs` refuses any
+  parameter other than the channel. The plugin is registered (its state owns
+  the download, the signature check and the install) but no capability grants
+  `updater:*`, so the webview cannot reach those commands directly. The public
+  key lives in `tauri.conf.json`; the private key is offline, backed up and only
+  ever in CI secrets. `requireSignedVersion` is on, so a manifest that pairs a
+  new version with an older signed artifact is rejected.
+- **Why:** An updater is an install-anything primitive. The rest of this app
+  keeps that class of capability behind the bridge allowlist and native
+  validation (SEC-01, SEC-08); handing the renderer the plugin's commands would
+  be the one hole in that boundary. A fixed feed plus a channel enum also means
+  a compromised renderer cannot point the updater at another host.
+- **Consequences:**
+  - Adding a channel is a Rust constant and a config value, not a setting a
+    thread or workspace can carry.
+  - The install is re-checked at download time: the manifest is fetched over TLS
+    but is not itself signed, so an artifact is only installed when the feed
+    still announces it now.
+  - `checkForUpdate` waits at most 30 s for the feed and then answers with a
+    timeout; `installUpdate` returns at once and reports `update:progress` /
+    `update:state`, so a slow download never holds an IPC request open.
+  - Nothing restarts the app implicitly. Installing only replaces the bundle;
+    the user presses **Restart Glitter**, and `relaunchApp` is refused unless an
+    install actually finished, so the verb cannot be used to end the process on
+    a whim.
+
+### Codemode stays deferred until a benchmark justifies a separate sandbox
+
+- **Date:** 2026-12-15
+- **Decision:** Glitter does not ship model-authored code execution (Codemode)
+  in this release line. A model-written program is outside the per-call tool
+  approval and sandbox model unless it gets its own execution sandbox, nested
+  permission inheritance, deterministic output/replay limits and a reviewed
+  contract for what it may read or write. Tool-output token savings alone do
+  not meet that bar.
+- **Why:** The existing seatbelt boundary protects individual tool calls; a
+  general program could call arbitrary APIs, spawn children and bypass the
+  approval granularity the app promises. Adding it before the D1 live baseline
+  would also make a quality claim impossible to attribute to the harness
+  rather than to model-authored orchestration.
+- **Consequences:** No Codemode flag, tool, UI or protocol field is added now.
+  Reopen only with a measured benchmark showing a task-success or cost win over
+  the ordinary tool loop and a concrete sandbox design that preserves the
+  existing grant and approval semantics.

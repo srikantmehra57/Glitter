@@ -6,7 +6,7 @@
  * caller is told what was skipped so a reload can report revoked values.
  */
 
-export type UserHook = { tool: string; command: string };
+export type UserHook = { tool: string; command: string; when?: "pre" | "post" };
 export type DiagnosticRule = { extensions: string[]; command: string };
 export type DiagnosticsSettings = { enabled: boolean; rules: DiagnosticRule[] };
 
@@ -136,10 +136,16 @@ export const HARNESS_HOOK_LIMIT = 20;
 export const HARNESS_HOOK_TOOL_LENGTH = 120;
 export const HARNESS_HOOK_COMMAND_LENGTH = 4096;
 
+/** Normalize the optional timing: absent or unrecognized means a post-tool hook, as before. */
+export function normalizeHookWhen(value: unknown): "pre" | "post" {
+  return value === "pre" ? "pre" : "post";
+}
+
 /** Why the native side would refuse this hook, or null. Newlines and tabs are allowed in a command. */
-export function harnessHookProblem(hook: { tool?: unknown; command?: unknown }): string | null {
+export function harnessHookProblem(hook: { tool?: unknown; command?: unknown; when?: unknown }): string | null {
   const tool = typeof hook?.tool === "string" ? hook.tool.trim() : "";
   const command = typeof hook?.command === "string" ? hook.command.trim() : "";
+  if (hook?.when !== undefined && hook.when !== "pre" && hook.when !== "post") return "Run a hook before or after the tool.";
   if (!tool) return "Name the tool to run after, or * for every tool.";
   if (new TextEncoder().encode(tool).length > HARNESS_HOOK_TOOL_LENGTH) return `A tool name is at most ${HARNESS_HOOK_TOOL_LENGTH} bytes.`;
   if (/[\u0000-\u001f\u007f-\u009f]/.test(tool)) return "A tool name cannot contain control characters.";
@@ -155,9 +161,10 @@ export function normalizeHarnessHooks(value: unknown): UserHook[] {
   for (const entry of value) {
     const tool = typeof entry?.tool === "string" ? entry.tool.trim() : "";
     const command = typeof entry?.command === "string" ? entry.command.trim() : "";
-    if (harnessHookProblem({ tool, command })) continue;
-    if (out.some((kept) => kept.tool === tool && kept.command === command)) continue;
-    out.push({ tool, command });
+    if (harnessHookProblem({ tool, command, when: entry?.when })) continue;
+    const when = normalizeHookWhen(entry?.when);
+    if (out.some((kept) => kept.tool === tool && kept.command === command && (kept.when ?? "post") === when)) continue;
+    out.push(when === "pre" ? { tool, command, when } : { tool, command });
     if (out.length >= HARNESS_HOOK_LIMIT) break;
   }
   return out;

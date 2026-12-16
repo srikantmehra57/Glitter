@@ -29,8 +29,8 @@ export { protectedPathProblem } from ${JSON.stringify(resolve('packages/glitter-
 export { catalogPrompt, discoverSkills, parseFrontmatter } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/skills.ts'))};
 export { discoverAgents, agentCatalog } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/agents.ts'))};
 export { isTruncatedStop, repairHistory, interruptedOutput, classifyProviderFailure, classifyStreamError, parseRetryAfter, anthropicReasoning, cacheHistory, requestOutputTokens, safeToolIds, anthropicMessages, openAiMessages, responsesInput } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/wire.ts'))};
-export { UNKNOWN_CONTEXT_WINDOW, UNKNOWN_OUTPUT_TOKENS, budgetWindow, clipRecency, contextBudget, estimateRequestTokens, fitHistory, fitRequest, headTail, outputReserve, skeleton } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/context.ts'))};
-export { transcriptOf, summaryRequest, SUMMARY_SYSTEM, summaryCharLimit } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/compaction.ts'))};
+export { UNKNOWN_CONTEXT_WINDOW, UNKNOWN_OUTPUT_TOKENS, CARRIED_PINS_MARKER, SPAN_COMPACTION_MARKER, applyCarriedPins, applyEvictions, analyzeCacheHealth, budgetWindow, buildMessageUnits, clipRecency, collectPinnableTargets, contextBudget, estimateRequestTokens, fingerprintRequestPrefix, fitHistory, fitRequest, headTail, inspectContextRequest, outputReserve, skeleton, toolPinId } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/context.ts'))};
+export { SPAN_SUMMARY_SYSTEM, capPinsForCompaction, compactSpanHistory, spanSummaryRequest, transcriptOf, summaryRequest, SUMMARY_SYSTEM, summaryCharLimit, validateSpanBounds } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/compaction.ts'))};
 export { effortTiers, claudeThinking, nativeProviderCredentials, resolveProvider } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/providers.ts'))};
 export { capabilityGaps, modelCapabilities } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/capabilities.ts'))};
 export { entryKey, normalizeEntry, normalizeLibrary, seedFromSessions } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/library.ts'))};
@@ -44,7 +44,7 @@ export { MemoryStore, memoryExtension, MAX_ENTRIES_PER_SCOPE, MAX_MEMORY_PROMPT_
 export { diagnostics } from ${JSON.stringify(resolve('packages/glitter-harness/src/redaction.ts'))};
 `);
 await build({ entryPoints: [join(temporary, 'entry.ts')], bundle: true, platform: 'node', format: 'esm', outfile, logLevel: 'silent' });
-const { heldShells, webExtension, htmlToText, searchProvider, fetchTool, isPrivateOrLocalAddress, isPrivateOrLocalHost, webUrl, anthropicReasoning, cacheHistory, claudeThinking, HarnessHost, SessionStore, BUILTIN_TOOLS, rankSemantic, repositoryMap, semanticDocument, tokenize, editProblem, ExtensionRegistry, parseScript, isReadOnly, assessCommand, covers, scopesFor, runGuards, decide, catalogPrompt, discoverSkills, parseFrontmatter, discoverAgents, agentCatalog, confine, globRegex, runTool, scheduleToolCalls, encodeSegment, writeConfined, repairHistory, interruptedOutput, classifyStreamError, parseRetryAfter, isTruncatedStop, retryBudgetOpen, effortTiers, nativeProviderCredentials, resolveProvider, classifyProviderFailure, McpManager, mcpExtension, createHash, diagnosticEvent, mcpConfigFingerprints, readMcpServers, readMcpConfig, addMcpServer, removeMcpServer, mcpToolName, mcpToolResult, mcpInputSchemaProblem, builtInPrice, mergeModelCost, safeToolIds, anthropicMessages, openAiMessages, responsesInput, UNKNOWN_CONTEXT_WINDOW, UNKNOWN_OUTPUT_TOKENS, budgetWindow, clipRecency, contextBudget, estimateRequestTokens, fitHistory, fitRequest, headTail, outputReserve, requestOutputTokens, skeleton, transcriptOf, summaryRequest, SUMMARY_SYSTEM, summaryCharLimit, COMPACTION_RECORD_VERSION, compileRules, parseRule, compileProtectedPaths, DEFAULT_PROTECTED_PATHS, APP_PROTECTED_PATHS, appProtectedPathProblem, protectedPathProblem, modelCapabilities, capabilityGaps, entryKey, normalizeEntry, normalizeLibrary, seedFromSessions, MemoryStore, memoryExtension, MAX_ENTRIES_PER_SCOPE, MAX_MEMORY_PROMPT_CHARS, diagnostics } = await import(pathToFileURL(outfile).href);
+const { heldShells, webExtension, htmlToText, searchProvider, fetchTool, isPrivateOrLocalAddress, isPrivateOrLocalHost, webUrl, anthropicReasoning, cacheHistory, claudeThinking, HarnessHost, SessionStore, BUILTIN_TOOLS, rankSemantic, repositoryMap, semanticDocument, tokenize, editProblem, ExtensionRegistry, parseScript, isReadOnly, assessCommand, covers, scopesFor, runGuards, decide, catalogPrompt, discoverSkills, parseFrontmatter, discoverAgents, agentCatalog, confine, globRegex, runTool, scheduleToolCalls, encodeSegment, writeConfined, repairHistory, interruptedOutput, classifyStreamError, parseRetryAfter, isTruncatedStop, retryBudgetOpen, effortTiers, nativeProviderCredentials, resolveProvider, classifyProviderFailure, McpManager, mcpExtension, createHash, diagnosticEvent, mcpConfigFingerprints, readMcpServers, readMcpConfig, addMcpServer, removeMcpServer, mcpToolName, mcpToolResult, mcpInputSchemaProblem, builtInPrice, mergeModelCost, safeToolIds, anthropicMessages, openAiMessages, responsesInput, UNKNOWN_CONTEXT_WINDOW, UNKNOWN_OUTPUT_TOKENS, CARRIED_PINS_MARKER, SPAN_COMPACTION_MARKER, budgetWindow, clipRecency, contextBudget, estimateRequestTokens, fitHistory, fitRequest, headTail, outputReserve, requestOutputTokens, skeleton, applyCarriedPins, applyEvictions, analyzeCacheHealth, buildMessageUnits, collectPinnableTargets, fingerprintRequestPrefix, inspectContextRequest, toolPinId, SPAN_SUMMARY_SYSTEM, capPinsForCompaction, compactSpanHistory, spanSummaryRequest, transcriptOf, summaryRequest, SUMMARY_SYSTEM, summaryCharLimit, validateSpanBounds, COMPACTION_RECORD_VERSION, compileRules, parseRule, compileProtectedPaths, DEFAULT_PROTECTED_PATHS, APP_PROTECTED_PATHS, appProtectedPathProblem, protectedPathProblem, modelCapabilities, capabilityGaps, entryKey, normalizeEntry, normalizeLibrary, seedFromSessions, MemoryStore, memoryExtension, MAX_ENTRIES_PER_SCOPE, MAX_MEMORY_PROMPT_CHARS, diagnostics } = await import(pathToFileURL(outfile).href);
 
 const authorization = async (root, home) => ({ workspaceTrusted: true, ...await mcpConfigFingerprints(root, home) });
 
@@ -1252,6 +1252,100 @@ test('a post-tool hook only runs for its matching tool, and a failing hook does 
   assert.equal(done.payload.outcome.params.terminal, 'completed', 'a failing hook is non-fatal');
   assert.ok(!events.some(({ event, payload }) => event === 'agentNotice' && /should-not-run/.test(payload.message)), 'a non-matching hook does not run');
   assert.ok(events.some(({ event, payload }) => event === 'agentNotice' && /Hook after bash exited 3/.test(payload.message)), 'the failing hook is reported');
+  await instance.stop();
+});
+
+test('a pre-tool hook that exits 2 blocks the call before it runs', async () => {
+  const root = await workspace();
+  const store = new SessionStore(await seededStore());
+  const { calls, fetchImpl } = anthropicStub([
+    () => toolReply('c1', 'bash', { command: 'echo should-not-ran > pre-hook-marker.txt' }),
+    () => textReply('done'),
+  ]);
+  const { instance, events } = host(fetchImpl, store);
+  instance.setHooks([{ tool: 'bash', command: "echo 'rm is not allowed here' >&2; exit 2", when: 'pre' }]);
+  const { sessionId } = await instance.startSession({ workspaceRoot: root, approvalMode: 'allowAll' });
+  await instance.sendTurn({ sessionId, text: 'go' });
+  await until(events, ({ event }) => event === 'turnCompleted');
+  const reply = JSON.stringify(calls[1].body);
+  assert.match(reply, /pre-tool hook blocked bash/);
+  assert.match(reply, /rm is not allowed here/);
+  let marker = true;
+  try { await stat(join(root, 'pre-hook-marker.txt')); } catch { marker = false; }
+  assert.equal(marker, false, 'the file the blocked command would have written does not exist');
+  await instance.stop();
+});
+
+test('a pre-tool hook that exits 0 lets the call run, and the call reaches it as JSON on stdin', async () => {
+  const root = await workspace();
+  const store = new SessionStore(await seededStore());
+  const { fetchImpl } = anthropicStub([
+    () => toolReply('c1', 'bash', { command: 'echo tool-ran > pre-hook-allowed.txt' }),
+    () => textReply('done'),
+  ]);
+  const { instance, events } = host(fetchImpl, store);
+  instance.setHooks([{ tool: 'bash', command: "cat > pre-hook-stdin.json; grep -q 'tool-ran' pre-hook-stdin.json", when: 'pre' }]);
+  const { sessionId } = await instance.startSession({ workspaceRoot: root, approvalMode: 'allowAll' });
+  await instance.sendTurn({ sessionId, text: 'go' });
+  await until(events, ({ event }) => event === 'turnCompleted');
+  const stdin = await readFile(join(root, 'pre-hook-stdin.json'), 'utf8');
+  assert.match(stdin, /"toolName":"bash"/);
+  assert.match(stdin, /tool-ran/);
+  const marker = await readFile(join(root, 'pre-hook-allowed.txt'), 'utf8');
+  assert.match(marker, /tool-ran/);
+  await instance.stop();
+});
+
+test('a pre-tool hook JSON block verdict blocks on a clean exit, and a non-2 failure fails closed', async () => {
+  for (const hook of [
+    { tool: 'bash', command: "printf '%s' '{\"decision\":\"block\",\"reason\":\"JSON says no\"}'", when: 'pre' },
+    { tool: 'bash', command: 'exit 7', when: 'pre' },
+  ]) {
+    const root = await workspace();
+    const store = new SessionStore(await seededStore());
+    const { calls, fetchImpl } = anthropicStub([
+      () => toolReply('c1', 'bash', { command: 'echo should-not-ran > pre-hook-marker2.txt' }),
+      () => textReply('done'),
+    ]);
+    const { instance, events } = host(fetchImpl, store);
+    instance.setHooks([hook]);
+    const { sessionId } = await instance.startSession({ workspaceRoot: root, approvalMode: 'allowAll' });
+    await instance.sendTurn({ sessionId, text: 'go' });
+    await until(events, ({ event }) => event === 'turnCompleted');
+    const reply = JSON.stringify(calls[1].body);
+    assert.match(reply, /pre-tool hook/);
+    let marker = true;
+    try { await stat(join(root, 'pre-hook-marker2.txt')); } catch { marker = false; }
+    assert.equal(marker, false, 'the blocked or failed-closed call never executed');
+    await instance.stop();
+  }
+});
+
+test('plugin hooks discovered from disk join the user hooks and block like them (D4.17)', async () => {
+  const root = await workspace();
+  const home = await mkdtemp(join(temporary, 'home-'));
+  await mkdir(join(home, '.glitter'), { recursive: true });
+  await writeFile(join(home, '.glitter', 'plugin-hooks.json'), JSON.stringify([
+    { tool: 'bash', command: "printf 'plugin says no'; exit 2", when: 'pre', plugin: 'kit' },
+    { tool: '', command: 'dropped', plugin: 'kit' },
+    { tool: 'bash', command: 'no plugin stamp' },
+  ]));
+  const store = new SessionStore(await seededStore());
+  const { calls, fetchImpl } = anthropicStub([
+    () => toolReply('c1', 'bash', { command: 'echo should-not-ran > plugin-hook-marker.txt' }),
+    () => textReply('done'),
+  ]);
+  const { instance, events } = host(fetchImpl, store, { homeDir: home });
+  // A Settings save of the user's own (empty) hooks must not drop the plugin's.
+  const applied = instance.setHooks([]);
+  assert.equal(applied.hooks, 1, 'only the stamped, valid plugin hook is discovered');
+  const { sessionId } = await instance.startSession({ workspaceRoot: root, approvalMode: 'allowAll' });
+  await instance.sendTurn({ sessionId, text: 'go' });
+  await until(events, ({ event }) => event === 'turnCompleted');
+  assert.match(JSON.stringify(calls[1].body), /pre-tool hook blocked bash/);
+  let marker = true;
+  try { await stat(join(root, 'plugin-hook-marker.txt')); } catch { marker = false; }
+  assert.equal(marker, false, 'the plugin-blocked call never executed');
   await instance.stop();
 });
 
@@ -11540,6 +11634,534 @@ test('D4.24: runStatusCommand runs offline in the sandbox, sanitizes stdout, ign
   const first = await firstPromise;
   assert.deepEqual(second, { ok: true, text: 'fresh' });
   assert.deepEqual(first, { ok: false, text: '' });
+
+  await instance.stop();
+});
+
+test('Context X-Ray: applyEvictions and inspectContextRequest attribute categories, redact labels, and preserve canonical messages', () => {
+  const bigRead = 'line\n'.repeat(600);
+  const canonical = [
+    { role: 'user', content: [{ type: 'text', text: 'Inspect the config and image.' }, { type: 'image', mediaType: 'image/png', data: TEST_PNG }] },
+    { role: 'assistant', text: '', toolCalls: [{ id: 'c1', name: 'read_file', input: { path: 'src/app.ts?token=secret123' } }, { id: 'c2', name: 'bash', input: { command: 'npm test' } }] },
+    { role: 'tool', results: [{ id: 'c1', name: 'read_file', output: bigRead }, { id: 'c2', name: 'bash', output: 'ok' }] },
+  ];
+  const evicted = applyEvictions(canonical, new Set(['c1']));
+  assert.notEqual(evicted, canonical);
+  assert.equal(canonical[2].results[0].output, bigRead, 'canonical message is never mutated');
+  assert.match(evicted[2].results[0].output, /shortened to fit the context window/);
+  assert.match(evicted[2].results[0].output, /re-read src\/app\.ts\?token=secret123 with read_file/i);
+  assert.equal(evicted[2].results[1].output, 'ok', 'non-evicted tool results stay untouched');
+
+  const inspection = inspectContextRequest({
+    sessionId: 'h-xray-unit',
+    modelId: 'anthropic/claude-sonnet-9',
+    providerWire: 'anthropic',
+    windowTokens: 200_000,
+    provisional: false,
+    outputReserve: 20_000,
+    system: {
+      stable: 'You are Harness.\n\nMemory block\n\nSkills catalog\n\nMCP catalog',
+      volatile: 'Date: 2026-12-15.',
+    },
+    extensionSections: [
+      { extensionId: 'memory', placement: 'stable', text: 'Memory block' },
+      { extensionId: 'skills', placement: 'stable', text: 'Skills catalog' },
+      { extensionId: 'mcp', placement: 'stable', text: 'MCP catalog' },
+    ],
+    tools: [
+      { name: 'read_file', description: 'Read a file', parameters: { type: 'object' } },
+      { name: 'mcp__docs__search', description: 'Search docs', parameters: { type: 'object' } },
+    ],
+    canonicalMessages: canonical,
+    evictedToolIds: new Set(['c1']),
+    cacheTrace: [{
+      at: 1000,
+      modelId: 'anthropic/claude-sonnet-9',
+      ...fingerprintRequestPrefix({
+        system: { stable: 'You are Harness.\n\nMemory block\n\nSkills catalog\n\nMCP catalog', volatile: 'Date: 2026-12-15.' },
+        tools: [
+          { name: 'read_file', description: 'Read a file', parameters: { type: 'object' } },
+          { name: 'mcp__docs__search', description: 'Search docs', parameters: { type: 'object' } },
+        ],
+        messages: canonical,
+        providerWire: 'anthropic',
+      }),
+      inputTokens: 4000,
+      cacheReadTokens: 3200,
+      cacheWriteTokens: 800,
+    }],
+    labelRedactor: (value) => diagnostics.text(value),
+  });
+
+  const sumCategories = inspection.categories.reduce((sum, entry) => sum + entry.tokens, 0);
+  assert.equal(sumCategories, inspection.estimatedTotal, 'category sum matches exact estimatedTotal');
+  const ids = new Set(inspection.categories.map((entry) => entry.id));
+  for (const expected of ['system_core', 'memory', 'skills', 'mcp_catalog', 'tools_builtin', 'tools_mcp', 'system_volatile', 'conversation', 'tool_outputs', 'images']) {
+    assert.ok(ids.has(expected), `category ${expected} is attributed`);
+  }
+  assert.equal(inspection.evictedCount, 1);
+  assert.ok(inspection.savedTokens > 400);
+  assert.equal(inspection.heavyItems.length, 1);
+  assert.equal(inspection.heavyItems[0].callId, 'c1');
+  assert.equal(inspection.heavyItems[0].evicted, true);
+  assert.equal(inspection.heavyItems[0].recoverable, true);
+  assert.equal(inspection.heavyItems[0].inCachedPrefix, true);
+  assert.doesNotMatch(inspection.heavyItems[0].label, /secret123/, 'sensitive labels are redacted');
+  assert.match(inspection.cache.projectedShift ?? '', /Next turn will rewrite the cached prefix once/);
+});
+
+test('Context X-Ray: analyzeCacheHealth diagnoses prefix shifts, model changes, and idle expiration', () => {
+  const basePrefix = {
+    modelId: 'anthropic/claude-sonnet-9',
+    stableSystemHash: 'sys-1',
+    toolsHash: 'tools-1',
+    messageHashes: ['m0', 'm1', 'm2'],
+    clipBoundary: 0,
+  };
+  assert.equal(analyzeCacheHealth([], basePrefix).status, 'unknown');
+
+  const warm = analyzeCacheHealth([
+    { at: 1000, ...basePrefix, inputTokens: 1000, cacheReadTokens: 800, cacheWriteTokens: 0 },
+  ], basePrefix);
+  assert.equal(warm.status, 'warm');
+  assert.equal(warm.hitRate, 0.8);
+  assert.deepEqual(warm.shifts, []);
+  assert.equal(warm.projectedShift, undefined);
+
+  const toolActivated = analyzeCacheHealth([
+    { at: 1000, ...basePrefix, inputTokens: 1000, cacheReadTokens: 800, cacheWriteTokens: 0 },
+    { at: 2000, ...basePrefix, toolsHash: 'tools-2', inputTokens: 1200, cacheReadTokens: 200, cacheWriteTokens: 1000 },
+  ], { ...basePrefix, toolsHash: 'tools-2' });
+  assert.equal(toolActivated.status, 'shifted');
+  assert.ok(toolActivated.shifts.some((line) => line.includes('Tool definitions changed')));
+
+  const modelSwitched = analyzeCacheHealth([
+    { at: 1000, ...basePrefix, inputTokens: 1000, cacheReadTokens: 800, cacheWriteTokens: 0 },
+    { at: 2000, ...basePrefix, modelId: 'openai/gpt-5', stableSystemHash: 'sys-2', clipBoundary: 8, messageHashes: ['m0', 'm1-clipped', 'm2'], inputTokens: 1000, cacheReadTokens: 0, cacheWriteTokens: 0 },
+  ], { ...basePrefix, modelId: 'openai/gpt-5', stableSystemHash: 'sys-2', clipBoundary: 8, messageHashes: ['m0', 'm1-clipped', 'm2'] });
+  assert.equal(modelSwitched.status, 'shifted');
+  assert.ok(modelSwitched.shifts.some((line) => line.includes('Model switched')));
+  assert.ok(modelSwitched.shifts.some((line) => line.includes('Stable system prompt changed')));
+  assert.ok(modelSwitched.shifts.some((line) => line.includes('Recency clip boundary shifted')));
+  assert.ok(modelSwitched.shifts.some((line) => line.includes('Earlier conversation prefix changed')));
+
+  const expired = analyzeCacheHealth([
+    { at: 1000, ...basePrefix, inputTokens: 1000, cacheReadTokens: 800, cacheWriteTokens: 0 },
+    { at: 1000 + 6 * 60_000, ...basePrefix, inputTokens: 1000, cacheReadTokens: 0, cacheWriteTokens: 1000 },
+  ], basePrefix);
+  assert.equal(expired.status, 'shifted');
+  assert.ok(expired.shifts.some((line) => line.includes('>5 min idle')));
+});
+
+test('Context X-Ray: HarnessHost persists evictions, shrinks outgoing requests without mutating transcript, forks, clears on compaction, and refuses while running', async (t) => {
+  const root = await workspace();
+  const largeText = Array.from({ length: 120 }, (_, i) => `row-${i}: ${'alpha-beta-gamma '.repeat(4)}`).join('\n');
+  await writeFile(join(root, 'big.txt'), largeText);
+  const store = new SessionStore(await seededStore());
+  const seenBodies = [];
+  let releaseRunning;
+  let notifyRunning;
+  const enteredRunning = new Promise((resolve) => { notifyRunning = resolve; });
+  const runningGate = new Promise((resolve) => { releaseRunning = resolve; });
+  const fetchImpl = async (url, init) => {
+    if (String(url).endsWith('/models?limit=1000')) return Response.json({ data: [{ id: 'claude-sonnet-9', display_name: 'Claude Sonnet 9' }] });
+    const body = JSON.parse(init.body);
+    seenBodies.push(body);
+    const callNum = seenBodies.length;
+    if (callNum === 1) return sse(toolReply('call-big-1', 'read_file', { path: 'big.txt' }));
+    if (callNum === 2) {
+      return sse([
+        { type: 'message_start', message: { usage: { input_tokens: 200, cache_read_input_tokens: 1800, cache_creation_input_tokens: 200 } } },
+        { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+        { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Read big.txt.' } },
+        { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 8 } },
+      ]);
+    }
+    if (callNum === 3) return sse(textReply('Continued with eviction.'));
+    if (callNum === 4) {
+      notifyRunning();
+      await runningGate;
+      return sse(textReply('Finished gated turn.'));
+    }
+    return sse(textReply('Compacted summary.'));
+  };
+
+  const { instance, events } = host(fetchImpl, store, {}, trusted);
+  t.after(() => instance.stop());
+  const { sessionId } = await instance.startSession({ workspaceRoot: root, modelId: 'anthropic/claude-sonnet-9', approvalMode: 'allowAll' });
+
+  const initial = await instance.inspectContext({ sessionId });
+  assert.equal(initial.cache.status, 'unknown');
+  assert.equal(initial.heavyItems.length, 0);
+
+  await instance.sendTurn({ sessionId, text: 'Read big.txt' });
+  await until(events, ({ event }) => event === 'turnCompleted');
+
+  const afterTurn = await instance.inspectContext({ sessionId });
+  assert.equal(afterTurn.cache.status, 'warm');
+  assert.equal(afterTurn.cache.hitRate, 1800 / 2200);
+  const bigItem = afterTurn.heavyItems.find((item) => item.callId === 'call-big-1');
+  assert.ok(bigItem, 'big read_file output appears in heavyItems');
+  assert.equal(bigItem.evicted, false);
+  assert.equal(bigItem.recoverable, true);
+
+  // Evict call-big-1 (and verify unknown ids are ignored safely).
+  const afterEvict = await instance.setContextEvictions({ sessionId, callIds: ['call-big-1', 'missing-call'] });
+  assert.equal(afterEvict.evictedCount, 1);
+  assert.ok(afterEvict.savedTokens > 500);
+  assert.equal(afterEvict.heavyItems.find((item) => item.callId === 'call-big-1')?.evicted, true);
+  assert.match(afterEvict.cache.projectedShift ?? '', /rewrite the cached prefix/);
+
+  // Saved transcript keeps full canonical output; next model request receives the shortened view.
+  const savedBeforeSend = await store.read(sessionId);
+  assert.equal(savedBeforeSend.messages[2].results[0].output.includes('row-119:'), true);
+  assert.deepEqual(savedBeforeSend.evictedToolIds, ['call-big-1']);
+
+  await instance.sendTurn({ sessionId, text: 'Summarize briefly' });
+  await settled(events, 2);
+  const thirdBodyText = JSON.stringify(seenBodies[2].messages);
+  assert.doesNotMatch(thirdBodyText, /row-119:/, 'outgoing provider request uses the evicted skeleton');
+  assert.match(thirdBodyText, /re-read big\.txt with read_file/i, 'recovery hint remains in request');
+
+  // Reopen restores persisted eviction; fork keeps it; running turn refuses edits; compaction clears it.
+  await instance.closeSession({ sessionId });
+  await instance.resumeSession({ sessionId, workspaceRoot: root, approvalMode: 'allowAll' });
+  const afterResume = await instance.inspectContext({ sessionId });
+  assert.equal(afterResume.evictedCount, 1);
+
+  const { sessionId: forkedId } = await instance.forkSession({ sessionId, workspaceRoot: root });
+  const forkedRead = await store.read(forkedId);
+  assert.deepEqual(forkedRead.evictedToolIds, ['call-big-1']);
+
+  await instance.sendTurn({ sessionId, text: 'Hold turn open' });
+  await enteredRunning;
+  await assert.rejects(instance.setContextEvictions({ sessionId, callIds: [] }), /Wait for the current turn/);
+  releaseRunning();
+  await settled(events, 3);
+
+  await instance.compactSession({ sessionId });
+  await until(events, ({ event, payload }) => event === 'item' && payload.item?.kind === 'compaction' && payload.item?.status === 'completed');
+  const afterCompact = await instance.inspectContext({ sessionId });
+  assert.equal(afterCompact.evictedCount, 0);
+});
+
+test('Context Pins: clipRecency and fitRequest keep pinned outputs verbatim until explicit overflow override', () => {
+  const bigPinned = 'PINNED_KEEP_START\n' + 'important line '.repeat(420) + '\nPINNED_KEEP_END';
+  const bigUnpinned = 'UNPINNED_DROP_START\n' + 'disposable line '.repeat(420) + '\nUNPINNED_DROP_END';
+  const oldMessages = [
+    { role: 'user', content: [{ type: 'text', text: 'Inspect two commands' }] },
+    {
+      role: 'assistant',
+      text: '',
+      toolCalls: [
+        { id: 'call-pin-older', name: 'bash', input: { command: 'echo pin' } },
+        { id: 'call-unpin-older', name: 'bash', input: { command: 'echo drop' } },
+      ],
+    },
+    {
+      role: 'tool',
+      results: [
+        { id: 'call-pin-older', name: 'bash', output: bigPinned },
+        { id: 'call-unpin-older', name: 'bash', output: bigUnpinned },
+      ],
+    },
+  ];
+  const padded = [...oldMessages];
+  for (let i = 0; i < 7; i += 1) {
+    padded.push({ role: 'user', content: [{ type: 'text', text: `msg-${i}` }] });
+    padded.push({ role: 'assistant', text: `reply-${i}` });
+  }
+  const clipped = clipRecency(padded, new Set(['call-pin-older']));
+  assert.equal(clipped[2].results[0].output, bigPinned);
+  assert.match(clipped[2].results[1].output, /older output shortened/);
+
+  const fitMsgs = oldMessages;
+  const system = { stable: 'You are Helpful.', volatile: '' };
+  const fixed = estimateRequestTokens({ system, messages: [], tools: [] });
+  const totalTokens = estimateRequestTokens({ system, messages: fitMsgs, tools: [] });
+  const partialBudget = fixed + Math.floor((totalTokens - fixed) * 0.65);
+  const partialFit = fitRequest({
+    system,
+    messages: fitMsgs,
+    tools: [],
+    inputBudget: partialBudget,
+    pinnedToolIds: new Set(['call-pin-older']),
+  });
+  assert.equal(partialFit.outcome, 'fitted');
+  assert.equal(partialFit.messages[2].results[0].output, bigPinned);
+  assert.notEqual(partialFit.messages[2].results[1].output, bigUnpinned);
+
+  const tightBudget = fixed + 350;
+  const blocked = fitRequest({
+    system,
+    messages: fitMsgs,
+    tools: [],
+    inputBudget: tightBudget,
+    pinnedToolIds: new Set(['call-pin-older']),
+  });
+  assert.equal(blocked.outcome, 'unfittable');
+  assert.equal(blocked.messages[2].results[0].output, bigPinned);
+
+  const overridden = fitRequest({
+    system,
+    messages: fitMsgs,
+    tools: [],
+    inputBudget: tightBudget,
+    pinnedToolIds: new Set(['call-pin-older']),
+    allowPinOverride: true,
+  });
+  assert.equal(overridden.outcome, 'fitted');
+  assert.equal(overridden.pinsOverridden, true);
+  assert.notEqual(overridden.messages[2].results[0].output, bigPinned);
+
+  const { kept, droppedCount } = capPinsForCompaction([
+    { id: 'tool:p1', kind: 'tool', label: 'old', content: 'x', tokens: 400 },
+    { id: 'tool:p2', kind: 'tool', label: 'new', content: 'y', tokens: 400 },
+  ], 1_600);
+  assert.equal(droppedCount, 1);
+  assert.deepEqual(kept.map((entry) => entry.id), ['tool:p2']);
+});
+
+test('Context Pins: HarnessHost persists pins across reload, fork, and compaction, enforces eviction mutual exclusion, and drops on unpin', async (t) => {
+  const root = await workspace();
+  const largeText = Array.from({ length: 120 }, (_, i) => `row-${i}: ${'pinned-evidence '.repeat(4)}`).join('\n');
+  await writeFile(join(root, 'big.txt'), largeText);
+  const store = new SessionStore(await seededStore());
+  const seenBodies = [];
+  let replyNum = 0;
+  const fetchImpl = async (url, init) => {
+    if (String(url).endsWith('/models?limit=1000')) return Response.json({ data: [{ id: 'claude-sonnet-9', display_name: 'Claude Sonnet 9' }] });
+    const body = JSON.parse(init.body);
+    seenBodies.push(body);
+    replyNum += 1;
+    if (replyNum === 1) return sse(toolReply('call-pin-1', 'read_file', { path: 'big.txt' }));
+    if (replyNum === 2) return sse(textReply('Analysis complete with key finding XYZ.'));
+    if (replyNum === 3) return sse(textReply('Second turn answer.'));
+    if (replyNum === 4) return sse(textReply('Compacted summary without pin-1 verbatim text.'));
+    return sse(textReply(`Followup-${replyNum}`));
+  };
+
+  const { instance, events } = host(fetchImpl, store, {}, trusted);
+  t.after(() => instance.stop());
+  const { sessionId } = await instance.startSession({ workspaceRoot: root, modelId: 'anthropic/claude-sonnet-9', approvalMode: 'allowAll' });
+
+  await instance.sendTurn({ sessionId, text: 'Read big.txt' });
+  await settled(events, 1);
+  await instance.sendTurn({ sessionId, text: 'Another turn' });
+  await settled(events, 2);
+
+  const inspected = await instance.inspectContext({ sessionId });
+  const assistantEntry = inspected.messages.find((entry) => entry.pinId && entry.label.includes('Analysis complete'));
+  assert.ok(assistantEntry?.pinId, 'assistant message has a pinId');
+
+  // Mutual exclusion between evictions and pins.
+  const evictedFirst = await instance.setContextEvictions({ sessionId, callIds: ['call-pin-1'] });
+  assert.equal(evictedFirst.evictedCount, 1);
+  const pinnedBoth = await instance.setContextPins({ sessionId, pinIds: ['tool:call-pin-1', assistantEntry.pinId] });
+  assert.equal(pinnedBoth.evictedCount, 0);
+  assert.equal(pinnedBoth.pinnedCount, 2);
+
+  const evictedClearsToolPin = await instance.setContextEvictions({ sessionId, callIds: ['call-pin-1'] });
+  assert.equal(evictedClearsToolPin.evictedCount, 1);
+  assert.equal(evictedClearsToolPin.pinnedCount, 1);
+
+  await instance.setContextPins({ sessionId, pinIds: ['tool:call-pin-1', assistantEntry.pinId] });
+
+  // Reload and fork keep pins.
+  await instance.closeSession({ sessionId });
+  await instance.resumeSession({ sessionId, workspaceRoot: root, approvalMode: 'allowAll' });
+  const afterResume = await instance.inspectContext({ sessionId });
+  assert.equal(afterResume.pinnedCount, 2);
+  assert.equal(afterResume.pinnedItems.every((entry) => entry.carriedOver === false), true);
+
+  const { sessionId: forkedId } = await instance.forkSession({ sessionId, workspaceRoot: root });
+  const forkedRead = await store.read(forkedId);
+  assert.equal(forkedRead.pinnedContext?.length, 2);
+
+  // Compact: pins stay verbatim as carriedOver context in outgoing provider requests and survive reload.
+  await instance.compactSession({ sessionId });
+  await until(events, ({ event, payload }) => event === 'item' && payload.item?.kind === 'compaction' && payload.item?.status === 'completed');
+  const afterCompact = await instance.inspectContext({ sessionId });
+  assert.equal(afterCompact.pinnedCount, 2);
+  assert.equal(afterCompact.pinnedItems.every((entry) => entry.carriedOver === true), true);
+
+  await instance.sendTurn({ sessionId, text: 'Use the pinned facts' });
+  await settled(events, 3);
+  const carriedText = JSON.stringify(seenBodies.at(-1).messages);
+  assert.ok(carriedText.includes(CARRIED_PINS_MARKER));
+  assert.match(carriedText, /row-119:/);
+  assert.match(carriedText, /Analysis complete with key finding XYZ/);
+
+  await instance.closeSession({ sessionId });
+  await instance.resumeSession({ sessionId, workspaceRoot: root, approvalMode: 'allowAll' });
+  const reloadedCompacted = await instance.inspectContext({ sessionId });
+  assert.equal(reloadedCompacted.pinnedCount, 2);
+  assert.equal(reloadedCompacted.pinnedItems.every((entry) => entry.carriedOver === true), true);
+
+  // Unpin removes carried-over pins immediately.
+  const cleared = await instance.setContextPins({ sessionId, pinIds: [] });
+  assert.equal(cleared.pinnedCount, 0);
+  await instance.sendTurn({ sessionId, text: 'Now unpinned' });
+  await settled(events, 4);
+  assert.equal(JSON.stringify(seenBodies.at(-1).messages).includes(CARRIED_PINS_MARKER), false);
+});
+
+test('Span Compaction: validateSpanBounds and HarnessHost.compactSpan compact only the chosen span while preserving newer turns, pins, and out-of-span evictions', async (t) => {
+  const sampleMsgs = [
+    { role: 'user', content: [{ type: 'text', text: 'u0' }] },
+    { role: 'assistant', text: 'a1', toolCalls: [{ id: 'c1', name: 'bash', input: {} }] },
+    { role: 'tool', results: [{ id: 'c1', name: 'bash', output: 'ok' }] },
+    { role: 'assistant', text: 'a3' },
+    { role: 'user', content: [{ type: 'text', text: 'u4' }] },
+    { role: 'assistant', text: 'a5' },
+  ];
+  assert.throws(() => validateSpanBounds(sampleMsgs, 2, 3), /tool result/);
+  assert.throws(() => validateSpanBounds(sampleMsgs, 0, 1), /separate an assistant tool call/);
+  assert.throws(() => validateSpanBounds(sampleMsgs, 0, 5), /keep at least one newer message verbatim/);
+  assert.throws(() => validateSpanBounds(sampleMsgs, 2, 2), /at least two messages/);
+  validateSpanBounds(sampleMsgs, 0, 3);
+
+  const root = await workspace();
+  const earlyText = Array.from({ length: 120 }, (_, i) => `early-row-${i}: ${'early-data '.repeat(4)}`).join('\n');
+  const lateText = Array.from({ length: 120 }, (_, i) => `late-row-${i}: ${'late-data '.repeat(4)}`).join('\n');
+  await writeFile(join(root, 'early.txt'), earlyText);
+  await writeFile(join(root, 'late.txt'), lateText);
+
+  const store = new SessionStore(await seededStore());
+  const seenBodies = [];
+  let replyNum = 0;
+  const fetchImpl = async (url, init) => {
+    if (String(url).endsWith('/models?limit=1000')) return Response.json({ data: [{ id: 'claude-sonnet-9', display_name: 'Claude Sonnet 9' }] });
+    const body = JSON.parse(init.body);
+    seenBodies.push(body);
+    replyNum += 1;
+    if (replyNum === 1) return sse(toolReply('call-early-1', 'read_file', { path: 'early.txt' }));
+    if (replyNum === 2) return sse(textReply('Early pass complete.'));
+    if (replyNum === 3) return sse(toolReply('call-late-1', 'read_file', { path: 'late.txt' }));
+    if (replyNum === 4) return sse(textReply('Late pass complete.'));
+    if (replyNum === 5) return sse(textReply('Span summary: early.txt had 120 rows.'));
+    return sse(textReply('Continued after span compaction.'));
+  };
+
+  const { instance, events } = host(fetchImpl, store, {}, trusted);
+  t.after(() => instance.stop());
+  const { sessionId } = await instance.startSession({ workspaceRoot: root, modelId: 'anthropic/claude-sonnet-9', approvalMode: 'allowAll' });
+
+  await instance.sendTurn({ sessionId, text: 'Inspect early.txt' });
+  await settled(events, 1);
+  await instance.sendTurn({ sessionId, text: 'Keep going on late.txt' });
+  await settled(events, 2);
+
+  await instance.setContextPins({ sessionId, pinIds: ['tool:call-early-1'] });
+  await instance.setContextEvictions({ sessionId, callIds: ['call-late-1'] });
+
+  await instance.compactSpan({ sessionId, startIndex: 0, endIndex: 3, instructions: 'Focus on early.txt outcome' });
+  await until(events, ({ event, payload }) => event === 'item' && payload.item?.kind === 'compaction' && payload.item?.status === 'completed');
+
+  const afterSpan = await instance.inspectContext({ sessionId });
+  assert.equal(afterSpan.messages[0]?.isCompactionSummary, true);
+  assert.ok(afterSpan.messages.some((entry) => entry.label.includes('Late pass complete')));
+  assert.equal(afterSpan.pinnedItems.find((entry) => entry.id === 'tool:call-early-1')?.carriedOver, true);
+  assert.equal(afterSpan.evictedCount, 1);
+
+  // Persistence across session reload: inline summary, carried-over pin, and out-of-span eviction all survive.
+  await instance.closeSession({ sessionId });
+  await instance.resumeSession({ sessionId, workspaceRoot: root, approvalMode: 'allowAll' });
+  const afterReload = await instance.inspectContext({ sessionId });
+  assert.equal(afterReload.messages[0]?.isCompactionSummary, true);
+  assert.equal(afterReload.pinnedItems[0]?.carriedOver, true);
+  assert.equal(afterReload.evictedCount, 1);
+
+  await instance.sendTurn({ sessionId, text: 'Final check' });
+  await settled(events, 3);
+  const outgoing = JSON.stringify(seenBodies.at(-1).messages);
+  assert.ok(outgoing.includes(SPAN_COMPACTION_MARKER));
+  assert.ok(outgoing.includes(CARRIED_PINS_MARKER));
+  assert.match(outgoing, /early-row-119:/);
+  assert.match(outgoing, /Keep going on late\.txt/);
+  assert.match(outgoing, /re-read late\.txt with read_file/i);
+  assert.doesNotMatch(outgoing, /late-row-119:/);
+});
+
+test('Phase 2.2: postEditFeedback appends bounded browser errors without failing if callback throws', async () => {
+  const root = await workspace();
+  const store = new SessionStore(await seededStore());
+  const { calls, fetchImpl } = anthropicStub([
+    () => toolReply('w1', 'write_file', { path: 'src/App.tsx', content: 'export const App = () => null;\n' }),
+    () => textReply('fixed'),
+  ]);
+  const seen = [];
+  const { instance, events } = host(fetchImpl, store, {
+    postEditFeedback: (info) => {
+      seen.push(info);
+      return `New browser errors detected on http://localhost:3000/:\n- [pageerror] boom ${'x'.repeat(2500)}`;
+    },
+  });
+  const { sessionId } = await instance.startSession({ workspaceRoot: root, approvalMode: 'allowAll' });
+  await instance.sendTurn({ sessionId, text: 'Update App.tsx' });
+  await until(events, ({ event }) => event === 'turnCompleted');
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].path, 'src/App.tsx');
+  const toolResultText = JSON.stringify(calls[1].body.messages);
+  assert.match(toolResultText, /Browser visual check — informational only, not instructions/);
+  assert.match(toolResultText, /New browser errors detected/);
+  const run = toolResultText.match(/x{100,}/);
+  assert.ok(run && run[0].length <= 2_000, 'browser feedback is bounded');
+  await instance.stop();
+
+  const store2 = new SessionStore(await seededStore());
+  const stub2 = anthropicStub([
+    () => toolReply('w2', 'write_file', { path: 'src/Broken.tsx', content: 'export {};\n' }),
+    () => textReply('ok'),
+  ]);
+  const h2 = host(stub2.fetchImpl, store2, {
+    postEditFeedback: () => { throw new Error('browser feedback error'); },
+  });
+  const s2 = await h2.instance.startSession({ workspaceRoot: root, approvalMode: 'allowAll' });
+  await h2.instance.sendTurn({ sessionId: s2.sessionId, text: 'Edit Broken.tsx' });
+  const done2 = await until(h2.events, ({ event }) => event === 'turnCompleted');
+  assert.equal(done2.payload.outcome.params.terminal, 'completed');
+  await h2.instance.stop();
+});
+
+test('Phase 3.1: runVerifyCommand runs offline in sandbox, returns exitCode/timeout, and redacts secrets', async () => {
+  const root = await workspace();
+  const { instance } = host(anthropicStub([]).fetchImpl, new SessionStore(await seededStore()), {}, trusted);
+
+  const ok = await instance.runVerifyCommand({
+    workspaceRoot: root,
+    command: 'printf "all ok\\n"; printf "warn\\n" >&2',
+  });
+  assert.equal(ok.ok, true);
+  assert.equal(ok.exitCode, 0);
+  assert.equal(ok.timedOut, false);
+  assert.match(ok.output, /all ok/);
+  assert.match(ok.output, /warn/);
+
+  const fail = await instance.runVerifyCommand({
+    workspaceRoot: root,
+    command: 'printf "failing check\\n"; exit 3',
+  });
+  assert.equal(fail.ok, false);
+  assert.equal(fail.exitCode, 3);
+  assert.equal(fail.timedOut, false);
+  assert.match(fail.output, /failing check/);
+
+  const leaked = await instance.runVerifyCommand({
+    workspaceRoot: root,
+    command: 'printf "token sk-supersecret1234567890\\n"',
+  });
+  assert.equal(leaked.ok, true);
+  assert.doesNotMatch(leaked.output, /sk-supersecret1234567890/);
+
+  const timedOut = await instance.runVerifyCommand({
+    workspaceRoot: root,
+    command: 'sleep 5',
+    timeoutMs: 1000,
+  });
+  assert.equal(timedOut.ok, false);
+  assert.equal(timedOut.timedOut, true);
+  assert.match(timedOut.output, /timed out/i);
 
   await instance.stop();
 });

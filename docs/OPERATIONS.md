@@ -59,6 +59,22 @@ pre-operation state. Commits are refused while conflict markers remain, so
 a refusal never leaves a half-resolved index. Bisect is reported but has no
 abort here.
 
+## Updates
+
+Settings → About shows the running version; its **Updates** group holds the
+channel (Stable or Beta) and a **Check now** button. Checking asks the app to
+read the feed; it downloads nothing until you press **Install now**. The
+signature is verified before anything is written, and the app says **Restart
+Glitter** when the new build is in place — it never restarts on its own. A failed
+check or install shows the reason in the status row and leaves the current app
+untouched. Switching to Beta offers prereleases that can break; switching back
+does not downgrade, so a beta build keeps following the beta feed until a stable
+build is newer.
+
+If the update row says the feed could not be reached, check the network and that
+the release feed is published; a 404 from the feed means no release has been
+published for that channel yet.
+
 ## Recover a stopped session
 
 1. If the agent stops or live updates disconnect, select the thread again.

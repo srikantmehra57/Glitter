@@ -30,6 +30,12 @@ playwright-report/
 .tooling/
 .uv-bin/
 .uv-smoke.mjs
+
+# Signing material never belongs in the tree (docs/RELEASING.md)
+*.key
+*.p12
+*.pfx
+*.minisign
 .superdesign/
 .audit/
 .zcode/
