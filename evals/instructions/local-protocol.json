@@ -1,0 +1,14 @@
+{
+  "registered": "2026-12-07",
+  "supersedes": "Model names, transport and agent-tool implementation only. No trial result existed when changed; the user requested local inference.",
+  "worker": "Qwen2.5-Coder-7B-Instruct Q4_K_M",
+  "judge": "Apple Foundation Models SystemLanguageModel.default (on-device)",
+  "transport": "Worker via llama.cpp loopback, judge via the on-device Apple Foundation Model. No remote model, configuration, repo payload, tools, API keys or inherited chat.",
+  "workerContextTokens": 16384,
+  "workerTemperature": 0.25,
+  "workerMaxToolTurns": 16,
+  "maxWorkerReplyTokens": 1700,
+  "blinding": "Worker sees only one disposable repository through confined read/search/replace/write and focused-test tools. Judge has no tools. Declare a tool budget exhaustion a scored task outcome; declare transport errors or missing rubric outputs invalid. Keep the original task, samples, probes and pruning threshold.",
+  "judgeMaxResponse": "Guided Grade schema, fresh session, greedy sampling",
+  "workerCommandProtocol": "One structured action per reply, constrained by a JSON Schema identical for every run. A native-tool-call transport rehearsal emitted textual examples outside the tool protocol. Those traces are excluded and all nine checkouts are recreated."
+}

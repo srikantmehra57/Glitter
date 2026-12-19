@@ -1,0 +1,28 @@
+{
+  "name": "@glitter/harness",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "dist/index.js",
+  "bin": {
+    "glitter": "dist/cli.js"
+  },
+  "engines": {
+    "node": "^22.22.2 || ^24.15.0 || >=26.0.0"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "build:sidecar": "node scripts/stage-sidecar.mjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "chromium-bidi": "17.0.2",
+    "playwright-core": "1.65.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.10",
+    "esbuild": "^0.28.2",
+    "openpgp": "^6.3.3",
+    "typescript": "~7.0.2"
+  }
+}

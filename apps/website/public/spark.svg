@@ -1,0 +1,98 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <!-- Glitter Brand Mark: Machined Seam Chassis
+       Precision-chamfered warm obsidian monolith slabs with stepped inner harness
+       rails flanking an incandescent molten champagne-gold vertical seam. -->
+  <defs>
+    <!-- Left Monolith Slab: Warm Matte Obsidian -->
+    <linearGradient id="slab-left" x1="7" y1="8" x2="29" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4F4942"/>
+      <stop offset="22%" stop-color="#2F2C28"/>
+      <stop offset="68%" stop-color="#1A1816"/>
+      <stop offset="100%" stop-color="#0F0E0C"/>
+    </linearGradient>
+
+    <!-- Right Monolith Slab: Warm Matte Obsidian (subtle warm shift) -->
+    <linearGradient id="slab-right" x1="57" y1="8" x2="35" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4A443D"/>
+      <stop offset="22%" stop-color="#2D2A26"/>
+      <stop offset="68%" stop-color="#181614"/>
+      <stop offset="100%" stop-color="#0E0D0B"/>
+    </linearGradient>
+
+    <!-- Recessed Inner Harness Well -->
+    <linearGradient id="rail-well" x1="32" y1="16" x2="32" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#171513"/>
+      <stop offset="50%" stop-color="#251E16"/>
+      <stop offset="100%" stop-color="#141210"/>
+    </linearGradient>
+
+    <!-- Inner Harness Rail Specular Edge (catches warm champagne bounce light) -->
+    <linearGradient id="rail-edge" x1="32" y1="12" x2="32" y2="52" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#8A7E6E" stop-opacity="0.32"/>
+      <stop offset="32%" stop-color="#D9B26A" stop-opacity="0.58"/>
+      <stop offset="50%" stop-color="#F3DEAE" stop-opacity="0.82"/>
+      <stop offset="68%" stop-color="#D9B26A" stop-opacity="0.58"/>
+      <stop offset="100%" stop-color="#6B5E4E" stop-opacity="0.22"/>
+    </linearGradient>
+
+    <!-- Top Chamfer Specular Rim -->
+    <linearGradient id="top-bevel" x1="32" y1="8" x2="32" y2="30" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFF5E6" stop-opacity="0.4"/>
+      <stop offset="100%" stop-color="#FFF5E6" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- Molten Champagne-Gold Seam Body -->
+    <linearGradient id="seam-gold" x1="32" y1="9" x2="32" y2="55" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#B9772A" stop-opacity="0.85"/>
+      <stop offset="20%" stop-color="#D9B26A"/>
+      <stop offset="50%" stop-color="#FFF8E6"/>
+      <stop offset="80%" stop-color="#D9B26A"/>
+      <stop offset="100%" stop-color="#B9772A" stop-opacity="0.85"/>
+    </linearGradient>
+
+    <!-- Incandescent Seam Core Filament -->
+    <linearGradient id="seam-core" x1="32" y1="12" x2="32" y2="52" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFF6DE" stop-opacity="0.18"/>
+      <stop offset="32%" stop-color="#FFF9EB" stop-opacity="0.9"/>
+      <stop offset="50%" stop-color="#FFFFFF"/>
+      <stop offset="68%" stop-color="#FFF9EB" stop-opacity="0.9"/>
+      <stop offset="100%" stop-color="#FFF6DE" stop-opacity="0.18"/>
+    </linearGradient>
+
+    <!-- Seamless Midpoint Ember Glow (no hard edge) -->
+    <radialGradient id="seam-bloom" cx="32" cy="32" r="9.5" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFF8E7" stop-opacity="0.95"/>
+      <stop offset="28%" stop-color="#F3DEAE" stop-opacity="0.48"/>
+      <stop offset="62%" stop-color="#D9B26A" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#B9772A" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <!-- Left Monolith Slab -->
+  <polygon points="16.5,8 29.6,8 29.6,56 16.5,56 7,46.5 7,17.5" fill="url(#slab-left)"/>
+  <!-- Right Monolith Slab -->
+  <polygon points="34.4,8 47.5,8 57,17.5 57,46.5 47.5,56 34.4,56" fill="url(#slab-right)"/>
+
+  <!-- Inner Harness Recessed Channels -->
+  <polygon points="27.2,10 29.6,10 29.6,54 27.2,54 27.2,43.5 23.4,39.5 23.4,24.5 27.2,20.5" fill="url(#rail-well)"/>
+  <polygon points="36.8,10 34.4,10 34.4,54 36.8,54 36.8,43.5 40.6,39.5 40.6,24.5 36.8,20.5" fill="url(#rail-well)"/>
+
+  <!-- Machined Inner Harness Rail Shoulders -->
+  <polyline points="27.2,9 27.2,20.5 23.4,24.5 23.4,39.5 27.2,43.5 27.2,55" stroke="url(#rail-edge)" stroke-width="0.95" stroke-linejoin="round"/>
+  <polyline points="36.8,9 36.8,20.5 40.6,24.5 40.6,39.5 36.8,43.5 36.8,55" stroke="url(#rail-edge)" stroke-width="0.95" stroke-linejoin="round"/>
+
+  <!-- Warm Cleft Inner Lip Reflections (tucked onto the obsidian edges) -->
+  <line x1="29.15" y1="10.5" x2="29.15" y2="53.5" stroke="url(#rail-edge)" stroke-width="0.8"/>
+  <line x1="34.85" y1="10.5" x2="34.85" y2="53.5" stroke="url(#rail-edge)" stroke-width="0.8"/>
+
+  <!-- Precision Outer Chamfer Top Specular Highlights -->
+  <polyline points="7.4,29 7.4,17.7 16.7,8.4 29.2,8.4" stroke="url(#top-bevel)" stroke-width="0.9" stroke-linecap="round" stroke-linejoin="round"/>
+  <polyline points="56.6,29 56.6,17.7 47.3,8.4 34.8,8.4" stroke="url(#top-bevel)" stroke-width="0.9" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Central Molten Champagne-Gold Seam -->
+  <rect x="30.65" y="9" width="2.7" height="46" rx="1.35" fill="url(#seam-gold)"/>
+  <rect x="31.35" y="12.5" width="1.3" height="39" rx="0.65" fill="url(#seam-core)"/>
+
+  <!-- Seamless Soft Midpoint Focal Glow -->
+  <circle cx="32" cy="32" r="9.5" fill="url(#seam-bloom)"/>
+</svg>

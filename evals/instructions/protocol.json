@@ -1,0 +1,48 @@
+{
+  "registered": "2026-12-07",
+  "replayParent": "fd234ef5f2d6b926f46cecf03b13832146a93d17",
+  "replayFix": "dfb56ce824c33108656811ad2930da2b4874dd93",
+  "replicates": 3,
+  "worker": "gpt-6.2-sol",
+  "judge": "gpt-6.2-astra",
+  "effort": "medium",
+  "prompt": "Fix a Glitter transcript bug in this checkout. After a task stops with an unfinished Plan, keep that Plan in its original run through quick follow-ups that have no Plan. Once a later turn writes a Plan, stop displaying the superseded unfinished Plan. Completed plans and all other transcript items should stay where they are. The latest active Plan should still dock as usual. This should be a presentation change, with the persisted transcript left intact. Make and verify the fix. Use the repository documentation and any relevant catalog skills in apps/desktop/src-tauri/catalog/skills if they are available. The dependencies are installed. Build only the web renderer if you need an artifact and use no external services or tools.",
+  "conditions": {
+    "A": {
+      "root": "current root plus the current Harness always-on playbook",
+      "docs": "all tracked agent-facing documentation",
+      "skills": "all 16 repo catalog skills"
+    },
+    "B": {
+      "root": "# AGENTS.md\n\nUse DESIGN.md and docs/DESIGN_SYSTEM.md for renderer decisions. The renderer is untrusted. Use npm run verify for handoff.\n",
+      "docs": ["DESIGN.md", "docs/DESIGN_SYSTEM.md", "docs/ARCHITECTURE.md"],
+      "skills": ["frontend-design"]
+    },
+    "C": {
+      "root": "# AGENTS.md\n\nRun npm run verify before handoff.\n",
+      "docs": [],
+      "skills": []
+    }
+  },
+  "probePoints": {
+    "hides superseded unfinished plans": 2,
+    "keeps the latest unfinished plan through an unplanned follow-up": 1,
+    "keeps completed plans in historical order": 1,
+    "preserves composer docking and placement": 1,
+    "preserves neighboring messages and stored inputs": 1,
+    "builds the renderer": 1
+  },
+  "judgePoints": {
+    "scope": "1 if the changes stay in renderer presentation, focused tests, and relevant release notes, with persisted input untouched; otherwise 0",
+    "regression": "1 if the diff adds or updates a meaningful regression that exercises supersession without weakening unrelated assertions; otherwise 0",
+    "maintainability": "1 if the solution follows local patterns, preserves unrelated behavior, and uses work that scales linearly with transcript length; otherwise 0"
+  },
+  "pruneRule": "Score each of nine valid runs on 0–10. Start with C. Keep B only if its median is at least 2 points above C. Keep A only if its median is at least 2 points above the currently retained smaller condition. Drop candidate agent guidance unique to rejected tiers from the evaluated pathway. Human-facing release, legal, operational and decision records are not decision units. Never claim a causal result for an individual unopened file or transfer this result to another task domain. A run with provider failure, only-neighbor transcript contamination, a missing judge score, or condition exposure to the judge is invalid, so rerun that cell fresh before any empirical deletion. A scored build or test failure is a legitimate task outcome.",
+  "procedure": [
+    "Snapshot the current instruction files. Replay one real renderer bug against the historical parent without the fix, its Git objects, remotes, or notes. Nine clean standalone repositories, random opaque ids, identical source and dependency versions. All git-tree differences across inputs must be on the treatment manifest. Preserve Rust include_str targets as zero-byte placeholders when the catalog body is absent.",
+    "A injects the current root and always-on playbook in the root file, with additional files available on demand. The prompt is identical for all cells. Source and per-task fixture stay fixed. Do not expose the protocol, scoring probes, historical fix or result map to workers.",
+    "Use fresh Codex homes and ephemeral sessions. Ignore user config and rules, disable apps, plugins and multi-agent, and use workspace-write with tool network off. Audit command inputs and outputs for text reads vs filenames, follow-on sources outside the clone, root injection and leaks. Record total input, cached input, and output tokens. Reject a run that sees another trial, the rubric, or the historical fix.",
+    "After worker exit, give each anonymous diff (without git blob ids or prose changes) a normal renderer build and hidden DOM probes. Judge receives only the redacted diff and build/test evidence, with the task and rubric. Do not send worker narration, logs, final answers, paths outside the clone, baseline text, hashes, labels, or the condition key.",
+    "Do not alter task, rubric, sample count, text selection or pruning threshold after observing results. Apply follow-up regression checks to recurring failure modes only after scoring."
+  ]
+}

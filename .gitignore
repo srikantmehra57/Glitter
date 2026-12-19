@@ -1,0 +1,44 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+target/
+apps/desktop/src-tauri/gen/
+apps/desktop/src-tauri/binaries/
+*.tsbuildinfo
+
+# Environment and local overrides
+.env
+.env.*
+!.env.example
+*.local
+
+# Logs, caches, test output
+*.log
+.cache/
+coverage/
+test-results/
+playwright-report/
+
+# Editors and OS
+.DS_Store
+.vscode/
+.idea/
+
+# Local tooling and scratch output (not part of the project)
+.tooling/
+.uv-bin/
+.uv-smoke.mjs
+
+# Signing material never belongs in the tree (docs/RELEASING.md)
+*.key
+*.p12
+*.pfx
+*.minisign
+.superdesign/
+.audit/
+.zcode/
+brag-output/
+evals/orchestrator/reports/
+evals/harness/reports/
