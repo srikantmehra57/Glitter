@@ -48,10 +48,20 @@ dialog.settings-dialog[data-closing]:not([open]) { margin: 0; box-shadow: none; 
 @keyframes settings-in { from { opacity: 0; transform: scale(0.995); } }
 @keyframes settings-out { to { opacity: 0; transform: scale(0.995); } }
 /* The app view steps back while Settings is open, and returns as it closes
-   (html[data-settings], set by SettingsModal). */
-html[data-settings="open"] .app > :not(dialog) { pointer-events: none; animation: settings-away var(--dur-2) var(--ease) forwards; }
-html[data-settings="closing"] .app > :not(dialog) { animation: fade-in var(--dur-3) var(--ease); }
-@keyframes settings-away { to { opacity: 0; visibility: hidden; } }
+   (html[data-settings], set by SettingsModal). Only opacity moves, on the
+   shell's own columns: the modal dialog already makes them inert, and keying
+   on ".app > :not(dialog)" or animating an inherited property (visibility,
+   pointer-events) restyled every element of the app on open and again when
+   the fade ended. */
+html[data-settings="open"] .app > .skip-link,
+html[data-settings="open"] .app > .sidebar-rail,
+html[data-settings="open"] .app > .sidebar,
+html[data-settings="open"] .app > .workspace-frame { animation: settings-away var(--dur-2) var(--ease) forwards; }
+html[data-settings="closing"] .app > .skip-link,
+html[data-settings="closing"] .app > .sidebar-rail,
+html[data-settings="closing"] .app > .sidebar,
+html[data-settings="closing"] .app > .workspace-frame { animation: fade-in var(--dur-3) var(--ease); }
+@keyframes settings-away { to { opacity: 0; } }
 
 /* ───────────────────────── The rail ───────────────────────── */
 
@@ -227,17 +237,21 @@ html[data-sidebar-accent="true"] .settings-nav::before { content: ""; position: 
 /* The card: one tonal step up from the page. It does not clip, so tooltips and
    menus can leave it; its first and last children take its corners instead. */
 .settings-card { position: relative; margin: 0; border: 0; border-radius: var(--r-lg); background: var(--settings-card-bg); }
-:is(.settings-card, .choice-list, .fallback-list, .catalog-rows, .row-stack) > :first-child { border-top-left-radius: inherit; border-top-right-radius: inherit; }
-:is(.settings-card, .choice-list, .fallback-list, .catalog-rows, .row-stack) > :last-child { border-bottom-left-radius: inherit; border-bottom-right-radius: inherit; }
-:is(.choice-list, .fallback-list, .catalog-rows, .row-stack) { border-radius: inherit; }
+/* These lists are spelled out rather than wrapped in :is(), and "after the first
+   child" is :where(:not(:first-child)) rather than "* + *": either form leaves
+   the engine unable to skip the rule for elements outside these lists, so every
+   insertion anywhere in the app restyled its parent's whole subtree. */
+.settings-card > :first-child, .choice-list > :first-child, .fallback-list > :first-child, .catalog-rows > :first-child, .row-stack > :first-child { border-top-left-radius: inherit; border-top-right-radius: inherit; }
+.settings-card > :last-child, .choice-list > :last-child, .fallback-list > :last-child, .catalog-rows > :last-child, .row-stack > :last-child { border-bottom-left-radius: inherit; border-bottom-right-radius: inherit; }
+.choice-list, .fallback-list, .catalog-rows, .row-stack { border-radius: inherit; }
 /* Rows in a card are a dense list of names and values: a faint hairline
    between them, starting where the text starts, the one place Settings draws one. */
-:is(.settings-card, .choice-list, .fallback-list, .catalog-rows) > * { position: relative; }
-:is(.settings-card, .choice-list, .fallback-list, .catalog-rows) > * + *::before { content: ""; position: absolute; top: 0; left: var(--sep-inset, var(--row-x)); right: 0; height: 1px; background: var(--settings-sep); pointer-events: none; }
-:is(.settings-card, .choice-list, .fallback-list, .catalog-rows) > :has(> .row-icon) { --sep-inset: calc(var(--row-x) + var(--row-icon) + var(--row-icon-gap)); }
+.settings-card > *, .choice-list > *, .fallback-list > *, .catalog-rows > * { position: relative; }
+.settings-card > :where(:not(:first-child))::before, .choice-list > :where(:not(:first-child))::before, .fallback-list > :where(:not(:first-child))::before, .catalog-rows > :where(:not(:first-child))::before { content: ""; position: absolute; top: 0; left: var(--sep-inset, var(--row-x)); right: 0; height: 1px; background: var(--settings-sep); pointer-events: none; }
+.settings-card > :has(> .row-icon), .choice-list > :has(> .row-icon), .fallback-list > :has(> .row-icon), .catalog-rows > :has(> .row-icon) { --sep-inset: calc(var(--row-x) + var(--row-icon) + var(--row-icon-gap)); }
 /* A hovered or flashed row hides the line above it and the one below. */
-:is(.settings-card, .choice-list, .fallback-list, .catalog-rows) > :is(.is-nav, .is-switch, .choice-row):hover::before,
-:is(.settings-card, .choice-list, .fallback-list, .catalog-rows) > :is(.is-nav, .is-switch, .choice-row):hover + *::before { opacity: 0; }
+.settings-card > :is(.is-nav, .is-switch, .choice-row):hover::before, .choice-list > :is(.is-nav, .is-switch, .choice-row):hover::before, .fallback-list > :is(.is-nav, .is-switch, .choice-row):hover::before, .catalog-rows > :is(.is-nav, .is-switch, .choice-row):hover::before,
+.settings-card > :is(.is-nav, .is-switch, .choice-row):hover + *::before, .choice-list > :is(.is-nav, .is-switch, .choice-row):hover + *::before, .fallback-list > :is(.is-nav, .is-switch, .choice-row):hover + *::before, .catalog-rows > :is(.is-nav, .is-switch, .choice-row):hover + *::before { opacity: 0; }
 
 .setting-row {
   display: flex;
@@ -472,7 +486,7 @@ html[data-settings="open"] .select-menu-overlay .select-option[aria-selected="tr
 /* ───────────────────────── Lists in cards ───────────────────────── */
 
 /* Chips: patterns and rules as compact pills over an add field. */
-.chip-card > * + *::before { content: none !important; }
+.chip-card > :where(:not(:first-child))::before { content: none !important; }
 .chip-list { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 14px var(--row-x) 4px; list-style: none; }
 .chip-empty { margin: 0; padding: 14px var(--row-x) 2px; color: var(--tertiary); font-size: var(--text-sm); }
 .path-chip { display: inline-flex; align-items: center; gap: 2px; height: 26px; padding: 0 3px 0 10px; border-radius: var(--r-pill); background: var(--settings-control-bg); animation: pop var(--dur-2) var(--ease-spring); }

@@ -1,4 +1,4 @@
-import { isValidElement, memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { isValidElement, memo, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Check, Copy, WrapText } from "lucide-react";
@@ -170,7 +170,32 @@ const COMPONENTS: Components = {
  */
 function MarkdownBlockView({ source, fresh }: { source: string; fresh?: number }) {
   const rehype = useMemo(() => fresh == null ? undefined : [[rehypeFreshWords, { from: fresh }] as [typeof rehypeFreshWords, { from: number }]], [fresh]);
+  if (!rehype) return settledBlock(source);
   return <ReactMarkdown remarkPlugins={REMARK_PLUGINS} rehypePlugins={rehype} components={COMPONENTS}>{source}</ReactMarkdown>;
+}
+
+/**
+ * Settled blocks, rendered once per source text. A transcript remounts its
+ * messages whenever a thread is reopened or a turn scrolls back into view, and
+ * react-markdown parses on every mount: the parse was most of that cost. Its
+ * `Markdown` is a pure function of its options (no hooks), so the element tree
+ * it returns is reused as is. A block still fading in carries its own rehype
+ * pass and is never cached. Least recently used blocks go first.
+ */
+const SETTLED_BLOCKS = new Map<string, ReactElement>();
+const SETTLED_BLOCK_LIMIT = 800;
+
+function settledBlock(source: string): ReactElement {
+  const cached = SETTLED_BLOCKS.get(source);
+  if (cached) {
+    SETTLED_BLOCKS.delete(source);
+    SETTLED_BLOCKS.set(source, cached);
+    return cached;
+  }
+  const rendered = ReactMarkdown({ children: source, remarkPlugins: REMARK_PLUGINS, components: COMPONENTS });
+  SETTLED_BLOCKS.set(source, rendered);
+  if (SETTLED_BLOCKS.size > SETTLED_BLOCK_LIMIT) SETTLED_BLOCKS.delete(SETTLED_BLOCKS.keys().next().value as string);
+  return rendered;
 }
 
 const MarkdownBlock = memo(MarkdownBlockView);

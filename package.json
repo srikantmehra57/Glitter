@@ -37,6 +37,8 @@
     "icons": "node scripts/generate-icons.mjs",
     "eval:orchestrator": "node evals/orchestrator/run.mjs",
     "eval:harness": "node evals/harness/run.mjs",
+    "bench:ui": "node scripts/bench-ui.mjs",
+    "bench:history": "node scripts/bench-history.mjs",
     "build:release": "npm run notices && npm run build:bridge && npm run tauri -w @glitter/desktop -- build --config src-tauri/tauri.release.conf.json"
   },
   "engines": {

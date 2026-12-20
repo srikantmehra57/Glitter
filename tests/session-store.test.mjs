@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { build } from 'esbuild';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, open, readFile, rename, rm, utimes, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, open, readFile, rename, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -233,6 +233,15 @@ test('transcript pages walk backwards by cursor and keep each item\'s last recor
   assert.deepEqual(oldest.items.map((item) => item.itemId), ['i-0']);
   assert.equal(oldest.exhausted, true, 'the first page says there is nothing older');
   await assert.rejects(store.historyPage(id, { before: 'i-gone' }), /unavailable/);
+
+  // Pages after the first come from the kept projection; any write to the log replaces it.
+  await appendFile(log, `${JSON.stringify({ type: 'item', item: { itemId: 'i-7', kind: 'agentMessage', status: 'completed', text: 't7' } })}\n`);
+  await appendFile(log, `${JSON.stringify({ type: 'item', item: { itemId: 'i-5', kind: 'agentMessage', status: 'completed', text: 't5 done' } })}\n`);
+  const grown = await store.historyPage(id, { limit: 3 });
+  assert.deepEqual(grown.items.map((item) => item.itemId), ['i-5', 'i-6', 'i-7'], 'a page after a write sees it');
+  assert.equal(grown.items[0].status, 'completed');
+  await store.remove(id);
+  assert.deepEqual((await store.historyPage(id, { limit: 3 })).items, [], 'a removed thread has no kept pages');
 });
 
 test('read reports unreadable lines, and a torn last line separately, and keeps everything else', async () => {

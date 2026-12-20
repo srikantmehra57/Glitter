@@ -54,6 +54,8 @@ The macOS DMG target shells out to `create-dmg` (`brew install create-dmg`). Wit
 | `npm run check:a11y` / `check:contrast` / `check:versions` | Accessibility sweep, WCAG AA contrast of every theme and accent pair, version-manifest agreement |
 | `npm run verify` | Every gate above plus `npm audit`, in order. Run before a PR. |
 | `npm run eval:harness -- --validate` / `--dry` / `--probes` | Validate fixtures, exercise them offline, or run scripted protocol probes. None of these call a provider. See [Harness evaluation](../evals/harness/README.md) for bounded live runs. |
+| `npm run bench:ui -- --runs 5 --out before.json` | Renderer benchmark in Chromium at 4× CPU throttle (`--throttle`): startup, a seeded first render, thread switching, Load earlier, scrolling a 600-item thread, and opening each screen. Builds the app and `apps/desktop/bench/` (seeded data, never shipped) in production mode. Uses Playwright's cached Chromium and downloads nothing; compare two `--out` files before and after a change. |
+| `npm run bench:history -- --turns 400` | Times `SessionStore.read` and every `historyPage` back to the start of a synthetic session log. |
 | `npm run clean` | Remove the three `dist/` folders (`cargo clean` for Rust output) |
 | `npm run icons` | Regenerate app icons from `apps/desktop/public/spark.svg` |
 
@@ -206,6 +208,13 @@ See [RELEASING.md](RELEASING.md).
   `kebab-case.ts` in the bridge, `kebab-case.test.mjs` for Node tests.
 - Styling uses CSS custom properties in `styles.css` / `settings.css`. Tokens and
   visual rules are in [DESIGN_SYSTEM.md](DESIGN_SYSTEM.md).
+- Give every selector something to key on at its right-hand end: a class, id,
+  tag or attribute. `* + *` (use `:where(:not(:first-child))`), a trailing
+  `:not(…)` such as `.app > :not(dialog)`, and an `:is()` list in front of a
+  combinator leave the engine no way to skip the rule. A sibling rule of that
+  shape restyles the parent's whole subtree on every insertion anywhere in the
+  app. Prefer animating non-inherited properties (opacity, transform) on large
+  containers: `visibility` or `pointer-events` restyles everything inside.
 - Product copy uses Workspace, Thread, Agent, Run, Plan, Changes. Keep labels
   short and in the present tense.
 - Comments explain *why*, especially for security and ordering constraints.

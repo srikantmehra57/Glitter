@@ -3,7 +3,7 @@ import {
   Activity, BellRing, Check, CircleDashed, CircleDot, ChevronRight, CircleAlert, CircleSlash, Copy, Eye, FilePen, FileText, FoldVertical, Globe, Info, Lightbulb, ListChecks,
   LoaderCircle, Play, RotateCcw, Search, SquareTerminal, Target, Undo2, Workflow, Wrench, X,
 } from "lucide-react";
-import { ACTIVITY_KINDS, activitySummary, activityTitle, agentCounts, backgroundAgents, computeVirtualWindow, estimateRunHeight, groupAgentRuns, openPlanSteps, parseWorkflowMessage, relativeToWorkspace, runSummary, showTerminalReceipt, stabilizeRuns, withoutSupersededChecklists, type AgentState, type AgentRun, type AgentStep, type AgentStepKind, type AgentStepStatus } from "../lib/agent";
+import { ACTIVITY_KINDS, activitySummary, activityTitle, agentCounts, backgroundAgents, estimateRunHeight, groupAgentRuns, openPlanSteps, parseWorkflowMessage, relativeToWorkspace, runSummary, showTerminalReceipt, stabilizeRuns, withoutSupersededChecklists, type AgentState, type AgentRun, type AgentStep, type AgentStepKind, type AgentStepStatus, type VirtualWindow } from "../lib/agent";
 import { copyText, formatArgs, formatDuration, formatTokens, humanizeModelLabel, humanizeProvider, humanizeToolName, summarizeArgs } from "../lib/format";
 import { estimateCallCost, formatCost } from "../lib/cost";
 import { formatTokenSpeed, TOKEN_SPEED_ESTIMATE } from "../lib/tokenSpeed";
@@ -943,6 +943,70 @@ export function WorkingIndicator({ label, paused, peak, meta, live, closing = fa
   );
 }
 
+/**
+ * Measured run heights per thread. The timeline remounts on every thread
+ * switch; keeping what it measured lets a reopened thread lay out its
+ * placeholders at their real sizes instead of estimates. Most recent threads only.
+ */
+const RUN_HEIGHTS = new Map<string, Map<string, number>>();
+const RUN_HEIGHT_THREADS = 40;
+
+function runHeightsFor(sessionId: string): Map<string, number> {
+  const heights = RUN_HEIGHTS.get(sessionId) ?? new Map<string, number>();
+  RUN_HEIGHTS.delete(sessionId);
+  RUN_HEIGHTS.set(sessionId, heights);
+  for (const stale of RUN_HEIGHTS.keys()) {
+    if (RUN_HEIGHTS.size <= RUN_HEIGHT_THREADS) break;
+    RUN_HEIGHTS.delete(stale);
+  }
+  return heights;
+}
+
+/** The transcript viewport's last measured height, for the first window of the next thread opened. */
+let lastViewportHeight = 0;
+
+/** A thread with this many runs or fewer renders whole. */
+const MIN_VIRTUAL_RUNS = 4;
+/** How far past each edge of the viewport runs stay rendered, in viewport heights. */
+const OVERSCAN_VIEWPORTS = 1;
+
+/**
+ * The runs to render for a scroll position: those within one viewport of the
+ * visible area, the rest as placeholders. The margin is in pixels rather than
+ * runs because a run can be one line or several screens; four runs either side
+ * used to keep every run of a typical thread mounted.
+ */
+export function timelineWindow(runs: AgentRun[], scrollTop: number, viewportHeight: number, getHeight: (run: AgentRun) => number): VirtualWindow {
+  const count = runs.length;
+  if (count <= MIN_VIRTUAL_RUNS || viewportHeight <= 0) return { startIndex: 0, endIndex: Math.max(0, count - 1), totalHeight: 0, isVirtualized: false };
+  const margin = viewportHeight * OVERSCAN_VIEWPORTS;
+  const from = Math.max(0, scrollTop) - margin;
+  const to = Math.max(0, scrollTop) + viewportHeight + margin;
+  let startIndex = -1;
+  let endIndex = count - 1;
+  let offset = 0;
+  for (let index = 0; index < count; index += 1) {
+    if (offset >= to) { endIndex = Math.max(startIndex, index - 1); break; }
+    const height = getHeight(runs[index]);
+    if (startIndex < 0 && offset + height >= from) startIndex = index;
+    offset += height;
+  }
+  if (startIndex < 0) startIndex = count - 1;
+  return { startIndex, endIndex: Math.max(startIndex, endIndex), totalHeight: offset, isVirtualized: true };
+}
+
+/**
+ * The window a transcript scrolled to its end shows, for the render before its
+ * scroller is measured. A thread opens at its newest turn, so this is the slice
+ * the first measurement keeps. Rendering every run instead, only to drop most
+ * of them a frame later, parsed and laid out the whole loaded history.
+ */
+export function bottomVirtualWindow(runs: AgentRun[], viewportHeight: number, getHeight: (run: AgentRun) => number): VirtualWindow {
+  let total = 0;
+  for (const run of runs) total += getHeight(run);
+  return timelineWindow(runs, Math.max(0, total - viewportHeight), viewportHeight, getHeight);
+}
+
 export function AgentTimeline({ thread, scrollContainerRef, hideActiveTrace = false }: { thread: Thread; scrollContainerRef?: React.RefObject<HTMLDivElement | null>; hideActiveTrace?: boolean }) {
   // Last render's runs, so a stream frame hands every settled run back as the same
   // object and only the run being written re-renders (see `stabilizeRuns`).
@@ -991,8 +1055,11 @@ export function AgentTimeline({ thread, scrollContainerRef, hideActiveTrace = fa
     });
     return labels;
   }, [runs]);
-  const heightsRef = useRef<Map<string, number>>(new Map());
-  const [scrollState, setScrollState] = useState({ top: 0, height: 0 });
+  const [heights] = useState(() => runHeightsFor(thread.sessionId));
+  const heightsRef = useRef(heights);
+  // `measured` stays false until the scroller has been read once; until then the
+  // window is the transcript's end (see `bottomVirtualWindow`).
+  const [scrollState, setScrollState] = useState({ top: 0, height: 0, measured: false });
 
   const onHeightChange = useCallback((id: string, height: number) => {
     heightsRef.current.set(id, height);
@@ -1015,13 +1082,14 @@ export function AgentTimeline({ thread, scrollContainerRef, hideActiveTrace = fa
     const measure = () => {
       const top = scroller.scrollTop;
       const height = scroller.clientHeight;
-      const next = computeVirtualWindow(runsRef.current, top, height, getHeight, 4, 10);
+      if (height > 0) lastViewportHeight = height;
+      const next = timelineWindow(runsRef.current, top, height, getHeight);
       const shown = shownWindow.current;
       // Scrolling within the slice that is already rendered changes nothing on
       // screen, so it must not re-render the timeline (this used to happen on
       // every scroll frame, re-running every visible run).
       if (shown && shown.start === next.startIndex && shown.end === next.endIndex && shown.virtualized === next.isVirtualized && shown.height === height) return;
-      setScrollState({ top, height });
+      setScrollState({ top, height, measured: true });
     };
     const updateScroll = () => {
       if (frame != null) return;
@@ -1072,10 +1140,12 @@ export function AgentTimeline({ thread, scrollContainerRef, hideActiveTrace = fa
   const header = goal;
 
   const virtualWindow = useMemo(() => {
-    if (!scrollContainerRef?.current) {
+    // Without a scroller nothing ever measures the window, so every run renders.
+    if (!scrollContainerRef) {
       return { startIndex: 0, endIndex: Math.max(0, runs.length - 1), totalHeight: 0, isVirtualized: false };
     }
-    return computeVirtualWindow(runs, scrollState.top, scrollState.height, getHeight, 4, 10);
+    if (!scrollState.measured) return bottomVirtualWindow(runs, lastViewportHeight || window.innerHeight, getHeight);
+    return timelineWindow(runs, scrollState.top, scrollState.height, getHeight);
   }, [runs, scrollState, getHeight, scrollContainerRef]);
   // What this render shows, so the scroll handler can tell a move that matters from one that does not.
   useEffect(() => {

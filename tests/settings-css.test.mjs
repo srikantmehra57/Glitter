@@ -61,15 +61,30 @@ describe("Settings visual contracts", () => {
     contains(card, "border: 0", "border-radius: var(--r-lg)", "background: var(--settings-card-bg)");
     assert.ok(!card.includes("overflow"), "cards do not clip, so menus and tooltips can leave them");
     contains(
-      declarations(":is(.settings-card, .choice-list, .fallback-list, .catalog-rows) > * + *::before"),
+      declarations(".settings-card > :where(:not(:first-child))::before, .choice-list > :where(:not(:first-child))::before, .fallback-list > :where(:not(:first-child))::before, .catalog-rows > :where(:not(:first-child))::before"),
       "left: var(--sep-inset, var(--row-x))",
       "height: 1px",
       "background: var(--settings-sep)",
     );
     contains(
-      declarations(":is(.settings-card, .choice-list, .fallback-list, .catalog-rows) > :has(> .row-icon)"),
+      declarations(".settings-card > :has(> .row-icon), .choice-list > :has(> .row-icon), .fallback-list > :has(> .row-icon), .catalog-rows > :has(> .row-icon)"),
       "--sep-inset: calc(var(--row-x) + var(--row-icon) + var(--row-icon-gap))",
     );
+  });
+
+  it("keys its rules so opening Settings restyles only what changes", () => {
+    // "* + *" after a combinator, and ".app > :not(dialog)", give the style engine
+    // no feature to key on: every DOM insertion, or the data-settings flip,
+    // then restyles the whole app. Animating an inherited property does the same.
+    for (const [name, text] of [["settings.css", css], ["styles.css", appCss]]) {
+      const source = text.replace(/\/\*[\s\S]*?\*\//g, "");
+      assert.ok(!/>\s*\*\s*\+\s*\*/.test(source), `${name} uses "> * + *"; use ":where(:not(:first-child))"`);
+      assert.ok(!source.includes(".app > :not(dialog)"), `${name} keys a rule on ".app > :not(dialog)"`);
+    }
+    const away = css.match(/@keyframes settings-away\s*\{([^}]*\})/);
+    assert.ok(away, "Missing @keyframes settings-away");
+    assert.ok(!/visibility|pointer-events/.test(away[1]), "settings-away animates only non-inherited properties");
+    contains(declarations('html[data-settings="open"] .app > .skip-link,\nhtml[data-settings="open"] .app > .sidebar-rail,\nhtml[data-settings="open"] .app > .sidebar,\nhtml[data-settings="open"] .app > .workspace-frame'), "animation: settings-away");
   });
 
   it("pins row, rail and search geometry", () => {

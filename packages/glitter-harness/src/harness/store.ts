@@ -254,6 +254,8 @@ const TURN_STATES = new Set<TurnCheckpoint["state"]>(["open", "completed", "canc
 const APPROVAL_STATES = new Set<ApprovalCheckpoint["state"]>(["pending", "allowed", "rejected", "cancelled", "expired"]);
 
 const SESSION_ID = /^h-[a-z0-9-]{8,64}$/;
+/** Threads whose projected transcript `historyPage` keeps between pages. */
+const KEPT_TRANSCRIPTS = 4;
 
 export function harnessDir(): string {
   return process.env.GLITTER_HARNESS_DIR || join(homedir(), ".glitter", "harness");
@@ -307,6 +309,12 @@ export class SessionStore {
   private restored = false;
   /** Told when the index had to be restored, so the person sees it instead of finding threads missing. */
   onRepair?: (message: string) => void;
+  /**
+   * The projected transcript of the threads paged most recently, with the
+   * identity of the log it came from. "Load earlier messages" asks for one page
+   * at a time; without this every page re-read and re-parsed the whole log.
+   */
+  private readonly transcripts = new Map<string, { stamp: string; items: Array<Record<string, unknown>> }>();
 
   constructor(readonly root = harnessDir()) {}
 
@@ -847,6 +855,7 @@ export class SessionStore {
       if (options?.requirePresent) throw new Error("This thread's saved conversation is unavailable.");
       return { messages: [], items: [], checkpoint: { approvals: [] } };
     }
+    const logIdentity = await this.logStamp(path);
     let question: PendingQuestion | undefined;
     let delegation: DelegationPolicy | undefined;
     const messages: ChatMessage[] = [];
@@ -1016,28 +1025,64 @@ export class SessionStore {
       stamp(builder.messages);
       if (builderObservations.size) builder.observations = [...builderObservations.values()];
     }
-    return { messages, items: [...items.values()], ...(workspaceRestoreIds.size ? { workspaceRestoreIds: [...workspaceRestoreIds] } : {}), ...(evictedToolIds.length ? { evictedToolIds } : {}), ...(pinnedContext.length ? { pinnedContext } : {}), ...(unreadable || tornTail ? { damaged: { lines: unreadable, tornTail } } : {}), checkpoint: { ...(turn ? { turn } : {}), approvals: [...approvals.values()] }, ...(steering.size ? { steering: [...steering.values()] } : {}), ...(question ? { question } : {}), ...(delegation ? { delegation } : {}), ...(routes.length ? { routes } : {}), ...(leadMessages.length ? { leadMessages } : {}), ...(builder ? { builder } : {}) };
+    const projected = [...items.values()];
+    await this.keepTranscript(sessionId, path, logIdentity, projected);
+    return { messages, items: projected, ...(workspaceRestoreIds.size ? { workspaceRestoreIds: [...workspaceRestoreIds] } : {}), ...(evictedToolIds.length ? { evictedToolIds } : {}), ...(pinnedContext.length ? { pinnedContext } : {}), ...(unreadable || tornTail ? { damaged: { lines: unreadable, tornTail } } : {}), checkpoint: { ...(turn ? { turn } : {}), approvals: [...approvals.values()] }, ...(steering.size ? { steering: [...steering.values()] } : {}), ...(question ? { question } : {}), ...(delegation ? { delegation } : {}), ...(routes.length ? { routes } : {}), ...(leadMessages.length ? { leadMessages } : {}), ...(builder ? { builder } : {}) };
   }
 
   /**
    * One page of the transcript, newest-first by position. Items are keyed
    * updates, so the page carries each item's last recorded state; `before` is
    * the oldest loaded item id and returns the page immediately older than it.
-   * The log is re-projected per page: correct, but a very long thread pays the
-   * scan again (a byte-offset item index is future work).
+   * The projection is kept while the log is unchanged (same file, size and
+   * modification time), so paging back through an idle thread reads it once.
    */
   async historyPage(sessionId: string, options?: { before?: string; limit?: number }): Promise<{ items: Array<Record<string, unknown>>; exhausted: boolean }> {
     const requested = options?.limit ?? TRANSCRIPT_PAGE_SIZE;
     const limit = Math.min(TRANSCRIPT_PAGE_MAX, Math.max(1, Math.floor(Number.isFinite(requested) ? requested : TRANSCRIPT_PAGE_SIZE)));
-    const { items } = await this.read(sessionId);
+    const items = await this.transcript(sessionId);
     const end = options?.before === undefined ? items.length : items.findIndex((item) => item.itemId === options.before);
     if (end < 0) throw new Error("That part of this thread's saved history is unavailable.");
     const start = Math.max(0, end - limit);
     return { items: items.slice(start, end), exhausted: start === 0 };
   }
 
+  /** The log's identity: a write, a rewrite or a replacement each change it. */
+  private async logStamp(path: string): Promise<string | null> {
+    const info = await stat(path).catch(() => null);
+    return info ? `${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}` : null;
+  }
+
+  /**
+   * Keep a thread's projected transcript for `historyPage`, only if no write
+   * landed while it was read, so it matches its stamp exactly. A copy, since a
+   * reader may replace entries in the array it was handed.
+   */
+  private async keepTranscript(sessionId: string, path: string, stamp: string | null, items: Array<Record<string, unknown>>) {
+    this.transcripts.delete(sessionId);
+    if (!stamp || stamp !== await this.logStamp(path)) return;
+    this.transcripts.set(sessionId, { stamp, items: items.slice() });
+    for (const oldest of this.transcripts.keys()) {
+      if (this.transcripts.size <= KEPT_TRANSCRIPTS) break;
+      this.transcripts.delete(oldest);
+    }
+  }
+
+  /** Every transcript item of a thread, from the kept projection while the log is unchanged. */
+  private async transcript(sessionId: string): Promise<Array<Record<string, unknown>>> {
+    const kept = this.transcripts.get(sessionId);
+    // A deleted thread reads as empty, whatever was kept for it.
+    if (kept && kept.stamp === await this.logStamp(this.file(sessionId)) && !(await this.isDeleted(sessionId))) {
+      this.transcripts.delete(sessionId);
+      this.transcripts.set(sessionId, kept);
+      return kept.items;
+    }
+    return (await this.read(sessionId)).items;
+  }
+
   remove(sessionId: string): Promise<void> {
     this.file(sessionId); // Validate before touching the index.
+    this.transcripts.delete(sessionId);
     return this.serial(() => this.withWriter(sessionId, async () => {
       await this.changeIndex(async (index) => {
         await rm(this.file(sessionId), { force: true });

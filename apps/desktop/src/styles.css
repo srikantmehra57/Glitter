@@ -2696,7 +2696,8 @@ html[data-theme="light"] .agent-avatar { background: color-mix(in oklab, var(--t
 .agent-avatar.failed::after { content: ""; position: absolute; right: -1px; bottom: -1px; width: 7px; height: 7px; border-radius: 50%; background: var(--danger); box-shadow: 0 0 0 2px var(--chat-fill, var(--surface-2)); }
 .agent-avatar:is(.pending, .cancelled, .skipped) { opacity: 0.5; filter: saturate(0.4); }
 .agent-stack { display: inline-flex; align-items: center; flex: none; }
-.agent-stack > * + * { margin-left: -6px; }
+/* :where(:not(:first-child)), not "* + *": see the note on card rows in settings.css. */
+.agent-stack > :where(:not(:first-child)) { margin-left: -6px; }
 .agent-stack > .agent-avatar { box-shadow: 0 0 0 2px var(--chat-fill); }
 .card.agents .card-head:hover .agent-stack > .agent-avatar { box-shadow: 0 0 0 2px color-mix(in oklab, var(--hover), var(--chat-fill)); }
 .agent-stack > .agent-stack-more { margin-left: 4px; box-shadow: none; color: var(--tertiary); font: 500 var(--text-2xs) var(--font-sans); font-variant-numeric: tabular-nums; }

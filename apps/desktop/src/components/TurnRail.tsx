@@ -16,15 +16,24 @@ export function TurnRail({ thread, scroller, onNavigate }: { thread: Thread; scr
   useEffect(() => {
     const root = scroller.current;
     if (!root) return;
+    const order = new Map(turns.map((turn, index) => [turn.id, index]));
     let frame = 0;
     const measure = () => {
       frame = 0;
       const top = root.getBoundingClientRect().top + 96;
       let at = -1;
-      turns.forEach((turn, index) => { const node = find(root, "item", turn.id); if (node && node.getBoundingClientRect().top <= top) at = index; });
+      let firstShown = false;
+      // Only the rendered runs' messages are in the DOM: one query reads them,
+      // instead of a lookup per prompt on every scroll frame.
+      for (const node of root.querySelectorAll<HTMLElement>("[data-item]")) {
+        const index = order.get(node.dataset.item ?? "");
+        if (index === undefined) continue;
+        if (index === 0) firstShown = true;
+        if (index > at && node.getBoundingClientRect().top <= top) at = index;
+      }
       // Messages far off screen are placeholders, so "none above" only means the first when it is on screen.
       if (at >= 0) setActive(at);
-      else if (turns[0] && find(root, "item", turns[0].id)) setActive(0);
+      else if (firstShown) setActive(0);
     };
     const onScroll = () => { if (!frame) frame = requestAnimationFrame(measure); };
     measure();

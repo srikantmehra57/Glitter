@@ -1098,7 +1098,11 @@ sidebar's width) in opaque `--bg` beside the page in opaque `--surface`. The
 two meet on tone alone: no hairline, glass or glow. With "Tint with accent
 color" on, the rail takes `--sidebar-wash`; the page never does. Opening
 focuses the page itself, so no control greets it with a ring, and the app view
-steps back through `html[data-settings]` while Settings is open.
+steps back through `html[data-settings]` while Settings is open. The step back
+fades only the opacity of the shell's own columns (skip link, rail, sidebar,
+workspace frame). The modal dialog already makes them inert, and animating an
+inherited property such as `visibility` would restyle the whole app twice per
+open.
 
 - **Rail.** The title-bar strip (window controls, drags the window), then a
   30px search field in `--nav-fill` (**Search settings**; ⌘F focuses it while
