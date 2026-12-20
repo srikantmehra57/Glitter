@@ -1,5 +1,8 @@
 # Host turn engine — design and plan
 
+**Status (2026-12-20): steps 1–7 done.** host.ts 5,211 → 3,305 lines;
+`npm run verify` green. The turn loops remain, as planned below.
+
 Created 2026-12-20. Finishes the audit plan's "Split `harness/host.ts`" item
 after the self-contained areas (`ModelCatalog`, `ModelChecks`,
 `WorkspaceCommands`) came out. Principle: no behavior change, the public
@@ -74,3 +77,77 @@ areas out they read as one sequence over the kernel; splitting them further
 means first cutting `runLeadGuided` into its stages (scout, plan, build, review,
 repair) as functions, which changes control flow and needs its own review. Leave
 them in `host.ts` until that is designed.
+
+## Phase 2 — cutting `runLeadGuided` into stages (design, for review)
+
+Not started; this section is the design to approve first.
+
+### Today
+
+`runLeadGuided` (host.ts, ~536 lines) is one function over closures. In order:
+
+| Lines | Stage | Exits early when |
+|---|---|---|
+| ~25 | setup: objective, brief, images, Lead/Builder sessions | — |
+| ~8 | question shortcut | the router called it a question (Lead answers, `lead-only`) |
+| ~55 | scout (optional context pack) | — |
+| ~100 | plan: resumed, approved, or fresh with Lead reads and one retry | the plan is invalid twice (Lead does the work, `plan-invalid`) |
+| ~15 | Plan-mode stop | Plan mode: park the plan review card |
+| ~110 | consult (`askLead`) and `afterTools` (stuck signals, consult budget) | — |
+| ~45 | Builder session, prior observations, `takeOver` | — |
+| ~30 | build | cancelled, asked a question, capped, or failed (takeover or rethrow) |
+| ~75 | review, one repair, second review | repair cancelled, asked, or failed |
+| ~5 | finish: append the answer, close the Builder | — |
+
+Shared mutable state across those stages: `remaining` and `capped` (the
+step budget, decremented by every `stage()` call), `text`, `consultsLeft`,
+`builderTouched` / `builderOpen` (whether `closeBuilder` ends the session),
+`observations`, `stuckState` and the route `record`.
+
+### Proposal
+
+- **One object per Lead-guided turn.** `LeadGuidedTurn` in
+  `lead-guided-turn.ts`, constructed with the kernel and the same `input`.
+  The shared state above becomes its fields; the closures (`stage`,
+  `askLead`, `afterTools`, `closeBuilder`, `takeOver`, `review`) become
+  methods. Behavior is unchanged because each closure already reads and writes
+  exactly that state.
+- **Stages as methods with one return convention.** `scout()`, `plan()`,
+  `build()`, `reviewAndRepair()` each return either a value for the next stage
+  or a `{ done: TurnOutcome }` exit. `run()` is the readable sequence:
+
+  ```ts
+  if (question) return this.answerDirectly();
+  const pack = await this.scout();
+  const plan = await this.plan(pack);
+  if ("done" in plan) return plan.done;          // invalid plan → Lead does it
+  if (this.planModeStop(plan)) return this.parked;
+  const built = await this.build(plan);
+  if ("done" in built) return built.done;        // cancelled / asked / capped / takeover
+  const reviewed = await this.reviewAndRepair(plan, built);
+  if ("done" in reviewed) return reviewed.done;
+  return this.finish();
+  ```
+- **Lead/Builder session helpers move with it.** `ensureRoleSessions`,
+  `appendLeadMessage`, `trimLeadSession`, `resetLeadSession`,
+  `start/endBuilderSession`, `appendBuilderMessage`, `appendThreadAnswer`,
+  `leadTurn`, `stageSystem`, `emitHandoff`, the summaries, `buildReport` and
+  `collectObservation` (~330 lines) go to `lead-sessions.ts` as a kernel
+  collaborator, because `QuestionDesk` and `runStageLoop` call them too.
+- **`runTurn`, `runStageLoop` and `runReadOnlyStage` stay in host.ts.** They are
+  the loop every route uses; with the Lead-guided flow out, host.ts is about
+  2.4k lines of lifecycle, queueing and that loop.
+
+### Risks and how the cut stays safe
+
+- The exits are the risk: eight early returns, three of which also close or
+  keep open the Builder session. Each becomes an explicit `done` branch, and the
+  orchestrator tests (`tests/harness-orchestrator.test.mjs`) cover the
+  question shortcut, scout, invalid plan, Plan-mode stop, cancel, Builder
+  questions, takeover and repair. None covers the Builder hitting the step
+  limit mid-build; that test comes first.
+- `remaining` must stay one budget across stages; it is a field decremented
+  only in `stage()`, as today.
+- Two commits: first the session helpers (mechanical, same extractor), then
+  `LeadGuidedTurn` (hand-written, reviewed against the old function side by
+  side).

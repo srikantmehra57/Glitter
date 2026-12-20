@@ -350,8 +350,10 @@ Coding agents should start with [AGENTS.md](AGENTS.md).
 - **Coverage gaps.** Native dialogs (folder picker, save panel) and a live,
   authenticated end-to-end session aren't covered by automated tests. The
   opt-in [Harness evaluation](evals/harness/README.md) exercises real providers.
-- **Large modules.** `packages/glitter-harness/src/harness/host.ts` (~5.2k
-  lines) holds the agent's turn engine. The app store is split into slices:
+- **Large modules.** `packages/glitter-harness/src/harness/host.ts` (~3.3k
+  lines) holds the agent's turn loops and session lifecycle; questions,
+  delegation, context and compaction, model calls, tool calls and routing are
+  collaborators beside it (~1.8k lines) that share a `TurnKernel`. The app store is split into slices:
   `apps/desktop/src/lib/store.ts` (~3.4k lines: the state type, shared helpers,
   startup, settings sync and refresh coordination) and `lib/slices/` (eleven
   areas, ~3.4k lines). Native code is split by area: `src-tauri/src/lib.rs`

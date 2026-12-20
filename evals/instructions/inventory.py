@@ -13,6 +13,8 @@ RULE = re.compile(r"(?:^|/)(?:\.cursor|\.agents|\.codex|\.claude|\.github/instru
 PROMPTS = {
     "packages/glitter-harness/src/harness/playbooks.ts": (r'^    "', r"^export const PLAYBOOKS_PROMPT"),
     "packages/glitter-harness/src/harness/host.ts": (r"systemPrompt|systemText|systemParts|You are |Your role |prompt:",),
+    "packages/glitter-harness/src/harness/context-engine.ts": (r"systemPrompt|systemText|systemParts|You are |Your role |prompt:",),
+    "packages/glitter-harness/src/harness/turn-router.ts": (r"systemPrompt|systemText|systemParts|You are |Your role |prompt:",),
     "packages/glitter-harness/src/harness/orchestrator/prompts.ts": (r".+",),
     "packages/glitter-harness/src/harness/checklist.ts": (r'note from the harness|The user chose|Resume the remaining|Continue with the next',),
     "packages/glitter-harness/src/harness/compaction.ts": (r'You are |Summary prompt|COMPACTION_PROMPT',),

@@ -112,14 +112,18 @@ bridge-parity/background-shell/mcp-sse suites all green.
       repair, ~0.2k) and `logging.rs` (app/audit logs, redaction,
       diagnostics, ~0.4k) extracted; `lib.rs` at ~1.7k, mostly commands and
       `run()`. The listed seams are done.
-- [ ] Split `harness/host.ts` (5,155) along existing seams (turn loop, tools,
+- [x] Split `harness/host.ts` (5,155) along existing seams (turn loop, tools,
       MCP) only where a clean boundary already exists; harness suite after each
       **Started 2026-12-20:** the self-contained areas are out as classes that
       own their state, with HarnessHost delegating — `ModelCatalog`
       (`model-catalog.ts`), `ModelChecks` (`model-checks.ts`) and
       `WorkspaceCommands` (`workspace-commands.ts`); host.ts 6,196 → ~5.2k.
-      Remaining: the turn engine (sessions, compaction, delegation, questions,
-      orchestrator, model and tool calls), which works on `Live` directly
+      **Done 2026-12-20:** the turn engine's areas came out behind a shared
+      `TurnKernel` (see `2026-12-20-host-turn-engine.md` and DECISIONS.md):
+      `QuestionDesk`, `DelegationRunner`, `ContextEngine`, `ModelCaller`,
+      `ToolRunner` and `TurnRouter`, with shared declarations in
+      `host-shared.ts`; host.ts ~5.2k → ~3.3k, holding the turn loops and
+      session lifecycle. Cutting `runLeadGuided` into stages is planned there
 - [x] Split `lib/store.ts` (4,961): extract selectors/theme/preview slices;
       `test:ui` after each — done 2026-12-20 as eleven Zustand slices in
       `lib/slices/` (arena, git, extensions, browser, context-xray, models,

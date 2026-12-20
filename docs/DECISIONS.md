@@ -3286,3 +3286,31 @@ must respect. Don't log routine changes here; they belong in git history and
   Reopen only with a measured benchmark showing a task-success or cost win over
   the ordinary tool loop and a concrete sandbox design that preserves the
   existing grant and approval semantics.
+
+### The turn engine's areas share one kernel and own no session state
+
+- **Date:** 2026-12-20
+- **Decision:** `HarnessHost` keeps the turn loops (`runTurn`,
+  `runStageLoop`, `runReadOnlyStage`, `runLeadGuided`) and session lifecycle.
+  Questions, delegation, context and compaction, model calls, one tool call and
+  Orchestrator routing are collaborator classes (`question-desk.ts`,
+  `delegation-runner.ts`, `context-engine.ts`, `model-caller.ts`,
+  `tool-runner.ts`, `turn-router.ts`) that receive one `TurnKernel`
+  (`turn-kernel.ts`), built by the host and typed from its own members.
+  Declarations they share live in `host-shared.ts`.
+- **Why:** Every area works on the per-session `Live` record, so splitting by
+  copying state into each area would have broken restore, fork and delete. The
+  areas needed back only a small, repeated set of host services; naming that
+  set once makes the dependency visible and keeps a signature change
+  type-checked through `HarnessHost["member"]`.
+- **Consequences:**
+  - State stays on `Live`; a collaborator never keeps one past the call it was
+    given it in.
+  - Collaborators reach each other only through the kernel: a method that
+    moved stays a kernel member pointing at its new owner. They import from
+    `host-shared.ts`, never `host.ts`, so there is no runtime import cycle.
+  - Public entry points stay on `HarnessHost` as one-line delegates, so the
+    bridge, CLI, ACP server, delegation extension and tests are unchanged.
+  - Splitting the turn loops further first needs `runLeadGuided` cut into its
+    stages, which changes control flow and is planned separately
+    (`docs/superpowers/plans/2026-12-20-host-turn-engine.md`).
