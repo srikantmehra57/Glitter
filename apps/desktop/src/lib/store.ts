@@ -188,8 +188,6 @@ let detectionInFlight: Promise<void> | null = null;
 const detectionSettled = () => detectionInFlight?.catch(() => {}) ?? Promise.resolve();
 /** A model listing already on its way for this agent/session; a second caller shares it. */
 let modelsInFlight: { key: string; promise: Promise<void> } | null = null;
-let providersVersion = 0;
-let chatGptRevision = 0;
 let providerWrites: Promise<unknown> = Promise.resolve();
 /** Library/key changes supersede even a listing for the same session. */
 function invalidateModelCatalog() {
@@ -203,7 +201,7 @@ function invalidateModelCatalog() {
 
 function updateChatGptStatus(status: ChatGptStatus, firstPlanUse = false) {
   if (!status || !Array.isArray(status.accounts)) return;
-  ++chatGptRevision;
+  ++versions.chatGpt;
   const state = useAppStore.getState();
   const changedAccount = activeChatGptPlan(state.chatGptStatus) !== activeChatGptPlan(status);
   if (changedAccount) invalidateModelCatalog();
@@ -228,10 +226,10 @@ function updateChatGptStatus(status: ChatGptStatus, firstPlanUse = false) {
 async function chatGptAction(label: string, request: () => Promise<ChatGptStatus>) {
   if (useAppStore.getState().chatGptBusy) return;
   useAppStore.setState({ chatGptBusy: true, chatGptError: null });
-  const revision = chatGptRevision;
+  const revision = versions.chatGpt;
   try {
     const status = await request();
-    if (revision === chatGptRevision) updateChatGptStatus(status);
+    if (revision === versions.chatGpt) updateChatGptStatus(status);
   } catch (error) {
     useAppStore.setState({ chatGptError: describeError(label, error) });
   } finally {
@@ -257,7 +255,7 @@ async function readModelCatalog(agentId: AgentId, preview: boolean, sessionId?: 
  * Request versions: a read bumps its counter and drops its answer once a newer
  * read has started. One object, so the store's slices can bump them as well.
  */
-export const versions = { selection: 0, contextXRay: 0, git: 0, gitGraph: 0, review: 0, model: 0 };
+export const versions = { selection: 0, contextXRay: 0, git: 0, gitGraph: 0, review: 0, model: 0, providers: 0, chatGpt: 0 };
 /** Coalesced Changes-pane refresh: one debounce timer, armed with the
  * workspace/grant it was scheduled for, plus a flag for a read owed while
  * `gitLoading` is mid-flight. */
@@ -2135,10 +2133,10 @@ export const useAppStore = create<AppStore>((set, get) => ({
   },
 
   refreshProviders: async () => {
-    const version = ++providersVersion;
+    const version = ++versions.providers;
     try {
       const rows = withChatGptProvider(await providerKeysGet(KEYED_PROVIDER_IDS), get().chatGptStatus);
-      if (version === providersVersion) {
+      if (version === versions.providers) {
         const changed = JSON.stringify(rows) !== JSON.stringify(get().providerStatus);
         set({ providerStatus: rows, providerStatusError: null });
         if (changed) {
@@ -2149,17 +2147,17 @@ export const useAppStore = create<AppStore>((set, get) => ({
       }
     } catch (error) {
       // Pickers fall back to ids alone; the Providers page shows the error.
-      if (version === providersVersion) set({ providerStatusError: describeError("Could not read saved providers", error) });
+      if (version === versions.providers) set({ providerStatusError: describeError("Could not read saved providers", error) });
     }
   },
 
   changeProvider: (provider, change) => {
     const run = providerWrites.then(async () => {
       // A status read already on its way must not resurrect a removed provider.
-      ++providersVersion;
+      ++versions.providers;
       const previous = get().providerStatus ?? [];
       const rows = withChatGptProvider(await providerKeySet(KEYED_PROVIDER_IDS, provider, change), get().chatGptStatus);
-      ++providersVersion;
+      ++versions.providers;
       invalidateModelCatalog();
       set({
         providerStatus: rows, providerStatusError: null,
@@ -2173,12 +2171,12 @@ export const useAppStore = create<AppStore>((set, get) => ({
   },
 
   refreshChatGpt: async () => {
-    const revision = chatGptRevision;
+    const revision = versions.chatGpt;
     try {
       const status = await bridge<ChatGptStatus>("chatGptStatus");
-      if (revision === chatGptRevision) updateChatGptStatus(status);
+      if (revision === versions.chatGpt) updateChatGptStatus(status);
     } catch (error) {
-      if (revision === chatGptRevision) set({ chatGptError: describeError("Could not read ChatGPT accounts", error) });
+      if (revision === versions.chatGpt) set({ chatGptError: describeError("Could not read ChatGPT accounts", error) });
     }
   },
   signInChatGpt: (accountId, consent = false) => chatGptAction("Could not start ChatGPT sign-in", () => bridge<ChatGptStatus>("chatGptSignIn", { ...(accountId ? { accountId } : {}), consent })),
