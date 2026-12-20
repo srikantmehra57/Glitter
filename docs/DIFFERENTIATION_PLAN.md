@@ -16,7 +16,7 @@ See [REMEDIATION_PLAN.md](REMEDIATION_PLAN.md) for reliability/parity foundation
 | 4 | **Blind Cross-Vendor Verification & Done Contracts** | In progress (4.2 done) | Phase 4 | `harness/orchestrator/`, `ReviewDock.tsx` |
 | 5 | **Execution Flight Recorder** | In progress (5.2 done) | Phase 5 | `snapshots.rs`, `SessionStore.fork`, `SplitPane.tsx` |
 | 6 | **Declarative Task Envelopes** | Planned | Phase 6 | `isolation.ts` (Seatbelt), `harness/permission/` |
-| 7 | **Personal Eval Flywheel ("Replay Lab" & Correction Ratchet)** | Planned | Phase 7 | `evals/`, `LeanLoopCard.tsx`, `harness/memory.ts` |
+| 7 | **Personal Eval Flywheel ("Replay Lab" & Correction Ratchet)** | In progress (7.2 done) | Phase 7 | `evals/`, `LeanLoopCard.tsx`, `harness/memory.ts` |
 
 ---
 
@@ -30,6 +30,7 @@ See [REMEDIATION_PLAN.md](REMEDIATION_PLAN.md) for reliability/parity foundation
 - **2026-12-16:** Completed and verified Phase 3.2 (**Cross-Candidate Hunk Cherry-Pick & Merge**) across native Rust hardened git cherry-pick & destination confinement (`worktrees.rs`, `lib.rs`), desktop bridge/store/helpers (`types.ts`, `arena.ts`, `bridge.ts`, `store.ts`), UI (`ReviewDock.tsx` inline **Arena candidates** switcher & per-hunk/file cherry-pick buttons, `ArenaDialog.tsx` **Cherry-pick** action, `styles.css`), tests (`lib.rs` Rust cherry-pick/conflict/hardened-git tests, `arena.test.mjs`, `ReviewDock.test.tsx`, `ArenaDialog.test.tsx`, and test bridge stubs), `docs/DESIGN_SYSTEM.md`, and `CHANGELOG.md`. Full `npm run verify` passed: `check:versions` (12 entries on `0.1.0`), `typecheck`, Node suite (`1296` passed, `0` failed, `1` skipped pre-existing Chromium standalone test), Vitest (`769/769` across `73` files), `check:a11y` (`140` components), `check:contrast` (`760/760` WCAG AA), `npm audit` (`0` high+), `check:notices` (`242` npm / `541` Rust), `check-chunks` (`832 kB` startup chunk), bridge/UI/website builds, and Cargo `test:native` (`267/267`). Initiative 3 (**Multi-Model Worktree Arena ("Race & Cherry-Pick")**) is complete.
 - **2026-12-20:** Completed and verified Phase 5.2 (**Manual-Edit Delta Sync**) in `@glitter/harness` (`edit-delta.ts`; `ToolRunner` notes each successful read or edit, `runTurn` snapshots those files as a turn ends, `beginTurn` reports changes since then as bounded diffs beside the native restore notices; `.git`, protected and read-denied paths excluded), with four tests in `tests/harness-context.test.mjs` (a user edit reported once, the model's own write not reported, a deletion named, a read-denied file never shown, a large change shortened). Full `npm run verify` passed.
 - **2026-12-20:** Completed and verified Phase 4.2 (**Deterministic Done Contracts & Proof-of-Work Receipts**), per the reviewed design in `docs/superpowers/plans/2026-12-20-done-contracts.md`. In `@glitter/harness`: `done-contract.ts`, the per-workspace `setDoneContract`, gating in `runTurn` (two extra rounds on a manual turn, once after review on a Lead-guided one), `doneReceipt` items and `done` outcomes, and the shared normalizer in `settings-policy.ts`, which the CLI also reads. The native `harnessDoneContract` verb resolves the grant (`dto.rs`, `bridge.rs`). In the app: persistence, `applyDoneContracts`, the Settings → Agent card, the receipt card and the **Not done** completion line. Tests: six harness tests (`tests/harness-done.test.mjs`), DTO and dispatch tests, and UI tests for the card, the receipt and the timeline. The browser console-error gate followed the same day through a `browserErrors` host hook. Full `npm run verify` passed.
+- **2026-12-20:** Completed and verified Phase 7.2 (**Correction-to-Rule Ratchet**), per the reviewed design in `docs/superpowers/plans/2026-12-20-correction-ratchet.md`. In the app: `lib/lessons.ts` (drafts from the user's words, rule and extension drafts, the bounded ledger and trend), the `lessons` store slice, offers from `sendLineComments`, `editAndResend` and Orchestrator turns whose stuck loop an automatic consult resolved (from the route's existing `stuck:` codes, with no harness change), `LessonOffer.tsx` (the line and the Save a lesson dialog), one-time Settings drafts for rules and diagnostics, and the Memory page's trend line. Tests: lesson helpers, the offer and dialog, each source, the drafts and the timeline placement. Full `npm run verify` passed.
 
 ---
 
@@ -157,7 +158,7 @@ Glitter already measures per-turn `LeanLoopCard.tsx` impact and ships a cost-cap
   - **Acceptance:**
     - Runs strictly inside isolated worktrees under explicit budget caps; never mutates the active workspace.
 
-- [ ] **7.2 Correction-to-Rule Ratchet**
+- [x] **7.2 Correction-to-Rule Ratchet**
   - **Scope:**
     - When a user sends a diff line comment, edits-and-resends after a mistake, or resolves a `stuck.ts` loop, offer one-click promotion into a scoped project memory, permission rule, or post-edit diagnostic—and track whether repeat stuck signals decline over time.
   - **Acceptance:**

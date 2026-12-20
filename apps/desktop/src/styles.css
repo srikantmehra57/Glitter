@@ -4921,6 +4921,21 @@ dialog.arena-dialog { width: min(760px, calc(100% - 32px)); padding: 0; overflow
 .done-receipt-files code { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .done-receipt-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 6px 10px 10px 8px; }
 
+/* ── Lesson offer (Differentiation 7.2) ───────────────────────────────
+   One quiet line after a turn that acted on a correction, set like a
+   dismissed suggestion; Save lesson opens a small dialog drafted from the
+   user's own words. */
+.lesson-line { display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 28px; margin-left: var(--indent); padding-left: 4px; color: var(--tertiary); font-size: var(--text-sm); animation: fade-in var(--dur-2) var(--ease); }
+.lesson-line > svg { flex: none; color: var(--accent-text); }
+.lesson-line.saved > svg { color: var(--success); }
+.lesson-line-text { min-width: 0; overflow: hidden; color: var(--secondary); text-overflow: ellipsis; white-space: nowrap; }
+.lesson-dialog { width: min(520px, calc(100vw - 48px)); }
+.lesson-form { display: flex; flex-direction: column; gap: 12px; padding: 0 20px 16px; }
+.lesson-form textarea { resize: vertical; min-height: 96px; }
+.lesson-elsewhere { margin: 0; color: var(--secondary); font-size: var(--text-sm); line-height: 1.5; }
+.lesson-elsewhere-note { display: block; color: var(--tertiary); font-size: var(--text-xs); }
+.lesson-trend { margin: 0 0 12px; }
+
 /* ── Split view (D4.18) ────────────────────────────────────────────────
    A second thread beside the focused one. Both panes share the panel; the
    other pane's transcript is inert and reads one step quieter, and a click

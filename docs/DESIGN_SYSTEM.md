@@ -63,6 +63,7 @@ document should be corrected.
 | Enhance | Rewriting the open draft as a detailed prompt (Enhance prompt, `/enhance`, ⌘E). Not “improve”, “magic” or “AI rewrite” |
 | Hand off / Handoff | Starting a new thread from a brief of this one: the brief is the new thread's first message and all it knows. Not “sub session”, “spawn” or “child thread” |
 | Suggested thread | A separate task the agent offers as a new thread, shown as a card under its answer. It never starts on its own |
+| Lesson | A correction the user chose to keep: saved as a project memory from their own words, after a turn that acted on line comments, an edit and resend, or a stuck loop the Lead resolved. Not “rule” (rules are their own page) or “training” |
 | Done contract / Done receipt | A workspace's checks a Build turn that changed files must pass before it counts as done, and the card that closes such a turn with each check's proof. A turn that fails them is **Not done**, not failed: the turn itself ended normally. Not “gate” in the UI, “CI” or “quality check” |
 
 An approval requested by a delegated run names that run in the approval card.
@@ -666,6 +667,19 @@ so a settled turn never wears a paused one.
    the changed files. A Not done receipt opens with
    its details shown, a Done receipt folded. The foot's **Copy as Markdown**
    copies the proof-of-work summary and reads **Copied** for a moment.
+5. **Lesson offers.** After a turn that acted on the user's line comments, an
+   edit and resend, or (Orchestrator) a stuck loop the Lead's consult
+   resolved, one quiet line follows its answer and receipt. It is set like a
+   dismissed suggestion: a 13px Bookmark-plus in `--accent-text`, **Keep this
+   as a lesson?** in `--secondary`, a quiet **Save lesson…** button and a
+   **Not now** text button. There is at most one per turn, and it never
+   appears while the turn runs. **Save lesson…** opens a confirm-style dialog
+   (**Save a lesson**) with Title, What to remember and Kind, drafted from the
+   user's own words, never the model's. Under the fields, **Draft a rule for
+   <path>** and **Draft a diagnostic for <ext> files** text buttons open those
+   Settings pages with the draft filled in, adding nothing; a footnote says
+   so. A saved lesson leaves a `--success` check line, **Saved as a project
+   memory**.
 
 A user message or settled answer with a real `recordedAt` shows its local
 24-hour **HH:mm** in the sans with the full date and time on hover. Missing or
@@ -1313,7 +1327,10 @@ diagnostics, saving a connection and similar confirmations use the same toast.
   is a guide, not a controlled test.) **Limits** — Spend cap per thread inline, and Run limits › (steps
   per turn and per delegated run, approval expiry, the retry budget).
   **Memory and automation** — Memory › (saved memories by scope, a form to add
-  one, and clearing a scope after a confirmation), Hooks ›, Diagnostics › and
+  one, and clearing a scope after a confirmation; once the open workspace has
+  a lesson, a `settings-hint` line above it compares repeat stuck signals in
+  the 14 days before the first lesson with those since, saying it is a trend,
+  not a controlled test), Hooks ›, Diagnostics › and
   Done contract › (for the open workspace: an on switch, **Protected files stay
   untouched**, **No new browser errors**, an optional **Most files changed**
   limit with a `files` unit,

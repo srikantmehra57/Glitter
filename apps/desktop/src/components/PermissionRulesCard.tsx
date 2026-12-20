@@ -1,3 +1,4 @@
+import { useSettingsPrefill } from "../lib/settingsPrefill";
 import { useId, useState } from "react";
 import { ChevronRight, X } from "lucide-react";
 import { DEFAULT_PROTECTED_PATHS, HARNESS_RULE_LENGTH, HARNESS_RULE_LIMIT, PROTECTED_PATH_LENGTH, PROTECTED_PATH_LIMIT, effectiveProtectedPaths, harnessRuleProblem, protectedPathProblem } from "../lib/permissionRules";
@@ -23,7 +24,9 @@ export function PermissionRulesCard({ rules, onChange, workspaces, workspaceRule
   onRetry?: () => void;
 }) {
   const id = useId();
-  const [selection, setSelection] = useState("");
+  // A lesson's draft rule opens on its workspace's scope, waiting in the deny list (Differentiation 7.2).
+  const draft = useSettingsPrefill()?.rule;
+  const [selection, setSelection] = useState(() => (draft && workspaces.some((entry) => entry.path === draft.workspacePath) ? draft.workspacePath : ""));
   const workspace = workspaces.find((entry) => entry.path === selection);
   const scope = workspace?.path ?? "";
   const current = scope ? workspaceRules[scope] ?? [] : rules;
@@ -38,7 +41,7 @@ export function PermissionRulesCard({ rules, onChange, workspaces, workspaceRule
       </SettingRow>
     </Group>
     <RuleList effect="allow" title="Always allow" help="Skips the question for the commands, web calls and MCP tools it names. A risky command still asks, and the danger checks still run." placeholder="Bash(npm test)" rules={current} onChange={change} key={`${scope}:allow`} />
-    <RuleList effect="deny" title="Never allow" help="Refused in every mode, Turbo included. A deny always wins." placeholder="Edit(.env)" rules={current} onChange={change} key={`${scope}:deny`} />
+    <RuleList effect="deny" title="Never allow" help="Refused in every mode, Turbo included. A deny always wins." placeholder="Edit(.env)" rules={current} onChange={change} key={`${scope}:deny`} initialText={draft && draft.workspacePath === scope ? draft.rule : undefined} />
     {syncError ? <div className="settings-error" role="alert">
       <p>{syncError}</p>
       {onRetry ? <button type="button" className="text-btn" onClick={onRetry}>Retry applying rules</button> : null}
@@ -55,16 +58,18 @@ export function PermissionRulesCard({ rules, onChange, workspaces, workspaceRule
   </>;
 }
 
-function RuleList({ effect, title, help, placeholder, rules, onChange }: {
+function RuleList({ effect, title, help, placeholder, rules, onChange, initialText }: {
   effect: PermissionRuleEffect;
   title: string;
   help: string;
   placeholder: string;
   rules: PermissionRule[];
   onChange: (rules: PermissionRule[]) => void;
+  /** A drafted rule waiting to be checked and added. */
+  initialText?: string;
 }) {
   const id = useId();
-  const [text, setText] = useState("");
+  const [text, setText] = useState(initialText ?? "");
   const [problem, setProblem] = useState<string | null>(null);
   const mine = rules.filter((entry) => entry.effect === effect);
   const full = rules.length >= HARNESS_RULE_LIMIT;

@@ -15,6 +15,13 @@ superseded, including the retired Muse and ACP integrations.
 
 ### Added
 
+- **Keep a correction as a lesson.** After a turn that acted on your line
+  comments, an edited and resent message, or (with the Orchestrator) a stuck
+  loop, the turn offers once to save the correction as a memory for the
+  workspace, drafted from your own words and editable first. It can also open
+  a permission rule or a diagnostic for the file, filled in, for you to add in
+  Settings. Settings → Agent → Memory then shows whether repeat stuck signals
+  dropped after your first lesson.
 - **Done contracts.** Settings → Agent → Done contract sets, per workspace,
   what a turn that changed files must pass before it counts as done: checks
   that must exit 0 (run offline in the workspace sandbox), an optional limit on

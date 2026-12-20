@@ -1,5 +1,6 @@
 // The store's thread management: rename, pin, order, archive, delete, fork, side chat, edit-and-resend, rewind, compaction, history paging, delegated children and turn snapshots.
 // One slice of `useAppStore`; the state type and shared helpers live in lib/store.ts.
+import { resendLesson } from "../lessons";
 import type { StoreApi } from "zustand";
 import { browserViewKey } from "../../../../../packages/glitter-harness/src/browser-types";
 import { TRANSCRIPT_PAGE_SIZE } from "../../../../../packages/glitter-harness/src/protocol";
@@ -284,7 +285,11 @@ export const createThreadsSlice = (set: StoreApi<AppStore>["setState"], get: Sto
       ...(state.selectedSessionId === forkedId ? { composer: value, images: revision.images, contextRefs: revision.refs } : {}),
     }));
     scheduleMemory(get);
-    await get().sendPrompt({ sessionId: forkedId, resetTaskState: true });
+    const sent = await get().sendPrompt({ sessionId: forkedId, resetTaskState: true });
+    // The resent turn may end with an offer to keep the correction as a lesson (Differentiation 7.2).
+    const lesson = resendLesson(value);
+    const resentTurnId = get().threads.find((thread) => thread.sessionId === forkedId)?.activeTurnId;
+    if (sent && lesson && resentTurnId) get().offerLesson(forkedId, { ...lesson, turnId: resentTurnId, state: "open" });
   },
 
   rewindToMessage: async (sessionId, itemId, options) => {

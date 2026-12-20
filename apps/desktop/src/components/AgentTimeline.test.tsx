@@ -1096,3 +1096,27 @@ describe("Done receipts (Differentiation 4.2)", () => {
     expect(screen.queryByRole("region", { name: "Done" })).toBeNull();
   });
 });
+
+describe("lesson offers (Differentiation 7.2)", () => {
+  beforeEach(resetStore);
+
+  const items = [
+    item({ itemId: "u1", kind: "userMessage", text: "Use the shared logger.", turnId: "t1" }),
+    item({ itemId: "a1", kind: "agentMessage", text: "Switched to the shared logger.", turnId: "t1" }),
+  ];
+  const offer = { turnId: "t1", source: "lineComments" as const, title: "Use the shared logger.", content: "In src/a.ts: Use the shared logger.", kind: "preference" as const, path: "src/a.ts", state: "open" as const };
+
+  it("appears under the completed turn the correction started", () => {
+    const t = thread({ lastTurnId: "t1", lastOutcome: "completed", items });
+    seedStore({ lessonOffers: { s1: offer } });
+    mount(t);
+    expect(screen.getByRole("group", { name: "Keep this correction as a lesson" })).toBeInTheDocument();
+  });
+
+  it("waits while that turn is still running", () => {
+    const t = thread({ status: "running", activeTurnId: "t1", items });
+    seedStore({ lessonOffers: { s1: offer } });
+    mount(t);
+    expect(screen.queryByRole("group", { name: "Keep this correction as a lesson" })).toBeNull();
+  });
+});

@@ -25,6 +25,7 @@ import { dropHunk, parseUnifiedDiff, reviewTarget } from "../diff";
 import { describeError } from "../errors";
 import { isTauri, uid } from "../format";
 import { composeLineComments, LINE_COMMENT_LIMIT } from "../lineComments";
+import { lineCommentLesson } from "../lessons";
 import { log } from "../logger";
 import { MOCK_GIT, MOCK_GIT_GRAPH, mockGitReview } from "../mock";
 import {
@@ -298,6 +299,7 @@ export const createGitSlice = (set: StoreApi<AppStore>["setState"], get: StoreAp
     // The comments travel through the normal send path, which reads the
     // composer. The user's own draft is set aside and put back afterwards.
     const text = composeLineComments(comments);
+    const lesson = lineCommentLesson(comments);
     const held = { composer: state.composer, images: state.images, contextRefs: state.contextRefs };
     set({ composer: text, images: [], contextRefs: [] });
     let sent = false;
@@ -310,6 +312,9 @@ export const createGitSlice = (set: StoreApi<AppStore>["setState"], get: StoreAp
         const lineComments = { ...get().lineComments };
         delete lineComments[key];
         set({ lineComments });
+        // The turn that acts on the comments may end with an offer to keep them as a lesson (Differentiation 7.2).
+        const target = currentThread(get());
+        if (lesson && target?.activeTurnId) get().offerLesson(target.sessionId, { ...lesson, turnId: target.activeTurnId, state: "open" });
       }
       scheduleMemory(get);
     }

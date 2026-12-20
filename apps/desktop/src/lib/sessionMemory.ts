@@ -1,4 +1,5 @@
 import { normalizeLineComments, type LineComment } from "./lineComments";
+import { normalizeLessonLedger, type LessonLedger } from "./lessons";
 import { RECENT_COMMANDS_MAX } from "./palette";
 import { normalizeZoom } from "./zoom";
 import { normalizeDockWidth, normalizeSidebarWidth, DOCK_DEFAULT_WIDTH } from "./reviewLayout";
@@ -146,6 +147,8 @@ export type SessionMemory = {
   promptHistory: Record<string, string[]>;
   /** Diff line comments not yet sent, per thread or workspace draft. */
   lineComments: Record<string, LineComment[]>;
+  /** Saved lessons and stuck-signal counts by workspace path (Differentiation 7.2). */
+  lessonLedger: LessonLedger;
   /** Palette command ids, most recent first. */
   recentCommands: string[];
   settingsTab: SettingsTab;
@@ -166,6 +169,7 @@ export const EMPTY_MEMORY: SessionMemory = {
   threadMeta: {},
   promptHistory: {},
   lineComments: {},
+  lessonLedger: {},
   recentCommands: [],
   settingsTab: "General",
   dockOpen: true,
@@ -215,6 +219,7 @@ export function normalizeMemory(value: Partial<SessionMemory> | undefined): Sess
     threadMeta: migrated?.threadMeta ?? {},
     promptHistory: normalizePromptHistory(migrated?.promptHistory),
     lineComments: normalizeLineComments(migrated?.lineComments),
+    lessonLedger: normalizeLessonLedger(migrated?.lessonLedger),
     recentCommands: Array.isArray(migrated?.recentCommands) ? migrated.recentCommands.filter((id): id is string => typeof id === "string").slice(0, RECENT_COMMANDS_MAX) : [],
     dockWidth: normalizeDockWidth(migrated?.dockWidth),
     sidebarWidth: normalizeSidebarWidth(migrated?.sidebarWidth),

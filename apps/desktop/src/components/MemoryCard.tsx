@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Trash2 } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { useAppStore } from "../lib/store";
+import { lessonTrend } from "../lib/lessons";
 import { describeError } from "../lib/errors";
 import { relativeTime } from "../lib/format";
 import type { MemoryEntry, MemoryKind, MemoryScope } from "../lib/types";
@@ -52,6 +53,7 @@ export function MemoryCard() {
     saveMemoryEntry: state.saveMemoryEntry,
     deleteMemoryEntry: state.deleteMemoryEntry,
     confirm: state.confirm,
+    lessonLedger: state.lessonLedger,
   })));
 
   const workspace = s.workspaces.find((item) => item.id === s.selectedWorkspaceId);
@@ -125,9 +127,14 @@ export function MemoryCard() {
     {globalEntries.length ? <button type="button" className="text-btn danger-text" onClick={() => confirmClear("global", globalEntries.length)}>Clear global</button> : null}
   </> : undefined;
 
+  // Whether lessons are working: stuck signals before the first one against those since (Differentiation 7.2).
+  const trend = workspace ? lessonTrend(s.lessonLedger, workspace.path, Date.now()) : undefined;
   return (
     <>
       {s.memoryError ? <p className="settings-error" role="alert">{s.memoryError}</p> : null}
+      {trend && workspace ? <p className="settings-hint lesson-trend" role="note">
+        {workspace.name}: {trend.lessons} {trend.lessons === 1 ? "lesson" : "lessons"} saved. Repeat stuck signals: {trend.before} in the 14 days before the first lesson, {trend.since} in the {trend.days} {trend.days === 1 ? "day" : "days"} since. Counted in Orchestrator turns on this Mac; a trend, not a controlled test.
+      </p> : null}
       <Group title="Saved" action={clearActions} label="Durable memory" footer="API keys and secrets are never stored.">
         {entries.length ? <MemoryRows entries={entries} onDelete={handleDelete} /> : (
           <div className="settings-empty-row">

@@ -7,6 +7,7 @@ import {
 } from "../lib/harnessDiagnostics";
 import type { DiagnosticsSettings } from "../lib/types";
 import { Group, Row, SwitchRow } from "./SettingsSection";
+import { useSettingsPrefill } from "../lib/settingsPrefill";
 
 /**
  * Settings → Agent: post-edit diagnostics for the built-in agent. Each
@@ -20,7 +21,9 @@ export function DiagnosticsCard({ diagnostics, onChange, syncError, onRetry }: {
   syncError?: string | null;
   onRetry?: () => void;
 }) {
-  const [extensions, setExtensions] = useState("");
+  // A lesson's draft diagnostic arrives with the file's extension filled in (Differentiation 7.2).
+  const prefill = useSettingsPrefill();
+  const [extensions, setExtensions] = useState(prefill?.diagnosticExtensions ?? "");
   const [command, setCommand] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
   const rules = diagnostics.rules ?? [];

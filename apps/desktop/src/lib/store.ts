@@ -109,6 +109,8 @@ import { createBrowserSlice } from "./slices/browser";
 import { createContextXRaySlice } from "./slices/context-xray";
 import { createModelsSlice } from "./slices/models";
 import { createLayoutSlice } from "./slices/layout";
+import { createLessonsSlice } from "./slices/lessons";
+import type { LessonKind, LessonLedger, LessonOffer } from "./lessons";
 import { createThreadsSlice } from "./slices/threads";
 import { createWorkspacesSlice } from "./slices/workspaces";
 import { createComposerSlice } from "./slices/composer";
@@ -397,6 +399,9 @@ export function switchDraft(state: AppStore, workspaceId: string | null, session
 }
 
 type WorkspaceDetails = Partial<Pick<Workspace, "name" | "icon" | "status">>;
+
+/** A draft a Settings page fills in once (Differentiation 7.2): a rule for a workspace, or a diagnostic's extensions. */
+export type SettingsPrefill = { rule?: { workspacePath: string; rule: string }; diagnosticExtensions?: string };
 
 export type AppStore = Settings & {
   ready: boolean;
@@ -788,6 +793,21 @@ export type AppStore = Settings & {
   resolveGitConflict: (path: string, hunk: number, choice: "ours" | "theirs" | "both") => Promise<void>;
   /** Diff line comments not yet sent, per thread (or per workspace draft). Saved with session memory. */
   lineComments: Record<string, LineComment[]>;
+  /** One correction-to-lesson offer per thread (Differentiation 7.2). */
+  lessonOffers: Record<string, LessonOffer>;
+  /** Saved lessons and routed turns' stuck-signal counts by workspace path, for the trend. Kept with session memory. */
+  lessonLedger: LessonLedger;
+  /** A draft a Settings page fills in once when it opens: a lesson's rule or diagnostic. */
+  settingsPrefill: SettingsPrefill | null;
+  offerLesson: (sessionId: string, offer: LessonOffer) => void;
+  dismissLesson: (sessionId: string) => void;
+  saveLesson: (sessionId: string, lesson: { title: string; content: string; kind: LessonKind }) => Promise<void>;
+  draftLessonRule: (sessionId: string) => void;
+  draftLessonDiagnostic: (sessionId: string) => void;
+  /** Read the Settings draft once; the page that shows it calls this as it opens. */
+  takeSettingsPrefill: () => SettingsPrefill | null;
+  /** Count a completed routed turn's stuck signals, and offer a lesson when the Lead resolved one. */
+  noteTurnStuck: (sessionId: string, turnId: string) => void;
   addLineComment: (comment: Omit<LineComment, "id">) => void;
   removeLineComment: (id: string) => void;
   /** Send pending comments as one prompt, steering a running Harness turn. */
@@ -1205,6 +1225,7 @@ export async function persistMemory(state: AppStore) {
     threadMeta,
     promptHistory: state.promptHistory,
     lineComments: state.lineComments,
+    lessonLedger: state.lessonLedger,
     recentCommands: state.recentCommands,
     settingsTab: state.settingsTab,
     dockOpen: state.dockOpen,
@@ -1722,6 +1743,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   harnessFallbacksError: null,
   harnessWorkingStyleError: null,
   ...createLayoutSlice(set, get),
+  ...createLessonsSlice(set, get),
   selectedWorkspaceId: null,
   selectedSessionId: null,
   threads: [],
@@ -1789,9 +1811,9 @@ export const useAppStore = create<AppStore>((set, get) => ({
             saved.defaultApprovalMode = "onRequest";
             coerced = true;
           }
-          set({ ...DEFAULT_SETTINGS, ...saved, usageLedger, threadMeta: memory.threadMeta, drafts: memory.drafts, promptHistory: memory.promptHistory, lineComments: memory.lineComments, recentCommands: memory.recentCommands, settingsTab: memory.settingsTab, dockOpen: memory.dockOpen, dockWidth: memory.dockWidth, zoom: memory.zoom, sidebarCollapsed: memory.sidebarCollapsed, sidebarWidth: memory.sidebarWidth });
+          set({ ...DEFAULT_SETTINGS, ...saved, usageLedger, threadMeta: memory.threadMeta, drafts: memory.drafts, promptHistory: memory.promptHistory, lineComments: memory.lineComments, lessonLedger: memory.lessonLedger, recentCommands: memory.recentCommands, settingsTab: memory.settingsTab, dockOpen: memory.dockOpen, dockWidth: memory.dockWidth, zoom: memory.zoom, sidebarCollapsed: memory.sidebarCollapsed, sidebarWidth: memory.sidebarWidth });
         } else {
-          set({ usageLedger, threadMeta: memory.threadMeta, drafts: memory.drafts, promptHistory: memory.promptHistory, lineComments: memory.lineComments, recentCommands: memory.recentCommands, settingsTab: memory.settingsTab, dockOpen: memory.dockOpen, dockWidth: memory.dockWidth, zoom: memory.zoom, sidebarCollapsed: memory.sidebarCollapsed, sidebarWidth: memory.sidebarWidth });
+          set({ usageLedger, threadMeta: memory.threadMeta, drafts: memory.drafts, promptHistory: memory.promptHistory, lineComments: memory.lineComments, lessonLedger: memory.lessonLedger, recentCommands: memory.recentCommands, settingsTab: memory.settingsTab, dockOpen: memory.dockOpen, dockWidth: memory.dockWidth, zoom: memory.zoom, sidebarCollapsed: memory.sidebarCollapsed, sidebarWidth: memory.sidebarWidth });
         }
         // Attachment bytes were never written to the settings document: a
         // draft that came back with only image references must say so, or the
@@ -3259,6 +3281,7 @@ export function bindBridgeEvents() {
         const text = commitSubjectFromReply(reply ?? "");
         useAppStore.setState({ commitDrafting: null, ...(text ? { commitDraft: { text, seq: (store.commitDraft?.seq ?? 0) + 1, sessionId: data.sessionId } } : {}) });
       }
+      if (!cancelled && !failed) useAppStore.getState().noteTurnStuck(data.sessionId, data.turnId);
       if (!cancelled) maybeNotify(data.sessionId, failed ? "Turn failed" : "Turn finished");
       update(data.sessionId, (thread) => thread.activeTurnId && thread.activeTurnId !== data.turnId ? { ...thread, items: settleTurnItems(thread.items, data.turnId, terminal), queuedTurns: (thread.queuedTurns ?? []).filter((entry) => entry.turnId !== data.turnId), ...(thread.retry?.turnId === data.turnId ? { retry: null } : {}), ...(data.viewCursor ? { resumeCursor: data.viewCursor } : {}) } : ({
         ...thread,

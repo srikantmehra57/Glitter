@@ -3385,3 +3385,30 @@ must respect. Don't log routine changes here; they belong in git history and
     the `browserErrors` host hook: errors since the turn began, then only since
     the previous check, so a retry is judged on what it logged. A turn with no
     watched page passes it and says why.
+
+### Corrections become lessons only when the user saves them
+
+- **Date:** 2026-12-20
+- **Context:** Differentiation 7.2, designed and reviewed in
+  `docs/superpowers/plans/2026-12-20-correction-ratchet.md`.
+- **Decision:** After a turn that acted on line comments, an edit and resend,
+  or (in Orchestrator turns) a stuck loop the Lead's automatic consult
+  resolved, the app offers once to keep the correction as a lesson. The draft
+  is the user's own words: the comments with their paths, the resent message,
+  or the harness's description of the stuck signal with room for what fixed
+  it. Save writes a project memory through the existing `memorySave` verb. A
+  permission rule or a post-edit diagnostic is only *drafted*: its Settings
+  page opens with the draft filled in, once (`settingsPrefill`), and nothing
+  changes until the user adds it there.
+- **Why:** Nothing writes to `AGENTS.md`, rules or settings automatically, and
+  a model's reply is never what gets remembered. Rules and diagnostics keep
+  their own pages' validation and scope.
+- **Consequences:**
+  - The stuck counts come from the route record's existing `stuck:<code>`
+    reason codes, so the harness needed no change; only Orchestrator turns
+    produce them.
+  - A local ledger (`lessonLedger` in session memory, by workspace path,
+    bounded) records saved lessons and each routed turn's stuck count. The
+    Memory page compares the 14 days before the first lesson with the time
+    since, as a trend, not a controlled test.
+  - Offers live in memory only; after a restart a past turn offers nothing.

@@ -17,6 +17,7 @@ import { Markdown } from "./Markdown";
 import { Collapse } from "./Presence";
 import { ThreadSuggestionCard } from "./ThreadSuggestionCard";
 import { DoneReceiptCard } from "./DoneReceiptCard";
+import { LessonOfferLine } from "./LessonOffer";
 import { doneReceiptOf } from "../lib/doneReceipt";
 import { threadSuggestionOf } from "../lib/promptCraft";
 import { AgentMessage, AgentNote, selectThreadBusy, UserMessage } from "./ThreadMessage";
@@ -800,6 +801,12 @@ function RunViewView({ run, header, dateLabel, isLast, hideActiveTrace = false, 
   }, [run.id, onHeightChange]);
 
   const live = run.status === "running" || run.status === "waiting";
+  // A correction this turn acted on may be kept as a lesson once it completes (Differentiation 7.2).
+  const lessonSessionId = usePaneSessionId();
+  const lesson = useAppStore((s) => {
+    const offer = lessonSessionId ? s.lessonOffers[lessonSessionId] : undefined;
+    return offer && offer.turnId === run.turnId ? offer : undefined;
+  });
   // While the live status line runs beneath this turn, it carries the work in
   // progress (the steps since the last update, and the streamed thought). The
   // rest stays here in order as it happens: updates as prose, finished tool
@@ -876,12 +883,13 @@ function RunViewView({ run, header, dateLabel, isLast, hideActiveTrace = false, 
         </div>
       ) : null}
       {blocks}
-      {work.length || answer || after.length || receipts.length || suggestions.length ? (
+      {work.length || answer || after.length || receipts.length || suggestions.length || lesson ? (
         <div className="agent-turn">
           {work}
           {answer}
           {after}
           {receipts}
+          {lesson && lessonSessionId && run.status === "completed" ? <LessonOfferLine sessionId={lessonSessionId} offer={lesson} /> : null}
           {suggestions.length ? <div className="suggestion-list">{suggestions}</div> : null}
         </div>
       ) : null}
