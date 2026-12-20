@@ -108,8 +108,10 @@ bridge-parity/background-shell/mcp-sse suites all green.
       orchestrator, model and tool calls), which works on `Live` directly
 - [ ] Split `lib/store.ts` (4,961): extract selectors/theme/preview slices;
       `test:ui` after each
-- [ ] Split `tests/harness.test.mjs` (10,526) into per-area files sharing the
-      existing esbuild-entry preamble via a helper module
+- [x] Split `tests/harness.test.mjs` (10,526) into per-area files sharing the
+      existing esbuild-entry preamble via a helper module — done 2026-12-20:
+      twelve `tests/harness-<area>.test.mjs` files and `tests/helpers/harness.mjs`;
+      the same 450 tests by name, all passing
 - [x] Single `ErrorBoundary` per pane in `App.tsx` with remount keys — done
       2026-12-19: every pane in `App`/`ThreadView` and every dialog has its own
       boundary with a reset key; see DESIGN_SYSTEM.md → State patterns → Crashed

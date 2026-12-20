@@ -4,6 +4,13 @@ The one forward plan for Glitter/Harness: (A) fix the verified defects from the
 2026-11-14 audit and (B) close the gap to a top-3 agent harness. Created
 2026-11-14; consolidated the older plans on the same date.
 
+> **Test files (2026-12-20).** `tests/harness.test.mjs`, which the evidence
+> notes below cite, is now split by area into `tests/harness-<area>.test.mjs`
+> (sessions, tools, context, providers, permissions, orchestrator, MCP,
+> delegation, extensions, questions, commands, library), with the shared setup
+> in `tests/helpers/harness.mjs`. Test names are unchanged, so a cited test is
+> found by its name.
+
 **This document supersedes and replaces** `HARNESS_UPGRADE_PLAN.md`,
 `ORCHESTRATOR_PLAN.md`, `IMPROVEMENTS.md`, `production-readiness.md`,
 `HARNESS_INTEGRATION_PLAN.retired.md` and `harness-context-budget.md`. Those
