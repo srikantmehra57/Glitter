@@ -41,7 +41,7 @@ assert.ok(validated.size > 30, 'the scan found the validate_params arms');
 // Verbs named by the `every_method_accepts_its_documented_shape` cases table.
 const casesBlock = dto.slice(dto.indexOf('let cases'), dto.indexOf('for (method, params) in cases'));
 assert.ok(casesBlock.includes('json!'), 'the documented-shape table was found');
-const documented = new Set([...casesBlock.matchAll(/\("([A-Za-z]+)",/g)].map((match) => match[1]));
+const documented = new Set([...casesBlock.matchAll(/\(\s*"([A-Za-z]+)",/g)].map((match) => match[1]));
 assert.ok(documented.size > 30, 'the scan found the cases table');
 
 test('every allowlisted verb has a validate_params arm and nothing else does', () => {
