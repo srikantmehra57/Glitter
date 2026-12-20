@@ -100,6 +100,12 @@ bridge-parity/background-shell/mcp-sse suites all green.
       `run()`. The listed seams are done.
 - [ ] Split `harness/host.ts` (5,155) along existing seams (turn loop, tools,
       MCP) only where a clean boundary already exists; harness suite after each
+      **Started 2026-12-20:** the self-contained areas are out as classes that
+      own their state, with HarnessHost delegating — `ModelCatalog`
+      (`model-catalog.ts`), `ModelChecks` (`model-checks.ts`) and
+      `WorkspaceCommands` (`workspace-commands.ts`); host.ts 6,196 → ~5.2k.
+      Remaining: the turn engine (sessions, compaction, delegation, questions,
+      orchestrator, model and tool calls), which works on `Live` directly
 - [ ] Split `lib/store.ts` (4,961): extract selectors/theme/preview slices;
       `test:ui` after each
 - [ ] Split `tests/harness.test.mjs` (10,526) into per-area files sharing the

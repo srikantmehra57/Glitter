@@ -351,7 +351,7 @@ Coding agents should start with [AGENTS.md](AGENTS.md).
   authenticated end-to-end session aren't covered by automated tests. The
   opt-in [Harness evaluation](evals/harness/README.md) exercises real providers.
 - **Large modules.** `apps/desktop/src/lib/store.ts` (~6.2k lines) and
-  `packages/glitter-harness/src/harness/host.ts` (~6.2k lines) hold most of
+  `packages/glitter-harness/src/harness/host.ts` (~5.2k lines) hold most of
   the app and agent logic. Native code is split by area: `src-tauri/src/lib.rs`
   (~1.7k lines, mostly commands and app setup) with `git.rs` (~2.2k),
   `bridge.rs`, `grants.rs`, `logging.rs`, `store.rs`, `extensions.rs` and
