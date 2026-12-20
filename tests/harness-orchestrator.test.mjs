@@ -943,6 +943,29 @@ test('a Builder provider error hands the turn to the Lead and records the takeov
   ], 'the failed Builder call produced no completed call report');
 });
 
+test('a Builder that spends the step budget stops the turn with its work and no review', async () => {
+  const root = await workspace();
+  await writeFile(join(root, 'hello.txt'), 'hi\n');
+  const { calls, fetchImpl } = anthropicStub([
+    () => textReply(JSON.stringify(stagedPlan)),
+    () => toolReply('r1', 'read_file', { path: 'hello.txt' }),
+    () => toolReply('r2', 'read_file', { path: 'hello.txt' }),
+    () => textReply('never reached'),
+  ]);
+  const { instance, events } = host(fetchImpl, new SessionStore(await seededStore()));
+  seedProbes(instance);
+  instance.setLimits({ maxSteps: 1 });
+  const { sessionId } = await instance.startSession({ workspaceRoot: root, orchestrator: { goal: 'output', models: orchestratorRoles } });
+  await instance.sendTurn({ sessionId, text: 'make the change', forcedShape: 'lead-guided' });
+  const doneAt = events.indexOf(await until(events, ({ event }) => event === 'turnCompleted'));
+  const route = events.filter(({ event }) => event === 'route').at(-1).payload.route;
+  assert.equal(route.executedShape, 'lead-guided');
+  assert.deepEqual(route.stages.map((stage) => stage.stage), ['lead-plan', 'builder'], 'no review or repair once the budget is spent');
+  const notices = events.slice(0, doneAt).filter(({ event }) => event === 'agentNotice').map(({ payload }) => payload.message);
+  assert.ok(notices.some((message) => /Builder hit the turn's step limit before finishing/.test(message)), notices.join(' | '));
+  assert.ok(calls.length < 4, 'the Builder stopped at the limit');
+});
+
 test('the started and safe-replay markers cover Lead and Builder histories too', async () => {
   const store = new SessionStore(await seededStore());
   const now = new Date().toISOString();
