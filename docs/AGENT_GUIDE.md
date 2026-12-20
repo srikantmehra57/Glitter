@@ -185,6 +185,7 @@ constraint. Record new decisions there.
 `npm run verify` before you hand off:
 
 - `npm run typecheck`
+- `npm run lint`
 - `npm test`
 - `npm run test:ui`
 - `npm run test:native` (after `build:bridge` and `build:ui`)

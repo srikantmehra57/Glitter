@@ -1,12 +1,11 @@
 import { realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
-import { createInterface, type Interface } from "node:readline";
+import { createInterface } from "node:readline";
 import { AcpServer, type AcpHost } from "./acp/server.js";
 import { HarnessHost, type HarnessModel } from "./harness/host.js";
 import { mcpConfigFingerprints } from "./harness/mcp-config.js";
 import type { McpAuthorization, McpConfig, McpScope, McpServerInput, McpStatus } from "./harness/mcp.js";
-import { normalizeOrchestratorSettings } from "./harness/orchestrator/settings.js";
 import type { McpOAuthCredential } from "./harness/mcp-oauth.js";
 import { configuredProviders } from "./harness/providers.js";
 import { SessionStore } from "./harness/store.js";

@@ -67,7 +67,7 @@ export function approvedPlanFromHistory(messages: readonly ChatMessage[]): Orche
   const last = messages[messages.length - 1];
   if (!last || last.role !== "tool") return undefined;
   for (const result of last.results) {
-    if (!/^The user approved the plan\./.test(result.output)) continue;
+    if (!result.output.startsWith("The user approved the plan.")) continue;
     const plan = stagedCall(messages, result.id);
     if (plan) return plan;
   }

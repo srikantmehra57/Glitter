@@ -33,8 +33,6 @@ jobs:
       - name: Run the same serial verification as local changes
         run: npm run verify
         timeout-minutes: 30
-      - name: Clippy
-        run: cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets --no-deps -- -D warnings
 
   package-macos:
     name: package (macos, unsigned)

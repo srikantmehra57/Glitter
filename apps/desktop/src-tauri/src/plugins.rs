@@ -560,12 +560,8 @@ fn find_skills(root: &Path, dir: &Path, depth: usize, out: &mut Vec<SkillInfo>, 
         match skill_at(root, dir) {
             Some(skill) if !valid_name(&skill.name) => notes.push(format!("Skipped the skill in {}: “{}” is not a usable skill name.", skill.folder, skill.name)),
             Some(skill) if skill.description.is_empty() => notes.push(format!("Skipped {}: its SKILL.md has no description.", skill.name)),
-            Some(skill) => {
-                if !out.iter().any(|existing| existing.name.eq_ignore_ascii_case(&skill.name)) {
-                    out.push(skill);
-                }
-            }
-            None => {}
+            Some(skill) if !out.iter().any(|existing| existing.name.eq_ignore_ascii_case(&skill.name)) => out.push(skill),
+            _ => {}
         }
         return;
     }
@@ -652,18 +648,15 @@ fn convert_server(name: &str, raw: &Value, plugin_root: &str) -> Result<ServerIn
     let url = object.get("url").and_then(Value::as_str);
     let mut needs = Vec::new();
     let mut value = Map::new();
-    let display;
-    let transport;
     if declared == "sse" {
         return Err(format!("{name} uses the SSE transport, which the built-in agent does not support."));
     }
-    if matches!(declared.as_str(), "http" | "streamable-http" | "streamablehttp") || (declared.is_empty() && url.is_some()) {
+    let (transport, display) = if matches!(declared.as_str(), "http" | "streamable-http" | "streamablehttp") || (declared.is_empty() && url.is_some()) {
         let url = url.ok_or_else(|| format!("The {name} server has no url."))?;
         let url = expand(url, plugin_root, &mut needs);
         if !(url.starts_with("https://") || url.starts_with("http://")) {
             return Err(format!("The {name} server's url must be http or https."));
         }
-        transport = "http";
         value.insert("transport".into(), json!("http"));
         value.insert("url".into(), json!(url));
         if let Some(headers) = object.get("headers").and_then(Value::as_object) {
@@ -672,7 +665,7 @@ fn convert_server(name: &str, raw: &Value, plugin_root: &str) -> Result<ServerIn
                 value.insert("headers".into(), Value::Object(headers));
             }
         }
-        display = url;
+        ("http", url)
     } else {
         let command = object.get("command").and_then(Value::as_str).map(str::trim).filter(|command| !command.is_empty()).ok_or_else(|| format!("The {name} server has no command."))?;
         let command = expand(command, plugin_root, &mut needs);
@@ -680,7 +673,6 @@ fn convert_server(name: &str, raw: &Value, plugin_root: &str) -> Result<ServerIn
         if args.len() > 64 {
             return Err(format!("The {name} server has more than 64 arguments."));
         }
-        transport = "stdio";
         value.insert("transport".into(), json!("stdio"));
         value.insert("command".into(), json!(command));
         value.insert("args".into(), json!(args));
@@ -694,8 +686,8 @@ fn convert_server(name: &str, raw: &Value, plugin_root: &str) -> Result<ServerIn
                 value.insert("env".into(), Value::Object(env));
             }
         }
-        display = std::iter::once(command).chain(args).collect::<Vec<_>>().join(" ");
-    }
+        ("stdio", std::iter::once(command).chain(args).collect::<Vec<_>>().join(" "))
+    };
     Ok(ServerInfo { name: name.to_string(), transport: transport.into(), display, needs_env: needs, value: Value::Object(value) })
 }
 

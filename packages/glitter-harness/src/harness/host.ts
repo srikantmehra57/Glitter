@@ -78,7 +78,7 @@ import {
 } from "./compaction.js";
 import { compileRules, type CompiledRules, type PermissionRule } from "./permission/rules.js";
 import { compileProtectedPaths, DEFAULT_PROTECTED_PATHS, type ProtectedPaths } from "./permission/protected.js";
-import { HARNESS_LIMITS_BOUNDS, normalizeOutputStyles, type DiagnosticRule, type DiagnosticsSettings, type OutputStyle, type UserHook } from "../settings-policy.js";
+import { HARNESS_LIMITS_BOUNDS, normalizeOutputStyles, type DiagnosticsSettings, type OutputStyle, type UserHook } from "../settings-policy.js";
 export type { DiagnosticRule, DiagnosticsSettings, OutputStyle, UserHook } from "../settings-policy.js";
 import { capabilityGaps, modelCapabilities } from "./capabilities.js";
 import { imageRequestProblem } from "./images.js";
@@ -2838,7 +2838,7 @@ export class HarnessHost {
 
   /** One tool-less classification call. It never enters the transcript or the model history. */
   private async runRouterCall(live: Live, routeId: string, router: OrchestratorModel, effort: string | undefined, prompt: string, openTask: OpenTask | undefined, attachments: readonly { name: string; mediaType?: string }[], signal: AbortSignal): Promise<{ text: string; effort?: string }> {
-    const { providerId, model } = splitModelId(router.modelId);
+    const { providerId } = splitModelId(router.modelId);
     const provider = resolveProvider(providerId, this.credentials);
     if (!provider) throw missingProvider(providerId, "Add it in Settings → Models.");
     const controller = new AbortController();
@@ -3902,7 +3902,7 @@ export class HarnessHost {
         if (result.name === ASK_LEAD_TOOL.name) continue;
         const call = context.calls[index];
         const observation: StuckObservation = {
-          ...(result.observation ?? {}),
+          ...result.observation,
           ...(call ? { tool: call.name, inputKey: JSON.stringify(canonicalize(call.input)) } : {}),
           ...(result.isError ? { failed: true, detail: (result.output.split("\n")[0] ?? result.output).slice(0, 300) } : {}),
           ...(call && typeof call.input.path === "string" && !result.observation?.path ? { path: call.input.path } : {}),

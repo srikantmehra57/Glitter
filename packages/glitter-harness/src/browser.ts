@@ -7,11 +7,9 @@ import type { Subject } from "./harness/permission/grants.js";
 import type { Extension } from "./harness/registry.js";
 import type { ToolDefinition, ToolProduced } from "./harness/tools.js";
 import type {
-  BrowserAction,
   BrowserConsoleError,
   BrowserControlInput,
   BrowserControlResult,
-  BrowserDiffImage,
   BrowserElementInspection,
   BrowserEvent,
   BrowserFrame,
@@ -22,7 +20,6 @@ import type {
   BrowserViewport,
   BrowserVisualBaseline,
   BrowserVisualDiff,
-  BrowserVisualRegion,
 } from "./browser-types.js";
 import {
   SENSITIVE_FIELD_PATTERN,
@@ -36,12 +33,10 @@ import {
   MAX_VISUAL_EDGE,
   MAX_VISUAL_IMAGE_BYTES,
   formatPostEditBrowserErrors,
-  formatVisualDiffPrompt,
   formatVisualDiffText,
   isUiFilePath,
-  visualDiffHeadline,
 } from "./browser-visual-format.js";
-import { comparePngBuffers, decodePng, encodePng } from "./browser-visual.js";
+import { comparePngBuffers } from "./browser-visual.js";
 import { BROWSER_PROMPT, BROWSER_TOOL_SCHEMA, browserControlSubject, browserExtensionHooks, browserOrigin, browserResultProduced, browserViewKey, normalizeBrowserUrl, parseBrowserControl } from "./browser-tool.js";
 export { BROWSER_ACTIONS } from "./browser-types.js";
 export type {
@@ -139,8 +134,6 @@ const MAX_SNAPSHOT_CHARS = 24_000;
 const MAX_RESULT_CHARS = 24_000;
 const NAV_TIMEOUT_MS = 20_000;
 const ACTION_TIMEOUT_MS = 10_000;
-
-const text = (value: unknown) => (typeof value === "string" ? value : "");
 
 function clip(value: string, limit = MAX_RESULT_CHARS): string {
   if (value.length <= limit) return value;

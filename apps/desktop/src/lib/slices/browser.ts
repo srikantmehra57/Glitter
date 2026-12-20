@@ -86,7 +86,7 @@ export const createBrowserSlice = (set: StoreApi<AppStore>["setState"], get: Sto
     const current = () => activeWorkspace(get())?.path === root && (get().selectedSessionId ?? undefined) === sessionId;
     set({ browserBusy: true, browserError: null });
     try {
-      const result = await bridge<BrowserControlResult>("browserOpen", { grantId: scope.grantId, ...(sessionId ? { sessionId } : {}), ...(url ? { url } : {}), ...(viewport ?? {}) });
+      const result = await bridge<BrowserControlResult>("browserOpen", { grantId: scope.grantId, ...(sessionId ? { sessionId } : {}), ...(url ? { url } : {}), ...viewport });
       if (current()) set({ browserState: result.state, browserError: null });
     } catch (error) {
       if (current()) set({ browserError: describeError("Could not open Browser", error) });

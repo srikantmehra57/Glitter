@@ -3026,7 +3026,7 @@ export function bindBridgeEvents() {
     if (event === "route") {
       const data = payload as BridgeEventPayloads["route"];
       // Kept per turn, so each receipt can name the shape it ran even after later turns or a resume.
-      update(data.sessionId, (thread) => ({ ...thread, routes: { ...(thread.routes ?? {}), [data.turnId]: data.route } }));
+      update(data.sessionId, (thread) => ({ ...thread, routes: { ...thread.routes, [data.turnId]: data.route } }));
     }
     if (event === "userInputs") {
       const data = payload as BridgeEventPayloads["userInputs"];

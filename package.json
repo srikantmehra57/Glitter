@@ -22,6 +22,8 @@
     "test": "node --test \"tests/*.test.mjs\"",
     "test:sandbox": "node --test tests/sandbox-integration.test.mjs",
     "test:ui": "npm run test:ui -w @glitter/desktop",
+    "lint": "oxlint apps/desktop/src packages/glitter-harness/src",
+    "check:clippy": "cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets --no-deps -- -D warnings",
     "test:native": "cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml -- --test-threads=1",
     "check:versions": "node scripts/check-versions.mjs",
     "install:cli": "node scripts/install-cli.mjs",
@@ -29,7 +31,7 @@
     "check:notices": "node scripts/generate-third-party-notices.mjs --check",
     "check:a11y": "node scripts/check-a11y.mjs",
     "check:contrast": "node scripts/check-contrast.mjs",
-    "verify": "npm run check:versions && npm run typecheck && npm test && npm run test:ui && npm run check:a11y && npm run check:contrast && npm audit --audit-level=high && npm run check:notices && npm run build:bridge && npm run build:ui && node scripts/check-chunks.mjs && npm run build:website && npm run test:native",
+    "verify": "npm run check:versions && npm run typecheck && npm run lint && npm test && npm run test:ui && npm run check:a11y && npm run check:contrast && npm audit --audit-level=high && npm run check:notices && npm run build:bridge && npm run build:ui && node scripts/check-chunks.mjs && npm run build:website && npm run check:clippy && npm run test:native",
     "clean": "node -e \"for (const d of ['apps/desktop/dist','apps/website/dist','packages/glitter-harness/dist']) require('fs').rmSync(d, { recursive: true, force: true })\"",
     "icons": "node scripts/generate-icons.mjs",
     "eval:orchestrator": "node evals/orchestrator/run.mjs",
@@ -46,5 +48,8 @@
   },
   "dependencies": {
     "chromium-bidi": "17.0.2"
+  },
+  "devDependencies": {
+    "oxlint": "1.98.0"
   }
 }

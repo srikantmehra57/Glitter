@@ -284,8 +284,8 @@ and verifies its SHA-256. On macOS, install the result as the single
 **Test:**
 
 ```bash
-npm run verify       # every gate: versions, types, Node + DOM + Rust tests,
-                     # a11y, contrast, audit, chunk budget, all three builds
+npm run verify       # every gate: versions, types, lint, Node + DOM + Rust tests,
+                     # a11y, contrast, audit, chunk budget, all three builds, clippy
 ```
 
 ### Environment variables
@@ -300,13 +300,13 @@ keychain. The optional development and signing variables are listed in
 |---|---|
 | `npm run dev` / `dev:ui` / `dev:website` | Run the app, the UI preview, or the site |
 | `npm run typecheck` | TypeScript for the bridge and the UI |
+| `npm run lint` · `npm run check:clippy` | oxlint for the bridge and UI sources; clippy with warnings as errors |
 | `npm test` · `npm run test:ui` · `npm run test:native` | Node, DOM and Rust tests |
 | `npm run check:versions` · `check:a11y` · `check:contrast` | Manifest agreement, accessible names, WCAG AA contrast of every theme and accent |
 | `npm run verify` | All local gates, in sequence |
 | `npm run clean` | Remove the three `dist/` folders |
 
-CI runs those gates on macOS, adds `cargo clippy -- -D warnings` and checks the
-packaged app bundle; the Rust dependency audit runs on Ubuntu. Run the heavy
+CI runs those gates on macOS (Rust 1.90) and checks the packaged app bundle; the Rust dependency audit runs on Ubuntu. Run the heavy
 suites one at a time. See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for
 debugging, adding features and settings, and common pitfalls.
 

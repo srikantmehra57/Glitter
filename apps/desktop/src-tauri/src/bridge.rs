@@ -643,7 +643,7 @@ pub(crate) fn cached_browser_bins(cache: &Path, full: &str, shell: &str) -> Vec<
         };
         installed.push((revision, family == "chromium", entry.path().join(relative)));
     }
-    installed.sort_unstable_by(|a, b| (b.0, b.1).cmp(&(a.0, a.1)));
+    installed.sort_unstable_by_key(|a| std::cmp::Reverse((a.0, a.1)));
     installed.into_iter().map(|(_, _, path)| path).collect()
 }
 

@@ -65,8 +65,8 @@ bridge-parity/background-shell/mcp-sse suites all green.
       `read_config` already guarantees an object)
 - [x] Lazy xterm — **already done**: `TerminalPane.tsx:67` dynamic-imports
       `@xterm/xterm`; no change needed
-- [ ] Clippy: fix the 7 lib warnings (`cargo clippy --fix`) — **deferred**
-      (check was interrupted; re-run `cargo clippy --lib` when convenient)
+- [x] Clippy: fix the lib warnings — done 2026-12-19 (clean on Rust 1.90,
+      the CI toolchain); the four further lints of Rust 1.100 fixed 2026-12-20
 - [x] `packages/glitter-harness/package.json`: added `engines` matching root
 - [x] Docs: status note added to `docs/REMEDIATION_PLAN.md`; its historical
       `AGENT_GUIDE.md` mentions left as history (the file was deleted in the
@@ -74,14 +74,23 @@ bridge-parity/background-shell/mcp-sse suites all green.
 
 ## Phase 4 — Tooling gates in `verify` (not done — follow-up)
 
-- [ ] Add a linter: ESLint (flat config) scoped to `apps/desktop/src` +
-      `packages/glitter-harness/src`; wire `npm run lint` into root `verify`
-- [ ] Add `cargo clippy --all-targets -- -D warnings` and `cargo fmt --check`
-      to `verify` (script or package.json); CI already runs `verify` on macOS
+- [x] Add a linter scoped to `apps/desktop/src` + `packages/glitter-harness/src`;
+      wire `npm run lint` into root `verify` — done 2026-12-20 with oxlint
+      (`.oxlintrc.json`), because typescript-eslint does not support
+      TypeScript 7.0. Correctness rules fail the gate; the 38
+      `react-hooks/exhaustive-deps` findings are warnings to audit one at a
+      time. Fixed on the way: unused imports and helpers, empty spread
+      fallbacks. Not linted yet: `tests/` and `scripts/` (79 findings, mostly
+      unused test variables)
+- [x] Add `cargo clippy --all-targets -- -D warnings` to `verify` — done
+      2026-12-20 as `npm run check:clippy`; CI's separate clippy step removed
+- [ ] Add `cargo fmt --check` to `verify` — open: the crate has never been
+      rustfmt-formatted (about 1,260 hunks), so it needs a one-off reformat
+      commit or a `rustfmt.toml` closer to the current style first
 
 ## Phase 5 — Structural debt (each step independently shippable; do after green)
 
-- [ ] Split `src-tauri/src/lib.rs` (7,829 lines) by responsibility — e.g.
+- [x] Split `src-tauri/src/lib.rs` (7,829 lines) by responsibility — e.g.
       `grants.rs`, `audit.rs`, `bridge.rs` — keeping the 63-command surface
       unchanged; `cargo test` after each extraction. **Step 1 (2026-12-18):**
       the `#[cfg(test)] mod tests` block (~3.1k lines) moved verbatim to
@@ -125,8 +134,7 @@ bridge-parity/background-shell/mcp-sse suites all green.
 
 - [x] Suites re-run after fixes: harness 397/397, isolation 23/23, native
       243/243, neighbor JS suites green; typecheck clean
-- [ ] `npm run verify` end-to-end (note: `npm audit` needs network; run if
-      online) — **not run end-to-end in this session**
+- [x] `npm run verify` end-to-end — passed 2026-12-19 and on each merge since
 - [x] Update this plan's checkboxes + `docs/REMEDIATION_PLAN.md` status note
 - [x] Summarise remaining items (deliberately deferred: bridge runtime
       validation, mock-code-in-bundle, HTTP plugin URLs, 3.2 MB video in repo,

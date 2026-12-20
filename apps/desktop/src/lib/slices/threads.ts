@@ -163,7 +163,7 @@ export const createThreadsSlice = (set: StoreApi<AppStore>["setState"], get: Sto
       drafts,
       browserVisualDiffs,
       threadMeta: { ...get().threadMeta, [sessionId]: { ...get().threadMeta[sessionId], deleted: true, archived: true } },
-      ...(next ?? {}),
+      ...next,
       ...(selected && get().inspectorTab === "visual" ? { inspectorTab: "changes", dockTab: "changes" } : {}),
       ...(split?.sessionId === sessionId || (selected && split) ? { split: null } : {}),
     });

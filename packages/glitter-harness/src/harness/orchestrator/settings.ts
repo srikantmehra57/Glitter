@@ -13,12 +13,6 @@ const LABEL: Record<(typeof ALL_ROLES)[number], string> = { lead: "Lead", builde
 type Record_ = Record<string, unknown>;
 const isRecord = (value: unknown): value is Record_ => Boolean(value) && typeof value === "object" && !Array.isArray(value);
 
-function clean(value: unknown, max: number): string | undefined {
-  if (typeof value !== "string") return undefined;
-  const text = value.trim();
-  return text && text.length <= max ? text : undefined;
-}
-
 function model(value: unknown, role: keyof typeof LABEL, errors: string[]): OrchestratorModel | undefined {
   if (!isRecord(value)) {
     errors.push(`${LABEL[role]} model must be an object.`);

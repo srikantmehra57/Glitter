@@ -397,8 +397,8 @@ export async function addMcpServer(workspaceRoot: string, homeDir: string, scope
     throw new Error(`The workspace already defines a server named "${input.name}"; the workspace file wins, so a home server would be hidden.`);
   }
   const args = [...(input.args ?? [])];
-  const env = { ...(input.env ?? {}) };
-  const headers = { ...(input.headers ?? {}) };
+  const env = { ...input.env };
+  const headers = { ...input.headers };
   const raw: Json = input.transport === "stdio"
     ? {
         transport: "stdio",

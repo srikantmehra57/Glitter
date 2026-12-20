@@ -502,11 +502,7 @@ impl Snapshots {
             match (baseline.files.get(&path), current.as_ref()) {
                 (None, None) => continue,
                 (Some(before), Some(after)) if same_file(before, after) => continue,
-                (Some(_), Some(_)) => {
-                    if same_contents(&baseline.root, root, &path, started)? {
-                        continue;
-                    }
-                }
+                (Some(_), Some(_)) if same_contents(&baseline.root, root, &path, started)? => continue,
                 _ => {}
             }
             changed.push(path);

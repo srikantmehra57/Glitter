@@ -1,0 +1,32 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  // Lint gate for `npm run lint` (part of `npm run verify`). oxlint, not
+  // ESLint: typescript-eslint cannot parse with TypeScript 7.0, which this repo
+  // uses. Errors fail the gate; warnings are reported only.
+  "plugins": ["eslint", "typescript", "react", "react-hooks", "unicorn", "oxc"],
+  "categories": { "correctness": "error" },
+  "rules": {
+    "react-hooks/rules-of-hooks": "error",
+    // Many effects deliberately rerun on a few keys while reading the whole
+    // store; audit these one at a time rather than adding deps wholesale.
+    "react-hooks/exhaustive-deps": "warn",
+
+    // React Compiler rules. Glitter does not use the compiler, and these flag
+    // established patterns such as reading a latest-value ref during render.
+    "react/refs": "off",
+    "react/set-state-in-effect": "off",
+    "react/purity": "off",
+    "react/immutability": "off",
+    "react/use-memo": "off",
+    "react/preserve-manual-memoization": "off",
+
+    // The sanitizers strip control characters on purpose.
+    "no-control-regex": "off",
+    // `[...map.values()]` before a loop that deletes or awaits is a deliberate
+    // snapshot, not a useless copy.
+    "unicorn/no-useless-spread": "off",
+    // `new Array(n)` is only ever called with a numeric length here.
+    "unicorn/no-new-array": "off"
+  },
+  "ignorePatterns": ["**/dist/**", "**/node_modules/**"]
+}

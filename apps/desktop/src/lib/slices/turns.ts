@@ -214,7 +214,7 @@ export const createTurnsSlice = (set: StoreApi<AppStore>["setState"], get: Store
       }
       let mergedRoutes = latest.routes;
       if (inlineRoutes?.length) {
-        mergedRoutes = { ...(latest.routes ?? {}) };
+        mergedRoutes = { ...latest.routes };
         for (const entry of inlineRoutes) mergedRoutes[entry.turnId] = entry.route;
       }
       const exhausted = opened.history && !thread.items.length ? opened.history.exhausted : latest.historyExhausted;
