@@ -19,7 +19,7 @@ import { WorkspaceDialog } from "./components/WorkspaceDialog";
 import { Sidebar } from "./components/Sidebar";
 import { ThreadView } from "./components/ThreadView";
 import { openPicker } from "./lib/commands";
-import { cancelEnhance, enhanceDraft, usePromptCraft } from "./lib/handoff";
+import { cancelEnhance, closeHandoff, enhanceDraft, usePromptCraft } from "./lib/handoff";
 import { approvalShortcutBlocked, approvalViewKey, trackShownApproval, type ShownApproval } from "./lib/approvalShortcut";
 import { modalOpen } from "./lib/dialogFocus";
 import { actionFor, chordOf, menuOwned, shortcutForMenu, type ShortcutId } from "./lib/shortcuts";
@@ -225,6 +225,7 @@ export default function App() {
   const confirmDialog = useAppStore((s) => s.confirmDialog);
   const contextXRayOpen = useAppStore((s) => s.contextXRayOpen);
   const arenaOpen = useAppStore((s) => s.arenaOpen);
+  const viewerOpen = useAppStore((s) => Boolean(s.viewer));
   const handoffOpen = usePromptCraft((c) => Boolean(c.handoff && !c.handoff.headless));
   const enterPreview = useAppStore((s) => s.enterPreview);
   const showBootPreview = import.meta.env.DEV && new URLSearchParams(window.location.search).has("boot");
@@ -291,20 +292,22 @@ export default function App() {
     <ErrorBoundary>
       <div className={`app ${collapsed ? "sidebar-collapsed" : ""} ${peak ? "effort-peak" : ""}`} style={sidebarStyle}>
         <a className="visually-hidden skip-link" href="#main-content">Skip to main content</a>
-        <Sidebar />
-        <ThreadView />
+        {/* The window boundary above is the last resort: each pane and dialog has its own, so one crash leaves the rest usable. */}
+        <ErrorBoundary pane="sidebar" label="The sidebar" as="aside" className="sidebar" hidden={collapsed} resetKey={collapsed}><Sidebar /></ErrorBoundary>
+        <ErrorBoundary pane="thread-view" label="This thread" className="workspace-frame"><ThreadView /></ErrorBoundary>
         {/* Each dialog stays mounted for one exit after it closes, so it can animate out. */}
-        <Presence open={settingsOpen}><Suspense fallback={null}><SettingsModal /></Suspense></Presence>
-        <Presence open={Boolean(viewingChildAgent)}><SubagentModal /></Presence>
-        <Presence open={workspaceDialogOpen}><WorkspaceDialog /></Presence>
-        <Presence open={Boolean(trustDialog)}><TrustModal /></Presence>
-        <Presence open={handoffOpen}><HandoffDialog /></Presence>
-        <Presence open={contextXRayOpen}><ContextXRayDialog /></Presence>
-        <Presence open={arenaOpen}><ArenaDialog /></Presence>
-        <Presence open={Boolean(confirmDialog)}><ConfirmDialog /></Presence>
-        <Onboarding />
-        <Presence open={paletteOpen}><CommandPalette /></Presence>
-        <ImageViewer />
+        <Presence open={settingsOpen}><ErrorBoundary pane="settings" label="Settings" onClose={() => useAppStore.getState().setSettingsOpen(false)}><Suspense fallback={null}><SettingsModal /></Suspense></ErrorBoundary></Presence>
+        <Presence open={Boolean(viewingChildAgent)}><ErrorBoundary pane="subagent" label="The subagent view" onClose={() => useAppStore.getState().closeChild()}><SubagentModal /></ErrorBoundary></Presence>
+        <Presence open={workspaceDialogOpen}><ErrorBoundary pane="workspace-dialog" label="Open a workspace" onClose={() => useAppStore.getState().setWorkspaceDialogOpen(false)}><WorkspaceDialog /></ErrorBoundary></Presence>
+        <Presence open={Boolean(trustDialog)}><ErrorBoundary pane="trust" label="Workspace trust" onClose={() => useAppStore.getState().closeTrustDialog()}><TrustModal /></ErrorBoundary></Presence>
+        <Presence open={handoffOpen}><ErrorBoundary pane="handoff" label="Hand off" onClose={() => closeHandoff()}><HandoffDialog /></ErrorBoundary></Presence>
+        <Presence open={contextXRayOpen}><ErrorBoundary pane="context-xray" label="Context X-Ray" onClose={() => useAppStore.getState().closeContextXRay()}><ContextXRayDialog /></ErrorBoundary></Presence>
+        <Presence open={arenaOpen}><ErrorBoundary pane="arena" label="The scorecard" onClose={() => useAppStore.getState().closeArena()}><ArenaDialog /></ErrorBoundary></Presence>
+        <Presence open={Boolean(confirmDialog)}><ErrorBoundary pane="confirm" label="This confirmation" onClose={() => useAppStore.getState().resolveConfirm(false)}><ConfirmDialog /></ErrorBoundary></Presence>
+        {/* Optional guidance: if it crashes it simply stays away (the crash is logged). */}
+        <ErrorBoundary pane="onboarding" hidden><Onboarding /></ErrorBoundary>
+        <Presence open={paletteOpen}><ErrorBoundary pane="palette" label="The command palette" onClose={() => useAppStore.getState().setPaletteOpen(false)}><CommandPalette /></ErrorBoundary></Presence>
+        <ErrorBoundary pane="image-viewer" label="The image viewer" resetKey={viewerOpen} onClose={() => useAppStore.getState().closeViewer()}><ImageViewer /></ErrorBoundary>
       </div>
     </ErrorBoundary>
   );

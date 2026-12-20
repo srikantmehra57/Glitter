@@ -1750,6 +1750,21 @@ Local**, **Discard**, and **Discard losing worktrees** controls.
 | Interrupted | Receipt on the run + Continue. Harness also offers Leave stopped, which sends nothing. File undo stays the snapshot control. |
 | Offline | Top banner, composer disabled |
 | Preview | Badge on sidebar; no live host commands |
+| Crashed | The failed pane or dialog only: its slot shows “*Pane* couldn’t be displayed”, that threads and files are unchanged, the error text and **Try again**; a dialog becomes a small dialog with **Close**. Everything else stays usable |
+
+**Crash containment.** Every pane (sidebar, thread transcript, composer, the
+other split pane, Browser, Terminal, side panel) and every dialog has its own
+`ErrorBoundary` (`components/ErrorBoundary.tsx`); the window-level one is the
+last resort and offers **Try again** and **Reload window**. A pane's fallback
+keeps the pane's own element and layout class, so the layout does not move, and
+uses the quiet empty-state voice: a danger `CircleAlert`, a `--text-md`
+semibold title, one `--text-sm` line, the error in `--tertiary`, and a small
+ghost **Try again**. A fallback mounts the pane afresh when what it shows
+changes (another thread, another side-panel tab) or when the pane is closed
+and reopened, and a closed pane shows nothing. Optional guidance (onboarding)
+simply disappears. Every crash is logged as `ui.crash` with its pane. Copy only
+names actions that exist: there is no Reload command, so a pane says *quit and
+reopen Glitter* if it keeps happening.
 
 ---
 

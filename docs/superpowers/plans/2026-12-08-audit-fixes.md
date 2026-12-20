@@ -104,7 +104,9 @@ bridge-parity/background-shell/mcp-sse suites all green.
       `test:ui` after each
 - [ ] Split `tests/harness.test.mjs` (10,526) into per-area files sharing the
       existing esbuild-entry preamble via a helper module
-- [ ] Single `ErrorBoundary` per pane in `App.tsx` with remount keys
+- [x] Single `ErrorBoundary` per pane in `App.tsx` with remount keys — done
+      2026-12-19: every pane in `App`/`ThreadView` and every dialog has its own
+      boundary with a reset key; see DESIGN_SYSTEM.md → State patterns → Crashed
 
 ## Phase 6 — Final verification & handoff
 

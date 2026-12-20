@@ -2080,6 +2080,17 @@ dialog.model-edit-dialog[data-closing]:not([open]) { display: flex; }
 .empty h2 { margin: 0; font-size: var(--text-2xl); font-weight: var(--weight-semibold); letter-spacing: -0.025em; color: var(--ink); text-wrap: balance; }
 .empty p { margin: 0; max-width: 420px; font-size: var(--text-md); text-wrap: pretty; }
 .empty .primary { margin-top: 10px; }
+
+/* A pane that crashed keeps its slot and says so quietly; the rest of the
+   window stays usable (DESIGN_SYSTEM.md → State patterns → Crashed). */
+.pane-error { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.pane-error-body { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; min-height: 0; overflow: auto; padding: 24px 20px; text-align: center; color: var(--secondary); }
+.pane-error-body > svg { color: var(--danger); flex: none; }
+.pane-error-body h2 { margin: 0; font-size: var(--text-md); font-weight: var(--weight-semibold); color: var(--ink); text-wrap: balance; }
+.pane-error-body p { margin: 0; max-width: 320px; font-size: var(--text-sm); text-wrap: pretty; }
+.pane-error-detail { color: var(--tertiary); font-size: var(--text-xs); overflow-wrap: anywhere; user-select: text; }
+.pane-error-actions { display: flex; gap: 8px; margin-top: 10px; }
+.pane-error-actions .primary { margin-top: 0; }
 .eyebrow { display: block; color: var(--tertiary); font-size: var(--text-sm); font-weight: var(--weight-medium); line-height: 1.6; letter-spacing: 0.01em; }
 /* Empty and connecting states sit centered on the panel canvas. */
 .welcome-stage { justify-content: safe center; align-items: center; padding: 32px var(--composer-inset) 28px; }

@@ -28,6 +28,7 @@ import { defaultTier, isPeak, modelFor, tiersFor } from "../lib/effort";
 import { orchestratorRouteFloor, orchestratorRouteLabel } from "../lib/orchestrator";
 import { ApprovalCard } from "./ApprovalCard";
 import { Composer } from "./Composer";
+import { ErrorBoundary } from "./ErrorBoundary";
 import { SplitPane } from "./SplitPane";
 import { HandoffSourceChip } from "./HandoffDialog";
 import { UserInputCards } from "./UserInputCards";
@@ -345,9 +346,10 @@ export function ThreadView() {
     {/* In split view both threads share one container, so the other pane can
         step aside when the room beside the side panels runs short. */}
     <SplitFrame split={Boolean(splitSide)}>
-    {splitSide === "left" && shownSplit ? <SplitPane split={shownSplit} closing={splitPresence.closing} /> : null}
+    {splitSide === "left" && shownSplit ? <ErrorBoundary pane="split" label="The other pane" as="section" className="split-pane left" resetKey={shownSplit.sessionId}><SplitPane split={shownSplit} closing={splitPresence.closing} /></ErrorBoundary> : null}
     <div className={`thread-main${home ? " home" : ""}${splitSide ? ` split-focused ${splitSide === "left" ? "right" : "left"}` : ""}`}>
     <div className="thread-transcript">
+    <ErrorBoundary pane="thread" label="This thread" className="conversation" resetKey={thread?.sessionId}>
     {thread && workspace && !newThreadView ? <TurnRail key={thread.sessionId} thread={thread} scroller={scroller} onNavigate={pauseFollowing} /> : null}
     {find.mounted && thread ? <FindBar key={`find-${thread.sessionId}`} thread={thread} scroller={scroller} closing={find.closing} onNavigate={pauseFollowing} /> : null}
     {!workspace ? (
@@ -383,14 +385,16 @@ export function ThreadView() {
         {background.mounted && thread ? <BackgroundAgents key={`background-${thread.sessionId}`} thread={thread} closing={background.closing} /> : null}
         {thread?.lastOutcome === "cancelled" && thread.status !== "running" && !thread.items.length ? <p className="muted">Turn cancelled.</p> : null}
       </div></div>}
+    </ErrorBoundary>
     </div>
-    <Composer above={aboveComposer} below={belowComposer} />
+    <ErrorBoundary pane="composer" label="The composer" className="composer-wrap" resetKey={thread?.sessionId}><Composer above={aboveComposer} below={belowComposer} /></ErrorBoundary>
     </div>
-    {splitSide === "right" && shownSplit ? <SplitPane split={shownSplit} closing={splitPresence.closing} /> : null}
+    {splitSide === "right" && shownSplit ? <ErrorBoundary pane="split" label="The other pane" as="section" className="split-pane right" resetKey={shownSplit.sessionId}><SplitPane split={shownSplit} closing={splitPresence.closing} /></ErrorBoundary> : null}
     </SplitFrame>
-    {workspace ? <BrowserPane /> : null}
-    {workspace ? <TerminalPane /> : null}
-    <ReviewDock />
+    {/* Each side pane has its own boundary; closing and reopening a crashed one mounts it afresh. */}
+    {workspace ? <ErrorBoundary pane="browser" label="The browser" as="aside" className="browser-pane" hidden={!browserOpen} resetKey={browserOpen}><BrowserPane /></ErrorBoundary> : null}
+    {workspace ? <ErrorBoundary pane="terminal" label="The terminal" as="aside" className="terminal-pane" hidden={!terminalOpen} resetKey={terminalOpen}><TerminalPane /></ErrorBoundary> : null}
+    <ErrorBoundary pane="inspector" label="The side panel" as="aside" className="dock" hidden={!s.dockOpen} resetKey={`${s.dockOpen}:${s.inspectorTab}`}><ReviewDock /></ErrorBoundary>
     </div>
     </main>
   </div>;
