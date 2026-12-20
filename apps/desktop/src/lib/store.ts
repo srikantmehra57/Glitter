@@ -22,7 +22,7 @@ import { asLedger, compact, EMPTY_LEDGER, recordTurn, turnEntry, type UsageLedge
 import { estimateCallCost, estimateUsageCost, formatCost, usageSpendUsd } from "./cost";
 import { computeArenaTotalSpend, shouldTripSpendCap } from "./arena";
 import { persistableDrafts, rememberPrompt, NewerSessionMemoryError, SessionMemoryPersistence, SESSION_MEMORY_VERSION, type Draft, type SessionMemory, type ThreadMeta } from "./sessionMemory";
-import { bridge, marketplaceAvatars, gitSnapshot, gitWorktreeCreate, gitWorktreeRemove, turnSnapshots, restoreTurnSnapshot, rewindSnapshotStep, listSessionsNative, listWorkspaceFiles, listProviderModels, modelLibraryList, modelLibraryPut, modelLibraryRemove, MOCK_FILES, mockThreads, mockWorkspaceFile, mockWorktree, providerKeysGet, readWorkspaceFile, onBridgeEvent, onWindowCloseRequested, persistStoreDocument, preserveLegacyMuseKey, pickFolder, readDroppedPaths, removeGrant, repairStoreDocument, setInterfaceZoom, setWindowAppearance, setMenuShortcuts, setWorkspaceTrust, trustPreview, verifyGrants, type BridgeEventPayloads } from "./bridge";
+import { bridge, marketplaceAvatars, gitSnapshot, gitWorktreeCreate, gitWorktreeRemove, turnSnapshots, restoreTurnSnapshot, rewindSnapshotStep, listSessionsNative, listWorkspaceFiles, modelLibraryList, MOCK_FILES, mockThreads, mockWorkspaceFile, mockWorktree, readWorkspaceFile, onBridgeEvent, onWindowCloseRequested, persistStoreDocument, preserveLegacyMuseKey, pickFolder, readDroppedPaths, removeGrant, repairStoreDocument, setInterfaceZoom, setWindowAppearance, setMenuShortcuts, setWorkspaceTrust, trustPreview, verifyGrants, type BridgeEventPayloads } from "./bridge";
 import { MOCK_AGENTS, MOCK_GIT } from "./mock";
 import { isCustomProviderId, KEYED_PROVIDER_IDS, withChatGptProvider, type ProviderStatus } from "./providers";
 import { clampTier, modelFor, tiersFor } from "./effort";
@@ -114,6 +114,7 @@ import { createGitSlice } from "./slices/git";
 import { createExtensionsSlice } from "./slices/extensions";
 import { createBrowserSlice } from "./slices/browser";
 import { createContextXRaySlice } from "./slices/context-xray";
+import { createModelsSlice } from "./slices/models";
 
 const persist = isTauri() ? new LazyStore("glitter.json", { autoSave: false, defaults: {} }) : null;
 /**
@@ -190,7 +191,7 @@ const detectionSettled = () => detectionInFlight?.catch(() => {}) ?? Promise.res
 let modelsInFlight: { key: string; promise: Promise<void> } | null = null;
 let providerWrites: Promise<unknown> = Promise.resolve();
 /** Library/key changes supersede even a listing for the same session. */
-function invalidateModelCatalog() {
+export function invalidateModelCatalog() {
   ++versions.model;
   modelsInFlight = null;
   modelCatalogs.clear();
@@ -199,7 +200,7 @@ function invalidateModelCatalog() {
   modelCatalogAt.set("harness", listing);
 }
 
-function updateChatGptStatus(status: ChatGptStatus, firstPlanUse = false) {
+export function updateChatGptStatus(status: ChatGptStatus, firstPlanUse = false) {
   if (!status || !Array.isArray(status.accounts)) return;
   ++versions.chatGpt;
   const state = useAppStore.getState();
@@ -223,7 +224,7 @@ function updateChatGptStatus(status: ChatGptStatus, firstPlanUse = false) {
   });
 }
 
-async function chatGptAction(label: string, request: () => Promise<ChatGptStatus>) {
+export async function chatGptAction(label: string, request: () => Promise<ChatGptStatus>) {
   if (useAppStore.getState().chatGptBusy) return;
   useAppStore.setState({ chatGptBusy: true, chatGptError: null });
   const revision = versions.chatGpt;
@@ -244,7 +245,7 @@ const modelListings = new Map<AgentId, number>();
 const modelCatalogAt = new Map<AgentId, number>();
 /** Modes the agent offers a new session (build, plan), as its catalog reported them. */
 export type AgentModes = { modes: NonNullable<AgentSessionConfig["modes"]>; defaultMode?: string };
-async function readModelCatalog(agentId: AgentId, preview: boolean, sessionId?: string, refresh = false, modelId?: string): Promise<{ models: Model[]; modes?: AgentModes }> {
+export async function readModelCatalog(agentId: AgentId, preview: boolean, sessionId?: string, refresh = false, modelId?: string): Promise<{ models: Model[]; modes?: AgentModes }> {
   const migration = modelLibraryExclusions(useAppStore.getState().modelLibraryMigration);
   if (migration) await modelLibraryList({ migration });
   // A draft names its picked model, so the agent reports that model's effort levels before any session exists.
@@ -1703,13 +1704,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   detectionChecked: false,
   preview: false,
   detection: null,
-  providerStatus: null,
-  providerStatusError: null,
-  chatGptStatus: null,
-  chatGptBusy: false,
-  chatGptError: null,
-  modelLibrary: null,
-  modelLibraryError: null,
+  ...createModelsSlice(set, get),
   hostInfo: null,
   listSince: null,
   showAllWorkspaces: false,
@@ -1749,10 +1744,6 @@ export const useAppStore = create<AppStore>((set, get) => ({
   offline: typeof navigator !== "undefined" ? navigator.onLine === false : false,
   showArchived: false,
   ...createGitSlice(set, get),
-  models: [],
-  modelsLoading: false,
-  modelsError: null,
-  agentModes: {},
   usageLedger: EMPTY_LEDGER,
   clearUsageHistory: () => {
     set({ usageLedger: EMPTY_LEDGER });
@@ -2132,25 +2123,6 @@ export const useAppStore = create<AppStore>((set, get) => ({
     await operation;
   },
 
-  refreshProviders: async () => {
-    const version = ++versions.providers;
-    try {
-      const rows = withChatGptProvider(await providerKeysGet(KEYED_PROVIDER_IDS), get().chatGptStatus);
-      if (version === versions.providers) {
-        const changed = JSON.stringify(rows) !== JSON.stringify(get().providerStatus);
-        set({ providerStatus: rows, providerStatusError: null });
-        if (changed) {
-          invalidateModelCatalog();
-          set({ models: get().models.filter((model) => rows.some((row) => row.id === model.providerId && row.configured)) });
-          await get().refreshModels();
-        }
-      }
-    } catch (error) {
-      // Pickers fall back to ids alone; the Providers page shows the error.
-      if (version === versions.providers) set({ providerStatusError: describeError("Could not read saved providers", error) });
-    }
-  },
-
   changeProvider: (provider, change) => {
     const run = providerWrites.then(async () => {
       // A status read already on its way must not resurrect a removed provider.
@@ -2168,62 +2140,6 @@ export const useAppStore = create<AppStore>((set, get) => ({
     });
     providerWrites = run.catch(() => {});
     return run;
-  },
-
-  refreshChatGpt: async () => {
-    const revision = versions.chatGpt;
-    try {
-      const status = await bridge<ChatGptStatus>("chatGptStatus");
-      if (revision === versions.chatGpt) updateChatGptStatus(status);
-    } catch (error) {
-      if (revision === versions.chatGpt) set({ chatGptError: describeError("Could not read ChatGPT accounts", error) });
-    }
-  },
-  signInChatGpt: (accountId, consent = false) => chatGptAction("Could not start ChatGPT sign-in", () => bridge<ChatGptStatus>("chatGptSignIn", { ...(accountId ? { accountId } : {}), consent })),
-  cancelChatGpt: () => chatGptAction("Could not cancel ChatGPT sign-in", () => bridge<ChatGptStatus>("chatGptCancel")),
-  signOutChatGpt: (accountId) => chatGptAction("Could not sign out of ChatGPT", () => bridge<ChatGptStatus>("chatGptSignOut", { accountId })),
-
-  refreshModelLibrary: async (refreshCatalog = false) => {
-    try {
-      const state = get();
-      const defaults = [state.defaultModel, ...Object.values(state.orchestratorModels ?? {}).map((role) => role?.modelId), state.suggestionsModelId]
-        .filter((id): id is string => Boolean(id?.includes("/")));
-      const { entries } = await modelLibraryList({ defaults, migration: modelLibraryExclusions(state.modelLibraryMigration) });
-      const changed = JSON.stringify(entries) !== JSON.stringify(state.modelLibrary);
-      if (refreshCatalog || changed) invalidateModelCatalog();
-      set({ modelLibrary: entries, modelLibraryError: null });
-      await get().refreshModels(refreshCatalog);
-    } catch (error) {
-      set({ modelLibraryError: describeError("Could not load the model library", error) });
-    }
-  },
-
-  putModelEntry: async (entry) => {
-    const { entries } = await modelLibraryPut(entry);
-    invalidateModelCatalog();
-    set({ modelLibrary: entries, modelLibraryError: null });
-    await get().refreshModels();
-  },
-
-  removeModelEntry: async (modelId) => {
-    const { entries } = await modelLibraryRemove(modelId);
-    invalidateModelCatalog();
-    set({ modelLibrary: entries, modelLibraryError: null, models: get().models.filter((model) => model.modelId !== modelId) });
-    // Saved defaults are import sources on startup; clear references so a removed
-    // model cannot be silently imported again. Existing threads remain untouched.
-    const state = get();
-    const orchestratorModels = Object.fromEntries(Object.entries(state.orchestratorModels ?? {}).filter(([, role]) => role?.modelId !== modelId));
-    await state.commitSettings({
-      ...(state.defaultModel === modelId ? { defaultModel: "", defaultProviderId: undefined } : {}),
-      ...(state.suggestionsModelId === modelId ? { suggestionsModelId: undefined } : {}),
-      orchestratorModels,
-    });
-    await get().refreshModels();
-  },
-
-  fetchProviderModels: async (providerId, refresh = false) => {
-    const { models } = await listProviderModels(providerId, refresh);
-    return models;
   },
 
   refreshDetection: async () => {
@@ -2274,20 +2190,6 @@ export const useAppStore = create<AppStore>((set, get) => ({
     })().finally(() => { hostStart = null; });
     await hostStart;
     if (!get().models.length) await get().refreshModels();
-  },
-
-  loadModelCatalog: async () => {
-    return (await readModelCatalog("harness", get().preview, undefined, true)).models;
-  },
-
-  testModel: async (_agentId, model) => {
-    return bridge<ModelTestResult>("testModel", { agentId: "harness", modelId: model.modelId }, { timeoutMs: 45_000 });
-  },
-
-  probeOrchestratorRole: async (role, model, options) => {
-    const providerId = model.providerId ?? (model.modelId.includes("/") ? model.modelId.slice(0, model.modelId.indexOf("/")) : "");
-    if (!providerId) throw new Error(`${model.modelId} does not name a provider.`);
-    return bridge<OrchestratorProbeResult>("orchestratorProbe", { agentId: "harness", role, providerId, modelId: model.modelId, ...(options?.refresh ? { refresh: true } : {}) });
   },
 
   refreshModels: async (refresh = false) => {
