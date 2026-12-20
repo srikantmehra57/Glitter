@@ -54,7 +54,7 @@ import { imageRequestProblem } from "./images.js";
 import { ProviderError, isTransientProviderError, isTruncatedStop, requestOutputTokens, truncatedToolResult, type AssistantMessage, type ChatMessage, type ContentPart, type ImagePart, type SystemPrompt, type ToolCall, type ToolSchema } from "./wire.js";
 import { type ProbeResult } from "./orchestrator/probes.js";
 import { ASK_LEAD_TOOL, LEAD_CONSULT_INSTRUCTIONS, leadConsultPrompt, stuckConsultPrompt } from "./orchestrator/consult.js";
-import { parseContextPack, parsePlan, parseReviewNotes, validateBuildReport, type BuildReport, type ContextPack, type OrchestratorPlan, type ReviewNotes } from "./orchestrator/handoffs.js";
+import { parseContextPack, parsePlan, parseReviewNotes, type BuildReport, type ContextPack, type ReviewNotes } from "./orchestrator/handoffs.js";
 import { continuationAssessment } from "./orchestrator/policy.js";
 import { approvedPlanFromHistory, pendingPlanFromHistory, planMarkdown } from "./orchestrator/plan-mode.js";
 import { builderInstructions, LEAD_PLAN_INSTRUCTIONS, LEAD_PLAN_READ_INSTRUCTIONS, LEAD_REVIEW_INSTRUCTIONS, leadExecutionNote, leadPlanPrompt, leadPlanReadPrompt, leadPlanRetryPrompt, leadReviewPrompt, repairInstructions } from "./orchestrator/prompts.js";
@@ -87,11 +87,6 @@ import {
   MAX_EXTENDED_STEPS,
   MAX_QUEUED_TURNS,
   MAX_STEERING,
-  lineDelta,
-  MAX_REPORT_DIFF_CHARS,
-  linePatch,
-  MAX_LEAD_SESSION_MESSAGES,
-  MAX_LEAD_SESSION_CHARS,
   messageWeight,
   type ApprovalOutcome,
   type Approval,
@@ -101,7 +96,6 @@ import {
   type TurnRoute,
   type StageRoute,
   type BuildObservations,
-  type HandoffItemKind,
   type Live,
   isDeferredMcpTool,
   activateTools,
@@ -111,6 +105,7 @@ import {
   SESSION_MODEL_NOTICE_LIMIT,
 } from "./host-shared.js";
 import type { TurnKernel } from "./turn-kernel.js";
+import { LeadSessions } from "./lead-sessions.js";
 import { TurnRouter } from "./turn-router.js";
 import { ToolRunner } from "./tool-runner.js";
 import { ModelCaller } from "./model-caller.js";
@@ -180,6 +175,7 @@ export class HarnessHost {
   private readonly emit: Emit;
   /** Shared host services for the turn-engine collaborators. */
   private readonly kernel: TurnKernel;
+  private readonly leads: LeadSessions;
   private readonly routing: TurnRouter;
   private readonly tools: ToolRunner;
   private readonly modelCalls: ModelCaller;
@@ -195,6 +191,7 @@ export class HarnessHost {
   constructor(emit: Emit, private readonly store = new SessionStore(), private readonly fetchImpl: typeof fetch = fetch, private limits: HostLimits = {}, private readonly authorization: (sessionId: string, workspaceRoot?: string) => McpAuthorization | undefined = () => undefined) {
     this.emit = emit;
     this.kernel = this.buildKernel();
+    this.leads = new LeadSessions(this.kernel);
     this.routing = new TurnRouter(this.kernel);
     this.tools = new ToolRunner(this.kernel);
     this.modelCalls = new ModelCaller(this.kernel);
@@ -540,7 +537,7 @@ export class HarnessHost {
       : question;
     live.leadMessages = leadMessages ?? [];
     live.builder = builder;
-    await this.ensureRoleSessions(live);
+    await this.leads.ensureRoleSessions(live);
     // A staged plan review keeps its validated plan in the synthetic call, so a
     // restart can still approve it; the route restores the shape the build
     // continuation must keep.
@@ -1479,7 +1476,7 @@ export class HarnessHost {
       // A new user message is a new task, even while a plan review waits.
       live.approvedPlan = undefined;
       live.pendingPlan = undefined;
-      if (live.builder) await this.endBuilderSession(live);
+      if (live.builder) await this.leads.endBuilderSession(live);
       if (!live.meta.orchestrator && request.effort && request.effort !== live.meta.effort) await this.changed(live, { effort: request.effort });
       // An unanswered question is settled first, so its result sits ahead of this message.
       await this.questions.settleQuestion(live, { action: "superseded" });
@@ -1871,7 +1868,7 @@ export class HarnessHost {
       const baseSystem = await this.systemPrompt(live, contributions);
       controller.signal.throwIfAborted();
       const system = options.continuedChecklist && live.checklist
-        ? this.stageSystem(baseSystem, checklistContinuation(live.checklist.plan))
+        ? this.leads.stageSystem(baseSystem, checklistContinuation(live.checklist.plan))
         : baseSystem;
       // Deferred tools (MCP) stay out of every request until tool_search names
       // them; once activated, a tool stays in the thread's tool list across
@@ -2018,7 +2015,7 @@ export class HarnessHost {
     const sessionId = live.meta.sessionId;
     const askUser = ASK_USER_TOOL.schema.name;
     const buildConversation = contributions.context.mode === "build" && contributions.context.delegationDepth === 0 && input.emitText !== false;
-    const system = buildConversation ? this.stageSystem(input.system, [
+    const system = buildConversation ? this.leads.stageSystem(input.system, [
       "During multi-step work, give the user a brief progress update before your first tool call and again when you have a meaningful finding, start making changes, finish a checklist step, or move into verification. Stream each update as normal assistant text with the tool call so work continues. Keep updates specific to the task. Answer simple questions directly.",
       "Use read-only inspection to resolve uncertainty before editing. If materially different approaches remain and the user's request or project rules leave the choice open, stop before making any changes. Follow choices the user already made or delegated, and handle routine implementation details yourself.",
       contributions.tools.has(askUser)
@@ -2235,7 +2232,7 @@ export class HarnessHost {
         const discovered = (result.activate ?? []).filter((name) => contributions.tools.has(name));
         if (discovered.length) activateTools(input.active, discovered);
       }
-      if (input.collect) for (const result of results) this.collectObservation(input.collect, result, live);
+      if (input.collect) for (const result of results) this.leads.collectObservation(input.collect, result, live);
       if (results.some((result) => result.question)) {
         // The turn ends with the questions. Their answer completes this tool message in a new turn.
         await this.questions.parkQuestion(live, input.turnId, results, input.questionTarget === "builder" && live.builder ? { builder: { planId: live.builder.planId } } : undefined);
@@ -2388,13 +2385,13 @@ export class HarnessHost {
     const objective = input.prompt.trim() || neutralEntries(live.messages).filter((entry) => entry.kind === "user").at(-1)?.text || "The current request.";
     const brief = threadBrief({ ...(live.meta.title ? { title: live.meta.title } : {}), objective, transcript: neutralEntries(live.messages) });
     const images = this.currentImages(live);
-    await this.ensureRoleSessions(live);
+    await this.leads.ensureRoleSessions(live);
     const planImages = this.missingLeadImages(live, images);
 
     // A question needs no plan: the Lead answers it directly.
     if (input.assessment?.taskKind === "question") {
       live.activeModelId = lead.modelId;
-      const run = await stage({ role: "lead", stage: "lead", model: lead, effort: decision.efforts.lead ?? "highest", system: this.stageSystem(input.system, leadExecutionNote("question")) });
+      const run = await stage({ role: "lead", stage: "lead", model: lead, effort: decision.efforts.lead ?? "highest", system: this.leads.stageSystem(input.system, leadExecutionNote("question")) });
       record.executedShape = "lead-only";
       record.reasonCodes.push("execution:lead-question");
       return { text: run.text, capped, asked: run.asked };
@@ -2406,7 +2403,7 @@ export class HarnessHost {
     // plan still needs it in the Lead's session for review and consults. Skip
     // an image the session already holds, so an approval does not duplicate it.
     if (planImages.length && (approved || resumed)) {
-      await this.appendLeadMessage(live, { role: "user", content: [{ type: "text", text: "The current request includes this attachment." }, ...planImages] });
+      await this.leads.appendLeadMessage(live, { role: "user", content: [{ type: "text", text: "The current request includes this attachment." }, ...planImages] });
     }
     let scoutPack: ContextPack | undefined;
     if (decision.scout && !resumed && !approved) {
@@ -2420,7 +2417,7 @@ export class HarnessHost {
         } else {
           const scoutMessages: ChatMessage[] = [];
           const scoutHistory = { messages: scoutMessages, push: async (message: ChatMessage) => { scoutMessages.push(message); } };
-          const scoutSystem = this.stageSystem(input.system, SCOUT_INSTRUCTIONS);
+          const scoutSystem = this.leads.stageSystem(input.system, SCOUT_INSTRUCTIONS);
           const runScout = (briefText: string) => this.runReadOnlyStage({
             live,
             turn: input.turn,
@@ -2440,15 +2437,15 @@ export class HarnessHost {
           });
           let run = await runScout(scoutPrompt({ brief, maxPackChars: this.tuning.scout.maxPackChars, maxExcerptChars: this.tuning.scout.maxExcerptChars }));
           let parsed = parseContextPack(run.text);
-          let errors = parsed.ok ? this.validateScoutPack(parsed.value, run.toolsUsed) : parsed.errors;
+          let errors = parsed.ok ? this.leads.validateScoutPack(parsed.value, run.toolsUsed) : parsed.errors;
           if (errors.length) {
             run = await runScout(scoutRetryPrompt(errors));
             parsed = parseContextPack(run.text);
-            errors = parsed.ok ? this.validateScoutPack(parsed.value, run.toolsUsed) : parsed.errors;
+            errors = parsed.ok ? this.leads.validateScoutPack(parsed.value, run.toolsUsed) : parsed.errors;
           }
           if (parsed.ok && !errors.length) {
             scoutPack = parsed.value;
-            record.references.contextPack = this.emitHandoff(live, "orchestratorContextPack", scoutPackSummary(scoutPack));
+            record.references.contextPack = this.leads.emitHandoff(live, "orchestratorContextPack", scoutPackSummary(scoutPack));
             this.reason(record, "scout:used");
           } else {
             this.reason(record, "scout:invalid");
@@ -2486,8 +2483,8 @@ export class HarnessHost {
             this.notice(live, "info", `Lead reads were skipped: ${probe.detail}`);
           } else {
             readAttempted = true;
-            const readSystem = this.stageSystem(input.system, LEAD_PLAN_READ_INSTRUCTIONS);
-            const leadHistory = { messages: live.leadMessages, push: (message: ChatMessage) => this.appendLeadMessage(live, message) };
+            const readSystem = this.leads.stageSystem(input.system, LEAD_PLAN_READ_INSTRUCTIONS);
+            const leadHistory = { messages: live.leadMessages, push: (message: ChatMessage) => this.leads.appendLeadMessage(live, message) };
             const runPlan = (text: string, withImages = false) => this.runReadOnlyStage({
               live,
               turn: input.turn,
@@ -2523,8 +2520,8 @@ export class HarnessHost {
         }
       }
       if (!readAttempted) {
-        const leadPlanSystem = this.stageSystem(input.system, LEAD_PLAN_INSTRUCTIONS);
-        const first = await this.leadTurn({
+        const leadPlanSystem = this.leads.stageSystem(input.system, LEAD_PLAN_INSTRUCTIONS);
+        const first = await this.leads.leadTurn({
           live,
           signal,
           routeId: input.routeId,
@@ -2539,7 +2536,7 @@ export class HarnessHost {
         plan = parsePlan(first.text);
         if (!plan.ok) {
           this.reason(record, "plan:retry");
-          const retry = await this.leadTurn({
+          const retry = await this.leads.leadTurn({
             live,
             signal,
             routeId: input.routeId,
@@ -2559,7 +2556,7 @@ export class HarnessHost {
     if (!plan) throw new Error("The Lead plan stage did not produce a result.");
     if (!plan.ok) {
       live.activeModelId = lead.modelId;
-      const run = await stage({ role: "lead", stage: "lead", model: lead, effort: "highest", system: this.stageSystem(input.system, leadExecutionNote("plan-invalid")) });
+      const run = await stage({ role: "lead", stage: "lead", model: lead, effort: "highest", system: this.leads.stageSystem(input.system, leadExecutionNote("plan-invalid")) });
       record.executedShape = "lead-only";
       record.executionFallback = "plan-invalid";
       record.reasonCodes.push("execution:plan-invalid");
@@ -2567,7 +2564,7 @@ export class HarnessHost {
       return { text: run.text, capped, asked: run.asked };
     }
     const validPlan = plan.value;
-    if (!approved && !resumed) record.references.plan = this.emitHandoff(live, "orchestratorPlan", this.planSummary(validPlan));
+    if (!approved && !resumed) record.references.plan = this.leads.emitHandoff(live, "orchestratorPlan", this.leads.planSummary(validPlan));
 
     // Plan mode stops at the Lead's plan: the Builder starts only after the
     // user approves the same card a model's exit_plan_mode call produces.
@@ -2588,7 +2585,7 @@ export class HarnessHost {
     }
 
     let consultsLeft = decision.consultBudget;
-    const consultSystem = this.stageSystem(input.system, LEAD_CONSULT_INSTRUCTIONS);
+    const consultSystem = this.leads.stageSystem(input.system, LEAD_CONSULT_INSTRUCTIONS);
     const askLead = async (call: ToolCall): Promise<CallResult> => {
       const question = typeof call.input.question === "string" ? call.input.question.trim() : "";
       const excerpt = typeof call.input.excerpt === "string" ? call.input.excerpt.trim() : "";
@@ -2609,7 +2606,7 @@ export class HarnessHost {
       this.reason(record, "consult:explicit");
       this.emitItem(live, { ...base, status: "inProgress" });
       try {
-        const answer = await this.leadTurn({
+        const answer = await this.leads.leadTurn({
           live,
           signal,
           routeId: input.routeId,
@@ -2663,7 +2660,7 @@ export class HarnessHost {
       ].join("\n");
       this.notice(live, "info", `The Builder looks stuck (${stuck.code}); the Lead was consulted.`);
       try {
-        const answer = await this.leadTurn({
+        const answer = await this.leads.leadTurn({
           live,
           signal,
           routeId: input.routeId,
@@ -2679,9 +2676,9 @@ export class HarnessHost {
           this.notice(live, "warning", "The Lead returned no guidance for the stuck check.");
           return;
         }
-        this.emitHandoff(live, "orchestratorConsult", `Automatic consult · ${stuck.code}\n${guidance.slice(0, 8_000)}`);
+        this.leads.emitHandoff(live, "orchestratorConsult", `Automatic consult · ${stuck.code}\n${guidance.slice(0, 8_000)}`);
         const message: ChatMessage = { role: "user", content: [{ type: "text", text: `Lead guidance (automatic consult · ${stuck.code}):\n${guidance.slice(0, 8_000)}` }] };
-        if (live.builder) await this.appendBuilderMessage(live, message);
+        if (live.builder) await this.leads.appendBuilderMessage(live, message);
         else {
           live.messages.push(message);
           await this.store.append(live.meta.sessionId, [{ type: "message", message }]);
@@ -2704,17 +2701,17 @@ export class HarnessHost {
         role: "user",
         content: [{ type: "text", text: `Execute the Lead's plan.\n\n${threadBrief({ ...(live.meta.title ? { title: live.meta.title } : {}), objective, transcript: neutralEntries(live.messages) })}` }],
       };
-      await this.startBuilderSession(live, planId, validPlan, seed);
+      await this.leads.startBuilderSession(live, planId, validPlan, seed);
       builderTouched = true;
     }
-    const builderHistory = { messages: live.builder!.messages, push: (message: ChatMessage) => this.appendBuilderMessage(live, message) };
+    const builderHistory = { messages: live.builder!.messages, push: (message: ChatMessage) => this.leads.appendBuilderMessage(live, message) };
     const closeBuilder = async () => {
-      if (builderTouched && !builderOpen) await this.endBuilderSession(live);
+      if (builderTouched && !builderOpen) await this.leads.endBuilderSession(live);
     };
 
     const observations: BuildObservations = { files: new Map(), checks: [], patches: [] };
     for (const earlier of resumed?.observations ?? []) {
-      this.collectObservation(observations, {
+      this.leads.collectObservation(observations, {
         id: "resumed",
         name: "resumed",
         output: earlier.output ?? "",
@@ -2732,20 +2729,20 @@ export class HarnessHost {
       record.takeovers.push(`builder:${reason}`.slice(0, 300));
       record.reasonCodes.push("execution:takeover");
       live.activeModelId = lead.modelId;
-      await this.endBuilderSession(live);
+      await this.leads.endBuilderSession(live);
       builderOpen = false;
       const note = [
         builderInstructions(validPlan),
         `The Builder could not finish: ${reason}`,
         "Take over and complete the plan yourself. State what changed and what you checked.",
       ].join("\n\n");
-      const run = await stage({ role: "lead", stage: "takeover", model: lead, effort: "highest", system: this.stageSystem(input.system, note) });
+      const run = await stage({ role: "lead", stage: "takeover", model: lead, effort: "highest", system: this.leads.stageSystem(input.system, note) });
       record.executedShape = "lead-guided";
       return { text: run.text || builtText, capped, asked: run.asked };
     };
 
     live.activeModelId = builder.modelId;
-    const builderSystem = this.stageSystem(input.system, builderInstructions(validPlan));
+    const builderSystem = this.leads.stageSystem(input.system, builderInstructions(validPlan));
     let build: Awaited<ReturnType<typeof stage>>;
     try {
       build = await stage({ role: "builder", stage: "builder", model: builder, effort: decision.efforts.builder ?? "highest", system: builderSystem, collect: observations, consult, history: builderHistory, questionTarget: "builder" });
@@ -2757,7 +2754,7 @@ export class HarnessHost {
     }
     text = build.text;
     if (build.cancelled) {
-      if (text.trim()) await this.appendThreadAnswer(live, text, builder.modelId);
+      if (text.trim()) await this.leads.appendThreadAnswer(live, text, builder.modelId);
       await closeBuilder();
       record.executedShape = "lead-guided";
       return { text, capped, asked: false };
@@ -2770,7 +2767,7 @@ export class HarnessHost {
     if (build.capped) {
       // The Builder spent the turn's step budget, so there is no budget left
       // for a takeover in this turn. Stop with the work that exists.
-      if (text.trim()) await this.appendThreadAnswer(live, text, builder.modelId);
+      if (text.trim()) await this.leads.appendThreadAnswer(live, text, builder.modelId);
       await closeBuilder();
       this.notice(live, "warning", "The Builder hit the turn's step limit before finishing. Send a message to continue.");
       record.executedShape = "lead-guided";
@@ -2778,9 +2775,9 @@ export class HarnessHost {
     }
 
     const review = async (answer: string, report: BuildReport): Promise<ReviewNotes | undefined> => {
-      const reviewSystem = this.stageSystem(input.system, LEAD_REVIEW_INSTRUCTIONS);
+      const reviewSystem = this.leads.stageSystem(input.system, LEAD_REVIEW_INSTRUCTIONS);
       try {
-        const reviewRaw = await this.leadTurn({
+        const reviewRaw = await this.leads.leadTurn({
           live,
           signal,
           routeId: input.routeId,
@@ -2800,7 +2797,7 @@ export class HarnessHost {
         }
         record.reviewCount += 1;
         this.reason(record, `review:${notes.value.outcome}`);
-        record.references.reviewNotes = this.emitHandoff(live, "orchestratorReview", this.reviewSummary(notes.value));
+        record.references.reviewNotes = this.leads.emitHandoff(live, "orchestratorReview", this.leads.reviewSummary(notes.value));
         return notes.value;
       } catch (error) {
         if (signal.aborted) throw error;
@@ -2811,18 +2808,18 @@ export class HarnessHost {
       }
     };
 
-    let report = this.buildReport(observations, text);
-    record.references.buildReport = this.emitHandoff(live, "orchestratorBuildReport", this.reportSummary(report, "Build report"));
+    let report = this.leads.buildReport(observations, text);
+    record.references.buildReport = this.leads.emitHandoff(live, "orchestratorBuildReport", this.leads.reportSummary(report, "Build report"));
 
     if (decision.leadReview) {
       const notes = await review(text, report);
       if (notes?.outcome === "changes-required") {
         if (decision.repairBudget > 0 && remaining > 0) {
           try {
-            const repair = await stage({ role: "builder", stage: "repair", model: builder, effort: decision.efforts.builder ?? "highest", system: this.stageSystem(input.system, repairInstructions(validPlan, notes)), collect: observations, consult, history: builderHistory, questionTarget: "builder" });
+            const repair = await stage({ role: "builder", stage: "repair", model: builder, effort: decision.efforts.builder ?? "highest", system: this.leads.stageSystem(input.system, repairInstructions(validPlan, notes)), collect: observations, consult, history: builderHistory, questionTarget: "builder" });
             text = repair.text || text;
             if (repair.cancelled) {
-              if (text.trim()) await this.appendThreadAnswer(live, text, builder.modelId);
+              if (text.trim()) await this.leads.appendThreadAnswer(live, text, builder.modelId);
               await closeBuilder();
               record.executedShape = "lead-guided";
               return { text, capped, asked: false };
@@ -2835,8 +2832,8 @@ export class HarnessHost {
             if (repair.capped) {
               this.notice(live, "warning", "The Builder hit the turn's step limit during the repair.");
             } else {
-              report = this.buildReport(observations, text);
-              record.references.buildReport = this.emitHandoff(live, "orchestratorBuildReport", this.reportSummary(report, "Build report after repair"));
+              report = this.leads.buildReport(observations, text);
+              record.references.buildReport = this.leads.emitHandoff(live, "orchestratorBuildReport", this.leads.reportSummary(report, "Build report after repair"));
               const again = await review(text, report);
               if (again?.outcome === "changes-required") {
                 this.notice(live, "warning", `The Lead still requires fixes: ${again.fixes.join("; ").slice(0, 500)}`);
@@ -2854,165 +2851,10 @@ export class HarnessHost {
       }
     }
 
-    if (text.trim()) await this.appendThreadAnswer(live, text, builder.modelId);
+    if (text.trim()) await this.leads.appendThreadAnswer(live, text, builder.modelId);
     await closeBuilder();
     record.executedShape = "lead-guided";
     return { text, capped, asked: false };
-  }
-
-  /** A tool-less, off-history call for a plan or review handoff. */
-  private async auxiliaryCall(input: {
-    live: Live;
-    signal: AbortSignal;
-    routeId: string;
-    record: RouteRecord;
-    role: OrchestratorRole;
-    stage: OrchestratorStage;
-    model: OrchestratorModel;
-    effort: EffortTarget;
-    system: SystemPrompt;
-    messages: ChatMessage[];
-  }): Promise<{ text: string; message: AssistantMessage }> {
-    const modelId = input.model.modelId;
-    const { providerId, model } = splitModelId(modelId);
-    const provider = resolveProvider(providerId, this.credentials);
-    if (!provider) throw missingProvider(providerId, "Add it in Settings → Models, or pick another model.");
-    const effort = await this.routing.effortFor(modelId, input.effort);
-    const row: RouteStageRecord = { providerId, modelId, stage: input.stage, ...(effort ? { effectiveEffort: effort } : {}) };
-    input.record.stages.push(row);
-    const listed = await this.models.listedFor(modelId);
-    const window = this.models.windowFor(provider.id, model, listed?.contextLimit);
-    const { message, stopReason, effort: actual } = await this.modelCalls.callModel(
-      input.live,
-      provider,
-      modelId,
-      model,
-      input.system,
-      [],
-      input.signal,
-      window,
-      listed?.listedReasoning,
-      listed?.reasoningEfforts,
-      listed?.listedImages,
-      { routeId: input.routeId, role: input.role, stage: input.stage, ...(effort ? { effort } : {}) },
-      { messages: input.messages, emitText: false, emitContext: false },
-    );
-    if (actual !== effort) {
-      if (actual) row.effectiveEffort = actual;
-      else delete row.effectiveEffort;
-    }
-    if (isTruncatedStop(stopReason)) throw new Error("The model's handoff was cut off by a provider limit.");
-    return { text: message.text, message };
-  }
-
-  private stageSystem(base: SystemPrompt, addition: string): SystemPrompt {
-    return { stable: base.stable, volatile: [base.volatile, addition].filter(Boolean).join("\n\n") };
-  }
-
-  private lastAssistantModel(messages: readonly ChatMessage[]): string | undefined {
-    for (let index = messages.length - 1; index >= 0; index -= 1) {
-      const message = messages[index];
-      if (message.role === "assistant" && message.modelId) return message.modelId;
-    }
-    return undefined;
-  }
-
-  /** Reset a role session when its model changed; provider-specific blocks must not cross models. */
-  private async ensureRoleSessions(live: Live) {
-    const settings = live.meta.orchestrator;
-    if (!settings) return;
-    const leadUsed = this.lastAssistantModel(live.leadMessages);
-    if (leadUsed && leadUsed !== settings.roles.lead.modelId) {
-      await this.resetLeadSession(live);
-      this.notice(live, "info", "The Lead model changed; its session starts fresh.");
-    }
-    if (live.builder) {
-      const builderUsed = this.lastAssistantModel(live.builder.messages);
-      if (builderUsed && builderUsed !== settings.roles.builder.modelId) {
-        await this.endBuilderSession(live);
-        this.notice(live, "info", "The Builder model changed; its plan session starts fresh.");
-      }
-    }
-  }
-
-  private async appendLeadMessage(live: Live, message: ChatMessage) {
-    live.leadMessages.push(message);
-    await this.store.append(live.meta.sessionId, [{ type: "leadMessage", message }]);
-    await this.trimLeadSession(live);
-  }
-
-  private async trimLeadSession(live: Live) {
-    const size = live.leadMessages.reduce((sum, message) => sum + messageWeight(message), 0);
-    if (live.leadMessages.length <= MAX_LEAD_SESSION_MESSAGES && size <= MAX_LEAD_SESSION_CHARS) return;
-    const keep = live.leadMessages.slice(-Math.floor(MAX_LEAD_SESSION_MESSAGES / 2));
-    const note: ChatMessage = { role: "user", content: [{ type: "text", text: "[Earlier Lead session compacted; keep the current plan and latest reports in mind.]" }] };
-    // Keep the same array: a read stage may be holding this reference while it appends.
-    live.leadMessages.splice(0, live.leadMessages.length, note, ...keep);
-    await this.store.append(live.meta.sessionId, [{ type: "leadReset" }, ...live.leadMessages.map((message) => ({ type: "leadMessage" as const, message }))]);
-  }
-
-  private async resetLeadSession(live: Live) {
-    if (!live.leadMessages.length) return;
-    live.leadMessages = [];
-    await this.store.append(live.meta.sessionId, [{ type: "leadReset" }]);
-  }
-
-  private async endBuilderSession(live: Live) {
-    const builder = live.builder;
-    if (!builder) return;
-    live.builder = undefined;
-    await this.store.append(live.meta.sessionId, [{ type: "builderEnd", planId: builder.planId }]).catch(() => {});
-  }
-
-  private async startBuilderSession(live: Live, planId: string, plan: OrchestratorPlan, seed: ChatMessage) {
-    if (live.builder) await this.endBuilderSession(live);
-    live.builder = { planId, plan, messages: [seed], observations: [] };
-    await this.store.append(live.meta.sessionId, [{ type: "builderStart", planId, plan }, { type: "builderMessage", planId, message: seed }]);
-  }
-
-  private async appendBuilderMessage(live: Live, message: ChatMessage) {
-    if (!live.builder) return;
-    live.builder.messages.push(message);
-    await this.store.append(live.meta.sessionId, [{ type: "builderMessage", planId: live.builder.planId, message }]);
-  }
-
-  /** The thread stores only the neutral final answer, never the Builder's tool traffic. */
-  private async appendThreadAnswer(live: Live, text: string, modelId?: string) {
-    if (!text.trim()) return;
-    const message: ChatMessage = { role: "assistant", text, ...(modelId ? { modelId } : {}) };
-    live.messages.push(message);
-    await this.store.append(live.meta.sessionId, [{ type: "message", message }]);
-  }
-
-  private async leadTurn(input: {
-    live: Live;
-    signal: AbortSignal;
-    routeId: string;
-    record: RouteRecord;
-    stage: OrchestratorStage;
-    model: OrchestratorModel;
-    effort: EffortTarget;
-    system: SystemPrompt;
-    user: string;
-    images?: ImagePart[];
-  }): Promise<{ text: string; message: AssistantMessage }> {
-    await this.ensureRoleSessions(input.live);
-    const user: ChatMessage = { role: "user", content: [{ type: "text", text: input.user }, ...(input.images ?? [])] };
-    const result = await this.auxiliaryCall({
-      live: input.live,
-      signal: input.signal,
-      routeId: input.routeId,
-      record: input.record,
-      role: "lead",
-      stage: input.stage,
-      model: input.model,
-      effort: input.effort,
-      system: input.system,
-      messages: [...input.live.leadMessages, user],
-    });
-    await this.appendLeadMessage(input.live, user);
-    await this.appendLeadMessage(input.live, result.message);
-    return { text: result.message.text, message: result.message };
   }
 
   /**
@@ -3022,7 +2864,7 @@ export class HarnessHost {
    * turn names the model that actually serves that stage.
    */
   private servingSystem(base: SystemPrompt, model: string, provider: ResolvedProvider): SystemPrompt {
-    return this.stageSystem(base, `Serving model: ${model} (provider: ${provider.name}). If the user asks about your identity, answer with this and do not claim another vendor's model or a training cutoff.`);
+    return this.leads.stageSystem(base, `Serving model: ${model} (provider: ${provider.name}). If the user asks about your identity, answer with this and do not claim another vendor's model or a training cutoff.`);
   }
 
   /**
@@ -3089,107 +2931,6 @@ export class HarnessHost {
     if (!live.muted) this.emit("agentNotice", { sessionId: live.meta.sessionId, level: "warning", message });
   }
 
-  private collectObservation(collect: BuildObservations, result: CallResult, live?: Live) {
-    const observation = result.observation;
-    if (!observation) return;
-    if (live?.builder) {
-      live.builder.observations ??= [];
-      live.builder.observations.push({
-        ...(observation.path ? { path: observation.path } : {}),
-        ...(observation.command ? { command: observation.command } : {}),
-        ...(observation.exitCode !== undefined ? { exitCode: observation.exitCode } : {}),
-        ...(observation.oldText !== undefined ? { oldText: observation.oldText } : {}),
-        ...(observation.newText !== undefined ? { newText: observation.newText } : {}),
-        ...(result.isError ? { isError: true } : {}),
-        ...(result.output ? { output: result.output.split("\n")[0].slice(0, 300) } : {}),
-      });
-    }
-    if (observation.path && (observation.oldText !== undefined || observation.newText !== undefined)) {
-      const delta = lineDelta(observation.oldText ?? "", observation.newText ?? "");
-      const current = collect.files.get(observation.path) ?? { added: 0, removed: 0 };
-      collect.files.set(observation.path, { added: current.added + delta.added, removed: current.removed + delta.removed });
-      const patch = linePatch(observation.path, observation.oldText ?? "", observation.newText ?? "");
-      if (patch) collect.patches.push(patch);
-    }
-    if (observation.command && observation.exitCode !== undefined) {
-      collect.checks.push({
-        command: observation.command.slice(0, 500),
-        status: observation.exitCode === 0 ? "passed" : "failed",
-        ...(result.isError ? { detail: result.output.split("\n")[0].slice(0, 300) } : {}),
-      });
-    }
-  }
-
-  private buildReport(observations: BuildObservations, answer: string): BuildReport {
-    let added = 0;
-    let removed = 0;
-    for (const delta of observations.files.values()) {
-      added += delta.added;
-      removed += delta.removed;
-    }
-    const files = observations.files.size;
-    const patch = observations.patches.join("\n");
-    const diff = patch.length <= MAX_REPORT_DIFF_CHARS ? patch : `${patch.slice(0, MAX_REPORT_DIFF_CHARS - 100)}\n… (diff shortened)`;
-    const report: BuildReport = {
-      kind: "build-report",
-      version: 1,
-      summary: (answer.trim() || "The Builder finished without a final summary.").slice(0, 4_000),
-      diffStat: files ? `${files} file${files === 1 ? "" : "s"} changed, +${added}/-${removed}` : "No file changes were recorded.",
-      diff,
-      checks: observations.checks,
-      deviations: [],
-      openQuestions: [],
-    };
-    const valid = validateBuildReport(report);
-    if (!valid.ok) throw new Error(`The Builder's report could not be assembled: ${valid.errors.join(" ")}`);
-    return valid.value;
-  }
-
-  /** Put a handoff document in the turn's trajectory and return its item id. */
-  private emitHandoff(live: Live, kind: HandoffItemKind, text: string): string {
-    const itemId = this.itemId(live, "orchestrator");
-    this.emitItem(live, { itemId, kind, status: "completed", text: text.slice(0, 12_000), turnId: live.turnId }, true);
-    return itemId;
-  }
-
-  private validateScoutPack(pack: ContextPack, toolsUsed: readonly string[]): string[] {
-    const errors: string[] = [];
-    if (!toolsUsed.length) errors.push("The scout must read at least one file.");
-    const serialized = JSON.stringify(pack);
-    if (serialized.length > this.tuning.scout.maxPackChars) errors.push(`The context pack is too large; keep it under ${this.tuning.scout.maxPackChars} characters.`);
-    if (pack.excerpts.length > 20) errors.push("Use at most 20 excerpts.");
-    const long = pack.excerpts.find((excerpt) => excerpt.text.length > this.tuning.scout.maxExcerptChars);
-    if (long) errors.push(`The excerpt for ${long.path} is too long; keep each under ${this.tuning.scout.maxExcerptChars} characters.`);
-    return errors;
-  }
-
-  private planSummary(plan: OrchestratorPlan): string {    const lines = [
-      `Goal: ${plan.goal}`,
-      `Acceptance: ${plan.acceptanceCriteria.join("; ")}`,
-      `Files: ${plan.fileTargets.map((target) => `${target.path}${target.intent ? ` — ${target.intent}` : ""}`).join("; ")}`,
-      `Steps: ${plan.steps.map((step, index) => `${index + 1}. ${step.intent}${step.files.length ? ` (${step.files.join(", ")})` : ""}`).join(" ")}`,
-    ];
-    if (plan.checks.length) lines.push(`Checks: ${plan.checks.join("; ")}`);
-    if (plan.constraints.length) lines.push(`Constraints: ${plan.constraints.join("; ")}`);
-    if (plan.risks.length) lines.push(`Risks: ${plan.risks.join("; ")}`);
-    if (plan.askLeadIf.length) lines.push(`Ask the Lead if: ${plan.askLeadIf.join("; ")}`);
-    return lines.join("\n");
-  }
-
-  private reportSummary(report: BuildReport, label: string): string {
-    const checks = report.checks.length
-      ? `Checks: ${report.checks.map((check) => `${check.command} — ${check.status}${check.detail ? ` (${check.detail})` : ""}`).join("; ")}`
-      : "Checks: none recorded";
-    const lines = [`${label}: ${report.summary}`, report.diffStat, checks];
-    if (report.deviations.length) lines.push(`Deviations: ${report.deviations.join("; ")}`);
-    if (report.openQuestions.length) lines.push(`Open questions: ${report.openQuestions.join("; ")}`);
-    return lines.join("\n");
-  }
-
-  private reviewSummary(notes: ReviewNotes): string {
-    return [`Review: ${notes.outcome}`, ...(notes.fixes.length ? [`Fixes: ${notes.fixes.join("; ")}`] : [])].join("\n");
-  }
-
   /** The user settled the question the last turn ended with: record it, then continue in a new turn. */
   respondUserInput(...args: Parameters<QuestionDesk["respondUserInput"]>): ReturnType<QuestionDesk["respondUserInput"]> { return this.questions.respondUserInput(...args); }
 
@@ -3238,14 +2979,15 @@ export class HarnessHost {
 
 
 
+
   /** The services the turn-engine collaborators share (turn-kernel.ts). */
   private buildKernel(): TurnKernel {
     // eslint-disable-next-line @typescript-eslint/no-this-alias -- getters below read the live field
     const host = this;
     return {
       accumulateUsage: (...args) => this.accumulateUsage(...args),
-      appendBuilderMessage: (...args) => this.appendBuilderMessage(...args),
-      appendLeadMessage: (...args) => this.appendLeadMessage(...args),
+      appendBuilderMessage: (...args) => this.leads.appendBuilderMessage(...args),
+      appendLeadMessage: (...args) => this.leads.appendLeadMessage(...args),
       ask: (...args) => this.ask(...args),
       cacheKey: (...args) => this.cacheKey(...args),
       callModel: (...args) => this.modelCalls.callModel(...args),
@@ -3256,10 +2998,11 @@ export class HarnessHost {
       get credentials() { return host.credentials; },
       currentAttachments: (...args) => this.currentAttachments(...args),
       get delegating() { return host.delegating; },
+      effortFor: (...args) => this.routing.effortFor(...args),
       get emit() { return host.emit; },
       emitCall: (...args) => this.emitCall(...args),
       emitItem: (...args) => this.emitItem(...args),
-      endBuilderSession: (...args) => this.endBuilderSession(...args),
+      endBuilderSession: (...args) => this.leads.endBuilderSession(...args),
       get fetchImpl() { return host.fetchImpl; },
       guardTurn: (...args) => this.guardTurn(...args),
       history: (...args) => this.history(...args),
@@ -3272,6 +3015,7 @@ export class HarnessHost {
       markStarted: (...args) => this.markStarted(...args),
       mintTurnId: (...args) => this.mintTurnId(...args),
       get models() { return host.models; },
+      notice: (...args) => this.notice(...args),
       orchestratorProbe: (...args) => this.orchestratorProbe(...args),
       get protected() { return host.protected; },
       pump: (...args) => this.pump(...args),

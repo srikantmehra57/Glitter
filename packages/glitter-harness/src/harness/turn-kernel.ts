@@ -4,11 +4,13 @@
 // at that collaborator, so the areas reach each other only through the kernel.
 import type { HarnessHost } from "./host.js";
 import type { ModelCaller } from "./model-caller.js";
+import type { TurnRouter } from "./turn-router.js";
+import type { LeadSessions } from "./lead-sessions.js";
 
 export type TurnKernel = {
   accumulateUsage: HarnessHost["accumulateUsage"];
-  appendBuilderMessage: HarnessHost["appendBuilderMessage"];
-  appendLeadMessage: HarnessHost["appendLeadMessage"];
+  appendBuilderMessage: LeadSessions["appendBuilderMessage"];
+  appendLeadMessage: LeadSessions["appendLeadMessage"];
   ask: HarnessHost["ask"];
   cacheKey: HarnessHost["cacheKey"];
   callModel: ModelCaller["callModel"];
@@ -19,10 +21,11 @@ export type TurnKernel = {
   readonly credentials: HarnessHost["credentials"];
   currentAttachments: HarnessHost["currentAttachments"];
   readonly delegating: HarnessHost["delegating"];
+  effortFor: TurnRouter["effortFor"];
   readonly emit: HarnessHost["emit"];
   emitCall: HarnessHost["emitCall"];
   emitItem: HarnessHost["emitItem"];
-  endBuilderSession: HarnessHost["endBuilderSession"];
+  endBuilderSession: LeadSessions["endBuilderSession"];
   readonly fetchImpl: HarnessHost["fetchImpl"];
   guardTurn: HarnessHost["guardTurn"];
   history: HarnessHost["history"];
@@ -35,6 +38,7 @@ export type TurnKernel = {
   markStarted: HarnessHost["markStarted"];
   mintTurnId: HarnessHost["mintTurnId"];
   readonly models: HarnessHost["models"];
+  notice: HarnessHost["notice"];
   orchestratorProbe: HarnessHost["orchestratorProbe"];
   readonly protected: HarnessHost["protected"];
   pump: HarnessHost["pump"];
