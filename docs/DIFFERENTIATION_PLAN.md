@@ -15,7 +15,7 @@ See [REMEDIATION_PLAN.md](REMEDIATION_PLAN.md) for reliability/parity foundation
 | 3 | **Multi-Model Worktree Arena ("Race & Cherry-Pick")** | Done (3.1–3.2) | Phase 3 | `worktrees.rs`, `SplitPane.tsx`, `ReviewDock.tsx` |
 | 4 | **Blind Cross-Vendor Verification & Done Contracts** | In progress (4.2 done) | Phase 4 | `harness/orchestrator/`, `ReviewDock.tsx` |
 | 5 | **Execution Flight Recorder** | In progress (5.2 done) | Phase 5 | `snapshots.rs`, `SessionStore.fork`, `SplitPane.tsx` |
-| 6 | **Declarative Task Envelopes** | Planned | Phase 6 | `isolation.ts` (Seatbelt), `harness/permission/` |
+| 6 | **Declarative Task Envelopes** | Not building (2026-12-20) | Phase 6 | `isolation.ts` (Seatbelt), `harness/permission/` |
 | 7 | **Personal Eval Flywheel ("Replay Lab" & Correction Ratchet)** | In progress (7.2 done) | Phase 7 | `evals/`, `LeanLoopCard.tsx`, `harness/memory.ts` |
 
 ---
@@ -31,6 +31,7 @@ See [REMEDIATION_PLAN.md](REMEDIATION_PLAN.md) for reliability/parity foundation
 - **2026-12-20:** Completed and verified Phase 5.2 (**Manual-Edit Delta Sync**) in `@glitter/harness` (`edit-delta.ts`; `ToolRunner` notes each successful read or edit, `runTurn` snapshots those files as a turn ends, `beginTurn` reports changes since then as bounded diffs beside the native restore notices; `.git`, protected and read-denied paths excluded), with four tests in `tests/harness-context.test.mjs` (a user edit reported once, the model's own write not reported, a deletion named, a read-denied file never shown, a large change shortened). Full `npm run verify` passed.
 - **2026-12-20:** Completed and verified Phase 4.2 (**Deterministic Done Contracts & Proof-of-Work Receipts**), per the reviewed design in `docs/superpowers/plans/2026-12-20-done-contracts.md`. In `@glitter/harness`: `done-contract.ts`, the per-workspace `setDoneContract`, gating in `runTurn` (two extra rounds on a manual turn, once after review on a Lead-guided one), `doneReceipt` items and `done` outcomes, and the shared normalizer in `settings-policy.ts`, which the CLI also reads. The native `harnessDoneContract` verb resolves the grant (`dto.rs`, `bridge.rs`). In the app: persistence, `applyDoneContracts`, the Settings → Agent card, the receipt card and the **Not done** completion line. Tests: six harness tests (`tests/harness-done.test.mjs`), DTO and dispatch tests, and UI tests for the card, the receipt and the timeline. The browser console-error gate followed the same day through a `browserErrors` host hook. Full `npm run verify` passed.
 - **2026-12-20:** Completed and verified Phase 7.2 (**Correction-to-Rule Ratchet**), per the reviewed design in `docs/superpowers/plans/2026-12-20-correction-ratchet.md`. In the app: `lib/lessons.ts` (drafts from the user's words, rule and extension drafts, the bounded ledger and trend), the `lessons` store slice, offers from `sendLineComments`, `editAndResend` and Orchestrator turns whose stuck loop an automatic consult resolved (from the route's existing `stuck:` codes, with no harness change), `LessonOffer.tsx` (the line and the Save a lesson dialog), one-time Settings drafts for rules and diagnostics, and the Memory page's trend line. Tests: lesson helpers, the offer and dialog, each source, the drafts and the timeline placement. Full `npm run verify` passed.
+- **2026-12-20:** Decided not to build Phase 6.1 (**Per-Turn Blast-Radius Presets**) after its design review; see the item for the reasons. The design is kept for a possible unattended-run variant.
 
 ---
 
@@ -139,7 +140,7 @@ Models frequently self-justify broken changes when reviewing their own reasoning
 
 OS-level Seatbelt enforcement (`isolation.ts`) lets Glitter offer fine-grained, enforceable autonomy envelopes rather than binary Ask vs. Full-Access modes.
 
-- [ ] **6.1 Per-Turn Blast-Radius Presets & Host-Enforced Ceilings**
+- [ ] **6.1 Per-Turn Blast-Radius Presets & Host-Enforced Ceilings** — **not building (decided 2026-12-20).** Per-turn write envelopes overlap approval modes, deny rules, protected paths, worktrees, per-step Undo and the Done contract's changed-files limit; generic presets do not fit real repository layouts; and changing the Seatbelt profile carries real risk with no evidence of need. Revisit for unattended runs (Arena candidates, delegated children, background work), where nobody watches the approval cards. The design and its analysis are kept in `docs/superpowers/plans/2026-12-20-task-envelopes.md`. The spend cap is still enforced only by the app; moving it into the host is a separate, smaller item if wanted.
   - **Scope:**
     - Add composer envelope presets (e.g. *Frontend only*, *Tests only*, *Docs & copy*, *Offline refactor*) defining Seatbelt write-path globs, network mode (`off`, `localhost`, or domain allowlist), max files touched, and a **host-enforced** spend ceiling (moved from client-side UI into `HarnessHost`).
   - **Acceptance:**
