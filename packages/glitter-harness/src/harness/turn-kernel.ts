@@ -13,9 +13,11 @@ export type TurnKernel = {
   cacheKey: HarnessHost["cacheKey"];
   callModel: ModelCaller["callModel"];
   changed: HarnessHost["changed"];
+  readonly checks: HarnessHost["checks"];
   commandContext: HarnessHost["commandContext"];
   readonly commands: HarnessHost["commands"];
   readonly credentials: HarnessHost["credentials"];
+  currentAttachments: HarnessHost["currentAttachments"];
   readonly delegating: HarnessHost["delegating"];
   readonly emit: HarnessHost["emit"];
   emitCall: HarnessHost["emitCall"];
@@ -33,6 +35,7 @@ export type TurnKernel = {
   markStarted: HarnessHost["markStarted"];
   mintTurnId: HarnessHost["mintTurnId"];
   readonly models: HarnessHost["models"];
+  orchestratorProbe: HarnessHost["orchestratorProbe"];
   readonly protected: HarnessHost["protected"];
   pump: HarnessHost["pump"];
   readonly registry: HarnessHost["registry"];
@@ -48,13 +51,16 @@ export type TurnKernel = {
   shellState: HarnessHost["shellState"];
   readonly shellStates: HarnessHost["shellStates"];
   readonly store: HarnessHost["store"];
+  streamAuxiliaryChat: ModelCaller["streamAuxiliaryChat"];
   surface: HarnessHost["surface"];
   systemPrompt: HarnessHost["systemPrompt"];
   toolBase: HarnessHost["toolBase"];
   toolItemId: HarnessHost["toolItemId"];
   track: HarnessHost["track"];
+  readonly tuning: HarnessHost["tuning"];
   updateChecklist: HarnessHost["updateChecklist"];
   userContent: HarnessHost["userContent"];
+  userText: HarnessHost["userText"];
   withRepeat: HarnessHost["withRepeat"];
   workspaceTrusted: HarnessHost["workspaceTrusted"];
 };

@@ -21,7 +21,7 @@ import {
 } from "./context.js";
 import type { Subject } from "./permission/grants.js";
 import { type ApprovalMode, type Verdict } from "./permission/policy.js";
-import { effortTiers, resolveProvider, splitModelId, type ProviderCredentials, type ResolvedProvider } from "./providers.js";
+import { resolveProvider, splitModelId, type ProviderCredentials, type ResolvedProvider } from "./providers.js";
 import type { UserModelEntry } from "./library.js";
 import { ExtensionRegistry, type HookEvents, type HookFailure, type HookName, type TurnContributions } from "./registry.js";
 import { McpManager, addMcpServer as writeMcpServer, mcpExtension, readMcpConfig, readMcpServers, removeMcpServer as eraseMcpServer, setMcpServerDisabled as setMcpServerDisabledInConfig, type McpAuthorization, type McpScope, type McpServerInput } from "./mcp.js";
@@ -31,7 +31,7 @@ import { DELEGATE_READONLY_PROFILE, MAX_DELEGATED_STEPS, delegationExtension } f
 import { ASK_USER_TOOL, EXIT_PLAN_TOOL, planReviewQuestion, questionRequest, type Asked } from "./questions.js";
 import { discoverSkills, expandInvocation, setSkillDisabled as setSkillDisabledMarker, skillIcon, skillsExtension } from "./skills.js";
 import { playbooksExtension } from "./playbooks.js";
-import { CHECKLIST_NUDGES, checklistContinuation, checklistItem, checklistProgress, checklistReminder, isChecklistNote, unfinishedChecklist } from "./checklist.js";
+import { CHECKLIST_NUDGES, checklistContinuation, checklistItem, checklistProgress, checklistReminder, unfinishedChecklist } from "./checklist.js";
 import { SessionStore, type DeletionReceipt, type SessionMeta, type WorkspaceRestore } from "./store.js";
 import { TRANSCRIPT_PAGE_MAX } from "../protocol.js";
 import { EXPORT_LOG_LIMIT, exportSecretValues, renderThreadJson, renderThreadMarkdown } from "./export.js";
@@ -52,16 +52,12 @@ export type { DiagnosticRule, DiagnosticsSettings, OutputStyle, UserHook } from 
 import { modelCapabilities } from "./capabilities.js";
 import { imageRequestProblem } from "./images.js";
 import { ProviderError, isTransientProviderError, isTruncatedStop, requestOutputTokens, truncatedToolResult, type AssistantMessage, type ChatMessage, type ContentPart, type ImagePart, type SystemPrompt, type ToolCall, type ToolSchema } from "./wire.js";
-import { PROBE_VERSION, findProbe, probeNeeded, recordProbe, roleCapabilitiesFromProbes, type ProbeResult, type ProbeRole } from "./orchestrator/probes.js";
-import { parseRouterAssessment } from "./orchestrator/assessment.js";
-import { catalogCapabilities } from "./orchestrator/capabilities.js";
-import { resolveEffortTarget } from "./orchestrator/effort.js";
+import { type ProbeResult } from "./orchestrator/probes.js";
 import { ASK_LEAD_TOOL, LEAD_CONSULT_INSTRUCTIONS, leadConsultPrompt, stuckConsultPrompt } from "./orchestrator/consult.js";
 import { parseContextPack, parsePlan, parseReviewNotes, validateBuildReport, type BuildReport, type ContextPack, type OrchestratorPlan, type ReviewNotes } from "./orchestrator/handoffs.js";
-import { continuationAssessment, createRouteRecord, decideRoute, preRoute } from "./orchestrator/policy.js";
+import { continuationAssessment } from "./orchestrator/policy.js";
 import { approvedPlanFromHistory, pendingPlanFromHistory, planMarkdown } from "./orchestrator/plan-mode.js";
 import { builderInstructions, LEAD_PLAN_INSTRUCTIONS, LEAD_PLAN_READ_INSTRUCTIONS, LEAD_REVIEW_INSTRUCTIONS, leadExecutionNote, leadPlanPrompt, leadPlanReadPrompt, leadPlanRetryPrompt, leadReviewPrompt, repairInstructions } from "./orchestrator/prompts.js";
-import { ROUTER_SYSTEM, routerEnvelope, type RouterRecentTurn } from "./orchestrator/router.js";
 import { SCOUT_INSTRUCTIONS, scoutPackSummary, scoutPrompt, scoutRetryPrompt } from "./orchestrator/scout.js";
 import { normalizeOrchestratorSettings } from "./orchestrator/settings.js";
 import { contentKey, createStuckState, observeStuck, planChecksSignal, rearmStuck, stepLimitSignal, type StuckObservation, type StuckSignal } from "./orchestrator/stuck.js";
@@ -71,7 +67,6 @@ import { resolveOrchestratorTuning } from "./orchestrator/tuning.js";
 import { leanLoopPrompt } from "./leanLoop.js";
 import type {
   EffortTarget,
-  OrchestratorCapability,
   OrchestratorModel,
   OrchestratorRole,
   OrchestratorSettings,
@@ -82,7 +77,6 @@ import type {
   RouteRecord,
   RouteStageRecord,
   RouterAssessment,
-  RouterFailure,
 } from "./orchestrator/types.js";
 import {
   type Emit,
@@ -96,23 +90,18 @@ import {
   lineDelta,
   MAX_REPORT_DIFF_CHARS,
   linePatch,
-  ROUTE_PROBE_TIMEOUT_MS,
-  ROUTER_TIMEOUT_MS,
   MAX_LEAD_SESSION_MESSAGES,
   MAX_LEAD_SESSION_CHARS,
   messageWeight,
-  ORCHESTRATOR_ROLE_NAME,
   type ApprovalOutcome,
   type Approval,
   type TurnRequest,
   type SkillInvocation,
   type OpenTask,
   type TurnRoute,
-  type ExecutionStage,
   type StageRoute,
   type BuildObservations,
   type HandoffItemKind,
-  type RouteResolution,
   type Live,
   isDeferredMcpTool,
   activateTools,
@@ -122,6 +111,7 @@ import {
   SESSION_MODEL_NOTICE_LIMIT,
 } from "./host-shared.js";
 import type { TurnKernel } from "./turn-kernel.js";
+import { TurnRouter } from "./turn-router.js";
 import { ToolRunner } from "./tool-runner.js";
 import { ModelCaller } from "./model-caller.js";
 import { ContextEngine } from "./context-engine.js";
@@ -190,6 +180,7 @@ export class HarnessHost {
   private readonly emit: Emit;
   /** Shared host services for the turn-engine collaborators. */
   private readonly kernel: TurnKernel;
+  private readonly routing: TurnRouter;
   private readonly tools: ToolRunner;
   private readonly modelCalls: ModelCaller;
   private readonly context: ContextEngine;
@@ -204,6 +195,7 @@ export class HarnessHost {
   constructor(emit: Emit, private readonly store = new SessionStore(), private readonly fetchImpl: typeof fetch = fetch, private limits: HostLimits = {}, private readonly authorization: (sessionId: string, workspaceRoot?: string) => McpAuthorization | undefined = () => undefined) {
     this.emit = emit;
     this.kernel = this.buildKernel();
+    this.routing = new TurnRouter(this.kernel);
     this.tools = new ToolRunner(this.kernel);
     this.modelCalls = new ModelCaller(this.kernel);
     this.context = new ContextEngine(this.kernel);
@@ -1694,272 +1686,6 @@ export class HarnessHost {
     return this.historyView(live, provider).messages;
   }
 
-  /**
-   * Decide a turn's shape before its first model call: an open task keeps its
-   * shape, and an open prompt goes to the Router. Roles are checked lazily
-   * because the policy treats an unchecked role as unsupported.
-   */
-  private async resolveTurnRoute(live: Live, prompt: string, openTask: OpenTask | undefined, signal: AbortSignal, forcedShape?: OrchestratorShape): Promise<RouteResolution | undefined> {
-    const settings = live.meta.orchestrator;
-    if (!settings || live.meta.delegation) return undefined;
-    const routeId = `r-${randomUUID()}`;
-    const attachments = this.currentAttachments(live);
-    const requiredCapabilities: OrchestratorCapability[] = attachments.some((attachment) => attachment.mediaType.startsWith("image/")) ? ["vision"] : [];
-    const routed = preRoute({ prompt, ...(openTask ? { openTask } : {}), ...(forcedShape ? { forcedShape } : {}), attachments });
-    const checked = await this.ensureRoleProbes(settings, signal);
-    if (checked && !live.muted) {
-      this.emit("agentNotice", { sessionId: live.meta.sessionId, level: "info", message: "Checked the Orchestrator role models; later turns reuse the result until you change a model." });
-    }
-    let assessment: RouterAssessment | undefined = routed.decided ? routed.assessment : undefined;
-    let failure: RouterFailure | undefined;
-    let routerStage: RouteStageRecord | undefined;
-    if (!routed.decided) {
-      const router = settings.roles.router;
-      const effort = await this.effortFor(router.modelId, "low");
-      try {
-        const result = await this.runRouterCall(live, routeId, router, effort, prompt, openTask, attachments, signal);
-        routerStage = { providerId: router.providerId, modelId: router.modelId, stage: "router", ...(result.effort ? { effectiveEffort: result.effort } : {}) };
-        const parsed = parseRouterAssessment(result.text);
-        if (parsed.ok) assessment = parsed.value;
-        else failure = "invalid-json";
-      } catch (error) {
-        if (signal.aborted) throw error;
-        failure = "unavailable";
-        routerStage = { providerId: router.providerId, modelId: router.modelId, stage: "router" };
-      }
-    }
-    const decision = decideRoute({
-      goal: settings.goal,
-      roleCapabilities: roleCapabilitiesFromProbes({
-        roles: { lead: settings.roles.lead, builder: settings.roles.builder, small: settings.roles.small },
-        store: this.checks.probes,
-        catalog: await this.roleCatalogCapabilities(settings),
-      }),
-      tuning: this.tuning,
-      ...(requiredCapabilities.length ? { requiredCapabilities } : {}),
-      ...(routed.decided ? { preRoute: routed } : assessment ? { assessment } : { routerFailure: failure ?? "unavailable" }),
-    });
-    const record = createRouteRecord({ routeId, goal: settings.goal, decision, roles: settings.roles });
-    if (routerStage) record.stages.push(routerStage);
-    if (!decision.canStart) return { record, decision, ...(assessment ? { assessment } : {}), blocked: this.routeBlockedMessage(settings, decision) };
-    const builder = settings.roles.builder;
-    if (decision.shape === "lead-guided") {
-      // The staged pipeline records its own stages as they run. The early route
-      // event still names the model that will do the building.
-      record.executedShape = "lead-guided";
-      return {
-        record,
-        decision,
-        ...(assessment ? { assessment } : {}),
-        route: {
-          record,
-          role: "builder",
-          stage: "builder",
-          modelId: builder.modelId,
-          providerId: builder.providerId,
-          ...(decision.efforts.builder ? { effort: await this.effortFor(builder.modelId, decision.efforts.builder) } : {}),
-        },
-      };
-    }
-    const execution = await this.executionStage(decision, settings);
-    record.executedShape = execution.executedShape;
-    record.stages.push({ providerId: execution.model.providerId, modelId: execution.model.modelId, stage: execution.stage, ...(execution.effort ? { effectiveEffort: execution.effort } : {}) });
-    return {
-      record,
-      decision,
-      ...(assessment ? { assessment } : {}),
-      route: { record, ...(assessment ? { assessment } : {}), role: execution.role, stage: execution.stage, modelId: execution.model.modelId, providerId: execution.model.providerId, ...(execution.effort ? { effort: execution.effort } : {}) },
-    };
-  }
-
-  /** Run the missing role checks once. A check that cannot run is recorded as failed, not retried every turn. */
-  private async ensureRoleProbes(settings: OrchestratorSettings, signal: AbortSignal): Promise<boolean> {
-    const targets: Array<{ role: ProbeRole; providerId: string; modelId: string }> = [
-      { role: "lead", ...settings.roles.lead },
-      { role: "builder", ...settings.roles.builder },
-    ];
-    const small = settings.roles.small;
-    // Small-task shares the Builder's check only when it is the same model.
-    if (small.providerId !== settings.roles.builder.providerId || small.modelId !== settings.roles.builder.modelId) targets.push({ role: "small", ...small });
-    const missing = targets.filter((target) => probeNeeded(this.checks.probes, target));
-    if (!missing.length) return false;
-    await Promise.all(missing.map(async (target) => {
-      try {
-        await this.orchestratorProbe({ role: target.role, providerId: target.providerId, modelId: target.modelId, timeoutMs: ROUTE_PROBE_TIMEOUT_MS, signal });
-      } catch (error) {
-        if (signal.aborted) return;
-        this.checks.probes = recordProbe(this.checks.probes, {
-          ...target,
-          probeVersion: PROBE_VERSION,
-          status: "failed",
-          detail: (error instanceof Error ? error.message : "Probe execution failed.").slice(0, 500),
-          capabilities: [],
-          checkedAt: Date.now(),
-        });
-      }
-    }));
-    return true;
-  }
-
-  /** Catalog capabilities are added only to roles that already passed their check. */
-  private async roleCatalogCapabilities(settings: OrchestratorSettings): Promise<Partial<Record<OrchestratorRole, OrchestratorCapability[]>>> {
-    const forModel = async (modelId: string) => {
-      const { providerId, model } = splitModelId(modelId);
-      const listed = await this.models.listedFor(modelId);
-      return catalogCapabilities({ modelId, contextLimit: this.models.windowFor(providerId, model, listed?.contextLimit) });
-    };
-    return { lead: await forModel(settings.roles.lead.modelId), builder: await forModel(settings.roles.builder.modelId), small: await forModel(settings.roles.small.modelId) };
-  }
-
-  /** The single-stage shapes: one model runs the turn. Lead-guided is staged. */
-  private async executionStage(decision: RoutePolicyDecision, settings: OrchestratorSettings): Promise<ExecutionStage> {
-    if (decision.shape === "direct-small") {
-      return { role: "small", stage: "small", model: settings.roles.small, executedShape: "direct-small", effort: await this.effortFor(settings.roles.small.modelId, decision.efforts.small ?? "highest") };
-    }
-    if (decision.shape === "direct-builder") {
-      return { role: "builder", stage: "builder", model: settings.roles.builder, executedShape: "direct-builder", effort: await this.effortFor(settings.roles.builder.modelId, decision.efforts.builder ?? "highest") };
-    }
-    return {
-      role: "lead",
-      stage: "lead",
-      model: settings.roles.lead,
-      executedShape: "lead-only",
-      effort: await this.effortFor(settings.roles.lead.modelId, decision.efforts.lead ?? "highest"),
-    };
-  }
-
-  /** The nearest supported concrete tier for this model, or none when it exposes no effort choice. */
-  private async effortFor(modelId: string, target: EffortTarget): Promise<string | undefined> {
-    const { providerId, model } = splitModelId(modelId);
-    const provider = resolveProvider(providerId, this.credentials);
-    if (!provider) return undefined;
-    const listed = await this.models.listedFor(modelId);
-    return resolveEffortTarget(target, effortTiers(provider.id, model, provider.wire, listed?.listedReasoning, listed?.reasoningEfforts));
-  }
-
-  private routeBlockedMessage(settings: OrchestratorSettings, decision: RoutePolicyDecision): string {
-    const issues = decision.capabilityIssues.map(({ role, capability }) => {
-      const model = settings.roles[role];
-      const probe = findProbe(this.checks.probes, { role, ...model });
-      const reason = probe?.status === "failed" ? ` — ${probe.detail.slice(0, 200)}` : "";
-      return `${ORCHESTRATOR_ROLE_NAME[role]} (${model.modelId}) cannot cover ${capability}${reason}.`;
-    });
-    return `Orchestrator cannot start this turn. ${[...new Set(issues)].join(" ")} Open Settings → Models → Orchestrator to check the role models.`;
-  }
-
-  /** One tool-less classification call. It never enters the transcript or the model history. */
-  private async runRouterCall(live: Live, routeId: string, router: OrchestratorModel, effort: string | undefined, prompt: string, openTask: OpenTask | undefined, attachments: readonly { name: string; mediaType?: string }[], signal: AbortSignal): Promise<{ text: string; effort?: string }> {
-    const { providerId } = splitModelId(router.modelId);
-    const provider = resolveProvider(providerId, this.credentials);
-    if (!provider) throw missingProvider(providerId, "Add it in Settings → Models.");
-    const controller = new AbortController();
-    const forwardAbort = () => controller.abort();
-    if (signal.aborted) controller.abort();
-    else signal.addEventListener("abort", forwardAbort, { once: true });
-    const timer = setTimeout(() => controller.abort(), ROUTER_TIMEOUT_MS);
-    timer.unref?.();
-    const spent = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
-    const at = Date.now();
-    let text = "";
-    let reported = false;
-    try {
-      const envelope = routerEnvelope({
-        prompt,
-        mode: live.meta.mode,
-        ...(attachments.length ? { attachmentNames: attachments } : {}),
-        recent: this.recentTurns(live, prompt),
-        ...(openTask ? { openTask: openTask.shape } : {}),
-      });
-      const listed = await this.models.listedFor(router.modelId);
-      for await (const event of this.modelCalls.streamAuxiliaryChat({
-        provider,
-        modelId: router.modelId,
-        system: { stable: ROUTER_SYSTEM, volatile: "" },
-        messages: [{ role: "user", content: [{ type: "text", text: envelope }] }],
-        tools: [],
-        effort,
-        listedReasoning: listed?.listedReasoning,
-        listedEfforts: listed?.reasoningEfforts,
-        listedImages: listed?.listedImages,
-        listedOutput: listed?.listedOutput,
-        signal: controller.signal,
-        timeouts: { idleMs: this.limits.idleMs, firstEventMs: this.limits.firstEventMs, headersMs: this.limits.headersMs },
-        fetchImpl: this.fetchImpl,
-      })) {
-        if (event.type === "text") text += event.delta;
-        else if (event.type === "usage") {
-          if (event.inputTokens != null) spent.input = event.inputTokens;
-          if (event.outputTokens != null) spent.output = event.outputTokens;
-          if (event.cacheReadTokens != null) spent.cacheRead = event.cacheReadTokens;
-          if (event.cacheWriteTokens != null) spent.cacheWrite = event.cacheWriteTokens;
-        } else if (event.type === "done") {
-          this.accumulateUsage(live, spent);
-          this.emitCall(this.surface(live), {
-            callId: randomUUID(),
-            routeId,
-            role: "router",
-            stage: "router",
-            at,
-            providerId: provider.id,
-            modelId: router.modelId,
-            ...(effort ? { effort } : {}),
-            inputTokens: spent.input + spent.cacheRead + spent.cacheWrite,
-            cachedTokens: spent.cacheRead + spent.cacheWrite,
-            cacheReadTokens: spent.cacheRead,
-            cacheWriteTokens: spent.cacheWrite,
-            outputTokens: spent.output,
-            ...(event.stopReason ? { stopReason: event.stopReason } : {}),
-            durationMs: Date.now() - at,
-            toolCalls: 0,
-          });
-          reported = true;
-          if (isTruncatedStop(event.stopReason)) throw new Error("The routing response was cut off by a provider limit.");
-          return { text, ...(effort ? { effort } : {}) };
-        }
-      }
-      // streamChat throws when a stream closes without its end marker.
-      return { text, ...(effort ? { effort } : {}) };
-    } catch (error) {
-      // A failed stream may already have reported billable usage. A completed
-      // but truncated response was accounted for above, so do not count it twice.
-      if (!reported && (spent.input || spent.output || spent.cacheRead || spent.cacheWrite)) {
-        this.accumulateUsage(live, spent);
-        this.emitCall(this.surface(live), {
-          callId: randomUUID(), routeId, role: "router", stage: "router", at,
-          providerId: provider.id, modelId: router.modelId,
-          ...(effort ? { effort } : {}),
-          inputTokens: spent.input + spent.cacheRead + spent.cacheWrite,
-          cachedTokens: spent.cacheRead + spent.cacheWrite,
-          cacheReadTokens: spent.cacheRead, cacheWriteTokens: spent.cacheWrite,
-          outputTokens: spent.output, stopReason: "error", durationMs: Date.now() - at, toolCalls: 0,
-        });
-      }
-      throw error;
-    } finally {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", forwardAbort);
-    }
-  }
-
-  /** The tail of the conversation, with the prompt this turn is routing excluded. */
-  private recentTurns(live: Live, prompt: string): RouterRecentTurn[] {
-    const messages = [...live.messages];
-    const last = messages.at(-1);
-    if (last?.role === "user" && this.userText(last) === prompt.trim()) messages.pop();
-    const recent: RouterRecentTurn[] = [];
-    for (let index = messages.length - 1; index >= 0 && recent.length < 4; index -= 1) {
-      const message = messages[index];
-      if (message.role === "user") {
-        const text = this.userText(message);
-        if (text && !isChecklistNote(text)) recent.unshift({ role: "user", text });
-      } else if (message.role === "assistant") {
-        const text = message.text.trim();
-        if (text) recent.unshift({ role: "assistant", text });
-      }
-    }
-    return recent;
-  }
-
   private userText(message: Extract<ChatMessage, { role: "user" }>): string {
     return message.content.map((part) => part.type === "text" ? part.text : "").join("\n").trim();
   }
@@ -2154,7 +1880,7 @@ export class HarnessHost {
       const offered = () => contributions.schemas.filter((schema) => !contributions.tools.get(schema.name)?.deferred || active.has(schema.name));
       // Routing is decided once, before any role model runs. Its model and stage
       // stay fixed for the turn, including every tool step.
-      const routed = await this.resolveTurnRoute(live, options.prompt ?? "", options.openTask, controller.signal, options.forcedShape);
+      const routed = await this.routing.resolveTurnRoute(live, options.prompt ?? "", options.openTask, controller.signal, options.forcedShape);
       if (routed) {
         routeRecord = routed.record;
         routeAssessment = routed.assessment;
@@ -2559,7 +2285,7 @@ export class HarnessHost {
     await stageHistory.push({ role: "user", content: [{ type: "text", text: input.brief }, ...(input.images ?? [])] });
     const readSchemas = () => input.turn.schemas.filter((schema) => READ_ONLY_TOOL_NAMES.has(schema.name));
     if (!readSchemas().length) throw new Error("No read tools are available in this workspace.");
-    const effort = await this.effortFor(input.model.modelId, input.effort);
+    const effort = await this.routing.effortFor(input.model.modelId, input.effort);
     const row: RouteStageRecord = { providerId: input.model.providerId, modelId: input.model.modelId, stage: input.stage, ...(effort ? { effectiveEffort: effort } : {}) };
     input.record.stages.push(row);
     const route: StageRoute = { routeId: input.routeId, record: row, role: input.role, stage: input.stage, model: input.model, ...(effort ? { effort } : {}) };
@@ -2636,7 +2362,7 @@ export class HarnessHost {
       questionTarget?: "builder";
     }) => {
       if (remaining <= 0) throw new Error(`${HARNESS_NAME} reached this turn's step limit before the next stage could start.`);
-      const effort = await this.effortFor(options.model.modelId, options.effort);
+      const effort = await this.routing.effortFor(options.model.modelId, options.effort);
       const row: RouteStageRecord = { providerId: options.model.providerId, modelId: options.model.modelId, stage: options.stage, ...(effort ? { effectiveEffort: effort } : {}) };
       record.stages.push(row);
       const route: StageRoute = { routeId: input.routeId, record: row, role: options.role, stage: options.stage, model: options.model, ...(effort ? { effort } : {}) };
@@ -3151,7 +2877,7 @@ export class HarnessHost {
     const { providerId, model } = splitModelId(modelId);
     const provider = resolveProvider(providerId, this.credentials);
     if (!provider) throw missingProvider(providerId, "Add it in Settings → Models, or pick another model.");
-    const effort = await this.effortFor(modelId, input.effort);
+    const effort = await this.routing.effortFor(modelId, input.effort);
     const row: RouteStageRecord = { providerId, modelId, stage: input.stage, ...(effort ? { effectiveEffort: effort } : {}) };
     input.record.stages.push(row);
     const listed = await this.models.listedFor(modelId);
@@ -3511,6 +3237,7 @@ export class HarnessHost {
 
 
 
+
   /** The services the turn-engine collaborators share (turn-kernel.ts). */
   private buildKernel(): TurnKernel {
     // eslint-disable-next-line @typescript-eslint/no-this-alias -- getters below read the live field
@@ -3523,9 +3250,11 @@ export class HarnessHost {
       cacheKey: (...args) => this.cacheKey(...args),
       callModel: (...args) => this.modelCalls.callModel(...args),
       changed: (...args) => this.changed(...args),
+      get checks() { return host.checks; },
       commandContext: (...args) => this.commandContext(...args),
       get commands() { return host.commands; },
       get credentials() { return host.credentials; },
+      currentAttachments: (...args) => this.currentAttachments(...args),
       get delegating() { return host.delegating; },
       get emit() { return host.emit; },
       emitCall: (...args) => this.emitCall(...args),
@@ -3543,6 +3272,7 @@ export class HarnessHost {
       markStarted: (...args) => this.markStarted(...args),
       mintTurnId: (...args) => this.mintTurnId(...args),
       get models() { return host.models; },
+      orchestratorProbe: (...args) => this.orchestratorProbe(...args),
       get protected() { return host.protected; },
       pump: (...args) => this.pump(...args),
       get registry() { return host.registry; },
@@ -3558,13 +3288,16 @@ export class HarnessHost {
       shellState: (...args) => this.shellState(...args),
       get shellStates() { return host.shellStates; },
       get store() { return host.store; },
+      streamAuxiliaryChat: (...args) => this.modelCalls.streamAuxiliaryChat(...args),
       surface: (...args) => this.surface(...args),
       systemPrompt: (...args) => this.systemPrompt(...args),
       toolBase: (...args) => this.toolBase(...args),
       toolItemId: (...args) => this.toolItemId(...args),
       track: (...args) => this.track(...args),
+      get tuning() { return host.tuning; },
       updateChecklist: (...args) => this.updateChecklist(...args),
       userContent: (...args) => this.userContent(...args),
+      userText: (...args) => this.userText(...args),
       withRepeat: (...args) => this.withRepeat(...args),
       workspaceTrusted: (...args) => this.workspaceTrusted(...args),
     };
