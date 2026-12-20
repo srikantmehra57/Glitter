@@ -114,7 +114,7 @@ const orchestratorRoles = {
   router: { modelId: 'anthropic/claude-haiku-9', providerId: 'anthropic' },
 };
 function seedProbes(instance) {
-  instance.probes = { version: 1, results: [passedProbe('lead', 'anthropic/claude-sonnet-9'), passedProbe('builder', 'anthropic/claude-haiku-9', ['tools'])] };
+  instance.checks.probes = { version: 1, results: [passedProbe('lead', 'anthropic/claude-sonnet-9'), passedProbe('builder', 'anthropic/claude-haiku-9', ['tools'])] };
 }
 
 /** A Router reply that routes a plain question to the Small-task role. */
@@ -2841,7 +2841,7 @@ test('a staged Lead plan sees the request image while the Builder works from the
     () => textReply('Built from the plan.'),
   ]);
   const { instance, events } = host(fetchImpl, new SessionStore(await seededStore()));
-  instance.probes = {
+  instance.checks.probes = {
     version: 1,
     results: [
       passedProbe('lead', 'anthropic/claude-sonnet-9', ['vision', 'tools']),
@@ -2878,7 +2878,7 @@ test('the Lead read-and-plan stage sees the request image', async () => {
     () => textReply('Built after the Lead read.'),
   ]);
   const { instance, events } = host(fetchImpl, new SessionStore(await seededStore()), { tuning: { leadReads: { balanced: { calls: 3, chars: 20_000 } } } });
-  instance.probes = {
+  instance.checks.probes = {
     version: 1,
     results: [
       passedProbe('lead', 'anthropic/claude-sonnet-9', ['vision', 'tools']),
@@ -2911,7 +2911,7 @@ test('a large request image does not consume the Lead read budget', async () => 
     () => textReply('Built after the Lead read.'),
   ]);
   const { instance, events } = host(fetchImpl, new SessionStore(await seededStore()), { tuning: { leadReads: { balanced: { calls: 3, chars: 20_000 } } } });
-  instance.probes = {
+  instance.checks.probes = {
     version: 1,
     results: [
       passedProbe('lead', 'anthropic/claude-sonnet-9', ['vision', 'tools']),
@@ -2936,7 +2936,7 @@ test('the Lead review keeps the request image in its session', async () => {
     () => textReply(JSON.stringify(reviewPass)),
   ]);
   const { instance, events } = host(fetchImpl, new SessionStore(await seededStore()));
-  instance.probes = {
+  instance.checks.probes = {
     version: 1,
     results: [
       passedProbe('lead', 'anthropic/claude-sonnet-9', ['vision', 'tools']),
@@ -2977,7 +2977,7 @@ test('an image turn stops when the selected Lead cannot see it', async () => {
   const { calls, fetchImpl } = anthropicStub([() => textReply(JSON.stringify(visionAssessment))]);
   const { instance, events } = host(fetchImpl, new SessionStore(await seededStore()));
   instance.setCredentials({ anthropic: { key: 'sk-ant-test-key' }, deepseek: { key: 'sk-deepseek-test-key' } });
-  instance.probes = {
+  instance.checks.probes = {
     version: 1,
     results: [
       { ...passedProbe('lead', 'deepseek/lead', ['tools']), providerId: 'deepseek' },
@@ -3071,7 +3071,7 @@ test('a forced shape a floor raises records both shapes and who ran it', async (
     () => textReply(JSON.stringify(reviewPass)),
   ]);
   const { instance, events } = host(fetchImpl, new SessionStore(await seededStore()));
-  instance.probes = { version: 1, results: [passedProbe('lead', 'anthropic/claude-sonnet-9', ['tools']), passedProbe('builder', 'anthropic/claude-haiku-9', ['tools'])] };
+  instance.checks.probes = { version: 1, results: [passedProbe('lead', 'anthropic/claude-sonnet-9', ['tools']), passedProbe('builder', 'anthropic/claude-haiku-9', ['tools'])] };
   const { sessionId } = await instance.startSession({ workspaceRoot: root, orchestrator: { goal: 'balanced', models: orchestratorRoles } });
   await instance.sendTurn({ sessionId, text: 'drop the users table', forcedShape: 'direct-small' });
   await until(events, ({ event }) => event === 'turnCompleted');
@@ -7859,7 +7859,7 @@ test('changing the Lead model resets its session but keeps the neutral thread', 
       models: { ...orchestratorRoles, lead: { modelId: 'anthropic/claude-haiku-9', providerId: 'anthropic' } },
     },
   });
-  instance.probes = { version: 1, results: [passedProbe('lead', 'anthropic/claude-haiku-9'), passedProbe('builder', 'anthropic/claude-haiku-9', ['tools'])] };
+  instance.checks.probes = { version: 1, results: [passedProbe('lead', 'anthropic/claude-haiku-9'), passedProbe('builder', 'anthropic/claude-haiku-9', ['tools'])] };
   await instance.sendTurn({ sessionId, text: 'start the next task', forcedShape: 'lead-guided' });
   await settled(events, 2);
   assert.equal(calls.length, 4);
@@ -9910,11 +9910,11 @@ test('D5.1: read-probe and learned-window caches stay bounded', async () => {
   assert.equal(instance.models.learnedWindows.get('custom/model-299'), 4395);
   assert.equal(instance.models.learnedWindows.has('custom/model-0'), false);
   for (let index = 0; index < 300; index += 1) {
-    instance.rememberReadProbe(`anthropic/model-${index}`, Promise.resolve({ ok: true, detail: 'ok' }));
+    instance.checks.rememberReadProbe(`anthropic/model-${index}`, Promise.resolve({ ok: true, detail: 'ok' }));
   }
-  assert.ok(instance.readProbes.size <= 256, `read probes bounded: ${instance.readProbes.size} <= 256`);
-  assert.ok(instance.readProbes.has('anthropic/model-299'));
-  assert.ok(!instance.readProbes.has('anthropic/model-0'));
+  assert.ok(instance.checks.readProbes.size <= 256, `read probes bounded: ${instance.checks.readProbes.size} <= 256`);
+  assert.ok(instance.checks.readProbes.has('anthropic/model-299'));
+  assert.ok(!instance.checks.readProbes.has('anthropic/model-0'));
   await instance.stop();
 });
 
