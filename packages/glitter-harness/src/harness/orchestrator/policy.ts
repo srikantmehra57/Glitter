@@ -1,5 +1,6 @@
 import type {
   EffortTarget,
+  OrchestratorCapability,
   OrchestratorGoal,
   OrchestratorRoleCapabilities,
   OrchestratorRoleSnapshot,
@@ -119,6 +120,12 @@ export type RoutePolicyInput = {
   riskFloor?: RouterAssessment["risk"];
   /** Suppresses optional reviews; the high-risk floor still requires review. */
   reviewAllowed?: boolean;
+  /**
+   * The Blind reviewer, when the session has one: whether it passed its audit
+   * probe, its probe-backed capabilities, and whether its family provably
+   * differs from the Builder's. It then takes every Lead-guided review.
+   */
+  auditor?: { probed: boolean; capabilities: readonly OrchestratorCapability[]; crossFamily: boolean };
   previousAttemptFailed?: boolean;
   previousShape?: OrchestratorShape;
   /** Internal tuning, resolved by the host; defaults match the Phase 2 policy. */
@@ -227,6 +234,19 @@ export function decideRoute(input: RoutePolicyInput): RoutePolicyDecision {
     && (input.goal === "output" || (input.goal === "balanced" && tuning.reviewAllComplex && assessment.difficulty === "complex"));
   const leadReview = hasLead && (highRisk || (optionalReview && input.reviewAllowed !== false));
   if (optionalReview && input.reviewAllowed === false && !highRisk) reasons.push("review:user-disabled");
+  // The Blind reviewer replaces the Lead's review where the staged pipeline
+  // runs one. It must be able to serve the turn, or the turn does not start:
+  // falling back to the Lead reviewing its own plan would drop the guarantee.
+  const audit = Boolean(input.auditor) && shape === "lead-guided" && leadReview;
+  if (audit && input.auditor) {
+    const auditor = input.auditor;
+    if (!auditor.probed) capabilityIssues.push({ role: "auditor", capability: "audit" });
+    if (!auditor.crossFamily) capabilityIssues.push({ role: "auditor", capability: "family" });
+    if (auditor.probed) {
+      for (const capability of required) if (capability !== "tools" && !auditor.capabilities.includes(capability)) capabilityIssues.push({ role: "auditor", capability });
+    }
+    reasons.push("review:blind");
+  }
   const consultBudget = shape === "lead-guided" ? tuning.consultBudgets[input.goal] : 0;
   // Scouting is an internal experiment for Cost/Balanced Lead-guided work. It
   // never blocks the turn: a Small-task model without tools simply skips it.
@@ -252,6 +272,7 @@ export function decideRoute(input: RoutePolicyInput): RoutePolicyDecision {
     capabilityIssues,
     leadPlan,
     leadReview,
+    audit,
     leadDiagnosis,
     scout,
     consultBudget,
@@ -305,11 +326,13 @@ export function createRouteRecord(input: {
       builder: { ...input.roles.builder },
       small: { ...input.roles.small },
       ...(input.roles.router ? { router: { ...input.roles.router } } : {}),
+      ...(input.roles.auditor ? { auditor: { ...input.roles.auditor } } : {}),
     },
     stages: [],
     consultBudget: input.decision.consultBudget,
     consultCount: 0,
     reviewCount: 0,
+    ...(input.decision.audit ? { audits: [] } : {}),
     fallbacks: [
       ...(input.decision.routerFallback ? [`router:${input.decision.routerFallback}`] : []),
       ...input.decision.capabilityIssues.map((issue) => `capability:${issue.role}:${issue.capability}`),

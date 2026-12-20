@@ -235,7 +235,17 @@ export type BuildObservations = {
   checks: BuildReport["checks"];
   /** Bounded hunks for the review; never shown as a tool item. */
   patches: string[];
+  /**
+   * Every command the Builder ran, with its exit code and the tail of the
+   * output it saw, for the Blind reviewer's evidence. Bounded per entry and in
+   * count.
+   */
+  commands: Array<{ command: string; exitCode: number; output: string }>;
 };
+
+/** The most output kept per command for the Blind reviewer, and the most commands kept. */
+export const AUDIT_OUTPUT_TAIL_CHARS = 2_000;
+export const AUDIT_MAX_COMMANDS = 40;
 
 /** Durable, user-visible handoff documents in the turn's trajectory. */
 export type HandoffItemKind = "orchestratorPlan" | "orchestratorContextPack" | "orchestratorBuildReport" | "orchestratorReview" | "orchestratorConsult";

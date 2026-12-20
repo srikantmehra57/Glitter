@@ -1,14 +1,15 @@
 import { splitModelId } from "../providers.js";
+import { MODEL_FAMILY_LABEL, modelFamily } from "./families.js";
 import type { OrchestratorGoal, OrchestratorModel, OrchestratorRole, OrchestratorSettings } from "./types.js";
 
 export type OrchestratorSettingsValidation = { ok: true; value: OrchestratorSettings } | { ok: false; errors: string[] };
 
 const GOALS: readonly OrchestratorGoal[] = ["cost", "balanced", "output"];
 const ROLES: readonly OrchestratorRole[] = ["lead", "builder", "small"];
-const ALL_ROLES = [...ROLES, "router"] as const;
+const ALL_ROLES = [...ROLES, "router", "auditor"] as const;
 const MAX_MODEL_ID = 256;
 const MAX_PROVIDER_ID = 256;
-const LABEL: Record<(typeof ALL_ROLES)[number], string> = { lead: "Lead", builder: "Builder", small: "Small-task", router: "Router" };
+const LABEL: Record<(typeof ALL_ROLES)[number], string> = { lead: "Lead", builder: "Builder", small: "Small-task", router: "Router", auditor: "Blind reviewer" };
 
 type Record_ = Record<string, unknown>;
 const isRecord = (value: unknown): value is Record_ => Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -44,7 +45,8 @@ function model(value: unknown, role: keyof typeof LABEL, errors: string[]): Orch
  * Read the Renderer's Orchestrator block, resolving the plan's role fallbacks
  * (Small-task follows Builder, Router follows Small-task). Unlike stored
  * settings, a missing Lead or Builder is an error: a session must not start
- * with a role the user never assigned.
+ * with a role the user never assigned. A Blind reviewer is optional, but must
+ * come from a known model family other than the Builder's.
  */
 export function normalizeOrchestratorSettings(input: unknown): OrchestratorSettingsValidation {
   const errors: string[] = [];
@@ -70,6 +72,8 @@ export function normalizeOrchestratorSettings(input: unknown): OrchestratorSetti
 
   const small = input.models.small === undefined ? undefined : model(input.models.small, "small", errors);
   const router = input.models.router === undefined ? undefined : model(input.models.router, "router", errors);
+  const auditor = input.models.auditor === undefined ? undefined : model(input.models.auditor, "auditor", errors);
+  if (auditor && builder) errors.push(...auditorFamilyErrors(auditor, builder));
   if (!lead || !builder || errors.length) return { ok: false, errors };
 
   const resolvedSmall = small ?? builder;
@@ -77,7 +81,21 @@ export function normalizeOrchestratorSettings(input: unknown): OrchestratorSetti
     ok: true,
     value: {
       goal,
-      roles: { lead, builder, small: resolvedSmall, router: router ?? resolvedSmall },
+      roles: { lead, builder, small: resolvedSmall, router: router ?? resolvedSmall, ...(auditor ? { auditor } : {}) },
     },
   };
+}
+
+/**
+ * Why a Blind reviewer cannot audit this Builder: its family is unknown, or it
+ * is the Builder's. Empty when the two are provably different families. The
+ * app shows the same words beside its picker.
+ */
+export function auditorFamilyErrors(auditor: OrchestratorModel, builder: OrchestratorModel): string[] {
+  const family = modelFamily(auditor.modelId);
+  if (!family) return [`Blind reviewer ${auditor.modelId} is from a model family Glitter cannot identify, so it cannot show that it differs from the Builder.`];
+  const builderFamily = modelFamily(builder.modelId);
+  if (!builderFamily) return [`Builder ${builder.modelId} is from a model family Glitter cannot identify, so a Blind reviewer cannot show that it differs.`];
+  if (family === builderFamily) return [`The Blind reviewer (${auditor.modelId}) must come from a different model family than the Builder (${builder.modelId}); both are ${MODEL_FAMILY_LABEL[family]}.`];
+  return [];
 }

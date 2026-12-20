@@ -13,6 +13,8 @@ import type {
 } from "./orchestrator/types.js";
 
 import {
+  AUDIT_MAX_COMMANDS,
+  AUDIT_OUTPUT_TAIL_CHARS,
   lineDelta,
   MAX_REPORT_DIFF_CHARS,
   linePatch,
@@ -207,6 +209,9 @@ export class LeadSessions {
       if (patch) collect.patches.push(patch);
     }
     if (observation.command && observation.exitCode !== undefined) {
+      const output = result.output.length > AUDIT_OUTPUT_TAIL_CHARS ? `… ${result.output.slice(-AUDIT_OUTPUT_TAIL_CHARS)}` : result.output;
+      collect.commands.push({ command: observation.command.slice(0, 500), exitCode: observation.exitCode, output });
+      if (collect.commands.length > AUDIT_MAX_COMMANDS) collect.commands.shift();
       collect.checks.push({
         command: observation.command.slice(0, 500),
         status: observation.exitCode === 0 ? "passed" : "failed",

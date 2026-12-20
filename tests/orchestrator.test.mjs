@@ -12,15 +12,16 @@ const outfile = join(temporary, 'orchestrator.mjs');
 await writeFile(join(temporary, 'entry.ts'), `
 export { parseRouterAssessment, validateRouterAssessment } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/orchestrator/assessment.ts'))};
 export { preRoute, decideRoute, createRouteRecord, continuationAssessment, ORCHESTRATOR_POLICY_VERSION } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/orchestrator/policy.ts'))};
-export { validateContextPack, validatePlan, validateBuildReport, validateReviewNotes, validateHandoff, parseHandoff, parsePlan } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/orchestrator/handoffs.ts'))};
+export { validateContextPack, validatePlan, validateBuildReport, validateReviewNotes, validateAuditNotes, parseAuditNotes, validateHandoff, parseHandoff, parsePlan } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/orchestrator/handoffs.ts'))};
 export { neutralEntries, neutralTranscriptTail, threadBrief, MAX_THREAD_BRIEF_CHARS } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/orchestrator/transcript.ts'))};
 export { ASK_LEAD_TOOL, LEAD_CONSULT_INSTRUCTIONS, leadConsultPrompt, stuckConsultPrompt } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/orchestrator/consult.ts'))};
 export { LEAD_PLAN_INSTRUCTIONS, LEAD_PLAN_READ_INSTRUCTIONS, LEAD_REVIEW_INSTRUCTIONS } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/orchestrator/prompts.ts'))};
 export { createStuckState, observeStuck, planChecksSignal, rearmStuck, stepLimitSignal, DEFAULT_STUCK_TUNING } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/orchestrator/stuck.ts'))};
 export { DEFAULT_ORCHESTRATOR_TUNING, resolveOrchestratorTuning } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/orchestrator/tuning.ts'))};
 export { approvedPlanFromHistory, pendingPlanFromHistory, planMarkdown, MAX_PLAN_MARKDOWN_CHARS } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/orchestrator/plan-mode.ts'))};
-export { probeRequest, validateProbeResponse, runProbe, createProbeStore, findProbe, probeNeeded, probePassed, recordProbe, roleCapabilitiesFromProbes, PROBE_VERSION, PROBE_FILE, PROBE_CONTENT, PROBE_DONE, ROUTER_PROBE_ASSESSMENT } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/orchestrator/probes.ts'))};
-export { normalizeOrchestratorSettings } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/orchestrator/settings.ts'))};
+export { probeRequest, validateProbeResponse, runProbe, createProbeStore, findProbe, probeNeeded, probePassed, recordProbe, roleCapabilitiesFromProbes, auditorCapabilitiesFromProbes, PROBE_VERSION, PROBE_FILE, PROBE_CONTENT, PROBE_DONE, ROUTER_PROBE_ASSESSMENT, AUDITOR_PROBE_NOTES } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/orchestrator/probes.ts'))};
+export { normalizeOrchestratorSettings, auditorFamilyErrors } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/orchestrator/settings.ts'))};
+export { modelFamily, crossFamily } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/orchestrator/families.ts'))};
 export { resolveEffortTarget } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/orchestrator/effort.ts'))};
 export { routerEnvelope, ROUTER_SYSTEM, MAX_ROUTER_ENVELOPE_CHARS } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/orchestrator/router.ts'))};
 export { sanitizeHistory } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/orchestrator/history.ts'))};
@@ -30,16 +31,16 @@ await build({ entryPoints: [join(temporary, 'entry.ts')], bundle: true, platform
 const {
   parseRouterAssessment, validateRouterAssessment,
   preRoute, decideRoute, createRouteRecord, continuationAssessment, ORCHESTRATOR_POLICY_VERSION,
-  validateContextPack, validatePlan, validateBuildReport, validateReviewNotes, validateHandoff, parseHandoff, parsePlan,
+  validateContextPack, validatePlan, validateBuildReport, validateReviewNotes, validateAuditNotes, parseAuditNotes, validateHandoff, parseHandoff, parsePlan,
   neutralEntries, neutralTranscriptTail, threadBrief, MAX_THREAD_BRIEF_CHARS,
   ASK_LEAD_TOOL, LEAD_CONSULT_INSTRUCTIONS, leadConsultPrompt, stuckConsultPrompt,
   LEAD_PLAN_INSTRUCTIONS, LEAD_PLAN_READ_INSTRUCTIONS, LEAD_REVIEW_INSTRUCTIONS,
   createStuckState, observeStuck, planChecksSignal, rearmStuck, stepLimitSignal, DEFAULT_STUCK_TUNING,
   DEFAULT_ORCHESTRATOR_TUNING, resolveOrchestratorTuning,
   approvedPlanFromHistory, pendingPlanFromHistory, planMarkdown, MAX_PLAN_MARKDOWN_CHARS,
-  probeRequest, validateProbeResponse, runProbe, createProbeStore, findProbe, probeNeeded, probePassed, recordProbe, roleCapabilitiesFromProbes,
-  PROBE_VERSION, PROBE_FILE, PROBE_CONTENT, PROBE_DONE, ROUTER_PROBE_ASSESSMENT,
-  normalizeOrchestratorSettings, resolveEffortTarget, routerEnvelope, ROUTER_SYSTEM, MAX_ROUTER_ENVELOPE_CHARS,
+  probeRequest, validateProbeResponse, runProbe, createProbeStore, findProbe, probeNeeded, probePassed, recordProbe, roleCapabilitiesFromProbes, auditorCapabilitiesFromProbes,
+  PROBE_VERSION, PROBE_FILE, PROBE_CONTENT, PROBE_DONE, ROUTER_PROBE_ASSESSMENT, AUDITOR_PROBE_NOTES,
+  normalizeOrchestratorSettings, auditorFamilyErrors, modelFamily, crossFamily, resolveEffortTarget, routerEnvelope, ROUTER_SYSTEM, MAX_ROUTER_ENVELOPE_CHARS,
   sanitizeHistory, catalogCapabilities, LONG_CONTEXT_MIN,
 } = await import(pathToFileURL(outfile).href);
 
@@ -972,4 +973,140 @@ test('Small-task inherits the Builder probe only when it runs the same model', (
   assert.deepEqual(roleCapabilitiesFromProbes({ roles: { ...roles, small: { providerId: 'ollama', modelId: 'ollama/qwen3-coder' } }, store }).small, []);
   store = recordProbe(store, { role: 'builder', ...builder, probeVersion: PROBE_VERSION, status: 'failed', detail: 'no', capabilities: [], checkedAt: 2 });
   assert.deepEqual(roleCapabilitiesFromProbes({ roles, store }).small, []);
+});
+
+// Differentiation 4.1: the blind cross-vendor audit.
+
+test('model families read the vendor name through gateways and refuse what they cannot tell', () => {
+  const families = {
+    'anthropic/claude-opus-5': 'anthropic',
+    'openrouter/anthropic/claude-sonnet-5': 'anthropic',
+    'bedrock/us.anthropic.claude-sonnet-4-20250514-v1:0': 'anthropic',
+    'openai/gpt-5': 'openai',
+    'openai/o4-mini': 'openai',
+    'openrouter/openai/gpt-oss-120b': 'openai',
+    'openai/codex-mini-latest': 'openai',
+    'google/gemini-3-pro': 'google',
+    'ollama/gemma3:27b': 'google',
+    'xai/grok-4': 'xai',
+    'meta/muse-spark-1.3': 'meta',
+    'ollama/llama3.3:70b': 'meta',
+    'deepseek/deepseek-chat': 'deepseek',
+    'ollama/qwen3-coder:30b': 'qwen',
+    'mistral/devstral-medium': 'mistral',
+    'moonshot/kimi-k3': 'moonshot',
+    'zhipu/glm-4.6': 'zhipu',
+    'minimax/minimax-m2': 'minimax',
+    'nvidia/nemotron-nano-9b-v2': 'nvidia',
+  };
+  for (const [modelId, family] of Object.entries(families)) assert.equal(modelFamily(modelId), family, modelId);
+  for (const modelId of ['ollama/deepseek-r1-distill-qwen-32b', 'nvidia/llama-3.1-nemotron-70b-instruct', 'kilo/auto', 'custom-1/my-model', 'x/omni-model', '']) {
+    assert.equal(modelFamily(modelId), null, modelId);
+  }
+  assert.equal(crossFamily('openai/gpt-5', 'anthropic/claude-opus-5'), true);
+  assert.equal(crossFamily('openrouter/anthropic/claude-sonnet-5', 'anthropic/claude-opus-5'), false);
+  assert.equal(crossFamily('custom-1/my-model', 'anthropic/claude-opus-5'), false, 'an unknown family never counts as different');
+});
+
+test('session settings accept a Blind reviewer only from another known family', () => {
+  const auditor = { modelId: 'openai/gpt-5', providerId: 'openai' };
+  const accepted = normalizeOrchestratorSettings({ models: { ...roleModels, auditor } });
+  assert.equal(accepted.ok, true);
+  assert.deepEqual(accepted.value.roles.auditor, auditor);
+  assert.equal('auditor' in normalizeOrchestratorSettings({ models: roleModels }).value.roles, false, 'no auditor without one being set');
+  const rejected = (models, pattern) => {
+    const result = normalizeOrchestratorSettings({ models });
+    assert.equal(result.ok, false);
+    assert.match(result.errors.join('\n'), pattern);
+  };
+  rejected({ ...roleModels, auditor: { modelId: 'openrouter/deepseek/deepseek-r1' } }, /different model family than the Builder[\s\S]*DeepSeek/);
+  rejected({ ...roleModels, auditor: { modelId: 'custom-1/my-model' } }, /Blind reviewer custom-1\/my-model is from a model family Glitter cannot identify/);
+  rejected({ ...roleModels, builder: { modelId: 'custom-1/my-model' }, auditor }, /Builder custom-1\/my-model is from a model family Glitter cannot identify/);
+  rejected({ ...roleModels, auditor: { modelId: 'gpt-5' } }, /Blind reviewer modelId must be a provider\/model id/);
+  assert.deepEqual(auditorFamilyErrors(auditor, roleModels.builder), []);
+});
+
+const auditNotes = (partial = {}) => ({
+  kind: 'audit-notes', version: 1, outcome: 'pass',
+  criteria: [{ index: 0, verdict: 'met', evidence: 'src/foo.ts adds the guard; npm test exited 0.' }, { index: 1, verdict: 'unverified', evidence: 'No check covers the empty case.' }],
+  fixes: [],
+  ...partial,
+});
+
+test('audit notes judge every acceptance criterion once and cite the evidence', () => {
+  const options = { criteria: 2, references: ['src/foo.ts', 'npm test'] };
+  assert.equal(validateAuditNotes(auditNotes(), options).ok, true);
+  const unmet = auditNotes({ outcome: 'changes-required', criteria: [{ index: 0, verdict: 'unmet', evidence: 'npm test exited 1.' }, { index: 1, verdict: 'met', evidence: 'src/foo.ts handles it.' }], fixes: ['Make npm test pass.'] });
+  assert.equal(validateAuditNotes(unmet, options).ok, true);
+  invalid(validateAuditNotes(auditNotes({ criteria: [auditNotes().criteria[0]] }), options), /criterion 1 has no verdict/);
+  invalid(validateAuditNotes(auditNotes({ criteria: [...auditNotes().criteria, { index: 2, verdict: 'met', evidence: 'npm test' }] }), options), /index 2 names no acceptance criterion/);
+  invalid(validateAuditNotes(auditNotes({ criteria: [auditNotes().criteria[0], { ...auditNotes().criteria[0] }] }), options), /judged twice/);
+  invalid(validateAuditNotes(auditNotes({ criteria: [{ index: 0, verdict: 'met', evidence: 'Looks right to me.' }, auditNotes().criteria[1]] }), options), /must name a file or command/);
+  invalid(validateAuditNotes(auditNotes({ criteria: [{ index: 0, verdict: 'probably', evidence: 'npm test' }, auditNotes().criteria[1]] }), options), /met, unmet or unverified/);
+  invalid(validateAuditNotes(auditNotes({ criteria: unmet.criteria }), options), /passing audit cannot have an unmet criterion/);
+  invalid(validateAuditNotes(auditNotes({ fixes: ['Tidy up.'] }), options), /passing audit cannot require fixes/);
+  invalid(validateAuditNotes(auditNotes({ outcome: 'changes-required', fixes: ['Tidy up.'] }), options), /at least one criterion unmet/);
+  invalid(validateAuditNotes(auditNotes({ outcome: 'changes-required', criteria: unmet.criteria, fixes: [] }), options), /fixes needs at least 1/);
+  invalid(validateAuditNotes({ ...auditNotes(), notes: 'extra' }, options), /Unknown field: notes/);
+  assert.equal(validateAuditNotes(auditNotes({ criteria: [{ index: 0, verdict: 'met', evidence: 'Looks right.' }] })).ok, true, 'without references any evidence text is accepted');
+  assert.equal(parseAuditNotes(`Here: ${JSON.stringify(auditNotes())}`, options).ok, false);
+  assert.equal(parseHandoff(JSON.stringify(auditNotes())).ok, true);
+});
+
+test('the Blind reviewer probe asks for exact audit notes and gives no tools', async () => {
+  assert.equal(probeRequest('auditor').kind, 'audit-json');
+  assert.match(probeRequest('auditor').prompt, /Use exactly these values/);
+  assert.equal(validateProbeResponse('auditor', { text: JSON.stringify(AUDITOR_PROBE_NOTES), toolCalls: [] }).ok, true);
+  invalidProbe(validateProbeResponse('auditor', { text: JSON.stringify({ ...AUDITOR_PROBE_NOTES, fixes: ['Something else.'] }), toolCalls: [] }), /requested values/);
+  invalidProbe(validateProbeResponse('auditor', { text: JSON.stringify({ ...AUDITOR_PROBE_NOTES, outcome: 'pass' }), toolCalls: [] }), /unmet criterion/);
+  invalidProbe(validateProbeResponse('auditor', { text: `\`\`\`json\n${JSON.stringify(AUDITOR_PROBE_NOTES)}\n\`\`\``, toolCalls: [] }), /JSON object/);
+  const target = { role: 'auditor', providerId: 'openai', modelId: 'openai/gpt-5' };
+  const passed = await runProbe({ target, checkedAt: 1, execute: () => ({ text: JSON.stringify(AUDITOR_PROBE_NOTES), toolCalls: [] }) });
+  assert.equal(passed.status, 'passed');
+  assert.deepEqual(passed.capabilities, []);
+  const store = recordProbe(createProbeStore(), passed);
+  const auditor = { providerId: 'openai', modelId: 'openai/gpt-5' };
+  assert.deepEqual(auditorCapabilitiesFromProbes({ auditor, store, catalog: ['tools', 'vision', 'long_context'] }), { probed: true, capabilities: ['vision', 'long_context'] });
+  assert.deepEqual(auditorCapabilitiesFromProbes({ auditor, store: createProbeStore(), catalog: ['vision'] }), { probed: false, capabilities: [] });
+  const failed = recordProbe(createProbeStore(), { ...passed, status: 'failed', detail: 'bad' });
+  assert.equal(auditorCapabilitiesFromProbes({ auditor, store: failed, catalog: ['vision'] }).probed, false);
+});
+
+test('the Blind reviewer takes Lead-guided reviews and blocks the turn when it cannot serve', () => {
+  const ready = { probed: true, capabilities: ['vision', 'long_context'], crossFamily: true };
+  const complex = assessment({ difficulty: 'complex' });
+  const audited = route({ goal: 'output', assessment: complex, auditor: ready });
+  assert.equal(audited.shape, 'lead-guided');
+  assert.equal(audited.leadReview, true);
+  assert.equal(audited.audit, true);
+  assert.equal(audited.canStart, true);
+  assert.ok(audited.reasonCodes.includes('review:blind'));
+
+  const unreviewed = route({ goal: 'cost', assessment: complex, auditor: { probed: false, capabilities: [], crossFamily: false } });
+  assert.equal(unreviewed.leadReview, false);
+  assert.equal(unreviewed.audit, false, 'no audit where no review would run');
+  assert.equal(unreviewed.canStart, true, 'an unusable auditor does not block a turn it would not audit');
+  assert.equal(route({ goal: 'output', assessment: complex }).audit, false, 'no audit without a Blind reviewer');
+  const leadOnly = route({ goal: 'output', assessment: complex, roleCapabilities: { ...ALL_CAPABILITIES, builder: [] }, requiredCapabilities: ['tools'], auditor: ready });
+  assert.equal(leadOnly.shape, 'lead-only');
+  assert.equal(leadOnly.audit, false, 'only the staged pipeline reviews a build');
+
+  const unprobed = route({ goal: 'output', assessment: complex, auditor: { ...ready, probed: false } });
+  assert.equal(unprobed.canStart, false);
+  assert.deepEqual(unprobed.capabilityIssues, [{ role: 'auditor', capability: 'audit' }]);
+  const sameFamily = route({ goal: 'output', assessment: complex, auditor: { ...ready, crossFamily: false } });
+  assert.deepEqual(sameFamily.capabilityIssues, [{ role: 'auditor', capability: 'family' }]);
+  const blind = route({ goal: 'output', assessment: complex, requiredCapabilities: ['vision', 'tools'], auditor: { ...ready, capabilities: [] } });
+  assert.deepEqual(blind.capabilityIssues, [{ role: 'auditor', capability: 'vision' }], 'tools are never asked of the auditor');
+  const highRisk = route({ goal: 'cost', assessment: assessment({ difficulty: 'complex', risk: 'high' }), reviewAllowed: false, auditor: { ...ready, probed: false } });
+  assert.equal(highRisk.audit, true, 'the high-risk review floor is audited too');
+  assert.equal(highRisk.canStart, false);
+
+  const roles = { lead: roleModels.lead, builder: roleModels.builder, small: roleModels.builder, auditor: { providerId: 'openai', modelId: 'openai/gpt-5' } };
+  const record = createRouteRecord({ routeId: 'route-audit', goal: 'output', decision: audited, roles });
+  assert.deepEqual(record.roles.auditor, roles.auditor);
+  assert.deepEqual(record.audits, []);
+  assert.equal('audits' in createRouteRecord({ routeId: 'route-plain', goal: 'output', decision: route({ goal: 'output', assessment: complex }), roles }), false);
+  const blocked = createRouteRecord({ routeId: 'route-blocked', goal: 'output', decision: unprobed, roles });
+  assert.ok(blocked.fallbacks.includes('capability:auditor:audit'));
 });

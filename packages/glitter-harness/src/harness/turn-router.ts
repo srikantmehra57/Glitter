@@ -10,6 +10,7 @@ import { catalogCapabilities } from "./orchestrator/capabilities.js";
 import { resolveEffortTarget } from "./orchestrator/effort.js";
 import { createRouteRecord, decideRoute, preRoute } from "./orchestrator/policy.js";
 import { ROUTER_SYSTEM, routerEnvelope, type RouterRecentTurn } from "./orchestrator/router.js";
+import { auditorFamilyErrors } from "./orchestrator/settings.js";
 import type {
   EffortTarget,
   OrchestratorCapability,
@@ -181,13 +182,27 @@ export class TurnRouter {
   }
 
   routeBlockedMessage(settings: OrchestratorSettings, decision: RoutePolicyDecision): string {
-    const issues = decision.capabilityIssues.map(({ role, capability }) => {
+    const issues = decision.capabilityIssues.map((issue) => {
+      if (issue.role === "auditor") return this.auditorBlockedReason(settings, issue.capability);
+      const { role, capability } = issue;
       const model = settings.roles[role];
       const probe = findProbe(this.host.checks.probes, { role, ...model });
       const reason = probe?.status === "failed" ? ` — ${probe.detail.slice(0, 200)}` : "";
       return `${ORCHESTRATOR_ROLE_NAME[role]} (${model.modelId}) cannot cover ${capability}${reason}.`;
     });
     return `Orchestrator cannot start this turn. ${[...new Set(issues)].join(" ")} Open Settings → Models → Orchestrator to check the role models.`;
+  }
+
+  /** Why the Blind reviewer cannot serve this turn, in the words the blocked message uses. */
+  private auditorBlockedReason(settings: OrchestratorSettings, capability: OrchestratorCapability | "audit" | "family"): string {
+    const auditor = settings.roles.auditor;
+    if (!auditor) return "The Blind reviewer is not set.";
+    if (capability === "family") return auditorFamilyErrors(auditor, settings.roles.builder)[0] ?? `The Blind reviewer (${auditor.modelId}) is not from another model family than the Builder.`;
+    if (capability === "audit") {
+      const probe = findProbe(this.host.checks.probes, { role: "auditor", ...auditor });
+      return `Blind reviewer (${auditor.modelId}) has not passed its check${probe?.status === "failed" ? ` — ${probe.detail.slice(0, 200)}` : ""}.`;
+    }
+    return `Blind reviewer (${auditor.modelId}) cannot cover ${capability}.`;
   }
 
   /** One tool-less classification call. It never enters the transcript or the model history. */

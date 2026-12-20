@@ -105,7 +105,7 @@ class LeadGuidedTurn {
   private readonly stuckState = createStuckState();
   private builderTouched = false;
   private builderOpen = false;
-  private readonly observations: BuildObservations = { files: new Map(), checks: [], patches: [] };
+  private readonly observations: BuildObservations = { files: new Map(), checks: [], patches: [], commands: [] };
   // Set by `run` before the stages that read them.
   private objective = "";
   private brief = "";

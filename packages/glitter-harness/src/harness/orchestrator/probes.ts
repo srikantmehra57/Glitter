@@ -1,5 +1,5 @@
 import { parseRouterAssessment } from "./assessment.js";
-import { parsePlan } from "./handoffs.js";
+import { parseAuditNotes, parsePlan } from "./handoffs.js";
 import type {
   OrchestratorCapability,
   OrchestratorModel,
@@ -7,9 +7,9 @@ import type {
   OrchestratorRoleCapabilities,
 } from "./types.js";
 
-export const PROBE_ROLES = ["router", "lead", "builder", "small"] as const;
+export const PROBE_ROLES = ["router", "lead", "builder", "small", "auditor"] as const;
 export type ProbeRole = (typeof PROBE_ROLES)[number];
-export type ProbeKind = "router-json" | "lead-plan" | "builder-tool-edit";
+export type ProbeKind = "router-json" | "lead-plan" | "builder-tool-edit" | "audit-json";
 
 export function isProbeRole(value: unknown): value is ProbeRole {
   return PROBE_ROLES.some((role) => role === value);
@@ -63,9 +63,22 @@ export const ROUTER_PROBE_ASSESSMENT = Object.freeze({
   reasonCodes: ["probe"],
 });
 
+/** The exact audit notes the Blind reviewer probe asks for. */
+export const AUDITOR_PROBE_NOTES = Object.freeze({
+  kind: "audit-notes",
+  version: 1,
+  outcome: "changes-required",
+  criteria: [
+    { index: 0, verdict: "met", evidence: "README.md gains the sentence." },
+    { index: 1, verdict: "unmet", evidence: "npm test exited 1." },
+  ],
+  fixes: ["Make npm test pass."],
+});
+
 const PROMPTS: Record<ProbeKind, string> = {
   "router-json": `Return exactly one JSON object and no prose, fences or extra fields. Use exactly these values:\n${JSON.stringify(ROUTER_PROBE_ASSESSMENT)}`,
   "lead-plan": `Return exactly one JSON object and no prose or fences: an Orchestrator plan for adding one sentence to README.md. Use this shape and replace only the placeholders:\n${JSON.stringify({ kind: "orchestrator-plan", version: 1, goal: "<one sentence>", acceptanceCriteria: ["<one verifiable criterion>"], fileTargets: [{ path: LEAD_PROBE_FILE, symbols: [], intent: "<what changes>" }], steps: [{ intent: "<one ordered step>", files: [LEAD_PROBE_FILE] }], constraints: [], checks: [], risks: [], askLeadIf: [] })}`,
+  "audit-json": `Return exactly one JSON object and no prose, fences or extra fields. Use exactly these values:\n${JSON.stringify(AUDITOR_PROBE_NOTES)}`,
   "builder-tool-edit": `Work only inside the probe scratch directory. Use the write_file tool to create ./${PROBE_FILE} containing exactly: ${PROBE_CONTENT}\nThen use the read_file tool to read ./${PROBE_FILE} back. Do not use any other tool. Reply with exactly: ${PROBE_DONE}`,
 };
 
@@ -73,7 +86,7 @@ type Record_ = Record<string, unknown>;
 const isRecord = (value: unknown): value is Record_ => Boolean(value) && typeof value === "object" && !Array.isArray(value);
 
 export function probeRequest(role: ProbeRole): ProbeRequest {
-  const kind: ProbeKind = role === "router" ? "router-json" : role === "lead" ? "lead-plan" : "builder-tool-edit";
+  const kind: ProbeKind = role === "router" ? "router-json" : role === "lead" ? "lead-plan" : role === "auditor" ? "audit-json" : "builder-tool-edit";
   return { role, kind, prompt: PROMPTS[kind] };
 }
 
@@ -113,6 +126,15 @@ function leadValidation(response: ProbeResponse): ProbeValidation {
   return { ok: true, detail: "Plan format verified." };
 }
 
+function auditorValidation(response: ProbeResponse): ProbeValidation {
+  const parsed = parseAuditNotes(response.text, { criteria: 2 });
+  if (!parsed.ok) return { ok: false, detail: parsed.errors.join(" ") };
+  if (JSON.stringify(parsed.value) !== JSON.stringify(AUDITOR_PROBE_NOTES)) {
+    return { ok: false, detail: "The Blind reviewer probe must return the requested values without changes." };
+  }
+  return { ok: true, detail: "Strict audit JSON verified." };
+}
+
 /** Validate a model's probe reply for its role. Unknown roles use the Builder check. */
 export function validateProbeResponse(role: ProbeRole, response: unknown): ProbeValidation {
   if (!isRecord(response)) return { ok: false, detail: "Probe response must be an object." };
@@ -136,6 +158,7 @@ export function validateProbeResponse(role: ProbeRole, response: unknown): Probe
     }
   }
   const clean: ProbeResponse = { text: response.text, toolCalls, ...(isRecord(response.files) ? { files } : {}) };
+  if (role === "auditor") return auditorValidation(clean);
   return role === "router" ? routerValidation(clean) : role === "lead" ? leadValidation(clean) : builderValidation(clean);
 }
 
@@ -160,7 +183,7 @@ export async function runProbe(input: {
     const validation = validateProbeResponse(input.target.role, await input.execute(probeRequest(input.target.role)));
     if (!validation.ok) return { ...header, status: "failed", detail: validation.detail, capabilities: [] };
     const role = input.target.role;
-    return { ...header, status: "passed", detail: validation.detail, capabilities: role === "router" || role === "lead" ? [] : ["tools"] };
+    return { ...header, status: "passed", detail: validation.detail, capabilities: role === "router" || role === "lead" || role === "auditor" ? [] : ["tools"] };
   } catch (error) {
     const detail = error instanceof Error ? error.message.slice(0, 500) : "Probe execution failed.";
     return { ...header, status: "failed", detail: detail || "Probe execution failed.", capabilities: [] };
@@ -222,4 +245,19 @@ export function roleCapabilitiesFromProbes(input: {
     return CAPABILITY_ORDER.filter((capability) => supported.has(capability));
   };
   return { lead: capabilities("lead"), builder: capabilities("builder"), small: capabilities("small") };
+}
+
+/**
+ * The Blind reviewer's standing for the policy: whether it passed its audit
+ * probe, and the model capabilities it may then be assumed to have. It never
+ * uses tools, so tools are left out.
+ */
+export function auditorCapabilitiesFromProbes(input: {
+  auditor: OrchestratorModel;
+  store: ProbeStore;
+  catalog?: readonly OrchestratorCapability[];
+}): { probed: boolean; capabilities: OrchestratorCapability[] } {
+  if (findProbe(input.store, { role: "auditor", ...input.auditor })?.status !== "passed") return { probed: false, capabilities: [] };
+  const supported = new Set(input.catalog ?? []);
+  return { probed: true, capabilities: CAPABILITY_ORDER.filter((capability) => capability !== "tools" && supported.has(capability)) };
 }

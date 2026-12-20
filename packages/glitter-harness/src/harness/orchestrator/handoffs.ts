@@ -40,7 +40,18 @@ export type ReviewNotes = {
   fixes: string[];
 };
 
-export type OrchestratorHandoff = ContextPack | OrchestratorPlan | BuildReport | ReviewNotes;
+export type AuditVerdict = "met" | "unmet" | "unverified";
+
+/** The Blind reviewer's judgment: one verdict per acceptance criterion, with its evidence. */
+export type AuditNotes = {
+  kind: "audit-notes";
+  version: 1;
+  outcome: "pass" | "changes-required";
+  criteria: Array<{ index: number; verdict: AuditVerdict; evidence: string }>;
+  fixes: string[];
+};
+
+export type OrchestratorHandoff = ContextPack | OrchestratorPlan | BuildReport | ReviewNotes | AuditNotes;
 export type HandoffValidation<T> = { ok: true; value: T } | { ok: false; errors: string[] };
 
 type Record_ = Record<string, unknown>;
@@ -203,12 +214,62 @@ export function validateReviewNotes(input: unknown): HandoffValidation<ReviewNot
   return finish({ kind: "review-notes", version: 1, outcome, fixes }, errors);
 }
 
+const MAX_EVIDENCE_CHARS = 2_000;
+const VERDICTS: readonly AuditVerdict[] = ["met", "unmet", "unverified"];
+
+/**
+ * Validate audit notes. With `criteria`, there must be exactly one verdict per
+ * acceptance criterion, by index. With `references` (the files and commands
+ * the audit prompt showed), a met or unmet verdict must cite one of them; an
+ * unverified one need not, since it says no proof was found.
+ */
+export function validateAuditNotes(input: unknown, options: { criteria?: number; references?: readonly string[] } = {}): HandoffValidation<AuditNotes> {
+  const errors: string[] = [];
+  if (!isRecord(input)) return { ok: false, errors: ["Audit notes must be an object."] };
+  header(input, "audit-notes", ["kind", "version", "outcome", "criteria", "fixes"], errors);
+  if (input.outcome !== "pass" && input.outcome !== "changes-required") errors.push("outcome is invalid.");
+  const outcome = input.outcome === "pass" ? "pass" : "changes-required";
+  const references = (options.references ?? []).filter((reference) => reference.trim());
+  const seen = new Set<number>();
+  const criteria = objectArray(input.criteria, "criteria", errors, 1).map((entry, position) => {
+    const field = `criteria[${position}]`;
+    exactFields(entry, field, ["index", "verdict", "evidence"], errors);
+    const index = entry.index;
+    if (!Number.isInteger(index) || (index as number) < 0) errors.push(`${field}.index must be a non-negative integer.`);
+    else if (options.criteria !== undefined && (index as number) >= options.criteria) errors.push(`${field}.index ${index} names no acceptance criterion.`);
+    else if (seen.has(index as number)) errors.push(`${field}.index ${index} is judged twice.`);
+    if (Number.isInteger(index)) seen.add(index as number);
+    const verdict: AuditVerdict = VERDICTS.includes(entry.verdict as AuditVerdict) ? entry.verdict as AuditVerdict : "unverified";
+    if (!VERDICTS.includes(entry.verdict as AuditVerdict)) errors.push(`${field}.verdict must be met, unmet or unverified.`);
+    const evidence = text(entry.evidence, `${field}.evidence`, errors, { max: MAX_EVIDENCE_CHARS });
+    if (verdict !== "unverified" && references.length && evidence && !references.some((reference) => evidence.includes(reference))) {
+      errors.push(`${field}.evidence must name a file or command from the evidence.`);
+    }
+    return { index: typeof index === "number" ? index : -1, verdict, evidence };
+  });
+  if (options.criteria !== undefined) {
+    for (let index = 0; index < options.criteria; index += 1) if (!seen.has(index)) errors.push(`Acceptance criterion ${index} has no verdict.`);
+  }
+  const fixes = texts(input.fixes, "fixes", errors, outcome === "changes-required" ? 1 : 0);
+  const unmet = criteria.some((entry) => entry.verdict === "unmet");
+  if (outcome === "pass" && unmet) errors.push("A passing audit cannot have an unmet criterion.");
+  if (outcome === "pass" && fixes.length) errors.push("A passing audit cannot require fixes.");
+  if (outcome === "changes-required" && !unmet) errors.push("An audit that requires changes must mark at least one criterion unmet.");
+  return finish({ kind: "audit-notes", version: 1, outcome, criteria, fixes }, errors);
+}
+
+export function parseAuditNotes(raw: string, options: { criteria?: number; references?: readonly string[] } = {}): HandoffValidation<AuditNotes> {
+  const json = parsed(raw);
+  return json.ok ? validateAuditNotes(json.value, options) : json;
+}
+
 export function validateHandoff(input: unknown): HandoffValidation<OrchestratorHandoff> {
   if (!isRecord(input) || typeof input.kind !== "string") return { ok: false, errors: ["Handoff must be an object with a kind."] };
   if (input.kind === "context-pack") return validateContextPack(input);
   if (input.kind === "orchestrator-plan") return validatePlan(input);
   if (input.kind === "build-report") return validateBuildReport(input);
   if (input.kind === "review-notes") return validateReviewNotes(input);
+  if (input.kind === "audit-notes") return validateAuditNotes(input);
   return { ok: false, errors: [`Unknown handoff kind: ${input.kind}.`] };
 }
 
