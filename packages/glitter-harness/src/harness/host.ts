@@ -1,11 +1,13 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { existsSync, realpathSync, statSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { homedir, platform, tmpdir } from "node:os";
 import { StringDecoder } from "node:string_decoder";
 import { diagnostics as diagnosticRedactor } from "../redaction.js";
-import { CHATGPT_API_ROOT, CHATGPT_PROVIDER_ID } from "../chatgpt-plan.js";
+import { CHATGPT_PROVIDER_ID } from "../chatgpt-plan.js";
+import { HARNESS_ID, HARNESS_NAME } from "./identity.js";
+import { ModelCatalog, missingProvider, type CatalogModel, type HarnessModel } from "./model-catalog.js";
 import { approvalAlive, approvalExpiry, approvalExpiryMono, APPROVAL_TTL_MS, describeIsolation, osSandboxAvailable, terminateTree, type IsolationReport } from "../isolation.js";
 import {
   MAX_CONTEXT_EVICTIONS,
@@ -35,8 +37,8 @@ import {
 import type { Grant, Subject } from "./permission/grants.js";
 import { runGuards } from "./permission/guards.js";
 import { decide, type ApprovalMode, type Verdict } from "./permission/policy.js";
-import { SENDS_NONE, TIERS, configuredProviders, defaultEffortTier, effortTiers, isCustomProvider, providerSpec, resolveProvider, splitModelId, type ProviderCredentials, type ResolvedProvider, type Tier } from "./providers.js";
-import { entryKey, libraryFile, loadLibrary, MAX_LIBRARY_MODELS, normalizeEntry, saveLibrary, seedFromSessions, type UserModelEntry } from "./library.js";
+import { SENDS_NONE, effortTiers, resolveProvider, splitModelId, type ProviderCredentials, type ResolvedProvider } from "./providers.js";
+import type { UserModelEntry } from "./library.js";
 import { ExtensionRegistry, type HookEvents, type HookFailure, type HookName, type TurnContext, type TurnContributions } from "./registry.js";
 import type { UserInputResponse } from "../protocol.js";
 import { McpManager, addMcpServer as writeMcpServer, mcpExtension, readMcpConfig, readMcpServers, removeMcpServer as eraseMcpServer, setMcpServerDisabled as setMcpServerDisabledInConfig, type McpAuthorization, type McpScope, type McpServerInput } from "./mcp.js";
@@ -50,11 +52,10 @@ import { CHECKLIST_NUDGES, checklistContinuation, checklistItem, checklistProgre
 import { SessionStore, COMPACTION_RECORD_VERSION, type BuilderSessionRecord, type DeletionReceipt, type DelegationPolicy, type PendingSteer, type SessionMeta, type WorkspaceRestore } from "./store.js";
 import { TRANSCRIPT_PAGE_MAX, TRANSCRIPT_PAGE_SIZE } from "../protocol.js";
 import { EXPORT_LOG_LIMIT, exportSecretValues, renderThreadJson, renderThreadMarkdown } from "./export.js";
-import { excludedFromModelImports, normalizeModelLibraryImport, type ModelLibraryImport } from "../model-library-migration.js";
+import type { ModelLibraryImport } from "../model-library-migration.js";
 import { BUILTIN_EXTENSION, BUILTIN_TOOLS, canonicalize, confine, executeTool, executionMode, prepareTool, repeatReminder, scheduleToolCalls, spawnShell, type PresentationMeta, type ShellState, type ToolDefinition, type ToolKind } from "./tools.js";
 import { discoverAgents, type AgentDefinition } from "./agents.js";
 import { discoverPluginHooks } from "./plugin-hooks.js";
-import { builtInPrice, mergeModelCost, type ModelPrice } from "./pricing.js";
 import { stopAllShells, stopSessionShells } from "./shells.js";
 import { webExtension } from "./web.js";
 import { threadSuggestionsExtension } from "./threads.js";
@@ -123,40 +124,14 @@ import type {
  * `turnCompleted`).
  */
 
-export const HARNESS_ID = "harness";
-export const HARNESS_NAME = "Harness";
+export { HARNESS_ID, HARNESS_NAME } from "./identity.js";
+export { type HarnessModel } from "./model-catalog.js";
 
 type Emit = (event: string, payload: unknown) => void;
 type Json = Record<string, unknown>;
 
-function missingProvider(providerId: string, hint = "") {
-  if (providerId === CHATGPT_PROVIDER_ID) return new ProviderError("Connect a ChatGPT plan in Settings → Models.", undefined, "CHATGPT_AUTH_REQUIRED");
-  return new ProviderError(`${providerSpec(providerId)?.name ?? (providerId || "That provider")} has no key.${hint ? ` ${hint}` : ""}`, undefined, "MISSING_CREDENTIAL");
-}
 
-export type HarnessModel = {
-  modelId: string;
-  displayLabel?: string;
-  providerId: string;
-  description?: string | null;
-  contextLimit?: number | null;
-  /** The completion cap the wire requests, when the user or the catalog set one. */
-  outputLimit?: number | null;
-  /** Per-million token prices; a user entry, a live listing or the built-in family table, in that order. */
-  cost?: ModelPrice | null;
-  reasoningEfforts?: string[];
-  defaultReasoningEffort?: string;
-  effortSource?: "host";
-  isDefault?: boolean;
-  isActive?: boolean;
-  /** The library's own modality record; only images gate a request today. */
-  documents?: boolean | null;
-  video?: boolean | null;
-  /** True when the entry's provider has no key, so the model is listed but cannot run. */
-  unavailable?: boolean;
-};
 
-type CatalogModel = HarnessModel & { listedReasoning?: boolean; listedImages?: boolean | null; listedOutput?: number | null };
 
 const MODES = [
   { value: "build", name: "Build", description: "Reads, edits files and runs commands, within the permission mode." },
@@ -227,8 +202,6 @@ function linePatch(path: string, oldText: string, newText: string): string | und
     ...(cut ? ["… (patch shortened)"] : []),
   ].join("\n");
 }
-const CATALOG_TTL_MS = 10 * 60 * 1000;
-const LIST_TIMEOUT_MS = 15_000;
 /** First-turn role checks get a shorter budget than a Settings-initiated check. */
 const ROUTE_PROBE_TIMEOUT_MS = 60_000;
 /** Classification is one short call; it must not hold a turn open. */
@@ -255,24 +228,7 @@ function unfittableContextError(provisional = false): ProviderError {
   );
 }
 
-/** Known context windows for the default families; others report none. */
-function contextWindow(providerId: string, model: string, listed?: number | null): number | null {
-  return modelCapabilities({ providerId, model, listedContext: listed }).context.value;
-}
 
-const NOT_CHAT = /embed|whisper|tts|dall-e|davinci|babbage|moderation|image|audio|realtime|transcribe|search|imagen|veo|aqa|guard|safety|reward|rerank|parse|nvclip|detector|computer-use|sora/i;
-/**
- * Rows in Cline's catalog that are not chat. `:batch` has no chat-completions
- * route. Lyria generates music and Nano Banana generates images. The picker
- * must not offer a model a turn would fail on.
- */
-const NOT_CLINE_CHAT = /:batch$|nano-banana|lyria/i;
-/**
- * Rows in Kilo's catalog that are not chat. Lyria generates music and Nano
- * Banana generates images. A listed model whose parameters omit `tools` cannot
- * run a turn: every turn sends the harness tools.
- */
-const NOT_KILO_CHAT = /nano-banana|lyria/i;
 
 /**
  * Every way an approval request can end. Each reaches the model as its own
@@ -654,29 +610,8 @@ export class HarnessHost {
   private stopWork?: Promise<void>;
   private deleting = new Set<string>();
   private approvals = new Map<string, Approval>();
-  private catalog: { key: string; at: number; models: CatalogModel[]; providers: Set<string> } | null = null;
-  /** The listing in flight and the keys it was started with; a newly added key starts a new one. */
-  private catalogLoading: { key: string; scope: string; run: Promise<CatalogModel[]> } | null = null;
-  /** The model library, read once and rewritten on each change. */
-  private libraryCache: UserModelEntry[] | null = null;
-  private libraryLoading: Promise<UserModelEntry[]> | null = null;
-  private libraryWrites: Promise<unknown> = Promise.resolve();
-  /** The add-model dialog's scoped listings, keyed by provider; dropped when the credential set changes. */
-  private suggestions: { key: string; at: number; models: Map<string, CatalogModel[]> } | null = null;
-  /** Windows the providers themselves stated in overflow rejections, keyed `providerId/model`. Host-lifetime memory, like the probes: a restart re-learns at the cost of one retry. Bounded oldest-first (D5.1): a custom endpoint can mint unbounded distinct model ids. */
-  private readonly learnedWindows = new Map<string, number>();
-  private static readonly LEARNED_WINDOW_LIMIT = 256;
-
-  private rememberWindow(key: string, window: number): void {
-    this.learnedWindows.delete(key);
-    this.learnedWindows.set(key, window);
-    while (this.learnedWindows.size > HarnessHost.LEARNED_WINDOW_LIMIT) {
-      const oldest = this.learnedWindows.keys().next().value;
-      if (oldest === undefined) break;
-      this.learnedWindows.delete(oldest);
-    }
-  }
-  private learnedKey: string | null = null;
+  /** The model catalog, the user's library and learned context windows. */
+  private readonly models: ModelCatalog;
   /** Settings' role checks, kept for this host's lifetime. A failed check stays failed until a refresh. */
   private probes: ProbeStore = createProbeStore();
   /** One live check per role and model, so two Settings views never pay for the same probe. */
@@ -724,6 +659,7 @@ export class HarnessHost {
 
   constructor(emit: Emit, private readonly store = new SessionStore(), private readonly fetchImpl: typeof fetch = fetch, private limits: HostLimits = {}, private readonly authorization: (sessionId: string, workspaceRoot?: string) => McpAuthorization | undefined = () => undefined) {
     this.emit = emit;
+    this.models = new ModelCatalog({ credentials: () => this.credentials, fetch: () => this.fetchImpl, emit: (event, payload) => this.emit(event, payload), store });
     store.onRepair = (message) => this.emit("agentNotice", { scope: "storage", level: "warning", message });
     this.tuning = resolveOrchestratorTuning(this.limits.tuning);
     this.registry.register(BUILTIN_EXTENSION);
@@ -788,13 +724,7 @@ export class HarnessHost {
         live.compactionController?.abort();
       }
     }
-    // A learned window describes one endpoint. A changed credential set — a different
-    // address, wire or key — invalidates it the same way it invalidates the catalog.
-    const key = this.credentialKey();
-    if (key !== this.learnedKey) {
-      this.learnedWindows.clear();
-      this.learnedKey = key;
-    }
+    this.models.credentialsChanged();
   }
 
   /** The native shell injects the keychain's MCP OAuth tokens into MCP-bearing requests. */
@@ -816,7 +746,7 @@ export class HarnessHost {
     this.stopWork = undefined;
     this.stopping = false;
     // The library is read (and seeded from past threads, once) before anything can ask for a model.
-    await this.library();
+    await this.models.library();
     // A CLI can delete while the desktop is closed. Replay durable receipts so
     // native assets and renderer-local state are reconciled on the next launch.
     for (const receipt of await this.store.deletionReceipts()) await this.emitThreadDeleted(receipt);
@@ -854,344 +784,29 @@ export class HarnessHost {
 
   // ─── Models ───────────────────────────────────────────────────────────────
 
-  private credentialKey() {
-    const hash = createHash("sha256");
-    // Name and wire count too: a renamed or retyped custom endpoint changes the catalog.
-    for (const [id, credential] of Object.entries(this.credentials).sort(([a], [b]) => a.localeCompare(b))) hash.update(`${id}\u0000${credential.key ?? ""}\u0000${credential.baseUrl ?? ""}\u0000${credential.name ?? ""}\u0000${credential.wire ?? ""}\u0000${credential.chatGpt?.id ?? ""}\u0001`);
-    return hash.digest("hex");
-  }
-
-  /** The window to fit against: the provider's own stated limit wins, then the catalog row, then the family table. */
-  private windowFor(providerId: string, model: string, listed?: number | null): number | null {
-    return this.learnedWindows.get(`${providerId}/${model}`) ?? listed ?? contextWindow(providerId, model);
-  }
-
-  private async fetchJson(provider: ResolvedProvider, path: string): Promise<Json> {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), LIST_TIMEOUT_MS);
-    timer.unref?.();
-    try {
-      const bearer = provider.chatGpt ? await provider.chatGpt.accessToken() : provider.apiKey;
-      const headers: Record<string, string> = provider.wire === "anthropic"
-        ? { "x-api-key": provider.apiKey, "anthropic-version": "2023-06-01" }
-        : bearer ? { authorization: `Bearer ${bearer}` } : {};
-      const signal = provider.chatGpt ? AbortSignal.any([controller.signal, provider.chatGpt.signal]) : controller.signal;
-      const response = await this.fetchImpl(`${provider.chatGpt ? CHATGPT_API_ROOT : provider.root}${path}`, { headers, signal, ...(provider.chatGpt ? { redirect: "error" } : {}) });
-      if (!response.ok) {
-        const refused = response.status === 401 || response.status === 403;
-        const hint = provider.chatGpt ? " Check your ChatGPT account in Settings → Models." : " The key was refused.";
-        throw new Error(`${provider.name} returned ${response.status} listing models.${refused ? hint : ""}`);
-      }
-      return await response.json() as Json;
-    } catch (error) {
-      if (controller.signal.aborted) throw new Error(`${provider.name} did not answer in ${LIST_TIMEOUT_MS / 1000}s.`);
-      throw error instanceof Error && error.message.startsWith(provider.name) ? error : new Error(`Could not reach ${provider.name}: ${error instanceof Error ? error.message : String(error)}`);
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-
-  private async providerModels(provider: ResolvedProvider): Promise<CatalogModel[]> {
-    const catalog = await this.fetchJson(provider, provider.wire === "anthropic" ? "/models?limit=1000" : "/models");
-    const data = provider.chatGpt ? catalog.models : catalog.data;
-    const rows = Array.isArray(data) ? data as Json[] : [];
-    return rows.map((row): CatalogModel | null => {
-      if (!row || typeof row !== "object" || (provider.chatGpt && row.visibility !== "list")) return null;
-      const raw = provider.chatGpt ? row.slug : typeof row.id === "string" ? row.id.replace(/^models\//, "") : "";
-      if (typeof raw !== "string" || (provider.chatGpt && /\s/.test(raw))) return null;
-      const parameters = Array.isArray(row.supported_parameters) ? row.supported_parameters.filter((item): item is string => typeof item === "string") : null;
-      const capabilities = row.capabilities as { reasoning?: unknown } | undefined;
-      const listedReasoning = typeof capabilities?.reasoning === "boolean" ? capabilities.reasoning : undefined;
-      // OpenRouter names each model's input modalities ("text+image->text"). A model that
-      // lists no image input is marked imageless; a catalog without the field says nothing.
-      const architecture = row.architecture as { modality?: unknown } | undefined;
-      const inputModalities = typeof architecture?.modality === "string" ? architecture.modality.split("->")[0] ?? "" : "";
-      const listedImages = provider.chatGpt && Array.isArray(row.input_modalities) ? row.input_modalities.includes("image") : inputModalities ? inputModalities.split("+").includes("image") : undefined;
-      // OpenRouter names each model's accepted levels. `null` means all gateway
-      // levels are accepted; an omitted key means the model exposes no effort
-      // selection, so the family fallback must not invent one.
-      const reasoning = row.reasoning as { supported_efforts?: unknown; default_effort?: unknown } | undefined;
-      const listedEfforts = provider.chatGpt && Array.isArray(row.supported_reasoning_levels)
-        ? row.supported_reasoning_levels.flatMap((level: unknown) => level && typeof level === "object" && "effort" in level && typeof level.effort === "string" ? [level.effort] : [])
-        : !reasoning
-        ? undefined
-        : reasoning.supported_efforts === null
-          ? [...TIERS]
-          : Array.isArray(reasoning.supported_efforts)
-            ? reasoning.supported_efforts.filter((item): item is string => typeof item === "string")
-            : [];
-      const kiloUntooled = provider.id === "kilo" && parameters != null && !parameters.includes("tools");
-      if (!raw || (!provider.chatGpt && NOT_CHAT.test(raw)) || (provider.id === "cline" && NOT_CLINE_CHAT.test(raw)) || (provider.id === "kilo" && (NOT_KILO_CHAT.test(raw) || kiloUntooled))) return null;
-      if (provider.id === "meta" && /^sam(?:-|$)/i.test(raw)) return null;
-      const pricing = row.pricing as { prompt?: string; completion?: string } | undefined;
-      // A negative price is a sentinel (Kilo's auto routers), not a rate.
-      const perMillion = (value?: string) => {
-        const amount = Number(value);
-        if (typeof value !== "string" || value.trim() === "" || !Number.isFinite(amount) || amount < 0) return null;
-        const scaled = amount * 1_000_000;
-        return Number.isFinite(scaled) ? String(Number(scaled.toPrecision(12))) : null;
-      };
-      const inputPrice = perMillion(pricing?.prompt);
-      const outputPrice = perMillion(pricing?.completion);
-      const listedCost = inputPrice != null || outputPrice != null ? { ...(inputPrice != null ? { input: inputPrice } : {}), ...(outputPrice != null ? { output: outputPrice } : {}), currency: "USD" } : null;
-      const tiers = effortTiers(provider.id, raw, provider.wire, listedReasoning, listedEfforts);
-      const listedDefault = typeof reasoning?.default_effort === "string" && (tiers as string[]).includes(reasoning.default_effort) ? reasoning.default_effort : undefined;
-      const positiveLimit = (value: unknown): number | null => typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
-      // Anthropic reports a maximum input size instead of a total context window.
-      // Treating it as the window keeps the output reserve conservative.
-      const listedWindow = positiveLimit(row.context_length) ?? positiveLimit(row.max_input_tokens) ?? (provider.chatGpt ? positiveLimit(row.context_window) : null);
-      return {
-        modelId: `${provider.id}/${raw}`,
-        displayLabel: typeof row.display_name === "string" ? row.display_name : typeof row.name === "string" ? row.name : raw,
-        providerId: provider.id,
-        description: provider.name,
-        contextLimit: contextWindow(provider.id, raw, listedWindow),
-        cost: provider.chatGpt ? null : listedCost ?? builtInPrice(provider.id, raw),
-        reasoningEfforts: TIERS.filter((tier) => (tiers as string[]).includes(tier)),
-        ...(tiers.length ? { defaultReasoningEffort: listedDefault ?? defaultEffortTier(raw, tiers, provider.id) } : {}),
-        effortSource: "host",
-        ...(listedReasoning !== undefined ? { listedReasoning } : {}),
-        ...(listedImages !== undefined ? { listedImages, images: listedImages } : {}),
-      };
-    }).filter((model): model is CatalogModel => Boolean(model));
-  }
-
-  /** A sensible first model: the newest mainstream coding model from the first provider that has one. */
-  private markDefault<T extends { modelId: string }>(models: readonly T[]): T[] {
-    const preferences = [/anthropic\/claude-sonnet/, /anthropic\/claude-opus/, /anthropic\/claude/, /openai\/gpt-5(?!.*(nano|mini))/, /openai\/gpt-4\.1$/, /google\/gemini-.*pro/, /xai\/grok-4/, /deepseek\/deepseek-chat/, /nvidia\/moonshotai\/kimi-k[\d.]+$/, /nvidia\/z-ai\/glm-[\d.]+$/, /nvidia\/nvidia\/nemotron-[\d.]+-super/, /./];
-    let pick: T | undefined;
-    for (const pattern of preferences) {
-      const hits = models.filter((model) => pattern.test(model.modelId));
-      // A gateway's `~vendor/…-latest` alias is a pointer, not a release. Prefer a named model when one matches.
-      const named = hits.filter((model) => !model.modelId.includes("/~"));
-      const pool = named.length ? named : hits;
-      if (pool.length) { pick = pool.sort((a, b) => b.modelId.localeCompare(a.modelId, undefined, { numeric: true }))[0]; break; }
-    }
-    return models.map((model) => ({ ...model, isDefault: model === pick }));
-  }
-
-  private async loadCatalog(refresh: boolean, providerIds?: ReadonlySet<string>): Promise<CatalogModel[]> {
-    const key = this.credentialKey();
-    const configured = configuredProviders(this.credentials);
-    if (!configured.length) throw new Error(`${HARNESS_NAME} has no model provider yet. Add an API key in Settings → Models.`);
-    const wanted = providerIds ? configured.filter((provider) => providerIds.has(provider.id)) : configured;
-    if (!wanted.length) return [];
-    const fresh = this.catalog && this.catalog.key === key && Date.now() - this.catalog.at < CATALOG_TTL_MS ? this.catalog : null;
-    if (!refresh && fresh && wanted.every((provider) => fresh.providers.has(provider.id))) return fresh.models;
-    const toFetch = !refresh && fresh ? wanted.filter((provider) => !fresh.providers.has(provider.id)) : wanted;
-    const scope = toFetch.map((provider) => provider.id).sort().join(",");
-    if (this.catalogLoading?.key === key && this.catalogLoading.scope === scope && !refresh) return this.catalogLoading.run;
-    const run = (async () => {
-      const results = await Promise.allSettled(toFetch.map((provider) => this.providerModels(provider)));
-      const fetched = results.flatMap((result) => result.status === "fulfilled" ? result.value : []);
-      const failures = results.flatMap((result) => result.status === "rejected" ? [result.reason instanceof Error ? result.reason.message : String(result.reason)] : []);
-      const fetchedIds = new Set(toFetch.map((provider) => provider.id));
-      const prior = !refresh && this.catalog && this.catalog.key === key && Date.now() - this.catalog.at < CATALOG_TTL_MS ? this.catalog : null;
-      const kept = prior ? prior.models.filter((model) => !fetchedIds.has(model.providerId)) : [];
-      const combined = [...kept, ...fetched];
-      if (!combined.length) throw new Error(failures.join(" ") || "No chat models were listed.");
-      if (failures.length) this.emit("agentNotice", { level: "warning", message: failures.join(" ") });
-      const marked = this.markDefault(combined);
-      if (this.credentialKey() === key) {
-        const providers = new Set([...(prior?.providers ?? []), ...fetchedIds]);
-        this.catalog = { key, at: Date.now(), models: marked, providers };
-      }
-      return marked;
-    })();
-    this.catalogLoading = { key, scope, run };
-    try { return await run; } finally { if (this.catalogLoading?.run === run) this.catalogLoading = null; }
-  }
-
-  // ─── Model library ────────────────────────────────────────────────────────
-
-  /** The library on disk, seeded once from past threads when the file does not exist yet. */
-  private async library(): Promise<UserModelEntry[]> {
-    if (this.libraryCache) return this.libraryCache;
-    this.libraryLoading ??= this.loadLibraryOnce();
-    const loaded = await this.libraryLoading;
-    this.libraryCache = loaded;
-    this.libraryLoading = null;
-    return loaded;
-  }
-
-  private async loadLibraryOnce(): Promise<UserModelEntry[]> {
-    // The library lives beside the session store, so the app and the CLI see the same one.
-    const root = this.store.root;
-    if (!existsSync(libraryFile(root))) {
-      const seeded = seedFromSessions(await this.store.list().catch(() => []));
-      // A failed seed write still yields the in-memory library; the next change saves it.
-      await saveLibrary(seeded, root).catch(() => {});
-      return seeded;
-    }
-    return loadLibrary(root);
-  }
-
-  /**
-   * The catalog row for a model with the library's own choices layered over it.
-   * What the user set wins; what they left open comes from the live catalog
-   * row, and a model the catalog no longer lists still resolves from its entry.
-   */
-  private withLibrary(rows: readonly CatalogModel[], modelId: string): CatalogModel | undefined {
-    const entry = this.libraryCache?.find((item) => entryKey(item) === modelId);
-    const row = rows.find((item) => item.modelId === modelId);
-    if (!entry) return row;
-    const { providerId, model } = splitModelId(modelId);
-    const efforts: Tier[] = entry.efforts !== undefined
-      ? TIERS.filter((tier) => entry.efforts!.includes(tier))
-      : (row?.reasoningEfforts ?? []).filter((tier): tier is Tier => (TIERS as readonly string[]).includes(tier));
-    const fallbackDefault = row?.defaultReasoningEffort && (efforts as string[]).includes(row.defaultReasoningEffort) ? row.defaultReasoningEffort : undefined;
-    const images = entry.images ?? row?.listedImages ?? undefined;
-    const outputLimit = entry.maxOutputTokens ?? row?.listedOutput ?? null;
-    return {
-      modelId,
-      displayLabel: entry.displayName ?? row?.displayLabel ?? model,
-      providerId,
-      description: row?.description ?? providerSpec(providerId)?.name ?? providerId,
-      contextLimit: entry.contextWindow ?? row?.contextLimit ?? null,
-      outputLimit,
-      cost: mergeModelCost(entry.cost, row?.cost ?? builtInPrice(providerId, model)),
-      reasoningEfforts: efforts,
-      ...(efforts.length ? { defaultReasoningEffort: entry.defaultEffort ?? fallbackDefault ?? defaultEffortTier(model, efforts, providerId) } : {}),
-      effortSource: "host",
-      ...(row?.listedReasoning !== undefined ? { listedReasoning: row.listedReasoning } : {}),
-      ...(outputLimit != null ? { listedOutput: outputLimit } : {}),
-      ...(images !== undefined ? { listedImages: images, images } : {}),
-    };
-  }
-
-  /** The listed row call sites fit against: catalog metadata with the library's choices on top. */
-  private async listedFor(modelId: string): Promise<CatalogModel | undefined> {
-    // Load the library here rather than trust the cache: a turn can run before
-    // `start()` (or anything else) has read it, and an unread library would drop
-    // the user's saved window and output cap for the provisional budget.
-    await this.library().catch(() => []);
-    const { providerId } = splitModelId(modelId);
-    const rows = await this.loadCatalog(false, providerId ? new Set([providerId]) : undefined).catch(() => [] as CatalogModel[]);
-    return this.withLibrary(rows, modelId);
-  }
-
-  /** The user or catalog maximum; requestOutputTokens also accounts for the context window. */
-  private outputLimitFor(modelId: string): number | null | undefined {
-    const entry = this.libraryCache?.find((item) => entryKey(item) === modelId);
-    if (entry?.maxOutputTokens != null) return entry.maxOutputTokens;
-    return this.catalog?.models.find((row) => row.modelId === modelId)?.listedOutput ?? undefined;
-  }
-
-  /** The picker's rows: the library, with fresh catalog metadata where the user left a field open. */
-  private async libraryModels(refresh = false): Promise<HarnessModel[]> {
-    const library = await this.library();
-    if (!library.length) return [];
-    const referenced = new Set(library.map((entry) => entry.providerId));
-    const rows = await this.loadCatalog(refresh, referenced).catch(() => [] as CatalogModel[]);
-    const planModels = new Set(rows.filter((row) => row.providerId === CHATGPT_PROVIDER_ID).map((row) => row.modelId));
-    const models = library.filter((entry) => entry.providerId === CHATGPT_PROVIDER_ID
-      ? planModels.has(entryKey(entry)) && Boolean(this.credentials[CHATGPT_PROVIDER_ID]?.chatGpt)
-      : resolveProvider(entry.providerId, this.credentials)).map((entry) => {
-      const row = this.withLibrary(rows, entryKey(entry))!;
-      return {
-        ...row,
-        documents: entry.documents ?? null,
-        video: entry.video ?? null,
-      };
-    });
-    return this.markDefault(models);
-  }
-
   async listModels(sessionId?: string, refresh = false): Promise<{ models: HarnessModel[]; source: string; modes: typeof MODES; defaultMode: string }> {
-    await this.libraryWrites;
-    const models = await this.libraryModels(refresh);
+    await this.models.writes;
+    const models = await this.models.libraryModels(refresh);
     const active = sessionId ? this.sessions.get(sessionId)?.meta.modelId : undefined;
     return { models: active ? models.map((model) => ({ ...model, isActive: model.modelId === active })) : models, source: sessionId ? "session" : "library", modes: MODES, defaultMode: "build" };
   }
 
-  private changeLibrary<T>(work: (entries: UserModelEntry[]) => Promise<T>): Promise<T> {
-    const run = this.libraryWrites.then(async () => work(await this.library()));
-    this.libraryWrites = run.catch(() => {});
-    return run;
-  }
-
   modelLibraryList(options: ModelLibraryImport = {}): Promise<{ entries: UserModelEntry[] }> {
-    const { migration, defaults } = normalizeModelLibraryImport(options);
-    return this.changeLibrary(async (library) => {
-      const updated = library.filter((entry) => entry.source === "user" || !excludedFromModelImports(migration, entryKey(entry), entry.providerId));
-      const known = new Set(updated.map(entryKey));
-      for (const id of defaults ?? []) {
-        const { providerId, model } = splitModelId(id);
-        if (!providerId || known.has(id) || excludedFromModelImports(migration, id, providerId)) continue;
-        if (!providerSpec(providerId) && !isCustomProvider(providerId)) continue;
-        const entry = normalizeEntry({ providerId, model, source: "migrated", addedAt: new Date().toISOString() });
-        if (entry && entryKey(entry) === id && updated.length < MAX_LIBRARY_MODELS) { updated.push(entry); known.add(id); }
-      }
-      if (JSON.stringify(updated) !== JSON.stringify(library)) {
-        await saveLibrary(updated, this.store.root);
-        this.libraryCache = updated;
-      }
-      return { entries: updated };
-    });
+    return this.models.modelLibraryList(options);
   }
 
   /** Add or update one library entry. Editing keeps the entry's place and added date. */
-  async modelLibraryPut(entry: {
-    providerId: string;
-    model: string;
-    displayName?: string | null;
-    contextWindow?: number | null;
-    maxOutputTokens?: number | null;
-    efforts?: string[];
-    defaultEffort?: string;
-    images?: boolean | null;
-    documents?: boolean | null;
-    video?: boolean | null;
-    cost?: HarnessModel["cost"];
-    effortSource?: "fetched" | "user";
-  }): Promise<{ entries: UserModelEntry[] }> {
-    return this.changeLibrary(async (library) => {
-      const existing = library.find((item) => entryKey(item) === `${entry.providerId.trim()}/${entry.model.trim()}`);
-      const normalized = normalizeEntry({ ...entry, source: "user", addedAt: existing?.addedAt ?? new Date().toISOString() });
-      if (!normalized) throw new Error("The model entry is invalid.");
-      if (!providerSpec(normalized.providerId) && !isCustomProvider(normalized.providerId)) throw new Error(`${normalized.providerId} is not a model provider.`);
-      const updated = library.some((item) => entryKey(item) === entryKey(normalized))
-        ? library.map((item) => entryKey(item) === entryKey(normalized) ? normalized : item)
-        : [...library, normalized];
-      await saveLibrary(updated, this.store.root);
-      this.libraryCache = updated;
-      return { entries: updated };
-    });
+  modelLibraryPut(entry: Parameters<ModelCatalog["modelLibraryPut"]>[0]): Promise<{ entries: UserModelEntry[] }> {
+    return this.models.modelLibraryPut(entry);
   }
 
-  async modelLibraryRemove(modelId: string): Promise<{ entries: UserModelEntry[] }> {
-    return this.changeLibrary(async (library) => {
-      const updated = library.filter((item) => entryKey(item) !== modelId);
-      if (updated.length === library.length) throw new Error(`${modelId} is not in the model library.`);
-      await saveLibrary(updated, this.store.root);
-      this.libraryCache = updated;
-      return { entries: updated };
-    });
+  modelLibraryRemove(modelId: string): Promise<{ entries: UserModelEntry[] }> {
+    return this.models.modelLibraryRemove(modelId);
   }
 
-  /**
-   * One provider's own listing for the add-model dialog: suggestions to pick
-   * from, not entries in the library. Cached per credential set like the catalog.
-   */
-  async listProviderModels(providerId: string, refresh = false): Promise<{ models: HarnessModel[] }> {
-    const id = providerId.trim();
-    const provider = resolveProvider(id, this.credentials);
-    if (!provider) throw missingProvider(id, "Add it in Settings → Models.");
-    const key = this.credentialKey();
-    if (!this.suggestions || this.suggestions.key !== key || Date.now() - this.suggestions.at >= CATALOG_TTL_MS) this.suggestions = { key, at: Date.now(), models: new Map() };
-    if (refresh || !this.suggestions.models.has(id)) {
-      const cache = this.suggestions;
-      const models = await this.providerModels(provider);
-      // A response for an old address/key must never populate the new cache.
-      if (this.suggestions === cache && this.credentialKey() === key) cache.models.set(id, models);
-      return { models };
-    }
-    return { models: this.suggestions.models.get(id)! };
-  }
-
-  private async defaultModel(): Promise<string | undefined> {
-    const models = await this.libraryModels(false).catch(() => [] as HarnessModel[]);
-    return models.find((model) => model.isDefault && !model.unavailable)?.modelId ?? models.find((model) => !model.unavailable)?.modelId;
+  /** One provider's own listing for the add-model dialog: suggestions, not library entries. */
+  listProviderModels(providerId: string, refresh = false): Promise<{ models: HarnessModel[] }> {
+    return this.models.listProviderModels(providerId, refresh);
   }
 
   // ─── Sessions ─────────────────────────────────────────────────────────────
@@ -1248,7 +863,7 @@ export class HarnessHost {
     const orchestrator = normalized?.ok ? normalized.value : undefined;
     // A routed thread's Lead is its session model: the composer shows one model,
     // and every role call selects its own from the stored settings.
-    const modelId = orchestrator ? orchestrator.roles.lead.modelId : options.modelId && splitModelId(options.modelId).providerId ? options.modelId : await this.defaultModel();
+    const modelId = orchestrator ? orchestrator.roles.lead.modelId : options.modelId && splitModelId(options.modelId).providerId ? options.modelId : await this.models.defaultModel();
     if (this.stopping) throw new Error("Harness is stopping.");
     const now = new Date().toISOString();
     const meta: SessionMeta = {
@@ -1765,12 +1380,12 @@ export class HarnessHost {
     const { providerId, model } = splitModelId(modelId);
     const provider = resolveProvider(providerId, this.credentials);
     if (!provider) return undefined;
-    const listed = await this.listedFor(modelId);
+    const listed = await this.models.listedFor(modelId);
     const capabilities = modelCapabilities({ providerId, model, wire: provider.wire, ...(listed?.listedReasoning !== undefined ? { listedReasoning: listed.listedReasoning } : {}), ...(listed?.reasoningEfforts ? { listedEfforts: listed.reasoningEfforts } : {}), ...(listed?.listedImages !== undefined ? { listedImages: listed.listedImages } : {}) });
     if (tools.length && capabilities.tools.value === false) return undefined;
     const hasImages = messages.some((message) => message.role === "user" && message.content.some((part) => part.type === "image"));
     if (hasImages && capabilities.images.value === false) return undefined;
-    return { provider, modelId, model, listed, window: this.windowFor(provider.id, model, listed?.contextLimit) };
+    return { provider, modelId, model, listed, window: this.models.windowFor(provider.id, model, listed?.contextLimit) };
   }
 
   /** How long an approval card waits before the call is refused. */
@@ -1867,11 +1482,11 @@ export class HarnessHost {
   /** Inspect the next request's token breakdown, prompt-cache prefix health, and heavy tool outputs without calling a provider. */
   async inspectContext(options: { sessionId: string }): Promise<ContextInspection> {
     const live = this.requireLive(options.sessionId);
-    const modelId = live.meta.modelId ?? await this.defaultModel();
+    const modelId = live.meta.modelId ?? await this.models.defaultModel();
     const { providerId, model } = modelId ? splitModelId(modelId) : { providerId: "", model: "" };
     const provider = providerId ? resolveProvider(providerId, this.credentials) : undefined;
-    const listed = modelId ? await this.listedFor(modelId) : undefined;
-    const window = providerId && model ? this.windowFor(providerId, model, listed?.contextLimit) : (listed?.contextLimit ?? null);
+    const listed = modelId ? await this.models.listedFor(modelId) : undefined;
+    const window = providerId && model ? this.models.windowFor(providerId, model, listed?.contextLimit) : (listed?.contextLimit ?? null);
     const turn = this.registry.snapshot(
       {
         sessionId: live.meta.sessionId,
@@ -1889,7 +1504,7 @@ export class HarnessHost {
       const system = provider && model ? this.servingSystem(baseSystem, model, provider) : baseSystem;
       const active = live.activatedTools;
       const schemas = turn.schemas.filter((schema) => !turn.tools.get(schema.name)?.deferred || active.has(schema.name));
-      const listedOutput = modelId ? this.outputLimitFor(modelId) : undefined;
+      const listedOutput = modelId ? this.models.outputLimitFor(modelId) : undefined;
       const outputReserve = provider && model
         ? requestOutputTokens({ providerId: provider.id, model, wire: provider.wire, listedOutput, window })
         : Math.min(listedOutput ?? UNKNOWN_OUTPUT_TOKENS, Math.floor(budgetWindow(window) / 2));
@@ -2022,13 +1637,13 @@ export class HarnessHost {
     const { providerId, model } = splitModelId(modelId);
     const provider = resolveProvider(providerId, this.credentials);
     if (!provider) return false;
-    const listed = await this.listedFor(modelId);
-    const window = this.windowFor(provider.id, model, listed?.contextLimit);
+    const listed = await this.models.listedFor(modelId);
+    const window = this.models.windowFor(provider.id, model, listed?.contextLimit);
     const turn = this.registry.snapshot({ sessionId: live.meta.sessionId, turnId: live.turnId ?? "", workspaceRoot: live.meta.workspaceRoot, mode: live.meta.mode === "plan" ? "plan" : "build", delegationDepth: live.meta.delegation?.depth ?? 0, workspaceTrusted: this.workspaceTrusted(live) }, live.meta.delegation?.profile, live.meta.delegation?.tools);
     const system = await this.systemPrompt(live, turn);
     const active = live.activatedTools;
     const schemas = turn.schemas.filter((schema) => !turn.tools.get(schema.name)?.deferred || active.has(schema.name));
-    const output = requestOutputTokens({ providerId, model, wire: provider.wire, listedOutput: this.outputLimitFor(modelId), window });
+    const output = requestOutputTokens({ providerId, model, wire: provider.wire, listedOutput: this.models.outputLimitFor(modelId), window });
     const inputBudget = contextBudget(budgetWindow(window), output).input;
     const view = this.historyView(live, provider);
     const fitted = fitRequest({
@@ -2062,7 +1677,7 @@ export class HarnessHost {
   ): Promise<{ summary: string; effectiveWindow: number | null }> {
     const summaryFor = (limit: number | null) => {
       const serving = this.servingSystem(system, model, provider);
-      const output = requestOutputTokens({ providerId: provider.id, model, wire: provider.wire, listedOutput: this.outputLimitFor(modelId), window: limit });
+      const output = requestOutputTokens({ providerId: provider.id, model, wire: provider.wire, listedOutput: this.models.outputLimitFor(modelId), window: limit });
       const inputBudget = contextBudget(budgetWindow(limit), output).input;
       return { serving, output, messages: buildMessages(limit, serving, inputBudget) };
     };
@@ -2077,8 +1692,8 @@ export class HarnessHost {
       const detail = error instanceof Error ? error.message : String(error);
       const overflow = error instanceof ProviderError && (error.code === "CONTEXT_WINDOW_EXCEEDED" || (error.status === 400 && CONTEXT_WINDOW.test(detail)));
       const stated = parseContextLimit(detail);
-      if (stated != null) this.rememberWindow(`${provider.id}/${model}`, stated);
-      const learned = this.windowFor(provider.id, model, listed?.contextLimit);
+      if (stated != null) this.models.rememberWindow(`${provider.id}/${model}`, stated);
+      const learned = this.models.windowFor(provider.id, model, listed?.contextLimit);
       if (!overflow || !learned || learned === window) throw error;
       compactSignal.throwIfAborted();
       const retry = summaryFor(learned);
@@ -2106,13 +1721,13 @@ export class HarnessHost {
     // Durable before the summary call, so a crash during compaction is visible and is not mistaken for a finished summary.
     this.emitItem(live, { itemId, kind: "compaction", status: "inProgress", turnId: live.turnId, reason }, true);
     try {
-      const modelId = live.meta.modelId ?? await this.defaultModel();
+      const modelId = live.meta.modelId ?? await this.models.defaultModel();
       if (!modelId) throw new Error(`${HARNESS_NAME} has no model to use. Add one in Settings → Models.`);
       const { providerId, model } = splitModelId(modelId);
       const provider = resolveProvider(providerId, this.credentials);
       if (!provider) throw missingProvider(providerId, "Add it in Settings → Models, or pick another model.");
-      const listed = await this.listedFor(modelId);
-      let effectiveWindow = this.windowFor(provider.id, model, listed?.contextLimit);
+      const listed = await this.models.listedFor(modelId);
+      let effectiveWindow = this.models.windowFor(provider.id, model, listed?.contextLimit);
       compactSignal.throwIfAborted();
       const pinnedLabels = live.pinnedContext.map((pin) => pin.label);
       // A prefix the provider still caches is read, not re-sent as a transcript.
@@ -2134,7 +1749,7 @@ export class HarnessHost {
       }
       compactSignal.throwIfAborted();
       const next = compactedHistory(summary, lastUserContent(live.messages));
-      const effOutput = requestOutputTokens({ providerId: provider.id, model, wire: provider.wire, listedOutput: this.outputLimitFor(modelId), window: effectiveWindow });
+      const effOutput = requestOutputTokens({ providerId: provider.id, model, wire: provider.wire, listedOutput: this.models.outputLimitFor(modelId), window: effectiveWindow });
       const effInputBudget = contextBudget(budgetWindow(effectiveWindow), effOutput).input;
       const hadPins = live.pinnedContext.length > 0;
       const { kept, droppedCount } = capPinsForCompaction(live.pinnedContext.map((pin) => ({ ...pin, carriedOver: true })), effInputBudget);
@@ -2164,13 +1779,13 @@ export class HarnessHost {
     this.emitItem(live, { itemId, kind: "compaction", status: "inProgress", turnId: live.turnId, reason: `Summarizing messages ${startIndex + 1}–${endIndex + 1}` }, true);
     try {
       validateSpanBounds(live.messages, startIndex, endIndex);
-      const modelId = live.meta.modelId ?? await this.defaultModel();
+      const modelId = live.meta.modelId ?? await this.models.defaultModel();
       if (!modelId) throw new Error(`${HARNESS_NAME} has no model to use. Add one in Settings → Models.`);
       const { providerId, model } = splitModelId(modelId);
       const provider = resolveProvider(providerId, this.credentials);
       if (!provider) throw missingProvider(providerId, "Add it in Settings → Models, or pick another model.");
-      const listed = await this.listedFor(modelId);
-      const window = this.windowFor(provider.id, model, listed?.contextLimit);
+      const listed = await this.models.listedFor(modelId);
+      const window = this.models.windowFor(provider.id, model, listed?.contextLimit);
       compactSignal.throwIfAborted();
       const spanSlice = live.messages.slice(startIndex, endIndex + 1);
       const pinnedLabels = live.pinnedContext.map((pin) => pin.label);
@@ -2189,7 +1804,7 @@ export class HarnessHost {
       validateSpanBounds(live.messages, startIndex, endIndex);
       const keptNewer = Math.max(0, live.messages.length - 1 - endIndex);
       const next = compactSpanHistory(live.messages, startIndex, endIndex, summary);
-      const effOutput = requestOutputTokens({ providerId: provider.id, model, wire: provider.wire, listedOutput: this.outputLimitFor(modelId), window: effectiveWindow });
+      const effOutput = requestOutputTokens({ providerId: provider.id, model, wire: provider.wire, listedOutput: this.models.outputLimitFor(modelId), window: effectiveWindow });
       const effInputBudget = contextBudget(budgetWindow(effectiveWindow), effOutput).input;
 
       const remainingPinIds = new Set(collectPinnableTargets(next).keys());
@@ -2247,7 +1862,7 @@ export class HarnessHost {
     if (!warm?.cached || warm.modelId !== modelId || Date.now() - warm.at > CACHE_WARM_MS || window == null) return undefined;
     // The view the thread's own calls send, so the cached prefix matches byte for byte.
     const messages: ChatMessage[] = [...this.history(live, provider), { role: "user", content: [{ type: "text", text: SUMMARY_IN_THREAD }] }];
-    const output = requestOutputTokens({ providerId: provider.id, model, wire: provider.wire, listedOutput: this.outputLimitFor(modelId), window });
+    const output = requestOutputTokens({ providerId: provider.id, model, wire: provider.wire, listedOutput: this.models.outputLimitFor(modelId), window });
     if (estimateRequestTokens({ system: this.servingSystem(warm.system, model, provider), messages, tools: warm.tools }) > contextBudget(window, output).input) return undefined;
     try {
       const { message, stopReason } = await this.callModel(live, provider, modelId, model, warm.system, warm.tools, signal, window, listed?.listedReasoning, listed?.reasoningEfforts, listed?.listedImages, undefined, { messages, emitText: false, emitContext: false });
@@ -2727,7 +2342,7 @@ export class HarnessHost {
     if (!images?.length) return;
     const { providerId, model } = splitModelId(live.meta.modelId ?? "");
     // The library's own images flag is read synchronously from the in-memory cache, which `start()` filled.
-    const entry = providerId ? this.libraryCache?.find((item) => entryKey(item) === `${providerId}/${model}`) : undefined;
+    const entry = providerId ? this.models.cachedEntry(`${providerId}/${model}`) : undefined;
     const supported = providerId ? modelCapabilities({ providerId, model, ...(entry?.images != null ? { listedImages: entry.images } : {}) }).images.value : null;
     const problem = imageRequestProblem([{ content: images.map((image) => ({ type: "image", mediaType: image.mediaType, data: image.base64Data })) }], supported);
     if (problem) throw new Error(problem);
@@ -3271,8 +2886,8 @@ export class HarnessHost {
   private async roleCatalogCapabilities(settings: OrchestratorSettings): Promise<Partial<Record<OrchestratorRole, OrchestratorCapability[]>>> {
     const forModel = async (modelId: string) => {
       const { providerId, model } = splitModelId(modelId);
-      const listed = await this.listedFor(modelId);
-      return catalogCapabilities({ modelId, contextLimit: this.windowFor(providerId, model, listed?.contextLimit) });
+      const listed = await this.models.listedFor(modelId);
+      return catalogCapabilities({ modelId, contextLimit: this.models.windowFor(providerId, model, listed?.contextLimit) });
     };
     return { lead: await forModel(settings.roles.lead.modelId), builder: await forModel(settings.roles.builder.modelId), small: await forModel(settings.roles.small.modelId) };
   }
@@ -3299,7 +2914,7 @@ export class HarnessHost {
     const { providerId, model } = splitModelId(modelId);
     const provider = resolveProvider(providerId, this.credentials);
     if (!provider) return undefined;
-    const listed = await this.listedFor(modelId);
+    const listed = await this.models.listedFor(modelId);
     return resolveEffortTarget(target, effortTiers(provider.id, model, provider.wire, listed?.listedReasoning, listed?.reasoningEfforts));
   }
 
@@ -3336,7 +2951,7 @@ export class HarnessHost {
         recent: this.recentTurns(live, prompt),
         ...(openTask ? { openTask: openTask.shape } : {}),
       });
-      const listed = await this.listedFor(router.modelId);
+      const listed = await this.models.listedFor(router.modelId);
       for await (const event of this.streamAuxiliaryChat({
         provider,
         modelId: router.modelId,
@@ -4122,15 +3737,15 @@ export class HarnessHost {
       await this.flushSteering(live, input.history?.push);
       if (input.signal.aborted) return { text, capped, asked, cancelled: true, steps };
       steps += 1;
-      const modelId = input.stage?.model.modelId ?? live.meta.modelId ?? await this.defaultModel();
+      const modelId = input.stage?.model.modelId ?? live.meta.modelId ?? await this.models.defaultModel();
       if (!modelId) throw new Error(`${HARNESS_NAME} has no model to use. Add one in Settings → Models.`);
       if (!input.stage && !live.meta.modelId) await this.changed(live, { modelId });
       const { providerId, model } = splitModelId(modelId);
       const provider = resolveProvider(providerId, this.credentials);
       if (!provider) throw missingProvider(providerId, "Add it in Settings → Models, or pick another model.");
       // A learned window beats the library's own choice, which beats the catalog row, which beats the family default.
-      const listed = await this.listedFor(modelId);
-      let window = this.windowFor(provider.id, model, listed?.contextLimit);
+      const listed = await this.models.listedFor(modelId);
+      let window = this.models.windowFor(provider.id, model, listed?.contextLimit);
       const route = input.stage ? { routeId: input.stage.routeId, role: input.stage.role, stage: input.stage.stage, ...(input.stage.effort ? { effort: input.stage.effort } : {}) } : undefined;
       const schemas = input.toolSchemas?.() ?? input.offered();
       // A manual thread with a configured chain may continue this turn on a
@@ -4146,7 +3761,7 @@ export class HarnessHost {
       // Near the window, the thread's own history is summarized before the call rather than trimmed.
       if (!input.history && !live.question && !live.pendingPlan && !live.approvedPlan && !live.builder && compactable(live.messages)) {
         const estimate = estimateRequestTokens({ system: this.servingSystem(system, effective.model, effective.provider), messages: this.history(live, effective.provider), tools: schemas });
-        const output = requestOutputTokens({ providerId: effective.provider.id, model: effective.model, wire: effective.provider.wire, listedOutput: this.outputLimitFor(effective.modelId), window: effective.window });
+        const output = requestOutputTokens({ providerId: effective.provider.id, model: effective.model, wire: effective.provider.wire, listedOutput: this.models.outputLimitFor(effective.modelId), window: effective.window });
         if (estimate > COMPACT_AT * contextBudget(budgetWindow(effective.window), output).input) {
           if (effective.window == null) this.noteCapabilities(live, effective.modelId, effective.model, effective.provider.id, effective.window, effective.listed?.listedReasoning, effective.listed?.reasoningEfforts, effective.listed?.listedImages);
           try { await this.compactLive(live, "auto", input.signal, effective.window == null); }
@@ -4156,7 +3771,7 @@ export class HarnessHost {
           }
           // Compaction may have learned a provider limit, including on failure.
           // Use that evidence on the immediately following turn request.
-          effective.window = this.windowFor(effective.provider.id, effective.model, effective.listed?.contextLimit);
+          effective.window = this.models.windowFor(effective.provider.id, effective.model, effective.listed?.contextLimit);
         }
       }
       const isolated = input.history ? (effective.provider.wire === "anthropic" ? [...history.messages] : clipRecency(history.messages)) : undefined;
@@ -4905,8 +4520,8 @@ export class HarnessHost {
     const effort = await this.effortFor(modelId, input.effort);
     const row: RouteStageRecord = { providerId, modelId, stage: input.stage, ...(effort ? { effectiveEffort: effort } : {}) };
     input.record.stages.push(row);
-    const listed = await this.listedFor(modelId);
-    const window = this.windowFor(provider.id, model, listed?.contextLimit);
+    const listed = await this.models.listedFor(modelId);
+    const window = this.models.windowFor(provider.id, model, listed?.contextLimit);
     const { message, stopReason, effort: actual } = await this.callModel(
       input.live,
       provider,
@@ -5218,12 +4833,12 @@ export class HarnessHost {
   /** Fit off-thread calls without starting a session or fetching a model catalog. */
   private async *streamAuxiliaryChat(request: ChatRequest): AsyncGenerator<StreamEvent> {
     request.signal?.throwIfAborted();
-    await this.library();
+    await this.models.library();
     request.signal?.throwIfAborted();
     const { model } = splitModelId(request.modelId);
-    const listed = this.withLibrary(this.catalog?.models ?? [], request.modelId);
-    const window = this.windowFor(request.provider.id, model, listed?.contextLimit);
-    const listedOutput = this.outputLimitFor(request.modelId) ?? request.listedOutput;
+    const listed = this.models.withLibrary(this.models.cachedModels, request.modelId);
+    const window = this.models.windowFor(request.provider.id, model, listed?.contextLimit);
+    const listedOutput = this.models.outputLimitFor(request.modelId) ?? request.listedOutput;
     const requestedOutput = request.outputTokens == null ? listedOutput : Math.min(request.outputTokens, listedOutput ?? Infinity);
     const outputTokens = requestOutputTokens({ providerId: request.provider.id, model, wire: request.provider.wire, listedOutput: requestedOutput, window });
     const fitted = fitRequest({ system: request.system, messages: request.messages, tools: request.tools, inputBudget: contextBudget(budgetWindow(window), outputTokens).input, offTranscript: true });
@@ -5242,7 +4857,7 @@ export class HarnessHost {
       const overflow = error instanceof ProviderError && (error.code === "CONTEXT_WINDOW_EXCEEDED" || (error.status === 400 && CONTEXT_WINDOW.test(detail)));
       if (!overflow) throw error;
       const stated = parseContextLimit(detail);
-      if (stated != null) this.rememberWindow(`${request.provider.id}/${model}`, stated);
+      if (stated != null) this.models.rememberWindow(`${request.provider.id}/${model}`, stated);
       // A streamed event may already have been shown or accounted for; never
       // replay it. A rejected request gets only one genuinely smaller retry.
       if (observed) throw error;
@@ -5315,7 +4930,7 @@ export class HarnessHost {
     const cap = this.limits.retryElapsedMs ?? RETRY_ELAPSED_MS;
     // A missing window uses a provisional budget without claiming it is the
     // provider's actual limit. A reported limit replaces it on the next call.
-    const listedOutput = this.outputLimitFor(modelId);
+    const listedOutput = this.models.outputLimitFor(modelId);
     let outputTokens = requestOutputTokens({ providerId: provider.id, model, wire: provider.wire, listedOutput, window });
     let provisional = window == null;
     this.noteOutputCap(live, modelId, listedOutput, outputTokens, provisional);
@@ -5414,7 +5029,7 @@ export class HarnessHost {
             if (event.cacheReadTokens != null) spent.cacheRead = event.cacheReadTokens;
             if (event.cacheWriteTokens != null) spent.cacheWrite = event.cacheWriteTokens;
             const reportedInput = event.inputTokens != null || event.cacheReadTokens != null || event.cacheWriteTokens != null;
-            const window = this.windowFor(provider.id, model, (await this.listedFor(modelId))?.contextLimit);
+            const window = this.models.windowFor(provider.id, model, (await this.models.listedFor(modelId))?.contextLimit);
             const surface = this.surface(live);
             if (reportedInput && window && !surface.muted && options.emitContext !== false) {
               this.emit("sessionFacts", {
@@ -5523,7 +5138,7 @@ export class HarnessHost {
             // increase the requested output after a provider rejects it.
             const stated = parseContextLimit(message);
             if (stated != null) {
-              this.rememberWindow(`${provider.id}/${model}`, stated);
+              this.models.rememberWindow(`${provider.id}/${model}`, stated);
               provisional = false;
             }
             const previousOutput = outputTokens;
@@ -5936,7 +5551,7 @@ export class HarnessHost {
    * reads no files: the prompt carries the workspace facts the app chose.
    */
   async suggest(options: { workspaceRoot: string; prompt: string; modelId?: string; timeoutMs?: number }) {
-    const modelId = options.modelId && splitModelId(options.modelId).providerId ? options.modelId : await this.defaultModel();
+    const modelId = options.modelId && splitModelId(options.modelId).providerId ? options.modelId : await this.models.defaultModel();
     if (!modelId) throw new Error(`${HARNESS_NAME} has no model for suggestions.`);
     const { providerId } = splitModelId(modelId);
     const provider = resolveProvider(providerId, this.credentials);

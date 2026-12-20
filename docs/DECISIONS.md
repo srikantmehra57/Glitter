@@ -630,7 +630,7 @@ must respect. Don't log routine changes here; they belong in git history and
   of the provider's prose (`parseContextLimit` in `wire.ts`, anchored to
   maximum-phrasings so a prompt-size count is never mistaken for the window)
   and adopts it for the model: the window resolution becomes learned → catalog
-  → family (`windowFor` on the host). A learned window drives the same retry
+  → family (`windowFor` in the host's `ModelCatalog`, `harness/model-catalog.ts`). A learned window drives the same retry
   the known-window path gives — the refit fits the real budget — and from the
   next call on, trimming, auto-compaction, the context meter and the
   orchestrator's `long_context` capability all behave as if the window had been

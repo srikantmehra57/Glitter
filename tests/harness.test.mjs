@@ -9905,10 +9905,10 @@ test('the read probe verifies actual read-tool use and caches the result', async
 test('D5.1: read-probe and learned-window caches stay bounded', async () => {
   const { instance } = host(anthropicStub([]).fetchImpl, new SessionStore(await seededStore()));
   // Distinct model ids evict oldest-first; the newest entries survive.
-  for (let index = 0; index < 300; index += 1) instance.rememberWindow(`custom/model-${index}`, 4096 + index);
-  assert.ok(instance.learnedWindows.size <= 256, `learned windows bounded: ${instance.learnedWindows.size} <= 256`);
-  assert.equal(instance.learnedWindows.get('custom/model-299'), 4395);
-  assert.equal(instance.learnedWindows.has('custom/model-0'), false);
+  for (let index = 0; index < 300; index += 1) instance.models.rememberWindow(`custom/model-${index}`, 4096 + index);
+  assert.ok(instance.models.learnedWindows.size <= 256, `learned windows bounded: ${instance.models.learnedWindows.size} <= 256`);
+  assert.equal(instance.models.learnedWindows.get('custom/model-299'), 4395);
+  assert.equal(instance.models.learnedWindows.has('custom/model-0'), false);
   for (let index = 0; index < 300; index += 1) {
     instance.rememberReadProbe(`anthropic/model-${index}`, Promise.resolve({ ok: true, detail: 'ok' }));
   }
