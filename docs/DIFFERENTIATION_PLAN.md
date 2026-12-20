@@ -102,7 +102,7 @@ Single-vendor harnesses have structural incentives never to race competing model
 
 Models frequently self-justify broken changes when reviewing their own reasoning trace. Glitter's multi-role Orchestrator (`harness/orchestrator/`) can enforce adversarial, cross-vendor verification.
 
-- [ ] **4.1 Blind Cross-Vendor Lead Audit**
+- [ ] **4.1 Blind Cross-Vendor Lead Audit** — design reviewed 2026-12-20: `docs/superpowers/plans/2026-12-20-blind-lead-audit.md`.
   - **Scope:**
     - Add an option to run the Orchestrator's Lead review on a *different* model provider/family from the Builder, receiving only the user's request, acceptance criteria, git diff, and raw command/browser output (stripped of Builder persuasion).
   - **Acceptance:**
