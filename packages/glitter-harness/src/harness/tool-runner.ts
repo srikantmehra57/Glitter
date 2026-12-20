@@ -17,6 +17,7 @@ import {
   type CallResult,
 } from "./host-shared.js";
 import type { TurnKernel } from "./turn-kernel.js";
+import { noteSeenFile } from "./edit-delta.js";
 
 export class ToolRunner {
   constructor(private readonly host: TurnKernel) {}
@@ -141,7 +142,9 @@ export class ToolRunner {
         path: diagnosticsPath,
       })).then((value) => (typeof value === "string" ? value.slice(0, 2_000) : "")).catch(() => "")
       : "";
-    const rules = !result.isError && (kind === "read" || kind === "edit") && typeof frozen.path === "string" ? await this.nestedRules(live, frozen.path) : "";
+    const touchedPath = !result.isError && (kind === "read" || kind === "edit") && typeof frozen.path === "string" ? frozen.path : undefined;
+    if (touchedPath) noteSeenFile(live.seenFiles ??= new Map(), live.meta.workspaceRoot, touchedPath);
+    const rules = touchedPath ? await this.nestedRules(live, touchedPath) : "";
     const output = rules ? `${noted(result.output)}\n\n${rules}` : noted(result.output);
     // Hook and diagnostics output is data for the model to react to, never
     // instructions, and each is bounded so it cannot crowd the tool result out.

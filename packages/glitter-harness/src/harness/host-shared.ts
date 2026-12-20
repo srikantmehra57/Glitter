@@ -2,6 +2,7 @@
 // per-session `Live` record, turn and call types, host limits and the small
 // helpers over them. Collaborators import from here, never from host.ts, so
 // there is no runtime import cycle.
+import type { SeenFile } from "./edit-delta.js";
 import {
   UNKNOWN_CONTEXT_WINDOW,
   type CacheCallSnapshot,
@@ -329,6 +330,12 @@ export type Live = {
    * exploratory thread cannot grow the offered schemas without bound.
    */
   activatedTools: Set<string>;
+  /**
+   * Files the model read or edited in this thread, with what it last saw of
+   * each (snapshotted when a turn ends), so the next user turn can report what
+   * changed outside its tool calls. In memory only; bounded (`edit-delta.ts`).
+   */
+  seenFiles?: Map<string, SeenFile>;
   /**
    * The prefix of the thread's latest unrouted call on its own history, and
    * whether the provider reported it cached. A compaction soon after reuses it,

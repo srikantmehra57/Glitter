@@ -1,7 +1,7 @@
 // Harness tests: Context fitting, output caps, overflow recovery, compaction, pins and cache health.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile, stat, writeFile } from 'node:fs/promises';
+import { readFile, stat, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
   cacheHistory,
@@ -2069,4 +2069,86 @@ test('Span Compaction: validateSpanBounds and HarnessHost.compactSpan compact on
   assert.match(outgoing, /Keep going on late\.txt/);
   assert.match(outgoing, /re-read late\.txt with read_file/i);
   assert.doesNotMatch(outgoing, /late-row-119:/);
+});
+
+// Differentiation 5.2: files the model saw that changed outside its tool calls.
+const deltaHost = async (replies) => {
+  const root = await workspace();
+  const { calls, fetchImpl } = anthropicStub(replies);
+  const { instance, events } = host(fetchImpl, new SessionStore(await seededStore()));
+  const { sessionId } = await instance.startSession({ workspaceRoot: root, modelId: 'anthropic/claude-sonnet-9', approvalMode: 'allowAll' });
+  const turn = async (text) => {
+    events.length = 0;
+    await instance.sendTurn({ sessionId, text });
+    await until(events, ({ event }) => event === 'turnCompleted');
+  };
+  const lastUser = (index) => JSON.stringify(calls[index].body.messages.at(-1));
+  return { root, calls, instance, turn, lastUser };
+};
+
+test('5.2: a file the model read and the user then edited reaches the next turn once, as a diff', async () => {
+  const { root, turn, lastUser } = await deltaHost([
+    () => toolReply('r1', 'read_file', { path: 'notes.txt' }),
+    () => textReply('Read it.'),
+    () => textReply('Second turn.'),
+    () => textReply('Third turn.'),
+  ]);
+  await writeFile(join(root, 'notes.txt'), 'one\ntwo\nthree\n');
+  await turn('Read notes.txt');
+  await writeFile(join(root, 'notes.txt'), 'one\nTWO\nthree\n');
+  await turn('Carry on');
+  const second = lastUser(2);
+  assert.match(second, /changed outside your tool calls/);
+  assert.match(second, /notes\.txt/);
+  assert.match(second, /-two/);
+  assert.match(second, /\+TWO/);
+  assert.match(second, /User request:\\nCarry on/);
+  await turn('And again');
+  assert.doesNotMatch(lastUser(3), /changed outside/, 'each change is reported once');
+});
+
+test('5.2: the model\'s own edits are not reported, and a deleted file is', async () => {
+  const { root, turn, lastUser } = await deltaHost([
+    () => toolReply('w1', 'write_file', { path: 'made.txt', content: 'mine\n' }),
+    () => textReply('Wrote it.'),
+    () => textReply('Second turn.'),
+    () => textReply('Third turn.'),
+  ]);
+  await turn('Write made.txt');
+  await turn('Carry on');
+  assert.doesNotMatch(lastUser(2), /changed outside/, 'a file as the model left it is not news');
+  await unlink(join(root, 'made.txt'));
+  await turn('Anything new?');
+  const third = lastUser(3);
+  assert.match(third, /made\.txt\W{0,3}: was deleted\./);
+});
+
+test('5.2: a file a Read rule denies never reaches the notice, even after the model edited it', async () => {
+  const { root, instance, turn, lastUser } = await deltaHost([
+    () => toolReply('w1', 'write_file', { path: 'secret.txt', content: 'old-value\n' }),
+    () => textReply('Wrote it.'),
+    () => textReply('Second turn.'),
+  ]);
+  instance.setPermissionRules([{ effect: 'deny', rule: 'Read(secret.txt)' }]);
+  await turn('Write secret.txt');
+  assert.equal(await readFile(join(root, 'secret.txt'), 'utf8'), 'old-value\n', 'the model wrote the file, so it was tracked');
+  await writeFile(join(root, 'secret.txt'), 'CANARY-new-value\n');
+  await turn('Carry on');
+  const second = lastUser(2);
+  assert.doesNotMatch(second, /CANARY-new-value|old-value|secret\.txt/);
+});
+
+test('5.2: a large change is shortened, and the notice stays bounded', async () => {
+  const { root, turn, lastUser } = await deltaHost([
+    () => toolReply('r1', 'read_file', { path: 'long.txt' }),
+    () => textReply('Read it.'),
+    () => textReply('Second turn.'),
+  ]);
+  await writeFile(join(root, 'long.txt'), Array.from({ length: 200 }, (_, index) => `line ${index}`).join('\n'));
+  await turn('Read long.txt');
+  await writeFile(join(root, 'long.txt'), Array.from({ length: 200 }, (_, index) => `changed ${index}`).join('\n'));
+  await turn('Carry on');
+  const second = lastUser(2);
+  assert.match(second, /more changed lines \(diff shortened\)/);
+  assert.ok(second.length < 12_000, `notice stays bounded (${second.length} chars)`);
 });

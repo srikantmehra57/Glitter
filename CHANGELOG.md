@@ -15,6 +15,12 @@ superseded, including the retired Muse and ACP integrations.
 
 ### Added
 
+- **The agent hears about files you changed.** When a file the agent read or
+  edited in a thread changes between turns (in your editor, from another tool
+  or thread, or through Undo), the next message tells it what changed, as a
+  short diff, before it acts. Git internals, protected files and files a Read
+  rule denies are never shown, and large or binary files are only named. The
+  agent's own changes, including its shell commands, don't count.
 - **Cross-candidate hunk cherry-pick & merge.** Browse Arena race candidates
   directly inside the **Changes** panel via the inline **Arena candidates**
   switcher (`Local`, `#1`..`#N`, **Adopt all**, **Scorecard**) or via

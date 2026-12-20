@@ -3318,3 +3318,32 @@ must respect. Don't log routine changes here; they belong in git history and
     close), and each stage method either returns a value for the next or an
     early exit, so `run()` reads as the turn's sequence
     (`docs/superpowers/plans/2026-12-20-host-turn-engine.md`).
+
+### The model hears about changes to files it saw, as bounded diffs
+
+- **Date:** 2026-12-20
+- **Context:** Differentiation 5.2. Native restore notices already tell the
+  model which paths an Undo, Reapply or step rewind changed, but not what
+  changed, and nothing covered edits made outside Glitter between turns.
+- **Decision:** The harness (`edit-delta.ts`) remembers the files a thread's
+  model read or edited through its tools (at most 32, least recently touched
+  dropped first) and snapshots them as each turn ends, while the turn still
+  holds the session. When the next user turn begins, each remembered file is
+  compared with its snapshot; changes go into the same "Workspace file state
+  updates" preamble as the restore notices, as one hunk per file with
+  two lines of context, at most 40 changed lines per file and 6,000 characters
+  in all. Deleted, binary or oversized files are named without content. The
+  snapshot then moves to the current contents, so each change is told once.
+- **Why:** Snapshotting at the end of the model's own turn makes the model's
+  edits, including shell commands, its own; only later changes count. A diff
+  in the prompt costs less than a re-read and tells the model where to look.
+- **Consequences:**
+  - `.git`, protected paths and any path a Read rule denies never enter the
+    notice, even when the model edited that file, because the diff would show
+    contents it may not read.
+  - The diff is file content in the user message and is labeled as data, not
+    instructions.
+  - Snapshots are in memory only (at most 32 × 64 KB per thread); after a
+    restart or on a fork the next turn has no baseline and says nothing until
+    the model touches the files again. Answers to the model's questions
+    continue the same turn and carry no notice.

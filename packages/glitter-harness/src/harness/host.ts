@@ -98,6 +98,7 @@ import {
   SESSION_MODEL_NOTICE_LIMIT,
 } from "./host-shared.js";
 import type { TurnKernel } from "./turn-kernel.js";
+import { seenFilesDelta, snapshotSeenFiles, type ExcludedPath } from "./edit-delta.js";
 import { LeadGuidedRunner } from "./lead-guided-turn.js";
 import { LeadSessions } from "./lead-sessions.js";
 import { TurnRouter } from "./turn-router.js";
@@ -1455,6 +1456,11 @@ export class HarnessHost {
     return { turnId: options.turnId, unqueued: true as const };
   }
 
+  /** Paths a changed-file notice never shows: git internals, protected files, and files a Read rule denies. */
+  private deltaExcluded(live: Live): ExcludedPath {
+    return (path) => path === ".git" || path.startsWith(".git/") || Boolean(this.protected.matches(path)) || this.rules.readDenied(path) || this.scopedRules(live).readDenied(path);
+  }
+
   /** Start one turn. `prompting` is set before the first await so a second send cannot slip in. */
   private async beginTurn(live: Live, request: TurnRequest, fromQueue: boolean) {
     live.prompting = true;
@@ -1463,7 +1469,10 @@ export class HarnessHost {
     live.controller = startup;
     let durable = false;
     const restores = (request.workspaceRestores ?? []).filter((restore) => !live.workspaceRestoreIds?.has(restore.id));
-    const text = restores.length ? `Workspace file state updates from Glitter:\n${restores.map((restore) => restore.text).join("\n\n")}\n\nUser request:\n${request.text}` : request.text;
+    // What changed in the files this thread's model saw, since its last turn ended. Never blocks the turn.
+    const delta = live.seenFiles?.size ? await seenFilesDelta(live.seenFiles, live.meta.workspaceRoot, this.deltaExcluded(live)).catch(() => undefined) : undefined;
+    const updates = [...restores.map((restore) => restore.text), ...(delta ? [delta] : [])];
+    const text = updates.length ? `Workspace file state updates from Glitter:\n${updates.join("\n\n")}\n\nUser request:\n${request.text}` : request.text;
     const user: ChatMessage = { role: "user", content: this.userContent(text, request.images) };
     try {
       const previous = request.continueTask ? await this.store.read(live.meta.sessionId) : undefined;
@@ -1939,6 +1948,8 @@ export class HarnessHost {
       // A steer accepted in the last moment stays in history, including after
       // cancellation or replacement. Its durable pending record settles here.
       await this.flushSteering(live).catch((error: unknown) => this.saveFailed(live, "a message sent during the turn", error));
+      // What the model last saw of each file it touched, including its own shell edits, so only later changes count as outside ones.
+      if (live.seenFiles?.size) await snapshotSeenFiles(live.seenFiles, live.meta.workspaceRoot, this.deltaExcluded(live)).catch(() => undefined);
       // While the turn still holds the session, so no next turn starts before its observers have run.
       // Nothing below may throw before `turnCompleted` goes out: the app would wait on a turn that is over.
       const finished = turn ? await turn.runHook("turnFinished", { context: turn.context, outcome }).catch(() => []) : [];
