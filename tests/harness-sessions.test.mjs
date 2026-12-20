@@ -1678,8 +1678,8 @@ test('D5.1: per-session model notice collections stay bounded', async () => {
   const rejected = new Set();
   for (let index = 0; index < 300; index += 1) {
     instance.rememberModelId(rejected, `model-${index}`);
-    instance.noteCapabilities(live, `model-${index}`, `model-${index}`, 'custom', null);
-    instance.noteOutputCap(live, `model-${index}`, 10_000, 8_000, false);
+    instance.modelCalls.noteCapabilities(live, `model-${index}`, `model-${index}`, 'custom', null);
+    instance.modelCalls.noteOutputCap(live, `model-${index}`, 10_000, 8_000, false);
   }
   assert.ok(rejected.size <= 256, `effort-rejected set bounded: ${rejected.size} <= 256`);
   assert.ok(live.capabilityNoted.size <= 256, `capability-noted set bounded: ${live.capabilityNoted.size} <= 256`);

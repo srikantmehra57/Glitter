@@ -344,6 +344,9 @@ export const isDeferredMcpTool = (name: string) => name.startsWith("mcp__") || n
 /** Most deferred tools a thread may carry at once; the least recently activated is evicted first. */
 export const MAX_ACTIVATED_TOOLS = 24;
 
+/** Most model ids a per-session notice set keeps (effort-rejected, capability and output-cap notices, D5.1). */
+export const SESSION_MODEL_NOTICE_LIMIT = 256;
+
 export function addActivatedFromSearchOutput(target: Set<string>, text: string) {
   for (const match of text.matchAll(ACTIVATED_MCP_LINE)) {
     if (match[1]) target.add(match[1]);

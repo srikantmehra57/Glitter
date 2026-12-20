@@ -1468,7 +1468,7 @@ test('an unknown-window auxiliary request trims tool output before sending', asy
     { role: 'assistant', text: '', toolCalls: [{ id: 'read', name: 'read_file', input: { path: 'a.txt' } }] },
     { role: 'tool', results: [{ id: 'read', name: 'read_file', output }] },
   ];
-  const stream = instance.streamAuxiliaryChat({
+  const stream = instance.modelCalls.streamAuxiliaryChat({
     provider: resolveProvider('ollama', { ollama: {} }), modelId: 'ollama/local-writer',
     system: { stable: 'Inspect the output.', volatile: '' }, messages, tools: [], fetchImpl,
   });
@@ -1535,7 +1535,7 @@ test('an auxiliary overflow without a stated limit retries only with a smaller t
     { role: 'assistant', text: '', toolCalls: [{ id: 'read', name: 'read_file', input: { path: 'a.txt' } }] },
     { role: 'tool', results: [{ id: 'read', name: 'read_file', output }] },
   ];
-  const stream = instance.streamAuxiliaryChat({
+  const stream = instance.modelCalls.streamAuxiliaryChat({
     provider: resolveProvider('ollama', { ollama: {} }), modelId: 'ollama/local-writer',
     system: { stable: 'Inspect the output.', volatile: '' }, messages, tools: [], fetchImpl,
   });
