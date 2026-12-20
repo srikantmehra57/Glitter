@@ -75,9 +75,14 @@ does not support TypeScript 7.0. `.oxlintrc.json` says why each disabled rule is
 off: the React Compiler rules (Glitter doesn't use the compiler), control
 characters in the sanitizers' regexes, and spread copies that snapshot a
 collection before a loop that deletes or awaits. `react-hooks/exhaustive-deps`
-is a warning, not an error: many effects deliberately rerun on a few keys while
-reading the whole store, so fix those one at a time. `tests/` and `scripts/`
-are not linted yet.
+is an error. Pull store actions into locals (`const { refreshGit } = s;`)
+rather than calling `s.refreshGit()` inside a hook, which makes the rule ask
+for the whole store. When a list leaves something out on purpose (focus once
+on open, rerun on an id rather than a rebuilt object), put
+`// eslint-disable-next-line react-hooks/exhaustive-deps -- <reason>` on the
+line directly above the dependency array: oxlint keys the comment to that
+line, not to the line it reports. A disable comment that no longer suppresses
+anything fails the gate. `tests/` and `scripts/` are not linted yet.
 
 `npm run check:clippy` treats clippy warnings as errors. Static checking is
 also strict TypeScript (`strict`; the renderer adds `noUnusedLocals` and

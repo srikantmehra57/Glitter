@@ -109,11 +109,12 @@ export function OverviewPanel() {
   const sessionId = thread?.sessionId ?? null;
   const [error, setError] = useState<string | null>(null);
 
+  const { refreshHarnessMcp, refreshHarnessMcpConfig } = s;
   useEffect(() => {
     if (!sessionId) return;
-    void s.refreshHarnessMcp(sessionId);
-    void s.refreshHarnessMcpConfig(sessionId);
-  }, [sessionId, s.refreshHarnessMcp, s.refreshHarnessMcpConfig]);
+    void refreshHarnessMcp(sessionId);
+    void refreshHarnessMcpConfig(sessionId);
+  }, [sessionId, refreshHarnessMcp, refreshHarnessMcpConfig]);
 
   const subagents = useMemo(() => (thread?.items ?? []).flatMap((item) => item.kind === "workflow" ? workflowAgents(item) : [subagentFrom(item)].filter((entry): entry is Subagent => entry != null)), [thread?.items]);
   const running = subagents.filter((item) => item.status === "running").length;

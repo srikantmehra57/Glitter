@@ -35,6 +35,7 @@ export function HandoffDialog() {
     if (!open) return;
     (seeded ? briefField : focusField).current?.focus();
     // Only on open: a brief arriving later must not take focus from what the user is doing.
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- seeded is read at open time only
   }, [open]);
 
   const drafting = handoff?.phase === "drafting";

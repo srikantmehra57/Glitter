@@ -2,14 +2,16 @@
   "$schema": "./node_modules/oxlint/configuration_schema.json",
   // Lint gate for `npm run lint` (part of `npm run verify`). oxlint, not
   // ESLint: typescript-eslint cannot parse with TypeScript 7.0, which this repo
-  // uses. Errors fail the gate; warnings are reported only.
+  // uses. Errors fail the gate, and so does a disable comment that no longer
+  // suppresses anything (`--report-unused-disable-directives-severity=error`).
   "plugins": ["eslint", "typescript", "react", "react-hooks", "unicorn", "oxc"],
   "categories": { "correctness": "error" },
   "rules": {
     "react-hooks/rules-of-hooks": "error",
-    // Many effects deliberately rerun on a few keys while reading the whole
-    // store; audit these one at a time rather than adding deps wholesale.
-    "react-hooks/exhaustive-deps": "warn",
+    // A dependency list that deliberately leaves something out says why in an
+    // `eslint-disable-next-line react-hooks/exhaustive-deps -- reason` comment
+    // directly above the list (oxlint keys the comment to that line).
+    "react-hooks/exhaustive-deps": "error",
 
     // React Compiler rules. Glitter does not use the compiler, and these flag
     // established patterns such as reading a latest-value ref during render.

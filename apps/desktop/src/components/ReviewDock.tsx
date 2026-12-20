@@ -29,6 +29,7 @@ import { VisualDiffPanel } from "./VisualDiffPanel";
 
 const NO_PATHS: string[] = [];
 const NO_COMMENTS: LineComment[] = [];
+const NO_LINES: DiffLine[] = [];
 /** The side panel's three views. Diff and History are detail states of Changes. */
 const PANEL_TABS = [
   { value: "changes", label: "Changes" },
@@ -170,7 +171,8 @@ export function ReviewDock() {
   const visibleError = error || (reviewView ? scoped ? s.reviewError?.key === s.reviewKey ? s.reviewError.message : null : s.gitError : null);
   const parsed = useMemo(() => diffData?.diff ? parseUnifiedDiff(diffData.diff) : { files: [], truncated: false }, [diffData?.diff]);
   const autoOpen = parsed.files[0]?.path ?? null;
-  const visible = s.diffTabs ?? (scoped ? diffData?.files.map((file) => file.path) ?? [] : autoOpen ? [autoOpen] : []);
+  const scopedFiles = scoped ? diffData?.files : undefined;
+  const visible = useMemo(() => s.diffTabs ?? (scoped ? scopedFiles?.map((file) => file.path) ?? NO_PATHS : autoOpen ? [autoOpen] : NO_PATHS), [s.diffTabs, scoped, scopedFiles, autoOpen]);
   // Tabs model the paths the user actually opened, whether or not a diff block
   // exists for them: a skipped new file shows its own reason instead of
   // silently falling back to another file's patch.
@@ -198,7 +200,7 @@ export function ReviewDock() {
       .then((file) => { if (live && file.content != null) setConflictText({ path, text: file.content }); })
       .catch(() => { if (live) setConflictText(null); });
     return () => { live = false; };
-  }, [activeConflicted, activePath, workspace?.grantId, s.git?.diff]);
+  }, [activeConflicted, activePath, grantId, s.git?.diff]);
   const skippedReason = activeEntry?.previewSkipped ? SKIPPED_REASONS[activeEntry.previewSkipped] ?? "This file has no preview." : null;
   // Unified vs split is a preference; split only takes effect when the dock's
   // rendered width (not the saved value) has room for two columns.
@@ -283,13 +285,17 @@ export function ReviewDock() {
   const otherFiles = useMemo(() => (s.git?.files ?? []).filter((file) => !sessionPaths.has(file.path)), [s.git?.files, sessionPaths]);
   useEffect(() => { setShowUntracked(false); setError(null); }, [workspace?.id, s.reviewScope]);
   useEffect(() => { setBaseDraft(s.reviewBase); }, [workspace?.id, s.reviewBase]);
+  const { refreshReview, refreshGit } = s;
   useEffect(() => {
-    if (s.dockOpen && s.inspectorTab === "diff" && s.reviewScope !== "all") void s.refreshReview();
-  }, [s.dockOpen, s.inspectorTab, s.reviewKey, s.git, s.gitLoading]);
+    if (s.dockOpen && s.inspectorTab === "diff" && s.reviewScope !== "all") void refreshReview();
+    // The review key already names the scope, so a scope change reruns this through it.
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- rerun on the key and git state only
+  }, [s.dockOpen, s.inspectorTab, s.reviewKey, s.git, s.gitLoading, refreshReview]);
   useEffect(() => {
-    if (workspace && !s.git && !s.gitLoading && !s.gitError && !s.preview) void s.refreshGit();
+    if (workspace && !s.git && !s.gitLoading && !s.gitError && !s.preview) void refreshGit();
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- once per workspace; later git changes refresh through their own paths
   }, [workspace?.id]);
-  const lines = activeFile?.lines ?? [];
+  const lines = activeFile?.lines ?? NO_LINES;
   // Hunk groups with true per-file indices (the native side counts the same
   // `@@` blocks from a fresh diff); the render cap cuts groups, never indices.
   const hunks = useMemo(() => {

@@ -63,9 +63,11 @@ export function MemoryCard() {
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
 
+  const refreshMemory = s.refreshMemory;
   useEffect(() => {
-    void s.refreshMemory();
-  }, [s.selectedWorkspaceId, workspace?.trusted, s.refreshMemory]);
+    void refreshMemory();
+    // Memory is per workspace and only readable once the workspace is trusted.
+  }, [s.selectedWorkspaceId, workspace?.trusted, refreshMemory]);
 
   useEffect(() => {
     if (!projectTrusted && scope === "project") setScope("global");

@@ -28,6 +28,7 @@ const MODALITY_OPTIONS: Array<{ value: Modality; label: string }> = [
 ];
 
 const TIER_CHOICES = VOCABULARY;
+const NO_MODELS: Model[] = [];
 const MAX_WINDOW = 100_000_000;
 const CONTEXT_PRESETS = [
   { label: "32K", value: "32768" },
@@ -155,7 +156,7 @@ export function ModelEditDialog({ request, providers, onClose }: {
     return () => { live = false; };
   }, [open, providerId, fetchProviderModels, listingVersion]); // eslint-disable-line react-hooks/exhaustive-deps -- the cache check keeps one fetch per provider
 
-  const listed = providerId ? suggestions[providerId] ?? [] : [];
+  const listed = providerId ? suggestions[providerId] ?? NO_MODELS : NO_MODELS;
   const bareId = (row: Model) => {
     const prefix = `${providerId}/`;
     return row.modelId.startsWith(prefix) ? row.modelId.slice(prefix.length) : row.modelId;

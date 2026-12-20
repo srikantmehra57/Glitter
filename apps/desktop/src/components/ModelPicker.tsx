@@ -76,6 +76,7 @@ type Props = {
   onManageOrchestrator?: () => void;
 };
 
+const NO_CUSTOMS: ProviderEntry[] = [];
 const SIZE = { width: 472, height: 468 };
 const PLAIN_SIZE = { width: 396, height: 448 };
 
@@ -84,7 +85,7 @@ const PLAIN_SIZE = { width: 396, height: 448 };
  * it and closes. The rail lists providers and the list shows that provider's
  * models — two levels, nothing nested. Effort is its own control (EffortPicker).
  */
-export function ModelPicker({ models, customProviders: customs = [], value, loading, disabled, applying, title, onChange, onRescan, onManageModels, orchestrator, orchestratorReady = false, onOrchestratorChange, onManageOrchestrator }: Props) {
+export function ModelPicker({ models, customProviders: customs = NO_CUSTOMS, value, loading, disabled, applying, title, onChange, onRescan, onManageModels, orchestrator, orchestratorReady = false, onOrchestratorChange, onManageOrchestrator }: Props) {
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
@@ -140,7 +141,7 @@ export function ModelPicker({ models, customProviders: customs = [], value, load
       for (const model of sorted) out.push({ model, source: item });
     }
     return out;
-  }, [sources, source, needle, selected?.providerId]);
+  }, [sources, source, needle, selected?.providerId, customs]);
   const isSelected = (row: { model: Model; source: Source }) => modelKey(row.model) === value;
   const selectedIndex = rows.findIndex(isSelected);
   const activeIndex = Math.max(0, Math.min(active, rows.length - 1));
@@ -185,6 +186,9 @@ export function ModelPicker({ models, customProviders: customs = [], value, load
       window.removeEventListener("resize", update);
       document.removeEventListener("scroll", dismissOnScroll, true);
     };
+  // sources derives from models (listed) and is rebuilt whenever the caller passes a new
+  // list; depending on the array itself would re-position, and re-render, every render.
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- sources.length and models cover it
   }, [open, models, value, query, railed, sources.length, maxSourceModels, searchable, hasOrchestrator, hasManage, onRescan]);
 
   // Once positioned, focus lands in the list: the search field, or the selected row.
@@ -192,6 +196,7 @@ export function ModelPicker({ models, customProviders: customs = [], value, load
     if (!open) { setQuery(""); return; }
     if (!position || disabled) return;
     (searchable ? search.current : items.current[activeIndex])?.focus();
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- focus once the menu is positioned, not on every move or highlight change
   }, [open, loading, searchable, disabled, position !== null]);
 
   useEffect(() => { if (!open) setPinned(null); }, [open]);

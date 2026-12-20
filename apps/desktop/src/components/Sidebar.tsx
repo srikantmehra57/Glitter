@@ -614,6 +614,7 @@ export function Sidebar({ onOpenThreads }: { onOpenThreads?: () => void } = {}) 
     for (const id of s.loadedWorkspaces) loaded.current.add(id);
   }, [s.loadedWorkspaces]);
 
+  const loadWorkspaceThreads = s.loadWorkspaceThreads;
   // An expanded workspace fills its own list; the selected one is already
   // loading through selectWorkspace, so mark it instead of listing twice.
   useEffect(() => {
@@ -621,19 +622,21 @@ export function Sidebar({ onOpenThreads }: { onOpenThreads?: () => void } = {}) 
       if (id === s.selectedWorkspaceId) { loaded.current.add(id); continue; }
       if (loaded.current.has(id) || s.loadedWorkspaces.includes(id)) { loaded.current.add(id); continue; }
       loaded.current.add(id);
-      void s.loadWorkspaceThreads(id);
+      void loadWorkspaceThreads(id);
     }
-  }, [expanded, s.selectedWorkspaceId, s.loadedWorkspaces]);
+  }, [expanded, s.selectedWorkspaceId, s.loadedWorkspaces, loadWorkspaceThreads]);
 
   // A search spans every workspace, so it lists the threads of folders never opened.
+  // Starting a search loads them; each further keystroke does not.
+  const searching = Boolean(search);
   useEffect(() => {
-    if (!search) { setHiddenInSearch([]); return; }
+    if (!searching) { setHiddenInSearch([]); return; }
     for (const item of s.workspaces) {
       if (loaded.current.has(item.id) || s.loadedWorkspaces.includes(item.id)) { loaded.current.add(item.id); continue; }
       loaded.current.add(item.id);
-      if (item.id !== s.selectedWorkspaceId) void s.loadWorkspaceThreads(item.id);
+      if (item.id !== s.selectedWorkspaceId) void loadWorkspaceThreads(item.id);
     }
-  }, [Boolean(search), s.workspaces, s.selectedWorkspaceId, s.loadedWorkspaces, s.loadWorkspaceThreads]);
+  }, [searching, s.workspaces, s.selectedWorkspaceId, s.loadedWorkspaces, loadWorkspaceThreads]);
 
   useEffect(() => {
     if (!menu) return;

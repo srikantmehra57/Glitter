@@ -333,6 +333,7 @@ export function UsageView({ embedded = false, actionsHost }: { embedded?: boolea
   }, [trajectoryThreadId, reduceMotion]);
 
   // A ledger update can arrive between clock ticks.
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- a change to stored only forces a fresh Date.now()
   const now = useMemo(() => new Date(Math.max(nowMs, Date.now())), [nowMs, stored]);
   const previewThrough = preview ? addDays(now, 1).getTime() - 1 : 0;
   const ledger = useMemo(() => preview ? mockUsageLedger(previewThrough) : stored, [preview, previewThrough, stored]);

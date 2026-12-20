@@ -125,6 +125,7 @@ export function CommitDialog({ request, onClose, onNotice }: {
     setError(null);
     setBusy(null);
     setOperation(request.operation ?? (state.git?.files.length ? "commit" : "push"));
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- reset once per request, not whenever the request object is rebuilt
   }, [request?.id]);
 
   useEffect(() => {
@@ -133,6 +134,7 @@ export function CommitDialog({ request, onClose, onNotice }: {
     pendingDraft.current = null;
     contextRef.current = null;
     onClose();
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- onClose is the parent's handler; only a scope change closes the dialog
   }, [request, scopeKey]);
 
   useEffect(() => {
@@ -140,6 +142,7 @@ export function CommitDialog({ request, onClose, onNotice }: {
     const initial = request.operation ?? (files.length ? "commit" : "push");
     if (initial === "push") continueNode.current?.focus();
     else messageNode.current?.focus();
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- focus once per request
   }, [request?.id]);
 
   useEffect(() => {
@@ -161,6 +164,7 @@ export function CommitDialog({ request, onClose, onNotice }: {
         setError(failure || "The agent did not return a commit message. Write one or try again.");
       }
     }
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- react to a new draft or the end of drafting; the draft and execute are read when that happens
   }, [s.commitDraft?.seq, s.commitDrafting]);
 
   if (!dialog) return null;

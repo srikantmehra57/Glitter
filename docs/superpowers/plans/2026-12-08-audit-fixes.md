@@ -77,9 +77,12 @@ bridge-parity/background-shell/mcp-sse suites all green.
 - [x] Add a linter scoped to `apps/desktop/src` + `packages/glitter-harness/src`;
       wire `npm run lint` into root `verify` — done 2026-12-20 with oxlint
       (`.oxlintrc.json`), because typescript-eslint does not support
-      TypeScript 7.0. Correctness rules fail the gate; the 38
-      `react-hooks/exhaustive-deps` findings are warnings to audit one at a
-      time. Fixed on the way: unused imports and helpers, empty spread
+      TypeScript 7.0. Correctness rules fail the gate. The 38
+      `react-hooks/exhaustive-deps` findings were audited the same day: one
+      real bug (the next-prompt chip ignored the thread's turn state; fixed
+      with a regression test), three always-new arrays memoized, equivalent
+      rewrites where they exist, and a reasoned disable comment on each
+      deliberate list; the rule is now an error. Fixed on the way: unused imports and helpers, empty spread
       fallbacks. Not linted yet: `tests/` and `scripts/` (79 findings, mostly
       unused test variables)
 - [x] Add `cargo clippy --all-targets -- -D warnings` to `verify` — done

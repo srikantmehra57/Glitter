@@ -175,7 +175,10 @@ function ComposerView({ above, below }: { above?: ReactNode; below?: ReactNode }
   }, [statusCommand, statusGrantId, s.preview, s.git?.branch, s.git?.dirty, thread?.sessionId, threadRunning]);
   // `activeConfig` reads the thread by id; hand it just the fields it uses
   // rather than the (constantly replaced) full thread list.
-  const openThreads = useMemo(() => (thread ? [{ sessionId: thread.sessionId, agentId: thread.agentId, config: thread.config } as Thread] : []), [thread?.sessionId, thread?.agentId, thread?.config]);
+  const openSessionId = thread?.sessionId;
+  const openAgentId = thread?.agentId;
+  const openConfig = thread?.config;
+  const openThreads = useMemo(() => (openSessionId ? [{ sessionId: openSessionId, agentId: openAgentId, config: openConfig } as Thread] : []), [openSessionId, openAgentId, openConfig]);
   const config = activeConfig({ ...s, threads: openThreads });
   const agentId = "harness" as const;
   const agentName = AGENT_LABELS[agentId];
@@ -337,13 +340,15 @@ function ComposerView({ above, below }: { above?: ReactNode; below?: ReactNode }
       .sort((a, b) => b.score - a.score)
       .map((entry) => entry.path)
       .slice(0, 8);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- openTranscript() is read without a dependency; a status change means a turn may have named new files
   }, [wantsMentions, s.git, s.contextRefs, s.fileIndex, workspace?.id, mention?.query, thread?.status]);
   const mentionOpen = suggestions.length > 0 && wantsMentions;
 
   const slash = slashQuery(s.composer, caret);
   const slashKey = slash ? slash.query : null;
   const sessionSkills = useMemo(() => thread?.skills ?? [], [thread?.skills]);
-  const builtins = useMemo(() => availableBuiltins({ thread: Boolean(thread), live: !s.preview }), [Boolean(thread), s.preview]);
+  const hasThread = Boolean(thread);
+  const builtins = useMemo(() => availableBuiltins({ thread: hasThread, live: !s.preview }), [hasThread, s.preview]);
   const slashOptions = useMemo(() => (slashKey == null ? [] : filterSlashCommands(slashKey, sessionSkills, builtins, s.customCommands)), [slashKey, sessionSkills, builtins, s.customCommands]);
   const slashOpen = slash != null && !slashDismissed && slashOptions.length > 0 && !mention && Boolean(workspace);
   // Both popups leave with a short fade, drawing the list they last showed.
@@ -363,6 +368,7 @@ function ComposerView({ above, below }: { above?: ReactNode; below?: ReactNode }
     const texts = openTranscript().slice(-60).reverse().map((item) => item.text ?? item.fallbackText ?? "");
     const paths = [...(s.git?.files.map((file) => file.path).reverse() ?? []), ...s.contextRefs.filter((ref) => ref.kind !== "element").map((ref) => ref.path).reverse()];
     return collectCandidates([...texts, ...paths]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- a finished turn adds transcript words; openTranscript() reads them without a dependency
   }, [wantsGhostWord, s.git, s.contextRefs, thread?.status, thread?.lastOutcome]);
   const completion = wantsGhostWord && word ? findUniqueCompletion(word.word, candidates) : null;
   const ghostSuffix = completion && word ? completion.slice(word.word.length) : "";

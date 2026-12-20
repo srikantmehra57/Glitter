@@ -104,6 +104,7 @@ export function OrchestratorPanel({ draft, onChange, customProviders: customs = 
       void runProbe(role, target, false);
     }
     // `probes` is read to skip answered assignments; the signature gates new work.
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- targets is rebuilt each render; targetsSignature names the parts that matter
   }, [targetsSignature, probes, runProbe]);
 
   const probeView = (role: OrchestratorRole): ProbeView | undefined => {

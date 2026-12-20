@@ -30,7 +30,10 @@ export function FilesPanel({ workspace }: { workspace: Workspace | undefined }) 
   const [error, setError] = useState<string | null>(null);
   const paths = workspace && s.fileIndex?.workspaceId === workspace.id ? s.fileIndex.paths : null;
   // The index is normally loaded with the workspace. Ask for it when it is not there yet.
-  useEffect(() => { if (workspace && !paths) s.refreshFileIndex(); }, [workspace?.id, workspace?.grantId, paths === null]);
+  // Keyed by workspace and grant, so a new folder without an index asks once.
+  const missingIndex = workspace && !paths ? `${workspace.id}\u0000${workspace.grantId ?? ""}` : null;
+  const refreshFileIndex = s.refreshFileIndex;
+  useEffect(() => { if (missingIndex) refreshFileIndex(); }, [missingIndex, refreshFileIndex]);
   const status = useMemo(() => new Map((s.git?.files ?? []).map((file) => [file.path, statusBadge(file.status)])), [s.git]);
   const shown = useMemo(() => (changedOnly ? (paths ?? []).filter((path) => status.has(path)) : paths ?? []), [paths, changedOnly, status]);
   const query = filter.trim();

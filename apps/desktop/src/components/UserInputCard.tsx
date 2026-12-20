@@ -30,9 +30,9 @@ export function useWaitingFocus(card: RefObject<HTMLElement | null>, requestId: 
     }
     return () => giveBack(node);
     // Each card mounts once per request id (the parent keys them); the exit is
-    // driven by the `closing` flag below.
-  }, [requestId]);
-  useEffect(() => { if (closing) giveBack(card.current); }, [closing]);
+    // driven by the `closing` flag below. `card` is the caller's stable ref.
+  }, [requestId, card]);
+  useEffect(() => { if (closing) giveBack(card.current); }, [closing, card]);
 }
 
 /** Esc inside a field belongs to the field: it must not bubble to the window handler that reads it as "stop the turn". */

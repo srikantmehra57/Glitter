@@ -22,9 +22,10 @@ export function GitGraphPanel() {
   const loading = s.loading === key;
   const error = s.error?.key === key ? s.error.message : null;
 
+  const { git, gitLoading, refresh } = s;
   useEffect(() => {
-    if (workspace && s.git && s.git.repository !== false && !graph && !loading && !error && !s.gitLoading) void s.refresh();
-  }, [workspace?.id, workspace?.grantId, graph, loading, error, s.git, s.gitLoading, s.refresh]);
+    if (key && git && git.repository !== false && !graph && !loading && !error && !gitLoading) void refresh();
+  }, [key, graph, loading, error, git, gitLoading, refresh]);
 
   return <div className="git-graph-panel scroll" aria-label="Git commit history">
     {!workspace ? <p className="review-note">Open a workspace to see its Git history.</p>

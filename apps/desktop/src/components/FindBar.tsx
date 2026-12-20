@@ -140,6 +140,7 @@ export function FindBar({ thread, scroller, closing = false, onNavigate }: { thr
     };
     reveal();
     return () => cancelAnimationFrame(frame);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by the match's ids; the match object is rebuilt on every render
   }, [at, current?.itemId, current?.runId, matches, onNavigate, query, scroller]);
 
   return <div ref={bar} className={`find-bar${closing ? " closing" : ""}`} role="search">

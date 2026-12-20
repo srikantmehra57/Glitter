@@ -46,8 +46,9 @@ function useConnectedProviders() {
  */
 export function ModelsPage({ draft, edit, view, push, replace, notify }: SettingsPageProps) {
   const s = useAppStore(useShallow((state) => ({ refreshProviders: state.refreshProviders, refreshModelLibrary: state.refreshModelLibrary, providerStatus: state.providerStatus })));
-  useEffect(() => { if (!s.providerStatus) void s.refreshProviders(); }, [s.providerStatus, s.refreshProviders]);
-  useEffect(() => { void s.refreshModelLibrary(); }, [s.refreshModelLibrary]);
+  const { providerStatus, refreshProviders, refreshModelLibrary } = s;
+  useEffect(() => { if (!providerStatus) void refreshProviders(); }, [providerStatus, refreshProviders]);
+  useEffect(() => { void refreshModelLibrary(); }, [refreshModelLibrary]);
   const provider = providerPage(view);
   if (provider?.kind === "provider") return <ProviderPage id={provider.id} draft={draft} edit={edit} replace={replace} notify={notify} />;
   if (provider?.kind === "connect") return <ConnectPage id={provider.id} replace={replace} />;
