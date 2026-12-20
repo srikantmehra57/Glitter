@@ -40,15 +40,14 @@ import { decide, type ApprovalMode, type Verdict } from "./permission/policy.js"
 import { SENDS_NONE, effortTiers, resolveProvider, splitModelId, type ProviderCredentials, type ResolvedProvider } from "./providers.js";
 import type { UserModelEntry } from "./library.js";
 import { ExtensionRegistry, type HookEvents, type HookFailure, type HookName, type TurnContext, type TurnContributions } from "./registry.js";
-import type { UserInputResponse } from "../protocol.js";
 import { McpManager, addMcpServer as writeMcpServer, mcpExtension, readMcpConfig, readMcpServers, removeMcpServer as eraseMcpServer, setMcpServerDisabled as setMcpServerDisabledInConfig, type McpAuthorization, type McpScope, type McpServerInput } from "./mcp.js";
 import type { McpOAuthCredentials } from "./mcp-oauth.js";
 import { MemoryStore, memoryExtension, type MemoryDeleteInput, type MemorySaveInput } from "./memory.js";
 import { DELEGATE_LEAF_PROFILE, DELEGATE_PROFILE, DELEGATE_READONLY_PROFILE, MAX_DELEGATED_STEPS, MAX_DELEGATION_DEPTH, MAX_PARALLEL_TASKS, delegationExtension, type DelegationRequest, type DelegationResult, type ParallelDelegationResult, type ParallelTask } from "./delegation.js";
-import { ASK_USER_TOOL, EXIT_PLAN_TOOL, planReviewQuestion, questionRequest, settlement, type Asked, type PendingQuestion } from "./questions.js";
+import { ASK_USER_TOOL, EXIT_PLAN_TOOL, planReviewQuestion, questionRequest, type Asked } from "./questions.js";
 import { discoverSkills, expandInvocation, setSkillDisabled as setSkillDisabledMarker, skillIcon, skillsExtension } from "./skills.js";
 import { playbooksExtension } from "./playbooks.js";
-import { CHECKLIST_NUDGES, checklistContinuation, checklistItem, checklistProgress, checklistReminder, checklistRows, isChecklistNote, unfinishedChecklist } from "./checklist.js";
+import { CHECKLIST_NUDGES, checklistContinuation, checklistItem, checklistProgress, checklistReminder, isChecklistNote, unfinishedChecklist } from "./checklist.js";
 import { SessionStore, COMPACTION_RECORD_VERSION, type DeletionReceipt, type DelegationPolicy, type SessionMeta, type WorkspaceRestore } from "./store.js";
 import { TRANSCRIPT_PAGE_MAX } from "../protocol.js";
 import { EXPORT_LOG_LIMIT, exportSecretValues, renderThreadJson, renderThreadMarkdown } from "./export.js";
@@ -126,6 +125,8 @@ import {
   type BuildObservations, type HandoffItemKind, type RouteResolution, type Live, isDeferredMcpTool,
   activateTools, restoredActivatedTools, type CallResult, type HostLimits,
 } from "./host-shared.js";
+import type { TurnKernel } from "./turn-kernel.js";
+import { QuestionDesk } from "./question-desk.js";
 
 /**
  * The built-in agent: the app's own harness, driving any provider the user has
@@ -189,6 +190,9 @@ export class HarnessHost {
     }
   }
   private readonly emit: Emit;
+  /** Shared host services for the turn-engine collaborators. */
+  private readonly kernel: TurnKernel;
+  private readonly questions: QuestionDesk;
   private readonly tuning: OrchestratorTuning;
   private readonly mcp: McpManager;
   private readonly memory: MemoryStore;
@@ -197,6 +201,8 @@ export class HarnessHost {
 
   constructor(emit: Emit, private readonly store = new SessionStore(), private readonly fetchImpl: typeof fetch = fetch, private limits: HostLimits = {}, private readonly authorization: (sessionId: string, workspaceRoot?: string) => McpAuthorization | undefined = () => undefined) {
     this.emit = emit;
+    this.kernel = this.buildKernel();
+    this.questions = new QuestionDesk(this.kernel);
     this.checks = new ModelChecks({ credentials: () => this.credentials, fetch: () => this.fetchImpl, limits: () => this.limits, chat: (request) => this.streamAuxiliaryChat(request) });
     this.commands = new WorkspaceCommands({ isStopping: () => this.stopping, protectedPatterns: () => this.protected.patterns, homeDir: () => this.homeDir });
     this.models = new ModelCatalog({ credentials: () => this.credentials, fetch: () => this.fetchImpl, emit: (event, payload) => this.emit(event, payload), store });
@@ -458,7 +464,7 @@ export class HarnessHost {
       const history = options.historyLimit === undefined
         ? undefined
         : await this.replayHistoryPage(options.sessionId, options.historyLimit, options.inlineHistory === true);
-      return { sessionId: options.sessionId, alreadyOpen: true, agentConfig: this.config(open), userInputs: this.openQuestions(open), ...(history ? { history } : {}) };
+      return { sessionId: options.sessionId, alreadyOpen: true, agentConfig: this.config(open), userInputs: this.questions.openQuestions(open), ...(history ? { history } : {}) };
     }
     this.opening.add(options.sessionId);
     let acquired = false;
@@ -599,7 +605,7 @@ export class HarnessHost {
       this.emit("agentNotice", { sessionId: options.sessionId, level: "info", message: "The last saved entry of this thread was cut off, probably because the app stopped while writing it, and was skipped." });
     }
     this.emitUsage(live);
-    return { sessionId: options.sessionId, alreadyOpen: false, history, opening: { result: { session: { sessionId: options.sessionId, workspaceRoot: meta.workspaceRoot, modelId: meta.modelId ?? null } } }, agentConfig: this.config(live), userInputs: this.openQuestions(live) };
+    return { sessionId: options.sessionId, alreadyOpen: false, history, opening: { result: { session: { sessionId: options.sessionId, workspaceRoot: meta.workspaceRoot, modelId: meta.modelId ?? null } } }, agentConfig: this.config(live), userInputs: this.questions.openQuestions(live) };
   }
 
   /**
@@ -2080,7 +2086,7 @@ export class HarnessHost {
       if (live.builder) await this.endBuilderSession(live);
       if (!live.meta.orchestrator && request.effort && request.effort !== live.meta.effort) await this.changed(live, { effort: request.effort });
       // An unanswered question is settled first, so its result sits ahead of this message.
-      await this.settleQuestion(live, { action: "superseded" });
+      await this.questions.settleQuestion(live, { action: "superseded" });
       // A new user message is a new task, whatever the question it replaced was about.
       live.openTask = undefined;
       // A steer left over from the previous turn belongs ahead of this prompt.
@@ -3102,7 +3108,7 @@ export class HarnessHost {
       if (input.collect) for (const result of results) this.collectObservation(input.collect, result, live);
       if (results.some((result) => result.question)) {
         // The turn ends with the questions. Their answer completes this tool message in a new turn.
-        await this.parkQuestion(live, input.turnId, results, input.questionTarget === "builder" && live.builder ? { builder: { planId: live.builder.planId } } : undefined);
+        await this.questions.parkQuestion(live, input.turnId, results, input.questionTarget === "builder" && live.builder ? { builder: { planId: live.builder.planId } } : undefined);
         asked = true;
         break;
       }
@@ -3445,7 +3451,7 @@ export class HarnessHost {
       live.pendingPlan = { plan: validPlan, markdown, ...(record.references.plan ? { itemId: record.references.plan } : {}) };
       this.emitItem(live, { ...item, status: "inProgress" });
       const asked: Asked = { questions: [planReviewQuestion(markdown)], intent: { kind: "planReview", plan: markdown } };
-      await this.parkQuestion(live, input.turnId, [{ id: call.id, name: call.name, output: "", question: asked, item }]);
+      await this.questions.parkQuestion(live, input.turnId, [{ id: call.id, name: call.name, output: "", question: asked, item }]);
       record.executedShape = "lead-guided";
       record.reasonCodes.push("execution:plan-review");
       return { text: "", capped, asked: true };
@@ -4635,140 +4641,8 @@ export class HarnessHost {
     return sections.join("\n\n");
   }
 
-  /** The question this thread is waiting on, as the app's card renders it. */
-  private openQuestions(live: Live) {
-    return live.question ? [questionRequest(live.meta.sessionId, live.question)] : [];
-  }
-
-  /** Record that a turn ended asking the user. Only the first ask in a batch stands. */
-  private async parkQuestion(live: Live, turnId: string, results: CallResult[], target?: { builder?: { planId: string } }) {
-    const asked = results.findIndex((result) => result.question);
-    const refusal = "Only one set of questions can wait at a time. Ask them together in one ask_user call.";
-    for (const [index, result] of results.entries()) {
-      if (index === asked || !result.question) continue;
-      if (result.item) this.emitItem(live, { ...result.item, status: "failed", failureReason: refusal, visibleOutput: refusal }, true);
-      results[index] = { id: result.id, name: result.name, output: refusal, isError: true };
-    }
-    const ask = results[asked];
-    const pending: PendingQuestion = {
-      userInputId: `q-${randomUUID()}`,
-      turnId,
-      callId: ask.id,
-      toolName: ask.name,
-      itemId: String(ask.item?.itemId ?? ""),
-      item: ask.item ?? {},
-      questions: ask.question?.questions ?? [],
-      ...(ask.name === ASK_USER_TOOL.schema.name ? { requiresAnswer: live.meta.mode !== "plan" } : {}),
-      ...(ask.question?.intent ? { intent: ask.question.intent } : {}),
-      ...(target?.builder ? { target: "builder" as const, planId: target.builder.planId } : {}),
-      results: results.map(({ id, name, output, isError }) => ({ id, name, output, ...(isError ? { isError } : {}) })),
-    };
-    live.question = pending;
-    // The open card is written too: in-progress items are not persisted, and a reopened thread must still show it.
-    await this.store.append(live.meta.sessionId, [{ type: "item", item: { ...pending.item, status: "inProgress" } }, { type: "question", question: pending }]);
-  }
-
-  /**
-   * Complete the pending question's tool message from how the user settled it.
-   * Throws, changing nothing, when the answers do not fit the questions.
-   */
-  private async settleQuestion(live: Live, response: UserInputResponse | { action: "superseded" }) {
-    const pending = live.question;
-    if (!pending) return undefined;
-    const settled = settlement(pending, response);
-    if (pending.intent?.kind === "planReview" && live.pendingPlan) {
-      // Approval hands the validated plan to the next Build turn; any other
-      // answer drops it so the Lead plans again.
-      if (settled.leavePlanMode) {
-        live.approvedPlan = { plan: live.pendingPlan.plan, ...(live.pendingPlan.itemId ? { itemId: live.pendingPlan.itemId } : {}) };
-        await this.appendLeadMessage(live, { role: "user", content: [{ type: "text", text: "The user approved the plan. Carry it out." }] });
-      }
-      live.pendingPlan = undefined;
-    }
-    const message: ChatMessage = { role: "tool", results: pending.results.map((result) => (result.id === pending.callId ? { id: result.id, name: result.name, output: settled.output } : result)) };
-    live.question = undefined;
-    if (pending.target === "builder") {
-      // The Builder continues in its own session; the thread keeps only a
-      // neutral note so a future plan can see what was decided.
-      if (live.builder && pending.planId === live.builder.planId) await this.appendBuilderMessage(live, message);
-      const neutral: ChatMessage = { role: "user", content: [{ type: "text", text: `The user answered the Builder's question: ${settled.summary}` }] };
-      live.messages.push(neutral);
-      await this.store.append(live.meta.sessionId, [{ type: "message", message: neutral }, { type: "questionSettled", userInputId: pending.userInputId }]);
-    } else {
-      live.messages.push(message);
-      await this.store.append(live.meta.sessionId, [{ type: "message", message }, { type: "questionSettled", userInputId: pending.userInputId }]);
-    }
-    this.emitItem(live, { ...pending.item, status: "completed", visibleOutput: settled.summary }, true);
-    this.emit("userInputs", { sessionId: live.meta.sessionId, requests: [] });
-    return settled;
-  }
-
   /** The user settled the question the last turn ended with: record it, then continue in a new turn. */
-  async respondUserInput(options: { sessionId: string; userInputId: string; response: UserInputResponse }) {
-    const live = this.requireLive(options.sessionId);
-    const pending = live.question;
-    if (pending?.userInputId !== options.userInputId) throw new Error("This question is no longer pending. Reopen the thread to refresh it.");
-    if (live.prompting) throw new Error(`${HARNESS_NAME} is still working. Answer when the turn ends.`);
-    // The answer continues the task the question belongs to, so it keeps that shape.
-    const openTask = live.openTask;
-    let prompt = "Continue the current task.";
-    // Claimed before the first await, so a message sent meanwhile queues behind this turn.
-    live.prompting = true;
-    const startup = new AbortController();
-    live.controller = startup;
-    let turnId: string | undefined;
-    let carried: ReturnType<typeof checklistRows> | undefined;
-    try {
-      const settled = await this.settleQuestion(live, options.response);
-      if (pending.requiresAnswer && options.response.action === "cancel") {
-        live.openTask = undefined;
-        if (pending.target === "builder") await this.endBuilderSession(live);
-      }
-      // An approved plan leaves Plan mode before the next turn's snapshot, so edits are allowed in it.
-      if (settled?.leavePlanMode) await this.changed(live, { mode: "build" });
-      if (settled?.continueTurn) {
-        // The answer continues the task the question paused: its open checklist
-        // moves into the new turn, as Continue does, so the app keeps it docked.
-        const previous = await this.store.read(live.meta.sessionId);
-        carried = unfinishedChecklist(previous.items, previous.checkpoint.turn?.turnId)?.rows;
-        turnId = this.mintTurnId();
-        live.turnId = turnId;
-        // Plan feedback is the user's own message: it goes in as one, and the transcript shows it.
-        if (settled.feedback) {
-          prompt = settled.feedback;
-          const message: ChatMessage = { role: "user", content: this.userContent(settled.feedback) };
-          live.messages.push(message);
-          await this.store.append(live.meta.sessionId, [{ type: "message", message }]);
-          this.emitItem(live, { itemId: `${turnId}:user`, kind: "userMessage", status: "completed", text: settled.feedback, turnId }, true);
-        }
-      }
-    } catch (error) {
-      live.prompting = false;
-      live.controller = null;
-      throw error;
-    }
-    if (!turnId) {
-      // Declining a required choice or keeping a plan without feedback does not resume its task.
-      live.prompting = false;
-      live.controller = null;
-      const startNext = live.replacing || !startup.signal.aborted;
-      live.replacing = false;
-      if (startNext) this.pump(live);
-      return { status: "accepted" as const, userInputId: options.userInputId };
-    }
-    this.resetRepeat(live);
-    try {
-      await this.store.append(live.meta.sessionId, [{ type: "checkpoint", checkpoint: { kind: "turn", turnId, state: "open" } }]);
-    } catch (error) {
-      live.prompting = false;
-      live.controller = null;
-      throw error;
-    }
-    this.emit("turnStarted", { sessionId: live.meta.sessionId, turnId, cause: "userInput" });
-    if (carried?.length) this.updateChecklist(live, carried);
-    this.guardTurn(live, turnId, this.runTurn(live, turnId, { signal: startup.signal, prompt, ...(openTask ? { openTask } : {}) }));
-    return { status: "accepted" as const, userInputId: options.userInputId, turnId };
-  }
+  respondUserInput(...args: Parameters<QuestionDesk["respondUserInput"]>): ReturnType<QuestionDesk["respondUserInput"]> { return this.questions.respondUserInput(...args); }
 
   /**
    * One tool-less, off-transcript completion for predictive suggestions. It
@@ -4808,5 +4682,28 @@ export class HarnessHost {
   /** The read-tool capability check for a read-enabled role; see ModelChecks.orchestratorReadProbe. */
   orchestratorReadProbe(options: Parameters<ModelChecks["orchestratorReadProbe"]>[0]): Promise<{ ok: boolean; detail: string }> {
     return this.checks.orchestratorReadProbe(options);
+  }
+
+  /** The services the turn-engine collaborators share (turn-kernel.ts). */
+  private buildKernel(): TurnKernel {
+    // eslint-disable-next-line @typescript-eslint/no-this-alias -- getters below read the live field
+    const host = this;
+    return {
+      appendBuilderMessage: (...args) => this.appendBuilderMessage(...args),
+      appendLeadMessage: (...args) => this.appendLeadMessage(...args),
+      changed: (...args) => this.changed(...args),
+      get emit() { return host.emit; },
+      emitItem: (...args) => this.emitItem(...args),
+      endBuilderSession: (...args) => this.endBuilderSession(...args),
+      guardTurn: (...args) => this.guardTurn(...args),
+      mintTurnId: (...args) => this.mintTurnId(...args),
+      pump: (...args) => this.pump(...args),
+      requireLive: (...args) => this.requireLive(...args),
+      resetRepeat: (...args) => this.resetRepeat(...args),
+      runTurn: (...args) => this.runTurn(...args),
+      get store() { return host.store; },
+      updateChecklist: (...args) => this.updateChecklist(...args),
+      userContent: (...args) => this.userContent(...args),
+    };
   }
 }
