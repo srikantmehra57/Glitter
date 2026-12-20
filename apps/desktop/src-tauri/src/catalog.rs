@@ -417,11 +417,7 @@ impl<'a> Entry<'a> {
         match self {
             Entry::Skill(skill) => vec![*skill],
             Entry::Server(_) => Vec::new(),
-            Entry::Plugin(plugin) => plugin
-                .skills
-                .iter()
-                .filter_map(|id| SKILLS.iter().find(|skill| skill.id == *id))
-                .collect(),
+            Entry::Plugin(plugin) => plugin.skills.iter().filter_map(|id| SKILLS.iter().find(|skill| skill.id == *id)).collect(),
         }
     }
 
@@ -429,11 +425,7 @@ impl<'a> Entry<'a> {
         match self {
             Entry::Skill(_) => Vec::new(),
             Entry::Server(server) => vec![*server],
-            Entry::Plugin(plugin) => plugin
-                .servers
-                .iter()
-                .filter_map(|id| SERVERS.iter().find(|server| server.id == *id))
-                .collect(),
+            Entry::Plugin(plugin) => plugin.servers.iter().filter_map(|id| SERVERS.iter().find(|server| server.id == *id)).collect(),
         }
     }
 }
@@ -449,10 +441,7 @@ fn find_entry(id: &str) -> Option<Entry<'static>> {
 }
 
 pub(crate) fn valid_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 64
-        && id.as_bytes()[0].is_ascii_alphanumeric()
-        && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+    !id.is_empty() && id.len() <= 64 && id.as_bytes()[0].is_ascii_alphanumeric() && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
 }
 
 pub(crate) fn skills_root(home: &Path) -> PathBuf {
@@ -501,10 +490,7 @@ fn install_skill(home: &Path, skill: &CatalogSkill) -> Result<bool, String> {
         if marker_matches(&folder, skill.id) {
             return Ok(false);
         }
-        return Err(format!(
-            "A skill folder already exists at {}. It was not installed from the store, so it was left alone.",
-            folder.display()
-        ));
+        return Err(format!("A skill folder already exists at {}. It was not installed from the store, so it was left alone.", folder.display()));
     }
     fs::create_dir_all(&folder).map_err(|error| format!("Could not create {}: {error}", folder.display()))?;
     let result = (|| {
@@ -517,8 +503,7 @@ fn install_skill(home: &Path, skill: &CatalogSkill) -> Result<bool, String> {
             fs::write(&path, content).map_err(|error| format!("Could not write {}: {error}", path.display()))?;
         }
         let marker = json!({ "id": skill.id, "version": skill.version });
-        fs::write(folder.join(MARKER), serde_json::to_vec_pretty(&marker).map_err(|error| error.to_string())?)
-            .map_err(|error| format!("Could not write the install marker: {error}"))?;
+        fs::write(folder.join(MARKER), serde_json::to_vec_pretty(&marker).map_err(|error| error.to_string())?).map_err(|error| format!("Could not write the install marker: {error}"))?;
         Ok(())
     })();
     if let Err(error) = result {
@@ -562,10 +547,7 @@ pub(crate) fn document_servers_mut<'a>(document: &'a mut Value, file: &Path) -> 
         let legacy = std::mem::take(object);
         object.insert("mcpServers".into(), Value::Object(legacy));
     }
-    object
-        .get_mut("mcpServers")
-        .and_then(Value::as_object_mut)
-        .ok_or_else(|| format!("{}: mcpServers must be an object.", file.display()))
+    object.get_mut("mcpServers").and_then(Value::as_object_mut).ok_or_else(|| format!("{}: mcpServers must be an object.", file.display()))
 }
 
 fn expected_server(server: &CatalogServer, home: &Path, workspace: Option<&Path>) -> Value {
@@ -578,11 +560,7 @@ fn expected_server(server: &CatalogServer, home: &Path, workspace: Option<&Path>
         value.insert("url".into(), json!(substitute(server.url, home, workspace)));
     }
     if !server.env.is_empty() {
-        let env: Map<String, Value> = server
-            .env
-            .iter()
-            .map(|(key, value)| (key.to_string(), json!(substitute(value, home, workspace))))
-            .collect();
+        let env: Map<String, Value> = server.env.iter().map(|(key, value)| (key.to_string(), json!(substitute(value, home, workspace)))).collect();
         value.insert("env".into(), Value::Object(env));
     }
     Value::Object(value)
@@ -646,9 +624,7 @@ fn same_server(existing: &Value, expected: &Value) -> bool {
 fn root_for(scope: ServerScope, home: &Path, workspace: Option<&Path>) -> Result<PathBuf, String> {
     match scope {
         ServerScope::User => Ok(home.to_path_buf()),
-        ServerScope::Workspace => workspace
-            .map(Path::to_path_buf)
-            .ok_or_else(|| "Open a workspace before installing this extension.".to_string()),
+        ServerScope::Workspace => workspace.map(Path::to_path_buf).ok_or_else(|| "Open a workspace before installing this extension.".to_string()),
     }
 }
 
@@ -672,11 +648,7 @@ fn install_server(home: &Path, workspace: Option<&Path>, server: &CatalogServer)
             write_config(&file, &document)?;
             return Ok(true);
         }
-        return Err(format!(
-            "An MCP server named {} is already configured in {} with different settings.",
-            server.id,
-            file.display()
-        ));
+        return Err(format!("An MCP server named {} is already configured in {} with different settings.", server.id, file.display()));
     }
     servers.insert(server.id.to_string(), expected);
     write_config(&file, &document)?;
@@ -688,10 +660,7 @@ pub(crate) fn write_config(file: &Path, document: &Value) -> Result<(), String> 
         fs::create_dir_all(parent).map_err(|error| format!("Could not create {}: {error}", parent.display()))?;
     }
     let body = serde_json::to_vec_pretty(document).map_err(|error| error.to_string())?;
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
+    let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
     let temp = file.with_file_name(format!(".mcp-{}-{}.tmp", std::process::id(), nonce));
     let mut options = fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
@@ -718,10 +687,7 @@ fn remove_skill(home: &Path, skill: &CatalogSkill) -> Result<bool, String> {
         return Ok(false);
     }
     if !marker_matches(&folder, skill.id) {
-        return Err(format!(
-            "{} was not installed from the store. Remove it yourself if you no longer want it.",
-            folder.display()
-        ));
+        return Err(format!("{} was not installed from the store. Remove it yourself if you no longer want it.", folder.display()));
     }
     let metadata = fs::symlink_metadata(&folder).map_err(|error| format!("Could not inspect {}: {error}", folder.display()))?;
     if !metadata.is_dir() {
@@ -744,11 +710,7 @@ fn remove_server(home: &Path, workspace: Option<&Path>, server: &CatalogServer) 
         return Ok(false);
     };
     if !same_server(existing, &expected) && !is_unpinned_form(existing, server, home, workspace) {
-        return Err(format!(
-            "The server {} in {} was changed after installation. Remove it there if you no longer want it.",
-            server.id,
-            file.display()
-        ));
+        return Err(format!("The server {} in {} was changed after installation. Remove it there if you no longer want it.", server.id, file.display()));
     }
     servers.remove(server.id);
     write_config(&file, &document)?;
@@ -757,11 +719,7 @@ fn remove_server(home: &Path, workspace: Option<&Path>, server: &CatalogServer) 
 
 fn installed_skills(home: &Path) -> Vec<String> {
     let root = skills_root(home);
-    SKILLS
-        .iter()
-        .filter(|skill| root.join(skill.id).join("SKILL.md").is_file())
-        .map(|skill| skill.id.to_string())
-        .collect()
+    SKILLS.iter().filter(|skill| root.join(skill.id).join("SKILL.md").is_file()).map(|skill| skill.id.to_string()).collect()
 }
 
 fn installed_servers(home: &Path, workspace: Option<&Path>) -> (Vec<String>, Option<String>) {
@@ -831,8 +789,7 @@ fn entry_row(entry: EntrySpec<'_>, state: &EntryState<'_>) -> CatalogEntry {
     let EntrySpec { id, kind, name, summary, description, tags, version, skills, servers } = entry;
     let skill_names: Vec<String> = skills.iter().map(|skill| skill.id.to_string()).collect();
     let server_names: Vec<String> = servers.iter().map(|server| server.id.to_string()).collect();
-    let installed_parts = skill_names.iter().filter(|id| state.skills_installed.contains(id)).count()
-        + server_names.iter().filter(|id| state.servers_installed.contains(id)).count();
+    let installed_parts = skill_names.iter().filter(|id| state.skills_installed.contains(id)).count() + server_names.iter().filter(|id| state.servers_installed.contains(id)).count();
     let total_parts = skill_names.len() + server_names.len();
     CatalogEntry {
         id: id.to_string(),
@@ -859,59 +816,56 @@ pub fn list(home: &Path, workspace: Option<&Path>) -> CatalogList {
     let state = EntryState { skills_installed: &skills_installed, servers_installed: &servers_installed, home, workspace };
     let mut entries = Vec::new();
     for plugin in PLUGINS {
-        let skills = plugin
-            .skills
-            .iter()
-            .filter_map(|id| SKILLS.iter().find(|skill| skill.id == *id))
-            .collect::<Vec<_>>();
-        let servers = plugin
-            .servers
-            .iter()
-            .filter_map(|id| SERVERS.iter().find(|server| server.id == *id))
-            .collect::<Vec<_>>();
-        entries.push(entry_row(EntrySpec {
-            id: plugin.id,
-            kind: "plugin",
-            name: plugin.name,
-            summary: plugin.summary,
-            description: plugin.description,
-            tags: plugin.tags,
-            version: plugin.version,
-            skills: &skills,
-            servers: &servers,
-        }, &state));
+        let skills = plugin.skills.iter().filter_map(|id| SKILLS.iter().find(|skill| skill.id == *id)).collect::<Vec<_>>();
+        let servers = plugin.servers.iter().filter_map(|id| SERVERS.iter().find(|server| server.id == *id)).collect::<Vec<_>>();
+        entries.push(entry_row(
+            EntrySpec {
+                id: plugin.id,
+                kind: "plugin",
+                name: plugin.name,
+                summary: plugin.summary,
+                description: plugin.description,
+                tags: plugin.tags,
+                version: plugin.version,
+                skills: &skills,
+                servers: &servers,
+            },
+            &state,
+        ));
     }
     for skill in SKILLS {
-        entries.push(entry_row(EntrySpec {
-            id: skill.id,
-            kind: "skill",
-            name: skill.name,
-            summary: skill.summary,
-            description: skill.description,
-            tags: skill.tags,
-            version: skill.version,
-            skills: &[skill],
-            servers: &[],
-        }, &state));
+        entries.push(entry_row(
+            EntrySpec {
+                id: skill.id,
+                kind: "skill",
+                name: skill.name,
+                summary: skill.summary,
+                description: skill.description,
+                tags: skill.tags,
+                version: skill.version,
+                skills: &[skill],
+                servers: &[],
+            },
+            &state,
+        ));
     }
     for server in SERVERS {
-        entries.push(entry_row(EntrySpec {
-            id: server.id,
-            kind: "mcp",
-            name: server.name,
-            summary: server.summary,
-            description: server.description,
-            tags: server.tags,
-            version: server.version,
-            skills: &[],
-            servers: &[server],
-        }, &state));
+        entries.push(entry_row(
+            EntrySpec {
+                id: server.id,
+                kind: "mcp",
+                name: server.name,
+                summary: server.summary,
+                description: server.description,
+                tags: server.tags,
+                version: server.version,
+                skills: &[],
+                servers: &[server],
+            },
+            &state,
+        ));
     }
-    CatalogList {
-        entries,
-        skills_root: skills_root(home).to_string_lossy().into_owned(),
-        error,
-    }
+    CatalogList { entries, skills_root: skills_root(home).to_string_lossy().into_owned(), error }
 }
 
 pub fn install(home: &Path, workspace: Option<&Path>, entry_id: &str) -> Result<InstallResult, String> {

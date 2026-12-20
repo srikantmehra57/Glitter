@@ -40,10 +40,7 @@ fn grants_for_root(state: &AppState, root: &Path) -> Vec<String> {
 }
 
 fn notice<R: Runtime>(app: &AppHandle<R>, receipt_id: &str, level: &str, message: &str) {
-    let _ = app.emit(
-        "bridge-line",
-        json!({ "type": "event", "event": "threadCleanup", "payload": { "receiptId": receipt_id, "level": level, "message": message } }),
-    );
+    let _ = app.emit("bridge-line", json!({ "type": "event", "event": "threadCleanup", "payload": { "receiptId": receipt_id, "level": level, "message": message } }));
 }
 
 /// Drain one completed deletion receipt. Conversation deletion has already
@@ -64,7 +61,9 @@ pub fn cleanup<R: Runtime>(app: &AppHandle<R>, payload: Value) {
             if let Ok(mut snapshots) = state.snapshots.lock() {
                 if let Ok(directory) = app.path().app_data_dir() {
                     let storage = directory.join("turn-snapshots");
-                    if !storage.exists() { continue; }
+                    if !storage.exists() {
+                        continue;
+                    }
                     if let Err(error) = snapshots.open(storage) {
                         failures.push(format!("saved file states: {error}"));
                         continue;
@@ -79,11 +78,7 @@ pub fn cleanup<R: Runtime>(app: &AppHandle<R>, payload: Value) {
         }
     }
 
-    let remaining: HashSet<PathBuf> = payload
-        .remaining_workspace_roots
-        .iter()
-        .map(PathBuf::from)
-        .collect();
+    let remaining: HashSet<PathBuf> = payload.remaining_workspace_roots.iter().map(PathBuf::from).collect();
     for root in &payload.receipt.workspace_roots {
         let root = PathBuf::from(root);
         if remaining.contains(&root) {
@@ -107,12 +102,7 @@ pub fn cleanup<R: Runtime>(app: &AppHandle<R>, payload: Value) {
     }
 
     if !failures.is_empty() {
-        notice(
-            app,
-            &payload.receipt.receipt_id,
-            "warning",
-            &format!("The conversation was deleted, but native cleanup needs another pass: {}", failures.join("; ")),
-        );
+        notice(app, &payload.receipt.receipt_id, "warning", &format!("The conversation was deleted, but native cleanup needs another pass: {}", failures.join("; ")));
     }
 }
 

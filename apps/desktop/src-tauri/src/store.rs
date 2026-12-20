@@ -44,11 +44,7 @@ pub(crate) struct StoreRepair {
 /// and the newest complete fallback is restored in its place.
 pub(crate) fn repair_store_files(target: &Path) -> Result<StoreRepair, String> {
     let dir = target.parent().ok_or_else(|| "Invalid settings path.".to_string())?;
-    let mut repaired = StoreRepair {
-        status: "ok".into(),
-        restored_from: None,
-        quarantined_to: None,
-    };
+    let mut repaired = StoreRepair { status: "ok".into(), restored_from: None, quarantined_to: None };
     if store_document_is_valid(target) {
         return Ok(repaired);
     }
@@ -91,11 +87,7 @@ pub(crate) fn repair_store_files(target: &Path) -> Result<StoreRepair, String> {
             return Ok(repaired);
         }
     }
-    repaired.status = if repaired.quarantined_to.is_some() {
-        "quarantined".into()
-    } else {
-        "empty".into()
-    };
+    repaired.status = if repaired.quarantined_to.is_some() { "quarantined".into() } else { "empty".into() };
     Ok(repaired)
 }
 
@@ -119,13 +111,15 @@ pub(crate) fn terminal_is_disabled(path: &Path) -> Result<bool, String> {
     };
     let mut bytes = Vec::new();
     file.take(STORE_DOCUMENT_LIMIT as u64 + 1).read_to_end(&mut bytes).map_err(|_| "Could not read the Terminal preference.".to_string())?;
-    if bytes.len() > STORE_DOCUMENT_LIMIT { return Err("Could not read the Terminal preference.".into()); }
+    if bytes.len() > STORE_DOCUMENT_LIMIT {
+        return Err("Could not read the Terminal preference.".into());
+    }
     let document: Value = serde_json::from_slice(&bytes).map_err(|_| "Could not read the Terminal preference.".to_string())?;
-    if !document.is_object() { return Err("Could not read the Terminal preference.".into()); }
+    if !document.is_object() {
+        return Err("Could not read the Terminal preference.".into());
+    }
     let settings = document.get("settings");
-    Ok(settings.and_then(|row| row.get("disableTerminal")).and_then(Value::as_bool)
-        .or_else(|| settings.and_then(|row| row.get("disableShell")).and_then(Value::as_bool))
-        .unwrap_or(false))
+    Ok(settings.and_then(|row| row.get("disableTerminal")).and_then(Value::as_bool).or_else(|| settings.and_then(|row| row.get("disableShell")).and_then(Value::as_bool)).unwrap_or(false))
 }
 
 /// Does the temp name belong to an interrupted atomic store write? The plain
@@ -161,12 +155,7 @@ pub(crate) fn write_store_document(dir: &Path, json: &str) -> Result<(), String>
             if !entry.file_name().to_str().is_some_and(is_store_temp_name) {
                 continue;
             }
-            let stale = entry
-                .metadata()
-                .ok()
-                .and_then(|meta| meta.modified().ok())
-                .and_then(|stamp| stamp.elapsed().ok())
-                .is_some_and(|age| age > std::time::Duration::from_secs(60));
+            let stale = entry.metadata().ok().and_then(|meta| meta.modified().ok()).and_then(|stamp| stamp.elapsed().ok()).is_some_and(|age| age > std::time::Duration::from_secs(60));
             if stale {
                 let _ = std::fs::remove_file(entry.path());
             }

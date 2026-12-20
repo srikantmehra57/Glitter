@@ -112,14 +112,7 @@ pub(crate) fn track_pending(state: &AppState, id: &str, method: &str, grant_id: 
     if pending.contains_key(id) {
         return Err("Duplicate in-flight request id. Retry the call.".into());
     }
-    pending.insert(
-        id.to_string(),
-        PendingCall {
-            method: method.to_string(),
-            grant_id,
-            sent_at: Instant::now(),
-        },
-    );
+    pending.insert(id.to_string(), PendingCall { method: method.to_string(), grant_id, sent_at: Instant::now() });
     Ok(())
 }
 
@@ -184,10 +177,8 @@ pub(crate) fn snoop_bridge_response(state: &AppState, value: &Value) {
                     // through this grant. Rows without a workspace stay bound —
                     // the listing was scoped by the injected root.
                     if let Some(root) = row.get("workspaceRoot").and_then(Value::as_str).filter(|root| !root.is_empty()) {
-                        let allowed = *root_cache.entry(root).or_insert_with(|| {
-                            Path::new(root) == grant_root.as_path()
-                                || PathBuf::from(root).canonicalize().is_ok_and(|canon| canon.starts_with(grant_root))
-                        });
+                        let allowed =
+                            *root_cache.entry(root).or_insert_with(|| Path::new(root) == grant_root.as_path() || PathBuf::from(root).canonicalize().is_ok_and(|canon| canon.starts_with(grant_root)));
                         if !allowed {
                             continue;
                         }
@@ -202,7 +193,9 @@ pub(crate) fn snoop_bridge_response(state: &AppState, value: &Value) {
         return;
     }
     let resumed = result.get("opening").and_then(|opening| opening.get("result")).and_then(|result| result.get("session"));
-    let resumed_running = resumed.filter(|session| session.get("status").and_then(Value::as_str) == Some("running")).and_then(|session| Some((session.get("sessionId")?.as_str()?.to_string(), session.get("activeTurnId")?.as_str()?.to_string())));
+    let resumed_running = resumed
+        .filter(|session| session.get("status").and_then(Value::as_str) == Some("running"))
+        .and_then(|session| Some((session.get("sessionId")?.as_str()?.to_string(), session.get("activeTurnId")?.as_str()?.to_string())));
     let root = grant_root.clone();
     bind_sessions(state, session_ids, &grant_id);
     drop(grants);
@@ -433,7 +426,8 @@ pub(crate) fn sidecar_path(state: &AppState) -> Result<PathBuf, String> {
     let dir = exe.parent().ok_or("Could not locate the app binary directory")?;
     let candidate = dir.join(sidecar_file_name());
     let name = sidecar_file_name();
-    let canonical = exec::validate_exec(&candidate.to_string_lossy(), &|file| file == name, "The Glitter bridge runtime").map_err(|_| format!("The Glitter bridge runtime is missing from the installation ({}). Reinstall the app.", sidecar_file_name()))?;
+    let canonical = exec::validate_exec(&candidate.to_string_lossy(), &|file| file == name, "The Glitter bridge runtime")
+        .map_err(|_| format!("The Glitter bridge runtime is missing from the installation ({}). Reinstall the app.", sidecar_file_name()))?;
     state.exec_pins.check(&canonical, "The Glitter bridge runtime")?;
     Ok(canonical)
 }
@@ -442,30 +436,42 @@ pub(crate) fn sidecar_path(state: &AppState) -> Result<PathBuf, String> {
 /// acknowledgement before a potentially mutating tool executes, so the
 /// pre-turn census can be converted into a baseline without trusting the UI.
 pub(crate) fn snapshot_barrier<R: Runtime>(app: &AppHandle<R>, payload: &Value) {
-    let Some(session) = payload.get("sessionId").and_then(Value::as_str).filter(|s| !s.is_empty() && s.len() <= 128) else { return; };
-    let Some(turn) = payload.get("turnId").and_then(Value::as_str).filter(|s| !s.is_empty() && s.len() <= 128) else { return; };
-    let Some(item) = payload.get("itemId").and_then(Value::as_str).filter(|s| !s.is_empty() && s.len() <= 256) else { return; };
-    let Some(barrier) = payload.get("barrierId").and_then(Value::as_str).filter(|s| uuid::Uuid::parse_str(s).is_ok()) else { return; };
+    let Some(session) = payload.get("sessionId").and_then(Value::as_str).filter(|s| !s.is_empty() && s.len() <= 128) else {
+        return;
+    };
+    let Some(turn) = payload.get("turnId").and_then(Value::as_str).filter(|s| !s.is_empty() && s.len() <= 128) else {
+        return;
+    };
+    let Some(item) = payload.get("itemId").and_then(Value::as_str).filter(|s| !s.is_empty() && s.len() <= 256) else {
+        return;
+    };
+    let Some(barrier) = payload.get("barrierId").and_then(Value::as_str).filter(|s| uuid::Uuid::parse_str(s).is_ok()) else {
+        return;
+    };
     let (session, turn, item, barrier) = (session.to_owned(), turn.to_owned(), item.to_owned(), barrier.to_owned());
     let handle = app.clone();
     std::thread::spawn(move || {
         let state = handle.state::<AppState>();
         if let Ok(grant) = require_session(&state, &session) {
             if let Ok(root) = grant_root(&state, &grant) {
-                snapshot_window(&root, || {
-                    if let Ok(mut snapshots) = state.snapshots.lock() {
-                        snapshots.prepare_mutation(&grant, &root, &session, &turn);
-                        // Best effort: a failed step checkpoint must never stop
-                        // the tool or invalidate the whole turn's Undo state.
-                        let _ = snapshots.capture_step(&grant, &root, &session, &turn, &item);
-                    }
-                }, |(), clean| {
-                    if !clean || snapshot_owner(&state, &grant, &session).ok().as_ref() != Some(&root) {
+                snapshot_window(
+                    &root,
+                    || {
                         if let Ok(mut snapshots) = state.snapshots.lock() {
-                            snapshots.invalidate_turn(&grant, &root, &session, &turn, "Workspace access or files changed while preparing the baseline. Undo is unavailable.");
+                            snapshots.prepare_mutation(&grant, &root, &session, &turn);
+                            // Best effort: a failed step checkpoint must never stop
+                            // the tool or invalidate the whole turn's Undo state.
+                            let _ = snapshots.capture_step(&grant, &root, &session, &turn, &item);
                         }
-                    }
-                });
+                    },
+                    |(), clean| {
+                        if !clean || snapshot_owner(&state, &grant, &session).ok().as_ref() != Some(&root) {
+                            if let Ok(mut snapshots) = state.snapshots.lock() {
+                                snapshots.invalidate_turn(&grant, &root, &session, &turn, "Workspace access or files changed while preparing the baseline. Undo is unavailable.");
+                            }
+                        }
+                    },
+                );
             }
         }
         // Do not start a replacement bridge after an exit. An acknowledgement
@@ -484,7 +490,9 @@ pub(crate) fn snapshot_barrier<R: Runtime>(app: &AppHandle<R>, payload: &Value) 
 /// Runs off the stdout reader thread and performs Keychain/browser I/O without
 /// holding `state.bridge.lock()`, so other bridge traffic is never stalled.
 pub(crate) fn chatgpt_native<R: Runtime>(app: &AppHandle<R>, pid: u32, payload: &Value) {
-    let Some(id) = payload.get("id").and_then(Value::as_str).filter(|id| uuid::Uuid::parse_str(id).is_ok()).map(str::to_owned) else { return; };
+    let Some(id) = payload.get("id").and_then(Value::as_str).filter(|id| uuid::Uuid::parse_str(id).is_ok()).map(str::to_owned) else {
+        return;
+    };
     let operation = payload.get("operation").and_then(Value::as_str).map(str::to_owned);
     let vault = payload.get("vault").cloned().unwrap_or(Value::Null);
     let url = payload.get("url").and_then(Value::as_str).unwrap_or_default().to_owned();
@@ -511,16 +519,24 @@ pub(crate) fn chatgpt_native<R: Runtime>(app: &AppHandle<R>, pid: u32, payload: 
 }
 
 pub(crate) fn opens_chatgpt_authorization(url: &str) -> bool {
-    if url.len() > 48 * 1024 { return false; }
+    if url.len() > 48 * 1024 {
+        return false;
+    }
     tauri::Url::parse(url).is_ok_and(|url| {
-        url.scheme() == "https" && url.host_str() == Some("auth.openai.com")
-            && url.port().is_none() && url.path() == "/api/accounts/authorize"
-            && url.username().is_empty() && url.password().is_none() && url.fragment().is_none()
+        url.scheme() == "https"
+            && url.host_str() == Some("auth.openai.com")
+            && url.port().is_none()
+            && url.path() == "/api/accounts/authorize"
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.fragment().is_none()
     })
 }
 
 pub(crate) fn open_chatgpt_authorization<R: Runtime>(app: &AppHandle<R>, url: &str) -> Result<(), String> {
-    if !opens_chatgpt_authorization(url) { return Err("Invalid ChatGPT sign-in address.".into()); }
+    if !opens_chatgpt_authorization(url) {
+        return Err("Invalid ChatGPT sign-in address.".into());
+    }
     app.opener().open_url(url, None::<&str>).map_err(|_| "Could not open the browser for ChatGPT sign-in.".into())
 }
 
@@ -563,7 +579,10 @@ pub(crate) fn spawn_bridge_stdio<R: Runtime>(mut child: Child, app: &AppHandle<R
                             if let Some(url) = value["payload"].get("serverUrl").and_then(Value::as_str) {
                                 if credentials::mcp_oauth_remove(url).is_ok() {
                                     let canonical = credentials::canonical_mcp_url(url, false).unwrap_or_else(|_| url.to_string());
-                                    let _ = handle.emit("bridge-line", json!({ "type": "event", "event": "mcpOAuthChanged", "payload": { "status": { "serverUrl": canonical, "connected": false, "hasRefreshToken": false } } }));
+                                    let _ = handle.emit(
+                                        "bridge-line",
+                                        json!({ "type": "event", "event": "mcpOAuthChanged", "payload": { "status": { "serverUrl": canonical, "connected": false, "hasRefreshToken": false } } }),
+                                    );
                                 }
                             }
                             continue;
@@ -606,10 +625,7 @@ pub(crate) fn spawn_bridge_stdio<R: Runtime>(mut child: Child, app: &AppHandle<R
             }
         }
     });
-    Ok(Bridge {
-        child,
-        stdin,
-    })
+    Ok(Bridge { child, stdin })
 }
 
 /// Where the built-in harness keeps its threads: the app's own data folder,
@@ -683,7 +699,12 @@ pub(crate) fn resolve_browser_bin(state: &AppState) -> Option<PathBuf> {
         if !path.is_file() {
             return None;
         }
-        let canonical = exec::validate_exec(&path.to_string_lossy(), &|name| matches!(name, "Google Chrome for Testing" | "Google Chrome" | "Chromium" | "Microsoft Edge" | "chrome" | "chrome-headless-shell"), "Chromium").ok()?;
+        let canonical = exec::validate_exec(
+            &path.to_string_lossy(),
+            &|name| matches!(name, "Google Chrome for Testing" | "Google Chrome" | "Chromium" | "Microsoft Edge" | "chrome" | "chrome-headless-shell"),
+            "Chromium",
+        )
+        .ok()?;
         state.exec_pins.check(&canonical, "Chromium").ok()?;
         Some(canonical)
     })
@@ -741,11 +762,7 @@ pub(crate) fn spawn_bridge<R: Runtime>(app: &AppHandle<R>, state: &AppState) -> 
 
 pub(crate) fn ensure_bridge<R: Runtime>(app: &AppHandle<R>, state: &AppState) -> Result<(), String> {
     let mut guard = state.bridge.lock().map_err(|err| err.to_string())?;
-    let exited = if let Some(bridge) = guard.as_mut() {
-        bridge.child.try_wait().map_err(|err| err.to_string())?.is_some()
-    } else {
-        false
-    };
+    let exited = if let Some(bridge) = guard.as_mut() { bridge.child.try_wait().map_err(|err| err.to_string())?.is_some() } else { false };
     if exited {
         *guard = None;
     }
@@ -833,8 +850,7 @@ pub(crate) fn bridge_request_impl<R: Runtime>(state: &AppState, app: &AppHandle<
     if method == "harnessRules" {
         if let Some(grant_id) = params.get("grantId").and_then(Value::as_str) {
             let root = grant_root(state, grant_id)?;
-            params.as_object_mut().ok_or("Bridge parameters must be an object")?
-                .insert("workspaceRoot".into(), Value::String(root.to_string_lossy().into_owned()));
+            params.as_object_mut().ok_or("Bridge parameters must be an object")?.insert("workspaceRoot".into(), Value::String(root.to_string_lossy().into_owned()));
         }
     }
     if method == "startSession" {
@@ -936,12 +952,9 @@ pub(crate) fn bridge_request_impl<R: Runtime>(state: &AppState, app: &AppHandle<
         }
         if let Some(grant_id) = provided_grant.or(session_grant) {
             let root = grant_root(state, &grant_id)?;
-            let origin = worktree_store_for(app, state, &grant_id).ok().and_then(|store| {
-                worktree_origin(state, &store, &root)
-            });
+            let origin = worktree_store_for(app, state, &grant_id).ok().and_then(|store| worktree_origin(state, &store, &root));
             let scope = origin.clone().unwrap_or(root);
-            params.as_object_mut().ok_or("Bridge parameters must be an object")?
-                .insert("workspaceRoot".into(), Value::String(scope.to_string_lossy().into_owned()));
+            params.as_object_mut().ok_or("Bridge parameters must be an object")?.insert("workspaceRoot".into(), Value::String(scope.to_string_lossy().into_owned()));
             mcp_consent::inject(state, &grant_id, origin.as_deref(), &mut params)?;
         }
     }
@@ -961,7 +974,29 @@ pub(crate) fn bridge_request_impl<R: Runtime>(state: &AppState, app: &AppHandle<
     }
     if matches!(
         method.as_str(),
-        "compactSession" | "compactSpan" | "inspectContext" | "setContextEvictions" | "setContextPins" | "closeSession" | "sessionHistory" | "readChildSession" | "listSkills" | "harnessMcp" | "harnessMcpConfig" | "harnessMcpAddServer" | "harnessMcpRemoveServer" | "harnessMcpOAuthStart" | "sendTurn" | "steerTurn" | "unqueueTurn" | "cancelTurn" | "respondUserInput" | "setApprovalMode" | "setModel" | "setOrchestrator" | "setSessionOption"
+        "compactSession"
+            | "compactSpan"
+            | "inspectContext"
+            | "setContextEvictions"
+            | "setContextPins"
+            | "closeSession"
+            | "sessionHistory"
+            | "readChildSession"
+            | "listSkills"
+            | "harnessMcp"
+            | "harnessMcpConfig"
+            | "harnessMcpAddServer"
+            | "harnessMcpRemoveServer"
+            | "harnessMcpOAuthStart"
+            | "sendTurn"
+            | "steerTurn"
+            | "unqueueTurn"
+            | "cancelTurn"
+            | "respondUserInput"
+            | "setApprovalMode"
+            | "setModel"
+            | "setOrchestrator"
+            | "setSessionOption"
     ) {
         let session_id = params.get("sessionId").and_then(Value::as_str).unwrap_or("");
         require_session(state, session_id)?;
@@ -981,34 +1016,41 @@ pub(crate) fn bridge_request_impl<R: Runtime>(state: &AppState, app: &AppHandle<
         let grant = require_session(state, &session)?;
         let root = grant_root(state, &grant)?;
         snapshot_owner(state, &grant, &session)?;
-        snapshot_window(&root, || {
-          if let Ok(mut snapshots) = state.snapshots.lock() {
-            // A failed capture never prevents the prompt from running; its
-            // receipt explains why Undo is unavailable instead.
-            let opened = app.path().app_data_dir().ok().map(|dir| snapshots.open(dir.join("turn-snapshots")));
-            if matches!(opened, Some(Ok(()))) {
-                // `ifBusy` lets a queued (or steering) submit keep the running
-                // turn's baseline: it cannot overlap its own session's turn,
-                // only a run in another session.
-                snapshots.prepare(&id, &grant, &root, &session, params.get("clientTurnId").and_then(Value::as_str), params.get("ifBusy").and_then(Value::as_str));
-                let restored = snapshots.restore_context(&grant, &root);
-                params.as_object_mut().ok_or("Bridge parameters must be an object")?.insert("workspaceRestores".into(), serde_json::to_value(restored).map_err(|_| "Restored file context is unavailable.")?);
-            }
-          }
-          Ok::<(), String>(())
-        }, |result, clean| {
-            let owner = snapshot_owner(state, &grant, &session);
-            if !clean || owner.as_ref().ok() != Some(&root) {
+        snapshot_window(
+            &root,
+            || {
                 if let Ok(mut snapshots) = state.snapshots.lock() {
-                    snapshots.invalidate_request(&id, "Workspace access or files changed during the initial scan. Undo is unavailable.");
+                    // A failed capture never prevents the prompt from running; its
+                    // receipt explains why Undo is unavailable instead.
+                    let opened = app.path().app_data_dir().ok().map(|dir| snapshots.open(dir.join("turn-snapshots")));
+                    if matches!(opened, Some(Ok(()))) {
+                        // `ifBusy` lets a queued (or steering) submit keep the running
+                        // turn's baseline: it cannot overlap its own session's turn,
+                        // only a run in another session.
+                        snapshots.prepare(&id, &grant, &root, &session, params.get("clientTurnId").and_then(Value::as_str), params.get("ifBusy").and_then(Value::as_str));
+                        let restored = snapshots.restore_context(&grant, &root);
+                        params
+                            .as_object_mut()
+                            .ok_or("Bridge parameters must be an object")?
+                            .insert("workspaceRestores".into(), serde_json::to_value(restored).map_err(|_| "Restored file context is unavailable.")?);
+                    }
                 }
-            }
-            if owner? != root { return Err("Workspace access changed during the initial scan.".into()); }
-            result
-        })?;
-        let is_derived_worktree = worktree_store_for(app, state, &grant)
-            .ok()
-            .is_some_and(|store| root.starts_with(&store));
+                Ok::<(), String>(())
+            },
+            |result, clean| {
+                let owner = snapshot_owner(state, &grant, &session);
+                if !clean || owner.as_ref().ok() != Some(&root) {
+                    if let Ok(mut snapshots) = state.snapshots.lock() {
+                        snapshots.invalidate_request(&id, "Workspace access or files changed during the initial scan. Undo is unavailable.");
+                    }
+                }
+                if owner? != root {
+                    return Err("Workspace access changed during the initial scan.".into());
+                }
+                result
+            },
+        )?;
+        let is_derived_worktree = worktree_store_for(app, state, &grant).ok().is_some_and(|store| root.starts_with(&store));
         if is_derived_worktree && acquire_writer_lease(state, &grant, &session)? {
             newly_leased_session = Some(session);
         }
@@ -1019,11 +1061,7 @@ pub(crate) fn bridge_request_impl<R: Runtime>(state: &AppState, app: &AppHandle<
             snapshots.stop_request(&id);
         }
     }
-    let session_to_release = if matches!(method.as_str(), "closeSession" | "deleteSession") {
-        params.get("sessionId").and_then(Value::as_str).map(str::to_string)
-    } else {
-        None
-    };
+    let session_to_release = if matches!(method.as_str(), "closeSession" | "deleteSession") { params.get("sessionId").and_then(Value::as_str).map(str::to_string) } else { None };
     let sent = send_bridge_request(state, app, &id, &method, params);
     if sent.is_err() {
         if let Some(session) = newly_leased_session.as_deref() {

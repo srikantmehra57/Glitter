@@ -49,16 +49,7 @@ impl GitSnapshot {
     /// A granted folder outside any repository: an honest "no repo" answer,
     /// not a git error.
     pub(crate) fn plain() -> Self {
-        GitSnapshot {
-            repository: false,
-            branch: String::new(),
-            dirty: false,
-            files: Vec::new(),
-            diff: String::new(),
-            truncated: false,
-            conflicted: Vec::new(),
-            operation: None,
-        }
+        GitSnapshot { repository: false, branch: String::new(), dirty: false, files: Vec::new(), diff: String::new(), truncated: false, conflicted: Vec::new(), operation: None }
     }
 }
 
@@ -160,12 +151,7 @@ impl RepoGitConfig {
         for (key, value) in FORCED_GIT_CONFIG {
             cmd.arg("-c").arg(format!("{key}={value}"));
         }
-        let output = cmd
-            .current_dir(cwd)
-            .args(["config", "--list", "--show-scope", "--null"])
-            .stdin(std::process::Stdio::null())
-            .output()
-            .map_err(|err| format!("git failed: {err}"))?;
+        let output = cmd.current_dir(cwd).args(["config", "--list", "--show-scope", "--null"]).stdin(std::process::Stdio::null()).output().map_err(|err| format!("git failed: {err}"))?;
         // No config at all may end with a failure status and print nothing.
         // Anything on stderr (a malformed file, a Git too old for
         // `--show-scope`) refuses rather than reading as "no settings".
@@ -465,19 +451,11 @@ pub(crate) fn git_graph_at(cwd: &Path) -> Result<GitGraph, String> {
     }
     let history = run_git_read(cwd, &["rev-list", "--all", &format!("--max-count={}", GIT_GRAPH_COMMITS + 1), "--", "."])?;
     let truncated = history.lines().count() > GIT_GRAPH_COMMITS;
-    let (graph, cut) = run_git_capped(cwd, &[
-        "log",
-        "--graph",
-        "--no-color",
-        "--no-show-signature",
-        "--decorate=short",
-        "--date-order",
-        &format!("--max-count={GIT_GRAPH_COMMITS}"),
-        "--format=%h %s%d",
-        "--all",
-        "--",
-        ".",
-    ], GIT_GRAPH_BYTES)?;
+    let (graph, cut) = run_git_capped(
+        cwd,
+        &["log", "--graph", "--no-color", "--no-show-signature", "--decorate=short", "--date-order", &format!("--max-count={GIT_GRAPH_COMMITS}"), "--format=%h %s%d", "--all", "--", "."],
+        GIT_GRAPH_BYTES,
+    )?;
     Ok(GitGraph { graph, truncated: truncated || cut })
 }
 
@@ -534,13 +512,7 @@ pub(crate) fn review_files(names: &str, numstat: &str, truncated: &mut bool) -> 
             break;
         }
         let (added, removed) = counts.get(path).copied().unwrap_or((0, 0));
-        files.push(GitFile {
-            path: path.to_string(),
-            status: status.to_string(),
-            added,
-            removed,
-            preview_skipped: binary.contains(path).then(|| "binary".into()),
-        });
+        files.push(GitFile { path: path.to_string(), status: status.to_string(), added, removed, preview_skipped: binary.contains(path).then(|| "binary".into()) });
     }
     files
 }
@@ -554,13 +526,7 @@ pub(crate) fn git_review_for(cwd: &Path, request: &GitReviewRequest) -> Result<G
     }
     if request.scope == ReviewScope::All {
         let snapshot = git_snapshot_for(cwd)?;
-        return Ok(GitReview {
-            files: snapshot.files,
-            diff: snapshot.diff,
-            truncated: snapshot.truncated,
-            base_commit: None,
-            head_commit: None,
-        });
+        return Ok(GitReview { files: snapshot.files, diff: snapshot.diff, truncated: snapshot.truncated, base_commit: None, head_commit: None });
     }
     if run_git_read(cwd, &["rev-parse", "--is-inside-work-tree"])?.trim() != "true" {
         return Err("This scope needs a Git working tree.".into());
@@ -579,7 +545,10 @@ pub(crate) fn git_review_for(cwd: &Path, request: &GitReviewRequest) -> Result<G
             // Resolve once, then compare fixed commits: a moving ref cannot
             // make the metadata and patch refer to different branch states.
             let base_ref = format!("{base}^{{commit}}");
-            let base_oid = run_git_read(cwd, &["rev-parse", "--verify", "--end-of-options", &base_ref]).map_err(|_| "The base branch or commit was not found. Check its name and compare again.")?.trim().to_string();
+            let base_oid = run_git_read(cwd, &["rev-parse", "--verify", "--end-of-options", &base_ref])
+                .map_err(|_| "The base branch or commit was not found. Check its name and compare again.")?
+                .trim()
+                .to_string();
             let head = run_git_read(cwd, &["rev-parse", "--verify", "HEAD^{commit}"]).map_err(|_| "Branch review needs a committed HEAD.")?.trim().to_string();
             let common = run_git_read(cwd, &["merge-base", &base_oid, &head]).map_err(|_| "The base and HEAD have no common ancestor.")?.trim().to_string();
             revisions.extend([common.clone(), head.clone()]);
@@ -611,26 +580,14 @@ pub(crate) fn git_review_for(cwd: &Path, request: &GitReviewRequest) -> Result<G
                 truncated = true;
                 break;
             }
-            files.push(GitFile {
-                path: path.into(),
-                status: "??".into(),
-                added: 0,
-                removed: 0,
-                preview_skipped: None,
-            });
+            files.push(GitFile { path: path.into(), status: "??".into(), added: 0, removed: 0, preview_skipped: None });
         }
         append_untracked_previews(cwd, &mut files, &mut diff, &mut truncated);
     }
     if truncated {
         diff.push_str("\n…truncated");
     }
-    Ok(GitReview {
-        files,
-        diff,
-        truncated,
-        base_commit,
-        head_commit,
-    })
+    Ok(GitReview { files, diff, truncated, base_commit, head_commit })
 }
 
 /// Cut `text` to at most `limit` bytes on a character boundary (a plain
@@ -686,10 +643,7 @@ pub(crate) fn diff_path(prefix: &str, path: &str) -> String {
 /// What one `??` entry contributes to the snapshot diff.
 pub(crate) enum UntrackedPreview {
     /// A synthetic `new file` patch plus the number of lines added.
-    Patch {
-        text: String,
-        added: u32,
-    },
+    Patch { text: String, added: u32 },
     /// The honest reason there is no preview, for the dock to report.
     Skipped(&'static str),
 }
@@ -753,11 +707,7 @@ pub(crate) fn untracked_preview(canonical_cwd: &Path, relative: &str, budget: us
     if !text.is_empty() {
         let body: Vec<&str> = text.split('\n').collect();
         // A trailing newline ends the last line instead of starting an empty one.
-        let (lines, terminated) = if text.ends_with('\n') {
-            (&body[..body.len() - 1], true)
-        } else {
-            (&body[..], false)
-        };
+        let (lines, terminated) = if text.ends_with('\n') { (&body[..body.len() - 1], true) } else { (&body[..], false) };
         patch.push_str(&format!("@@ -0,0 +1,{} @@\n", lines.len()));
         for line in lines {
             patch.push('+');
@@ -770,18 +720,12 @@ pub(crate) fn untracked_preview(canonical_cwd: &Path, relative: &str, budget: us
         if patch.len() > budget {
             return UntrackedPreview::Skipped("limit");
         }
-        return UntrackedPreview::Patch {
-            text: patch,
-            added: lines.len() as u32,
-        };
+        return UntrackedPreview::Patch { text: patch, added: lines.len() as u32 };
     }
     if patch.len() > budget {
         return UntrackedPreview::Skipped("limit");
     }
-    UntrackedPreview::Patch {
-        text: patch,
-        added: 0,
-    }
+    UntrackedPreview::Patch { text: patch, added: 0 }
 }
 
 pub(crate) fn git_snapshot_for(cwd: &Path) -> Result<GitSnapshot, String> {
@@ -813,7 +757,8 @@ pub(crate) fn git_snapshot_for(cwd: &Path) -> Result<GitSnapshot, String> {
         let numstat = scope.spawn(|| run_git_read(cwd, &["diff", "--numstat", "-z", "--relative", "HEAD", "--", "."]));
         // Static decoration/context flags: the dock's hunk indices and colors
         // must not move when the user's gitconfig changes.
-        let diff = scope.spawn(|| run_git_capped(cwd, &["diff", "--no-color", "--no-ext-diff", "--no-textconv", "-U3", "--src-prefix=a/", "--dst-prefix=b/", "--relative", "HEAD", "--", "."], DIFF_LIMIT));
+        let diff =
+            scope.spawn(|| run_git_capped(cwd, &["diff", "--no-color", "--no-ext-diff", "--no-textconv", "-U3", "--src-prefix=a/", "--dst-prefix=b/", "--relative", "HEAD", "--", "."], DIFF_LIMIT));
         (status.join(), branch.join(), head.join(), numstat.join(), diff.join())
     });
     let panicked = || "git failed: a background read did not finish".to_string();
@@ -826,8 +771,10 @@ pub(crate) fn git_snapshot_for(cwd: &Path) -> Result<GitSnapshot, String> {
         let (diff, cut) = diff?;
         (numstat?, diff, cut)
     } else {
-        let (staged, staged_cut) = run_git_capped(cwd, &["diff", "--cached", "--no-color", "--no-ext-diff", "--no-textconv", "-U3", "--src-prefix=a/", "--dst-prefix=b/", "--relative", "--", "."], DIFF_LIMIT)?;
-        let (worktree, worktree_cut) = run_git_capped(cwd, &["diff", "--no-color", "--no-ext-diff", "--no-textconv", "-U3", "--src-prefix=a/", "--dst-prefix=b/", "--relative", "--", "."], DIFF_LIMIT)?;
+        let (staged, staged_cut) =
+            run_git_capped(cwd, &["diff", "--cached", "--no-color", "--no-ext-diff", "--no-textconv", "-U3", "--src-prefix=a/", "--dst-prefix=b/", "--relative", "--", "."], DIFF_LIMIT)?;
+        let (worktree, worktree_cut) =
+            run_git_capped(cwd, &["diff", "--no-color", "--no-ext-diff", "--no-textconv", "-U3", "--src-prefix=a/", "--dst-prefix=b/", "--relative", "--", "."], DIFF_LIMIT)?;
         (run_git_read(cwd, &["diff", "--numstat", "-z", "--cached", "--relative", "--", "."])?, format!("{staged}{worktree}"), staged_cut || worktree_cut)
     };
     truncated |= cap_text(&mut diff, DIFF_LIMIT);
@@ -840,13 +787,7 @@ pub(crate) fn git_snapshot_for(cwd: &Path) -> Result<GitSnapshot, String> {
             continue;
         };
         let (added, removed) = counts.get(relative).copied().unwrap_or((0, 0));
-        files.push(GitFile {
-            path: relative.to_string(),
-            status,
-            added,
-            removed,
-            preview_skipped: None,
-        });
+        files.push(GitFile { path: relative.to_string(), status, added, removed, preview_skipped: None });
     }
     // New files get a synthetic `new file` patch appended to the tracked diff,
     // each bounded and honestly flagged when a preview is not safe to show.
@@ -856,26 +797,9 @@ pub(crate) fn git_snapshot_for(cwd: &Path) -> Result<GitSnapshot, String> {
     if truncated {
         diff.push_str("\n…truncated");
     }
-    let conflicted: Vec<String> = files
-        .iter()
-        .filter(|file| file.status.contains('U') || file.status == "AA" || file.status == "DD")
-        .map(|file| file.path.clone())
-        .collect();
+    let conflicted: Vec<String> = files.iter().filter(|file| file.status.contains('U') || file.status == "AA" || file.status == "DD").map(|file| file.path.clone()).collect();
     let operation = git_operation(cwd);
-    Ok(GitSnapshot {
-        repository: true,
-        dirty: !files.is_empty(),
-        files,
-        diff,
-        truncated,
-        conflicted,
-        operation,
-        branch: if branch.is_empty() {
-            "HEAD".into()
-        } else {
-            branch
-        },
-    })
+    Ok(GitSnapshot { repository: true, dirty: !files.is_empty(), files, diff, truncated, conflicted, operation, branch: if branch.is_empty() { "HEAD".into() } else { branch } })
 }
 
 /// Name the in-progress sequencer/merge operation, if any, by asking git for
@@ -884,14 +808,7 @@ pub(crate) fn git_snapshot_for(cwd: &Path) -> Result<GitSnapshot, String> {
 pub(crate) fn git_operation(cwd: &Path) -> Option<String> {
     let git_dir = run_git_read(cwd, &["rev-parse", "--git-dir"]).ok()?;
     let dir = cwd.join(git_dir.trim());
-    for (name, marker) in [
-        ("merge", "MERGE_HEAD"),
-        ("rebase", "rebase-merge"),
-        ("rebase", "rebase-apply"),
-        ("cherry-pick", "CHERRY_PICK_HEAD"),
-        ("revert", "REVERT_HEAD"),
-        ("bisect", "BISECT_LOG"),
-    ] {
+    for (name, marker) in [("merge", "MERGE_HEAD"), ("rebase", "rebase-merge"), ("rebase", "rebase-apply"), ("cherry-pick", "CHERRY_PICK_HEAD"), ("revert", "REVERT_HEAD"), ("bisect", "BISECT_LOG")] {
         if dir.join(marker).exists() {
             return Some(name.to_string());
         }
@@ -910,10 +827,7 @@ pub(crate) fn append_untracked_previews(cwd: &Path, files: &mut [GitFile], diff:
         }
         attempts += 1;
         match untracked_preview(&canonical_cwd, &file.path, DIFF_LIMIT.saturating_sub(diff.len())) {
-            UntrackedPreview::Patch {
-                text,
-                added,
-            } => {
+            UntrackedPreview::Patch { text, added } => {
                 file.added = added;
                 diff.push_str(&text);
             }
@@ -1034,13 +948,7 @@ pub(crate) fn git_worktree_create_inner(state: &AppState, store: &Path, grant_id
         }
     };
     native_log("info", "worktree.create", &format!("git worktree created for grant {} as {}", grant_tag(grant_id), grant_tag(&grant.grant_id)));
-    Ok(WorktreeGrant {
-        grant_id: grant.grant_id,
-        path: grant.path,
-        branch: created.branch,
-        base: created.base,
-        warning: grant.warning,
-    })
+    Ok(WorktreeGrant { grant_id: grant.grant_id, path: grant.path, branch: created.branch, base: created.base, warning: grant.warning })
 }
 
 /// Grants whose roots are worktrees of the repository at `root`.
@@ -1093,41 +1001,29 @@ pub(crate) fn git_worktree_handoff_inner(state: &AppState, store: &Path, grant_i
     dir.parent().filter(|home| home.parent() == Some(store)).ok_or("That folder is not a worktree made by Glitter.")?;
     // The destination is the granted workspace this worktree was made from; a
     // revoked workspace cannot be written to through its worktree.
-    let repo = worktree_origin(state, store, &dir)
-        .filter(|repo| repo.exists())
-        .ok_or("The workspace this worktree came from is not open. Re-open it, then try again.")?;
+    let repo = worktree_origin(state, store, &dir).filter(|repo| repo.exists()).ok_or("The workspace this worktree came from is not open. Re-open it, then try again.")?;
     let _write = git_write_lock();
     record_workspace_mutation(&repo);
     let Some(patch) = worktrees::changes(&repo, &dir)? else {
-        return Ok(WorktreeHandoff {
-            files: 0,
-            snapshot: git_snapshot_for(&repo)?,
-        });
+        return Ok(WorktreeHandoff { files: 0, snapshot: git_snapshot_for(&repo)? });
     };
     // The patch stays bytes end to end: a file in another encoding must arrive unchanged.
     let files = patch.split(|byte| *byte == b'\n').filter(|line| line.starts_with(b"diff --git ")).count();
     // `--check` first, so a patch that cannot land leaves no partial edits behind.
-    run_git_stdin_bytes(&repo, &["apply", "--check", "--whitespace=nowarn", "-"], &patch).map_err(|_| "These changes do not apply cleanly to the workspace folder as it is now. Nothing was changed. Commit or set aside the conflicting edits there, or merge the worktree's branch with git.".to_string())?;
+    run_git_stdin_bytes(&repo, &["apply", "--check", "--whitespace=nowarn", "-"], &patch).map_err(|_| {
+        "These changes do not apply cleanly to the workspace folder as it is now. Nothing was changed. Commit or set aside the conflicting edits there, or merge the worktree's branch with git."
+            .to_string()
+    })?;
     run_git_stdin_bytes(&repo, &["apply", "--whitespace=nowarn", "-"], &patch)?;
     native_log("info", "worktree.handoff", &format!("git worktree handoff: {files} file(s) from grant {}", grant_tag(grant_id)));
-    Ok(WorktreeHandoff {
-        files,
-        snapshot: git_snapshot_for(&repo)?,
-    })
+    Ok(WorktreeHandoff { files, snapshot: git_snapshot_for(&repo)? })
 }
 
 /// Cherry-pick one file or a single hunk from an app-made worktree into its
 /// owning workspace folder as uncommitted edits. Uses `run_git_stdin_bytes`
 /// (hardened hooks/filters) and runs `--check` before modifying the workspace.
 #[tauri::command]
-pub async fn git_worktree_cherry_pick(
-    app: AppHandle,
-    grant_id: String,
-    path: String,
-    hunk: Option<u32>,
-    scope: Option<String>,
-    base: Option<String>,
-) -> Result<WorktreeCherryPick, String> {
+pub async fn git_worktree_cherry_pick(app: AppHandle, grant_id: String, path: String, hunk: Option<u32>, scope: Option<String>, base: Option<String>) -> Result<WorktreeCherryPick, String> {
     blocking(move || {
         let state = app.state::<AppState>();
         let store = worktree_store_for(&app, &state, &grant_id)?;
@@ -1157,18 +1053,10 @@ pub(crate) fn worktree_branch_merge_base(dir: &Path, base: Option<&str>) -> Resu
         return Err("Choose a valid base branch or commit (at most 256 characters).".into());
     }
     let base_ref = format!("{trimmed}^{{commit}}");
-    let base_oid = run_git_read(dir, &["rev-parse", "--verify", "--end-of-options", &base_ref])
-        .map_err(|_| "The base branch or commit was not found. Check its name and compare again.")?
-        .trim()
-        .to_string();
-    let head = run_git_read(dir, &["rev-parse", "--verify", "HEAD^{commit}"])
-        .map_err(|_| "Branch review needs a committed HEAD.")?
-        .trim()
-        .to_string();
-    let common = run_git_read(dir, &["merge-base", &base_oid, &head])
-        .map_err(|_| "The base and HEAD have no common ancestor.")?
-        .trim()
-        .to_string();
+    let base_oid =
+        run_git_read(dir, &["rev-parse", "--verify", "--end-of-options", &base_ref]).map_err(|_| "The base branch or commit was not found. Check its name and compare again.")?.trim().to_string();
+    let head = run_git_read(dir, &["rev-parse", "--verify", "HEAD^{commit}"]).map_err(|_| "Branch review needs a committed HEAD.")?.trim().to_string();
+    let common = run_git_read(dir, &["merge-base", &base_oid, &head]).map_err(|_| "The base and HEAD have no common ancestor.")?.trim().to_string();
     Ok((common, head))
 }
 
@@ -1183,9 +1071,7 @@ pub(crate) fn git_worktree_cherry_pick_inner(
 ) -> Result<WorktreeCherryPick, String> {
     let dir = grant_root(state, grant_id)?;
     dir.parent().filter(|home| home.parent() == Some(store)).ok_or("That folder is not a worktree made by Glitter.")?;
-    let repo = worktree_origin(state, store, &dir)
-        .filter(|repo| repo.exists())
-        .ok_or("The workspace this worktree came from is not open. Re-open it, then try again.")?;
+    let repo = worktree_origin(state, store, &dir).filter(|repo| repo.exists()).ok_or("The workspace this worktree came from is not open. Re-open it, then try again.")?;
     let rel = discard_path(&dir, path)?;
     confine_relative_destination(&repo, &rel)?;
     let scope_mode = match scope {
@@ -1201,10 +1087,7 @@ pub(crate) fn git_worktree_cherry_pick_inner(
     record_workspace_mutation(&repo);
 
     // Fail closed when the destination file in the workspace has unresolved merge conflicts.
-    if !run_git_read(&repo, &["diff", "--name-only", "--diff-filter=U", "--", scoped.as_str()])?
-        .trim()
-        .is_empty()
-    {
+    if !run_git_read(&repo, &["diff", "--name-only", "--diff-filter=U", "--", scoped.as_str()])?.trim().is_empty() {
         return Err(format!("{rel} has unresolved merge conflicts in the workspace. Resolve them before cherry-picking."));
     }
 
@@ -1214,12 +1097,41 @@ pub(crate) fn git_worktree_cherry_pick_inner(
                 "all" => worktrees::changes_for_path(&repo, &dir, &rel)?,
                 "staged" => Some(run_git_read_bytes(
                     &dir,
-                    &["diff", "--binary", "--cached", "--no-color", "--no-ext-diff", "--no-textconv", "--full-index", "--no-renames", "-U3", "--src-prefix=a/", "--dst-prefix=b/", "--relative", "--", scoped.as_str()],
+                    &[
+                        "diff",
+                        "--binary",
+                        "--cached",
+                        "--no-color",
+                        "--no-ext-diff",
+                        "--no-textconv",
+                        "--full-index",
+                        "--no-renames",
+                        "-U3",
+                        "--src-prefix=a/",
+                        "--dst-prefix=b/",
+                        "--relative",
+                        "--",
+                        scoped.as_str(),
+                    ],
                 )?),
                 "unstaged" => {
                     let wt = run_git_read_bytes(
                         &dir,
-                        &["diff", "--binary", "--no-color", "--no-ext-diff", "--no-textconv", "--full-index", "--no-renames", "-U3", "--src-prefix=a/", "--dst-prefix=b/", "--relative", "--", scoped.as_str()],
+                        &[
+                            "diff",
+                            "--binary",
+                            "--no-color",
+                            "--no-ext-diff",
+                            "--no-textconv",
+                            "--full-index",
+                            "--no-renames",
+                            "-U3",
+                            "--src-prefix=a/",
+                            "--dst-prefix=b/",
+                            "--relative",
+                            "--",
+                            scoped.as_str(),
+                        ],
                     )?;
                     if wt.iter().all(u8::is_ascii_whitespace) {
                         worktrees::untracked_file_patch(&dir, &rel)?
@@ -1231,7 +1143,23 @@ pub(crate) fn git_worktree_cherry_pick_inner(
                     let (common, head) = worktree_branch_merge_base(&dir, base)?;
                     Some(run_git_read_bytes(
                         &dir,
-                        &["diff", "--binary", "--no-color", "--no-ext-diff", "--no-textconv", "--full-index", "--no-renames", "-U3", "--src-prefix=a/", "--dst-prefix=b/", "--relative", &common, &head, "--", scoped.as_str()],
+                        &[
+                            "diff",
+                            "--binary",
+                            "--no-color",
+                            "--no-ext-diff",
+                            "--no-textconv",
+                            "--full-index",
+                            "--no-renames",
+                            "-U3",
+                            "--src-prefix=a/",
+                            "--dst-prefix=b/",
+                            "--relative",
+                            &common,
+                            &head,
+                            "--",
+                            scoped.as_str(),
+                        ],
                     )?)
                 }
                 _ => None,
@@ -1245,24 +1173,72 @@ pub(crate) fn git_worktree_cherry_pick_inner(
             let diff_text = match scope_mode {
                 "all" => {
                     let direct = if run_git_read(&dir, &["rev-parse", "--verify", "HEAD"]).is_ok() {
-                        run_git_read(&dir, &["diff", "HEAD", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--submodule=short", "-U3", "--src-prefix=a/", "--dst-prefix=b/", "--relative", "--", scoped.as_str()])?
+                        run_git_read(
+                            &dir,
+                            &[
+                                "diff",
+                                "HEAD",
+                                "--no-color",
+                                "--no-ext-diff",
+                                "--no-textconv",
+                                "--no-renames",
+                                "--submodule=short",
+                                "-U3",
+                                "--src-prefix=a/",
+                                "--dst-prefix=b/",
+                                "--relative",
+                                "--",
+                                scoped.as_str(),
+                            ],
+                        )?
                     } else {
                         String::new()
                     };
                     if direct.trim().is_empty() {
-                        let bytes = worktrees::changes_for_path(&repo, &dir, &rel)?
-                            .ok_or_else(|| format!("No changes found for {rel} to cherry-pick."))?;
+                        let bytes = worktrees::changes_for_path(&repo, &dir, &rel)?.ok_or_else(|| format!("No changes found for {rel} to cherry-pick."))?;
                         String::from_utf8(bytes).map_err(|_| "Binary files cannot be cherry-picked by hunk; cherry-pick the whole file instead.".to_string())?
                     } else {
                         direct
                     }
                 }
-                "staged" => run_git_read(&dir, &["diff", "--cached", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--submodule=short", "-U3", "--src-prefix=a/", "--dst-prefix=b/", "--relative", "--", scoped.as_str()])?,
+                "staged" => run_git_read(
+                    &dir,
+                    &[
+                        "diff",
+                        "--cached",
+                        "--no-color",
+                        "--no-ext-diff",
+                        "--no-textconv",
+                        "--no-renames",
+                        "--submodule=short",
+                        "-U3",
+                        "--src-prefix=a/",
+                        "--dst-prefix=b/",
+                        "--relative",
+                        "--",
+                        scoped.as_str(),
+                    ],
+                )?,
                 "unstaged" => {
-                    let wt = run_git_read(&dir, &["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--submodule=short", "-U3", "--src-prefix=a/", "--dst-prefix=b/", "--relative", "--", scoped.as_str()])?;
+                    let wt = run_git_read(
+                        &dir,
+                        &[
+                            "diff",
+                            "--no-color",
+                            "--no-ext-diff",
+                            "--no-textconv",
+                            "--no-renames",
+                            "--submodule=short",
+                            "-U3",
+                            "--src-prefix=a/",
+                            "--dst-prefix=b/",
+                            "--relative",
+                            "--",
+                            scoped.as_str(),
+                        ],
+                    )?;
                     if wt.trim().is_empty() {
-                        let bytes = worktrees::untracked_file_patch(&dir, &rel)?
-                            .ok_or_else(|| format!("No changes found for {rel} to cherry-pick."))?;
+                        let bytes = worktrees::untracked_file_patch(&dir, &rel)?.ok_or_else(|| format!("No changes found for {rel} to cherry-pick."))?;
                         String::from_utf8(bytes).map_err(|_| "Binary files cannot be cherry-picked by hunk; cherry-pick the whole file instead.".to_string())?
                     } else {
                         wt
@@ -1270,7 +1246,25 @@ pub(crate) fn git_worktree_cherry_pick_inner(
                 }
                 "branch" => {
                     let (common, head) = worktree_branch_merge_base(&dir, base)?;
-                    run_git_read(&dir, &["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--submodule=short", "-U3", "--src-prefix=a/", "--dst-prefix=b/", "--relative", &common, &head, "--", scoped.as_str()])?
+                    run_git_read(
+                        &dir,
+                        &[
+                            "diff",
+                            "--no-color",
+                            "--no-ext-diff",
+                            "--no-textconv",
+                            "--no-renames",
+                            "--submodule=short",
+                            "-U3",
+                            "--src-prefix=a/",
+                            "--dst-prefix=b/",
+                            "--relative",
+                            &common,
+                            &head,
+                            "--",
+                            scoped.as_str(),
+                        ],
+                    )?
                 }
                 _ => String::new(),
             };
@@ -1286,12 +1280,7 @@ pub(crate) fn git_worktree_cherry_pick_inner(
 
     if run_git_stdin_bytes(&repo, &["apply", "--check", "--whitespace=nowarn", "-"], &patch).is_err() {
         if run_git_stdin_bytes(&repo, &["apply", "-R", "--check", "--whitespace=nowarn", "-"], &patch).is_ok() {
-            return Ok(WorktreeCherryPick {
-                path: rel,
-                hunk,
-                already_applied: true,
-                snapshot: git_snapshot_for(&repo)?,
-            });
+            return Ok(WorktreeCherryPick { path: rel, hunk, already_applied: true, snapshot: git_snapshot_for(&repo)? });
         }
         return Err(match hunk {
             Some(idx) => format!("Hunk {} of {rel} conflicts with the current workspace edits. Nothing was changed.", idx + 1),
@@ -1301,12 +1290,7 @@ pub(crate) fn git_worktree_cherry_pick_inner(
 
     run_git_stdin_bytes(&repo, &["apply", "--whitespace=nowarn", "-"], &patch)?;
     native_log("info", "worktree.cherry_pick", &format!("git worktree cherry-pick {} (hunk {:?}) from grant {}", rel, hunk, grant_tag(grant_id)));
-    Ok(WorktreeCherryPick {
-        path: rel,
-        hunk,
-        already_applied: false,
-        snapshot: git_snapshot_for(&repo)?,
-    })
+    Ok(WorktreeCherryPick { path: rel, hunk, already_applied: false, snapshot: git_snapshot_for(&repo)? })
 }
 
 /// Remove a worktree this app created, with its uncommitted files, and revoke
@@ -1347,7 +1331,9 @@ pub(crate) fn git_worktree_remove_with_options(state: &AppState, store: &Path, g
         (dir, repo)
     };
     record_workspace_mutation(&dir);
-    if let Some(repo) = &repo { record_workspace_mutation(repo); }
+    if let Some(repo) = &repo {
+        record_workspace_mutation(repo);
+    }
     let removed = worktrees::remove_with_options(repo.as_deref().filter(|repo| repo.exists()), &dir, true, force_delete_branch)?;
     native_log("info", "worktree.remove", &format!("git worktree removed: grant {}", grant_tag(grant_id)));
     if let Ok(mut terminals) = state.terminals.lock() {
@@ -1359,10 +1345,7 @@ pub(crate) fn git_worktree_remove_with_options(state: &AppState, store: &Path, g
         let _ = persist_grants(&grants);
     }
     drop_grant_bindings(state, grant_id);
-    Ok(WorktreeRemoval {
-        branch: removed.branch,
-        branch_kept: removed.branch_kept,
-    })
+    Ok(WorktreeRemoval { branch: removed.branch, branch_kept: removed.branch_kept })
 }
 
 #[derive(Debug, Serialize, Clone, PartialEq)]
@@ -1390,11 +1373,7 @@ pub(crate) fn git_branches_at(cwd: &Path) -> Result<Vec<GitBranch>, String> {
         .filter_map(|line| {
             let mut parts = line.split('\t');
             let (head, name, upstream) = (parts.next()?, parts.next()?, parts.next().unwrap_or(""));
-            (!name.is_empty()).then(|| GitBranch {
-                name: name.to_string(),
-                current: head == "*",
-                upstream: (!upstream.is_empty()).then(|| upstream.to_string()),
-            })
+            (!name.is_empty()).then(|| GitBranch { name: name.to_string(), current: head == "*", upstream: (!upstream.is_empty()).then(|| upstream.to_string()) })
         })
         .collect())
 }
@@ -1417,11 +1396,7 @@ pub async fn git_switch(state: State<'_, AppState>, grant_id: String, branch: St
         let _guard = git_write_lock();
         record_workspace_mutation(&cwd);
         git_switch_at(&cwd, &branch, create)?;
-        native_log(
-            "info",
-            "git.switch",
-            &format!("git switch{} in grant {}", if create { " -c" } else { "" }, grant_tag(&grant_id)),
-        );
+        native_log("info", "git.switch", &format!("git switch{} in grant {}", if create { " -c" } else { "" }, grant_tag(&grant_id)));
         git_snapshot_for(&cwd)
     })
     .await
@@ -1436,11 +1411,7 @@ pub(crate) fn git_switch_at(cwd: &Path, branch: &str, create: bool) -> Result<()
     if !create && !exists {
         return Err(format!("There is no local branch named {branch}."));
     }
-    let args: &[&str] = if create {
-        &["switch", "-c", branch]
-    } else {
-        &["switch", branch]
-    };
+    let args: &[&str] = if create { &["switch", "-c", branch] } else { &["switch", branch] };
     run_git(cwd, args).map(|_| ()).map_err(|err| {
         if err.contains("would be overwritten") {
             "Your uncommitted changes would be overwritten on that branch. Commit or discard them first.".into()
@@ -1529,10 +1500,7 @@ pub(crate) fn git_push_at(cwd: &Path) -> Result<GitPush, String> {
     if !output.status.success() {
         return Err(tool_failure("Push failed", &output));
     }
-    Ok(GitPush {
-        branch,
-        remote,
-    })
+    Ok(GitPush { branch, remote })
 }
 
 /// Bring the current branch up to its upstream, fast-forward only. Nothing is
@@ -1636,12 +1604,7 @@ pub async fn git_pull_request(state: State<'_, AppState>, grant_id: String, crea
 }
 
 pub(crate) fn git_pull_request_at(cwd: &Path, create: bool) -> Result<PullRequest, String> {
-    let unavailable = |reason: &str| {
-        Ok(PullRequest {
-            unavailable: Some(reason.to_string()),
-            ..PullRequest::default()
-        })
-    };
+    let unavailable = |reason: &str| Ok(PullRequest { unavailable: Some(reason.to_string()), ..PullRequest::default() });
     let mut auth = network_command("gh", cwd)?;
     auth.args(["auth", "status"]);
     match run_bounded(auth, "GitHub CLI", Duration::from_secs(30)) {
@@ -1761,11 +1724,7 @@ pub(crate) fn git_discard_files_at(cwd: &Path, grant_id: &str, paths: Vec<String
         }
     }
     if !tracked.is_empty() {
-        let mut restore_args = if has_head {
-            vec!["restore", "--staged", "--worktree", "--"]
-        } else {
-            vec!["restore", "--worktree", "--"]
-        };
+        let mut restore_args = if has_head { vec!["restore", "--staged", "--worktree", "--"] } else { vec!["restore", "--worktree", "--"] };
         let scoped: Vec<String> = tracked.iter().map(|path| literal(path)).collect();
         restore_args.extend(scoped.iter().map(String::as_str));
         run_git(&cwd, &restore_args)?;
@@ -1933,11 +1892,7 @@ pub(crate) fn git_stage_at(cwd: &Path, grant_id: &str, paths: Vec<String>, stage
         args.extend(refs);
         run_git(&cwd, &args)?;
     }
-    native_log(
-        "info",
-        if stage { "git.stage" } else { "git.unstage" },
-        &format!("git {} in grant {}", if stage { "stage" } else { "unstage" }, grant_tag(grant_id)),
-    );
+    native_log("info", if stage { "git.stage" } else { "git.unstage" }, &format!("git {} in grant {}", if stage { "stage" } else { "unstage" }, grant_tag(grant_id)));
     git_snapshot_for(&cwd)
 }
 
@@ -2064,8 +2019,7 @@ pub fn git_resolve_conflict_at(cwd: &Path, path: &str, hunk: u32, choice: &str) 
         return Err("That file is too large to resolve here. Open it in the editor instead.".into());
     }
     let text = String::from_utf8(bytes).map_err(|_| "That file is not UTF-8 text, so it cannot be resolved here.".to_string())?;
-    let rewritten = resolve_conflict_hunk(&text, hunk, choice)
-        .ok_or_else(|| "That conflict hunk is no longer available. Refresh the diff and retry.".to_string())?;
+    let rewritten = resolve_conflict_hunk(&text, hunk, choice).ok_or_else(|| "That conflict hunk is no longer available. Refresh the diff and retry.".to_string())?;
     std::fs::write(&file, rewritten.as_bytes()).map_err(|err| format!("Could not write {rel}: {err}"))?;
     if !has_conflict_markers(&rewritten) {
         // Fully resolved: stage it, so the conflict clears from the snapshot.

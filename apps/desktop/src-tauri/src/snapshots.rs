@@ -91,10 +91,7 @@ pub struct RestoreContext {
 }
 
 fn restoration() -> Restoration {
-    Restoration {
-        id: uuid::Uuid::new_v4().to_string(),
-        at: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|t| t.as_micros() as u64).unwrap_or(0),
-    }
+    Restoration { id: uuid::Uuid::new_v4().to_string(), at: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|t| t.as_micros() as u64).unwrap_or(0) }
 }
 
 #[derive(Serialize)]
@@ -188,7 +185,10 @@ fn run(mut cmd: Command, args: &[&str], input: &[u8], cap: u64) -> Result<Vec<u8
 }
 
 fn valid_path(raw: &str) -> bool {
-    !raw.is_empty() && raw.len() <= 4096 && !raw.contains(['\0', '\\']) && Path::new(raw).components().all(|p| matches!(p, Component::Normal(name) if !name.to_string_lossy().eq_ignore_ascii_case(".git")))
+    !raw.is_empty()
+        && raw.len() <= 4096
+        && !raw.contains(['\0', '\\'])
+        && Path::new(raw).components().all(|p| matches!(p, Component::Normal(name) if !name.to_string_lossy().eq_ignore_ascii_case(".git")))
 }
 
 /// Check every component, including parents of a missing file. No symlink,
@@ -405,7 +405,9 @@ impl Snapshots {
             }
             let source = confined(root, &path)?;
             match source.symlink_metadata() {
-                Ok(meta) => { files.insert(path, meta); }
+                Ok(meta) => {
+                    files.insert(path, meta);
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(_) => return Err("A snapshot file is unavailable.".into()),
             }
@@ -567,13 +569,7 @@ impl Snapshots {
             if parts.len() != 3 || parts[1] != "blob" || !["100644", "100755"].contains(&parts[0]) || !valid_path(path) {
                 return Err("Snapshot tree contains an unsupported file.".into());
             }
-            entries.insert(
-                path.to_string(),
-                Entry {
-                    mode: parts[0].into(),
-                    oid: parts[2].into(),
-                },
-            );
+            entries.insert(path.to_string(), Entry { mode: parts[0].into(), oid: parts[2].into() });
         }
         Ok(entries)
     }
@@ -630,8 +626,12 @@ impl Snapshots {
     /// Called by the native bridge before a potentially mutating tool runs.
     /// A lost or changed survey makes Undo unavailable, never a later baseline.
     pub fn prepare_mutation(&mut self, grant: &str, root: &Path, session: &str, turn: &str) {
-        let Some(id) = self.active.get(session).cloned() else { return; };
-        let Some(record) = self.records.get(&id) else { return; };
+        let Some(id) = self.active.get(session).cloned() else {
+            return;
+        };
+        let Some(record) = self.records.get(&id) else {
+            return;
+        };
         if record.grant != grant || record.root != root || record.info.turn_id.as_deref() != Some(turn) || record.info.state != "capturing" || self.baselines.contains_key(&id) {
             return;
         }
@@ -655,17 +655,19 @@ impl Snapshots {
         if item.is_empty() || item.len() > 256 || !item.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'-' | b'_' | b'.' | b'/')) {
             return Err("That checkpoint reference is invalid.".into());
         }
-        let Some(id) = self.active.get(session).cloned() else { return Err("This turn has no active snapshot.".into()); };
-        let Some(record) = self.records.get(&id).cloned() else { return Err("This turn has no active snapshot.".into()); };
+        let Some(id) = self.active.get(session).cloned() else {
+            return Err("This turn has no active snapshot.".into());
+        };
+        let Some(record) = self.records.get(&id).cloned() else {
+            return Err("This turn has no active snapshot.".into());
+        };
         if record.grant != grant || record.root != root || record.kind == "step" || record.info.turn_id.as_deref() != Some(turn) || record.info.state != "capturing" {
             return Err("This turn's file state is not capturing.".into());
         }
         let baseline = self.baselines.get(&id).ok_or("The turn's baseline is unavailable.")?;
         let files = self.changed_paths(root, baseline)?;
         let tree = self.capture(root, root, &files)?;
-        let existing = self.records.values()
-            .find(|r| r.kind == "step" && r.parent_id.as_deref() == Some(id.as_str()) && r.item_id.as_deref() == Some(item))
-            .map(|r| r.info.snapshot_id.clone());
+        let existing = self.records.values().find(|r| r.kind == "step" && r.parent_id.as_deref() == Some(id.as_str()) && r.item_id.as_deref() == Some(item)).map(|r| r.info.snapshot_id.clone());
         let step_id = existing.unwrap_or_else(|| format!("snap-{}", uuid::Uuid::new_v4().simple()));
         let mut step = self.records.get(&step_id).cloned().unwrap_or(Record {
             info: TurnSnapshot {
@@ -704,7 +706,9 @@ impl Snapshots {
     }
 
     fn changed_tree_paths(&self, root: &Path, from: &str, to: &str) -> Vec<String> {
-        let Ok(raw) = self.git(root, &["diff", "--name-only", "-z", "--no-ext-diff", "--no-textconv", "--no-renames", from, to, "--"], &[]) else { return Vec::new(); };
+        let Ok(raw) = self.git(root, &["diff", "--name-only", "-z", "--no-ext-diff", "--no-textconv", "--no-renames", from, to, "--"], &[]) else {
+            return Vec::new();
+        };
         String::from_utf8_lossy(&raw).split('\0').filter(|path| !path.is_empty() && valid_path(path)).map(str::to_string).collect()
     }
 
@@ -722,21 +726,19 @@ impl Snapshots {
         }
         self.git(root, &["update-index", "-z", "--index-info"], &index)?;
         let tree = String::from_utf8(self.git(root, &["write-tree"], &[])?).map_err(|_| "Step tree is invalid.".to_string())?.trim().to_string();
-        if !valid_oid(&tree) { return Err("Step tree is invalid.".into()); }
+        if !valid_oid(&tree) {
+            return Err("Step tree is invalid.".into());
+        }
         Ok(tree)
     }
 
     /// Fill in every capturing step's end state from the turn's final contents.
     fn finalize_steps(&mut self, parent: &str, root: &Path, turn_state: &str) {
-        let steps: Vec<_> = self.records.values()
-            .filter(|r| r.kind == "step" && r.parent_id.as_deref() == Some(parent) && r.info.state == "capturing")
-            .map(|r| r.info.snapshot_id.clone())
-            .collect();
-        if steps.is_empty() { return; }
-        let mut paths: Vec<_> = steps.iter()
-            .filter_map(|id| self.records.get(id))
-            .flat_map(|r| r.info.files.iter().cloned())
-            .collect();
+        let steps: Vec<_> = self.records.values().filter(|r| r.kind == "step" && r.parent_id.as_deref() == Some(parent) && r.info.state == "capturing").map(|r| r.info.snapshot_id.clone()).collect();
+        if steps.is_empty() {
+            return;
+        }
+        let mut paths: Vec<_> = steps.iter().filter_map(|id| self.records.get(id)).flat_map(|r| r.info.files.iter().cloned()).collect();
         paths.extend(self.records.get(parent).map(|r| r.info.files.clone()).unwrap_or_default());
         paths.sort();
         paths.dedup();
@@ -756,7 +758,9 @@ impl Snapshots {
         };
         let turn_before = self.records.get(parent).and_then(|r| r.before.clone());
         for id in steps {
-            let Some(mut step) = self.records.get(&id).cloned() else { continue; };
+            let Some(mut step) = self.records.get(&id).cloned() else {
+                continue;
+            };
             let before = match (&turn_before, &step.before) {
                 (Some(base), Some(overlay)) => self.tree_from(root, base, overlay, &step.deleted_before).unwrap_or_else(|_| overlay.clone()),
                 _ => step.before.clone().unwrap_or_else(|| end.clone()),
@@ -774,7 +778,9 @@ impl Snapshots {
     }
 
     fn with_steps(&self, mut info: TurnSnapshot) -> TurnSnapshot {
-        let mut steps: Vec<_> = self.records.values()
+        let mut steps: Vec<_> = self
+            .records
+            .values()
             .filter(|r| r.kind == "step" && r.parent_id.as_deref() == Some(info.snapshot_id.as_str()))
             .map(|r| StepSnapshot { item_id: r.item_id.clone().unwrap_or_default(), state: r.info.state.clone(), created_at: r.info.created_at })
             .collect();
@@ -786,12 +792,18 @@ impl Snapshots {
     /// Restore only the files that changed after one tool call, leaving earlier
     /// work in the turn in place. The turn's own Undo remains independent.
     pub fn rewind_to_step(&mut self, grant: &str, root: &Path, session: &str, snapshot_id: &str, item: &str) -> Result<RestoreResult, String> {
-        if !valid_id(snapshot_id) { return Err("That snapshot reference is invalid.".into()); }
-        let turn = self.records.get(snapshot_id)
+        if !valid_id(snapshot_id) {
+            return Err("That snapshot reference is invalid.".into());
+        }
+        let turn = self
+            .records
+            .get(snapshot_id)
             .filter(|r| r.kind != "step" && r.grant == grant && r.root == root && r.info.session_id == session)
             .cloned()
             .ok_or("That snapshot does not belong to this workspace and thread.")?;
-        let step = self.records.values()
+        let step = self
+            .records
+            .values()
             .find(|r| r.kind == "step" && r.parent_id.as_deref() == Some(snapshot_id) && r.item_id.as_deref() == Some(item))
             .cloned()
             .ok_or("That tool call has no saved file state in this turn.")?;
@@ -806,7 +818,9 @@ impl Snapshots {
     }
 
     pub fn invalidate_turn(&mut self, grant: &str, root: &Path, session: &str, turn: &str, reason: &str) {
-        let Some(id) = self.active.get(session).cloned() else { return; };
+        let Some(id) = self.active.get(session).cloned() else {
+            return;
+        };
         if self.records.get(&id).is_some_and(|record| record.grant == grant && record.root == root && record.info.turn_id.as_deref() == Some(turn)) {
             self.unavailable(&id, reason);
         }
@@ -828,7 +842,13 @@ impl Snapshots {
         // Invalidating it would destroy a baseline that is still separable;
         // only runs in other sessions truly share the workspace at once.
         let waits_on_own_turn = matches!(if_busy, Some("queue" | "steer")) && self.active.contains_key(session);
-        let overlap: Vec<_> = self.active.values().filter_map(|id| self.records.get(id)).filter(|r| overlaps(root, &r.root) && !(waits_on_own_turn && r.info.session_id == session)).map(|r| r.info.snapshot_id.clone()).collect();
+        let overlap: Vec<_> = self
+            .active
+            .values()
+            .filter_map(|id| self.records.get(id))
+            .filter(|r| overlaps(root, &r.root) && !(waits_on_own_turn && r.info.session_id == session))
+            .map(|r| r.info.snapshot_id.clone())
+            .collect();
         for id in &overlap {
             self.unavailable(id, "Overlapping runs shared this workspace. Their changes cannot be separated.");
         }
@@ -867,13 +887,11 @@ impl Snapshots {
             last_restore: None,
         };
         let id = record.info.snapshot_id.clone();
-        let survey = if reason.is_none() {
-            self.survey(root)
-        } else {
-            Err(reason.clone().unwrap_or_default())
-        };
+        let survey = if reason.is_none() { self.survey(root) } else { Err(reason.clone().unwrap_or_default()) };
         match survey {
-            Ok(survey) => { self.surveys.insert(id.clone(), survey); }
+            Ok(survey) => {
+                self.surveys.insert(id.clone(), survey);
+            }
             Err(reason) => {
                 record.info.state = "unavailable".into();
                 record.info.reason = Some(reason);
@@ -1084,10 +1102,14 @@ impl Snapshots {
     /// no overlapping app mutation ran during the lock-free scan.
     pub fn finish_validation(&mut self, info: &TurnSnapshot, safe: bool) -> TurnSnapshot {
         let id = &info.snapshot_id;
-        let Some(mut record) = self.records.get(id).cloned() else { return info.clone(); };
+        let Some(mut record) = self.records.get(id).cloned() else {
+            return info.clone();
+        };
         if record.info.state == "validating" {
             record.info.state = if safe { "ready" } else { "unavailable" }.into();
-            if !safe { record.info.reason = Some("Workspace access or files changed during snapshot capture. Undo is unavailable.".into()); }
+            if !safe {
+                record.info.reason = Some("Workspace access or files changed during snapshot capture. Undo is unavailable.".into());
+            }
             if !safe {
                 let steps: Vec<_> = self.records.values().filter(|r| r.kind == "step" && r.parent_id.as_deref() == Some(id.as_str())).map(|r| r.info.snapshot_id.clone()).collect();
                 for step_id in steps {
@@ -1131,15 +1153,20 @@ impl Snapshots {
 
     pub fn list(&mut self, grant: &str, root: &Path, session: &str) -> Vec<TurnSnapshot> {
         let _ = self.prune();
-        self.records.values().filter(|r| r.kind != "step" && r.grant == grant && r.root == root && r.info.session_id == session && r.info.turn_id.is_some() && now().saturating_sub(r.info.created_at) <= RETENTION_SECONDS).map(|r| self.with_steps(r.info.clone())).collect()
+        self.records
+            .values()
+            .filter(|r| {
+                r.kind != "step" && r.grant == grant && r.root == root && r.info.session_id == session && r.info.turn_id.is_some() && now().saturating_sub(r.info.created_at) <= RETENTION_SECONDS
+            })
+            .map(|r| self.with_steps(r.info.clone()))
+            .collect()
     }
 
     /// Native facts only: the renderer cannot nominate a restore or its paths.
     /// Other threads over the same grant/root need the same filesystem warning.
     pub fn restore_context(&self, grant: &str, root: &Path) -> Vec<RestoreContext> {
-        let mut restored: Vec<_> = self.records.values().filter_map(|record| {
-            record.last_restore.as_ref().filter(|_| record.grant == grant && record.root == root).map(|restore| (record, restore))
-        }).collect();
+        let mut restored: Vec<_> =
+            self.records.values().filter_map(|record| record.last_restore.as_ref().filter(|_| record.grant == grant && record.root == root).map(|restore| (record, restore))).collect();
         restored.sort_by_key(|(_, restore)| restore.at);
         restored.into_iter().map(|(record, restore)| {
             // Keep model context bounded even when a turn changed many paths.
@@ -1172,7 +1199,8 @@ impl Snapshots {
         if !valid_id(id) {
             return Err("That snapshot reference is invalid.".into());
         }
-        let mut record = self.records.get(id).filter(|r| r.grant == grant && r.root == root && r.info.session_id == session).cloned().ok_or("That snapshot does not belong to this workspace and thread.")?;
+        let mut record =
+            self.records.get(id).filter(|r| r.grant == grant && r.root == root && r.info.session_id == session).cloned().ok_or("That snapshot does not belong to this workspace and thread.")?;
         if now().saturating_sub(record.info.created_at) > RETENTION_SECONDS {
             return Err("This saved file state has expired.".into());
         }
@@ -1182,21 +1210,13 @@ impl Snapshots {
         if record.restore_to.is_some() {
             return Err("A previous restore needs recovery. Reopen the app before restoring again.".into());
         }
-        let required = if reapply {
-            "undone"
-        } else {
-            "ready"
-        };
+        let required = if reapply { "undone" } else { "ready" };
         if record.info.state != required {
             return Err("This snapshot cannot be restored in that direction.".into());
         }
         let before = record.before.as_ref().ok_or("Snapshot baseline is unavailable.")?;
         let after = record.after.as_ref().ok_or("Snapshot end state is unavailable.")?;
-        let (source, target) = if reapply {
-            (before, after)
-        } else {
-            (after, before)
-        };
+        let (source, target) = if reapply { (before, after) } else { (after, before) };
         let expected = self.tree(root, source)?;
         let mut conflicts = Vec::new();
         for path in &record.info.files {
@@ -1205,10 +1225,7 @@ impl Snapshots {
             }
         }
         if !conflicts.is_empty() {
-            return Ok(RestoreResult {
-                snapshot: record.info,
-                conflicts,
-            });
+            return Ok(RestoreResult { snapshot: record.info, conflicts });
         }
         let patch = self.git(root, &["diff", "--binary", "--full-index", "--no-ext-diff", "--no-textconv", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", "-U3", source, target, "--"], &[])?;
         if !patch.is_empty() {
@@ -1219,14 +1236,7 @@ impl Snapshots {
             // but apply --index still checks every affected file in full.
             let _ = self.git(root, &["update-index", "--refresh"], &[]);
             self.git(root, &["apply", "--index", "--check", "--binary", "--whitespace=nowarn"], &patch).map_err(|_| "Files changed before restore. Nothing was restored.".to_string())?;
-            record.restore_to = Some(
-                if reapply {
-                    "ready"
-                } else {
-                    "undone"
-                }
-                .into(),
-            );
+            record.restore_to = Some(if reapply { "ready" } else { "undone" }.into());
             self.save(&record)?;
             self.records.insert(id.into(), record.clone());
             if self.git(root, &["apply", "--index", "--binary", "--whitespace=nowarn"], &patch).is_err() {
@@ -1235,20 +1245,12 @@ impl Snapshots {
                 return Err("Restore failed. The saved states are retained; inspect Changes before retrying.".into());
             }
         }
-        record.info.state = if reapply {
-            "ready"
-        } else {
-            "undone"
-        }
-        .into();
+        record.info.state = if reapply { "ready" } else { "undone" }.into();
         record.restore_to = None;
         record.last_restore = Some(restoration());
         self.save(&record).map_err(|_| "Files were restored, but the checkpoint status could not be saved. Reopen the app before restoring again.".to_string())?;
         self.records.insert(id.into(), record.clone());
-        Ok(RestoreResult {
-            snapshot: record.info,
-            conflicts: Vec::new(),
-        })
+        Ok(RestoreResult { snapshot: record.info, conflicts: Vec::new() })
     }
 
     /// Immutable before -> after review, even after Undo. Never scans or writes
@@ -1257,7 +1259,11 @@ impl Snapshots {
         if !valid_id(id) {
             return Err("That snapshot reference is invalid.".into());
         }
-        let record = self.records.get(id).filter(|record| record.grant == grant && record.root == root && record.info.session_id == session).ok_or("That snapshot does not belong to this workspace and thread.")?;
+        let record = self
+            .records
+            .get(id)
+            .filter(|record| record.grant == grant && record.root == root && record.info.session_id == session)
+            .ok_or("That snapshot does not belong to this workspace and thread.")?;
         if now().saturating_sub(record.info.created_at) > RETENTION_SECONDS {
             return Err("This saved file state has expired.".into());
         }
@@ -1269,36 +1275,30 @@ impl Snapshots {
         let metadata_args = |mode: &'static str| vec!["diff", mode, "-z", "--no-ext-diff", "--no-textconv", "--no-renames", before, after, "--"];
         let (names, names_cut) = super::run_git_command_capped(self.cmd(root)?, &metadata_args("--name-status"), super::DIFF_LIMIT)?;
         let (counts, counts_cut) = super::run_git_command_capped(self.cmd(root)?, &metadata_args("--numstat"), super::DIFF_LIMIT)?;
-        let (mut diff, diff_cut) = super::run_git_command_capped(self.cmd(root)?, &["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "-U3", "--src-prefix=a/", "--dst-prefix=b/", before, after, "--"], super::DIFF_LIMIT)?;
+        let (mut diff, diff_cut) = super::run_git_command_capped(
+            self.cmd(root)?,
+            &["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "-U3", "--src-prefix=a/", "--dst-prefix=b/", before, after, "--"],
+            super::DIFF_LIMIT,
+        )?;
         let mut truncated = names_cut || counts_cut || diff_cut;
         let files = super::review_files(&names, &counts, &mut truncated);
         if truncated {
             diff.push_str("\n…truncated");
         }
-        Ok(super::GitReview {
-            files,
-            diff,
-            truncated,
-            base_commit: None,
-            head_commit: None,
-        })
+        Ok(super::GitReview { files, diff, truncated, base_commit: None, head_commit: None })
     }
 
     fn recover_restore(&self, record: &mut Record) {
         let Some(next) = record.restore_to.clone() else {
             return;
         };
-        let matches = |tree: &Option<String>| -> bool { tree.as_ref().and_then(|tree| self.tree(&record.root, tree).ok()).is_some_and(|entries| record.info.files.iter().all(|path| self.entry(&record.root, path).ok().as_ref() == Some(&entries.get(path).cloned()))) };
-        let target = if next == "undone" {
-            &record.before
-        } else {
-            &record.after
+        let matches = |tree: &Option<String>| -> bool {
+            tree.as_ref()
+                .and_then(|tree| self.tree(&record.root, tree).ok())
+                .is_some_and(|entries| record.info.files.iter().all(|path| self.entry(&record.root, path).ok().as_ref() == Some(&entries.get(path).cloned())))
         };
-        let source = if next == "undone" {
-            &record.after
-        } else {
-            &record.before
-        };
+        let target = if next == "undone" { &record.before } else { &record.after };
+        let source = if next == "undone" { &record.after } else { &record.before };
         if ["ready", "undone"].contains(&next.as_str()) && matches(target) {
             record.info.state = next;
             record.last_restore = Some(restoration());
@@ -1312,7 +1312,8 @@ impl Snapshots {
     }
 
     fn prune(&mut self) -> Result<(), String> {
-        let mut order: Vec<_> = self.records.values().filter(|r| r.kind != "step" && !self.active.values().any(|id| id == &r.info.snapshot_id)).map(|r| (r.info.created_at, r.info.snapshot_id.clone())).collect();
+        let mut order: Vec<_> =
+            self.records.values().filter(|r| r.kind != "step" && !self.active.values().any(|id| id == &r.info.snapshot_id)).map(|r| (r.info.created_at, r.info.snapshot_id.clone())).collect();
         order.sort();
         let turns = self.records.values().filter(|r| r.kind != "step").count();
         let excess = turns.saturating_sub(RECORD_LIMIT);
@@ -1324,10 +1325,8 @@ impl Snapshots {
             self.remove(&id)?;
             removed = true;
         }
-        let orphans: Vec<_> = self.records.values()
-            .filter(|r| r.kind == "step" && r.parent_id.as_ref().is_none_or(|parent| !self.records.contains_key(parent)))
-            .map(|r| r.info.snapshot_id.clone())
-            .collect();
+        let orphans: Vec<_> =
+            self.records.values().filter(|r| r.kind == "step" && r.parent_id.as_ref().is_none_or(|parent| !self.records.contains_key(parent))).map(|r| r.info.snapshot_id.clone()).collect();
         for id in orphans {
             self.remove(&id)?;
             removed = true;
@@ -1360,7 +1359,9 @@ impl Snapshots {
         // Thread deletion requests cancellation but cannot assert the process
         // has stopped. Keep a content-free running marker until its terminal.
         let ids: Vec<_> = self.records.values().filter(|r| r.grant == grant && r.info.session_id == session).map(|r| r.info.snapshot_id.clone()).collect();
-        if ids.is_empty() { return Ok(()); }
+        if ids.is_empty() {
+            return Ok(());
+        }
         for id in ids {
             let marker = self.active.get(session).filter(|active| *active == &id).and_then(|_| self.records.get(&id)).cloned();
             self.remove(&id)?;
@@ -1433,7 +1434,11 @@ fn same_contents(left_root: &Path, right_root: &Path, path: &str, started: Insta
         }
         remaining -= size as u64;
     }
-    if !same_file(&left_meta, &left_path.symlink_metadata().map_err(|_| "A snapshot file changed during comparison.")?) || !same_file(&right_meta, &right_path.symlink_metadata().map_err(|_| "A snapshot file changed during comparison.")?) || !same_file(&left_meta, &left.metadata().map_err(|_| "A snapshot file changed during comparison.")?) || !same_file(&right_meta, &right.metadata().map_err(|_| "A snapshot file changed during comparison.")?) {
+    if !same_file(&left_meta, &left_path.symlink_metadata().map_err(|_| "A snapshot file changed during comparison.")?)
+        || !same_file(&right_meta, &right_path.symlink_metadata().map_err(|_| "A snapshot file changed during comparison.")?)
+        || !same_file(&left_meta, &left.metadata().map_err(|_| "A snapshot file changed during comparison.")?)
+        || !same_file(&right_meta, &right.metadata().map_err(|_| "A snapshot file changed during comparison.")?)
+    {
         return Err("Undo is unavailable: a file changed during comparison.".into());
     }
     Ok(true)
@@ -1446,15 +1451,21 @@ fn clone_file(source: &std::fs::File, destination: &Path) -> bool {
     unsafe extern "C" {
         fn fclonefileat(srcfd: std::ffi::c_int, dst_dirfd: std::ffi::c_int, dst: *const std::ffi::c_char, flags: u32) -> std::ffi::c_int;
     }
-    let Some(parent) = destination.parent().and_then(|p| std::fs::File::open(p).ok()) else { return false; };
-    let Some(name) = destination.file_name().and_then(|n| CString::new(n.as_bytes()).ok()) else { return false; };
+    let Some(parent) = destination.parent().and_then(|p| std::fs::File::open(p).ok()) else {
+        return false;
+    };
+    let Some(name) = destination.file_name().and_then(|n| CString::new(n.as_bytes()).ok()) else {
+        return false;
+    };
     // The already-open source prevents following a replaced source path. The
     // destination is a fresh filename inside the private staging directory.
     unsafe { fclonefileat(source.as_raw_fd(), parent.as_raw_fd(), name.as_ptr(), 0x0002) == 0 }
 }
 
 #[cfg(not(target_os = "macos"))]
-fn clone_file(_source: &std::fs::File, _destination: &Path) -> bool { false }
+fn clone_file(_source: &std::fs::File, _destination: &Path) -> bool {
+    false
+}
 
 fn same_file(before: &std::fs::Metadata, after: &std::fs::Metadata) -> bool {
     if !after.is_file() || before.len() != after.len() || before.modified().ok() != after.modified().ok() {
@@ -1532,11 +1543,7 @@ mod tests {
             }
             let mut store = Snapshots::default();
             store.open(dir.join("snapshots")).unwrap();
-            Self {
-                dir,
-                root,
-                store,
-            }
+            Self { dir, root, store }
         }
         fn write(&self, path: &str, bytes: &[u8]) {
             let path = self.root.join(path);

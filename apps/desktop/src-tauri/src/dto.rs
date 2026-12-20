@@ -162,14 +162,7 @@ struct StatusLineRunParams {
     timeout_ms: Option<u64>,
 }
 
-fn validate_command_params(
-    method: &str,
-    body: &Value,
-    command_label: &str,
-    command_limit: usize,
-    timeout_min: u64,
-    timeout_max: u64,
-) -> Result<Value, String> {
+fn validate_command_params(method: &str, body: &Value, command_label: &str, command_limit: usize, timeout_min: u64, timeout_max: u64) -> Result<Value, String> {
     let parsed: StatusLineRunParams = parse(method, body)?;
     required(method, "grantId", &parsed.grant_id)?;
     capped(method, "grantId", &parsed.grant_id, GRANT_ID_LIMIT)?;
@@ -941,13 +934,9 @@ struct CancelTurnParams {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
 enum UserInputResponse {
-    Answer {
-        answers: Vec<Value>,
-    },
+    Answer { answers: Vec<Value> },
     Cancel,
-    Clarify {
-        text: String,
-    },
+    Clarify { text: String },
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -1190,8 +1179,12 @@ fn check_browser_control(method: &str, parsed: &BrowserControlParams) -> Result<
     }
     match parsed.action {
         BrowserAction::Navigate if parsed.url.as_deref().is_none_or(|url| url.trim().is_empty()) => return Err(format!("Invalid {method} parameters: navigate requires url.")),
-        BrowserAction::Click if parsed.r#ref.is_none() && parsed.selector.is_none() && (parsed.x.is_none() || parsed.y.is_none()) => return Err(format!("Invalid {method} parameters: click requires ref, selector, or coordinates.")),
-        BrowserAction::Inspect if parsed.r#ref.is_none() && parsed.selector.is_none() && (parsed.x.is_none() || parsed.y.is_none()) => return Err(format!("Invalid {method} parameters: inspect requires ref, selector, or coordinates.")),
+        BrowserAction::Click if parsed.r#ref.is_none() && parsed.selector.is_none() && (parsed.x.is_none() || parsed.y.is_none()) => {
+            return Err(format!("Invalid {method} parameters: click requires ref, selector, or coordinates."))
+        }
+        BrowserAction::Inspect if parsed.r#ref.is_none() && parsed.selector.is_none() && (parsed.x.is_none() || parsed.y.is_none()) => {
+            return Err(format!("Invalid {method} parameters: inspect requires ref, selector, or coordinates."))
+        }
         BrowserAction::Type if parsed.text.is_none() => return Err(format!("Invalid {method} parameters: type requires text.")),
         BrowserAction::Key if parsed.key.is_none() => return Err(format!("Invalid {method} parameters: key is required.")),
         BrowserAction::Resize if parsed.width.is_none() || parsed.height.is_none() => return Err(format!("Invalid {method} parameters: resize requires width and height.")),
@@ -1387,11 +1380,7 @@ fn validate_model_entry(method: &str, entry: &ModelLibraryEntry) -> Result<(), S
 
 pub fn validate_params(method: &str, params: &Value) -> Result<Value, String> {
     let empty = Value::Object(Default::default());
-    let body = if params.is_null() {
-        &empty
-    } else {
-        params
-    };
+    let body = if params.is_null() { &empty } else { params };
     match method {
         "ping" | "detect" | "chatGptStatus" | "chatGptCancel" => {
             let parsed: EmptyParams = parse(method, body)?;
@@ -1448,22 +1437,8 @@ pub fn validate_params(method: &str, params: &Value) -> Result<Value, String> {
             }
             emit(method, &parsed)
         }
-        "statusLineRun" => validate_command_params(
-            method,
-            body,
-            "status command",
-            STATUS_LINE_COMMAND_LIMIT,
-            STATUS_LINE_TIMEOUT_MIN,
-            STATUS_LINE_TIMEOUT_MAX,
-        ),
-        "verifyWorkspace" => validate_command_params(
-            method,
-            body,
-            "verification command",
-            VERIFY_COMMAND_LIMIT,
-            VERIFY_TIMEOUT_MIN,
-            VERIFY_TIMEOUT_MAX,
-        ),
+        "statusLineRun" => validate_command_params(method, body, "status command", STATUS_LINE_COMMAND_LIMIT, STATUS_LINE_TIMEOUT_MIN, STATUS_LINE_TIMEOUT_MAX),
+        "verifyWorkspace" => validate_command_params(method, body, "verification command", VERIFY_COMMAND_LIMIT, VERIFY_TIMEOUT_MIN, VERIFY_TIMEOUT_MAX),
         "stopHost" => {
             let parsed: StopHostParams = parse(method, body)?;
             emit(method, &parsed)
@@ -1783,7 +1758,11 @@ pub fn validate_params(method: &str, params: &Value) -> Result<Value, String> {
                 capped(method, "protectedPaths", path, PROTECTED_PATH_LIMIT)?;
                 // The bridge builds seatbelt rules from these, so anything that
                 // could leave the workspace or break out of a regex is refused.
-                if path.chars().any(|ch| ch.is_control() || matches!(ch, '"' | '\\' | '[' | ']' | '{' | '}')) || path.starts_with('/') || path.starts_with('~') || path.split('/').any(|part| part.is_empty() || part == "." || part == "..") {
+                if path.chars().any(|ch| ch.is_control() || matches!(ch, '"' | '\\' | '[' | ']' | '{' | '}'))
+                    || path.starts_with('/')
+                    || path.starts_with('~')
+                    || path.split('/').any(|part| part.is_empty() || part == "." || part == "..")
+                {
                     return Err(format!("Invalid {method} parameters: a protected path is a pattern inside the workspace."));
                 }
             }
@@ -1976,9 +1955,7 @@ pub fn validate_params(method: &str, params: &Value) -> Result<Value, String> {
             check_id(method, "sessionId", &parsed.session_id)?;
             check_id(method, "userInputId", &parsed.user_input_id)?;
             match &parsed.response {
-                UserInputResponse::Answer {
-                    answers,
-                } => {
+                UserInputResponse::Answer { answers } => {
                     if answers.len() > ANSWERS_LIMIT {
                         return Err(format!("Invalid {method} parameters: at most {ANSWERS_LIMIT} answers."));
                     }
@@ -1987,9 +1964,7 @@ pub fn validate_params(method: &str, params: &Value) -> Result<Value, String> {
                         return Err(format!("Invalid {method} parameters: answers are longer than {ANSWERS_BYTES_LIMIT} bytes."));
                     }
                 }
-                UserInputResponse::Clarify {
-                    text,
-                } => {
+                UserInputResponse::Clarify { text } => {
                     required(method, "text", text)?;
                     capped(method, "text", text, SHORT_TEXT_LIMIT)?;
                 }
@@ -2122,7 +2097,10 @@ mod tests {
             ("listModels", json!({ "modelId": "anthropic/claude-sonnet-4" })),
             ("modelLibraryList", json!({})),
             ("modelLibraryPut", json!({ "entry": { "providerId": "anthropic", "model": "claude-sonnet-4-5" } })),
-            ("modelLibraryPut", json!({ "entry": { "providerId": "custom-1", "model": "glm-5.3", "displayName": "GLM", "contextWindow": 200000, "maxOutputTokens": 32000, "efforts": ["low", "high"], "defaultEffort": "high", "images": true, "documents": false, "video": null, "cost": { "input": "3", "output": "15", "currency": "USD" }, "effortSource": "user" } })),
+            (
+                "modelLibraryPut",
+                json!({ "entry": { "providerId": "custom-1", "model": "glm-5.3", "displayName": "GLM", "contextWindow": 200000, "maxOutputTokens": 32000, "efforts": ["low", "high"], "defaultEffort": "high", "images": true, "documents": false, "video": null, "cost": { "input": "3", "output": "15", "currency": "USD" }, "effortSource": "user" } }),
+            ),
             ("modelLibraryRemove", json!({ "modelId": "anthropic/claude-sonnet-4-5" })),
             ("listProviderModels", json!({ "providerId": "openrouter" })),
             ("listProviderModels", json!({ "providerId": "openrouter", "refresh": true })),
@@ -2137,7 +2115,10 @@ mod tests {
             ("relaunchApp", json!({})),
             ("startSession", json!({ "grantId": "wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "approvalMode": "promptUnmatched", "modelId": "m", "providerId": "p" })),
             ("startSession", json!({ "agentId": "harness", "grantId": "wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "approvalMode": "guarded" })),
-            ("startSession", json!({ "agentId": "harness", "grantId": "wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "orchestrator": { "goal": "balanced", "models": { "lead": { "modelId": "anthropic/claude-sonnet-5", "providerId": "anthropic" }, "builder": { "modelId": "deepseek/deepseek-chat" }, "small": { "modelId": "deepseek/deepseek-chat" }, "router": { "modelId": "deepseek/deepseek-chat" } } } })),
+            (
+                "startSession",
+                json!({ "agentId": "harness", "grantId": "wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "orchestrator": { "goal": "balanced", "models": { "lead": { "modelId": "anthropic/claude-sonnet-5", "providerId": "anthropic" }, "builder": { "modelId": "deepseek/deepseek-chat" }, "small": { "modelId": "deepseek/deepseek-chat" }, "router": { "modelId": "deepseek/deepseek-chat" } } } }),
+            ),
             ("startSession", json!({ "agentId": "harness", "grantId": "wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "reasoningEffort": "high" })),
             ("startSession", json!({ "grantId": "wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "clientRequestId": "create-1" })),
             ("resumeSession", json!({ "sessionId": "s-1" })),
@@ -2181,7 +2162,10 @@ mod tests {
             ("sendTurn", json!({ "sessionId": "s-1", "text": "", "skill": { "selector": "fix-bug", "arguments": "auth.ts" } })),
             ("sendTurn", json!({ "agentId": "harness", "sessionId": "h-1", "text": "hi", "forcedShape": "direct-small" })),
             ("setOrchestrator", json!({ "agentId": "harness", "sessionId": "h-1" })),
-            ("setOrchestrator", json!({ "agentId": "harness", "sessionId": "h-1", "orchestrator": { "goal": "output", "models": { "lead": { "modelId": "anthropic/lead" }, "builder": { "modelId": "deepseek/build" } } } })),
+            (
+                "setOrchestrator",
+                json!({ "agentId": "harness", "sessionId": "h-1", "orchestrator": { "goal": "output", "models": { "lead": { "modelId": "anthropic/lead" }, "builder": { "modelId": "deepseek/build" } } } }),
+            ),
             ("listSkills", json!({ "sessionId": "s-1" })),
             ("harnessMcp", json!({ "agentId": "harness", "sessionId": "h-1" })),
             ("harnessMcp", json!({ "sessionId": "h-1", "refresh": true })),
@@ -2198,16 +2182,28 @@ mod tests {
             ("harnessFallbacks", json!({ "agentId": "harness", "models": [] })),
             ("harnessWorkingStyle", json!({ "agentId": "harness", "leanLoop": true })),
             ("harnessWorkingStyle", json!({ "agentId": "harness", "leanLoop": false })),
-            ("harnessWorkingStyle", json!({ "agentId": "harness", "leanLoop": true, "outputStyles": [{ "name": "Concise", "instructions": "Keep answers under 120 words." }], "outputStyleId": "Concise" })),
+            (
+                "harnessWorkingStyle",
+                json!({ "agentId": "harness", "leanLoop": true, "outputStyles": [{ "name": "Concise", "instructions": "Keep answers under 120 words." }], "outputStyleId": "Concise" }),
+            ),
             ("harnessFallbacks", json!({ "agentId": "harness", "models": ["anthropic/claude-sonnet-9", "openai/gpt-5.5"] })),
             ("orchestratorProbe", json!({ "agentId": "harness", "role": "builder", "providerId": "anthropic", "modelId": "anthropic/claude-sonnet-5" })),
-            ("harnessMcpAddServer", json!({ "sessionId": "h-1", "scope": "workspace", "server": { "name": "docs", "transport": "stdio", "command": "npx", "args": ["-y", "server-filesystem", "."], "env": { "LOG_LEVEL": "warn" } } })),
-            ("harnessMcpAddServer", json!({ "sessionId": "h-1", "scope": "home", "server": { "name": "docs", "transport": "http", "url": "https://example.com/mcp", "headers": { "Authorization": "Bearer token" }, "timeoutMs": 30000 } })),
+            (
+                "harnessMcpAddServer",
+                json!({ "sessionId": "h-1", "scope": "workspace", "server": { "name": "docs", "transport": "stdio", "command": "npx", "args": ["-y", "server-filesystem", "."], "env": { "LOG_LEVEL": "warn" } } }),
+            ),
+            (
+                "harnessMcpAddServer",
+                json!({ "sessionId": "h-1", "scope": "home", "server": { "name": "docs", "transport": "http", "url": "https://example.com/mcp", "headers": { "Authorization": "Bearer token" }, "timeoutMs": 30000 } }),
+            ),
             ("harnessMcpRemoveServer", json!({ "sessionId": "h-1", "scope": "workspace", "name": "docs" })),
             ("harnessMcpOAuthStart", json!({ "agentId": "harness", "sessionId": "h-1", "serverName": "docs" })),
             ("memoryList", json!({ "agentId": "harness" })),
             ("memoryList", json!({ "agentId": "harness", "grantId": "wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "sessionId": "h-1" })),
-            ("memorySave", json!({ "agentId": "harness", "grantId": "wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "scope": "project", "kind": "decision", "title": "Prefer pnpm", "content": "Always run pnpm test instead of npm test.", "tags": ["tooling"] })),
+            (
+                "memorySave",
+                json!({ "agentId": "harness", "grantId": "wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "scope": "project", "kind": "decision", "title": "Prefer pnpm", "content": "Always run pnpm test instead of npm test.", "tags": ["tooling"] }),
+            ),
             ("memorySave", json!({ "agentId": "harness", "scope": "global", "id": "m-abc12345", "title": "Tone", "content": "Keep diffs minimal." })),
             ("memoryDelete", json!({ "agentId": "harness", "grantId": "wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "scope": "project", "id": "m-abc12345" })),
             ("memoryDelete", json!({ "agentId": "harness", "scope": "global", "clearAll": true })),
@@ -2239,7 +2235,25 @@ mod tests {
         assert!(validate_params("startHost", &json!({ "sandboxNetwork": "restricted" })).is_err());
         assert!(validate_params("startHost", &json!({ "museBin": "/usr/local/bin/muse" })).is_err());
         assert!(validate_params("detect", &json!({ "museApiKey": "k" })).is_err());
-        for retired in ["status", "usage", "startLogin", "cancelLogin", "checkCliUpdate", "updateCli", "readSession", "pageHistory", "readOutput", "renameSession", "userShell", "mcpServers", "setReasoningEffort", "subagentControl", "taskControl", "workflowControl", "goalControl"] {
+        for retired in [
+            "status",
+            "usage",
+            "startLogin",
+            "cancelLogin",
+            "checkCliUpdate",
+            "updateCli",
+            "readSession",
+            "pageHistory",
+            "readOutput",
+            "renameSession",
+            "userShell",
+            "mcpServers",
+            "setReasoningEffort",
+            "subagentControl",
+            "taskControl",
+            "workflowControl",
+            "goalControl",
+        ] {
             assert!(validate_params(retired, &json!({})).is_err(), "{retired} is no longer a verb");
         }
         // Nominated roots never reach the bridge: the native side injects them.
@@ -2307,7 +2321,11 @@ mod tests {
         assert!(validate_params("harnessMcpAddServer", &json!({ "sessionId": "s", "scope": "workspace", "server": { "name": "", "transport": "stdio", "command": "x" } })).is_err());
         assert!(validate_params("harnessMcpAddServer", &json!({ "sessionId": "s", "scope": "workspace", "server": { "name": "x", "transport": "sse", "url": "https://example.com" } })).is_err());
         assert!(validate_params("harnessMcpAddServer", &json!({ "sessionId": "s", "scope": "workspace", "server": { "name": "x", "transport": "stdio", "command": "x", "cwd": "/" } })).is_err());
-        assert!(validate_params("harnessMcpAddServer", &json!({ "sessionId": "s", "scope": "workspace", "server": { "name": "x", "transport": "stdio", "command": "x", "env": { "TOKEN": "two\nlines" } } })).is_err());
+        assert!(validate_params(
+            "harnessMcpAddServer",
+            &json!({ "sessionId": "s", "scope": "workspace", "server": { "name": "x", "transport": "stdio", "command": "x", "env": { "TOKEN": "two\nlines" } } })
+        )
+        .is_err());
         assert!(validate_params("harnessMcpAddServer", &json!({ "sessionId": "s", "scope": "workspace", "server": { "name": "x", "transport": "stdio", "command": "x", "timeoutMs": 100 } })).is_err());
         assert!(validate_params("harnessMcpAddServer", &json!({ "sessionId": "s", "scope": "workspace", "server": { "name": "x".repeat(65), "transport": "stdio", "command": "x" } })).is_err());
         assert!(validate_params("harnessRules", &json!({ "agentId": "muse", "rules": [] })).is_err(), "no other agent exists");
@@ -2320,17 +2338,54 @@ mod tests {
         let limits = json!({ "agentId": "harness", "limits": { "maxSteps": 80, "maxSubagentSteps": 24, "approvalTtlMs": 600_000, "retryElapsedMs": 120_000 } });
         let parsed = validate_params("harnessLimits", &limits).expect("valid limits parse");
         assert_eq!(parsed["limits"]["maxSteps"], json!(80));
-        assert!(validate_params("harnessLimits", &json!({ "agentId": "muse", "limits": { "maxSteps": 80, "maxSubagentSteps": 24, "approvalTtlMs": 600_000, "retryElapsedMs": 120_000 } })).is_err(), "no other agent exists");
-        assert!(validate_params("harnessLimits", &json!({ "agentId": "harness", "limits": { "maxSteps": 0, "maxSubagentSteps": 24, "approvalTtlMs": 600_000, "retryElapsedMs": 120_000 } })).is_err(), "maxSteps below the floor");
-        assert!(validate_params("harnessLimits", &json!({ "agentId": "harness", "limits": { "maxSteps": 401, "maxSubagentSteps": 24, "approvalTtlMs": 600_000, "retryElapsedMs": 120_000 } })).is_err(), "maxSteps above the ceiling");
-        assert!(validate_params("harnessLimits", &json!({ "agentId": "harness", "limits": { "maxSteps": 80, "maxSubagentSteps": 101, "approvalTtlMs": 600_000, "retryElapsedMs": 120_000 } })).is_err(), "maxSubagentSteps above the ceiling");
-        assert!(validate_params("harnessLimits", &json!({ "agentId": "harness", "limits": { "maxSteps": 80, "maxSubagentSteps": 24, "approvalTtlMs": 29_999, "retryElapsedMs": 120_000 } })).is_err(), "approvalTtlMs below the floor");
-        assert!(validate_params("harnessLimits", &json!({ "agentId": "harness", "limits": { "maxSteps": 80, "maxSubagentSteps": 24, "approvalTtlMs": 3_600_001, "retryElapsedMs": 120_000 } })).is_err(), "approvalTtlMs above the ceiling");
-        assert!(validate_params("harnessLimits", &json!({ "agentId": "harness", "limits": { "maxSteps": 80, "maxSubagentSteps": 24, "approvalTtlMs": 600_000, "retryElapsedMs": 600_001 } })).is_err(), "retryElapsedMs above the ceiling");
-        assert!(validate_params("harnessLimits", &json!({ "agentId": "harness", "limits": { "maxSteps": 80, "maxSubagentSteps": 24, "approvalTtlMs": 600_000, "retryElapsedMs": -1 } })).is_err(), "negative retry budget");
-        assert!(validate_params("harnessLimits", &json!({ "agentId": "harness", "limits": { "maxSteps": 80.5, "maxSubagentSteps": 24, "approvalTtlMs": 600_000, "retryElapsedMs": 120_000 } })).is_err(), "a fractional step cap is refused");
-        assert!(validate_params("harnessLimits", &json!({ "agentId": "harness", "limits": { "maxSteps": 80, "maxSubagentSteps": 24, "approvalTtlMs": 600_000 } })).is_err(), "a field may not be missing");
-        assert!(validate_params("harnessLimits", &json!({ "agentId": "harness", "limits": { "maxSteps": 80, "maxSubagentSteps": 24, "approvalTtlMs": 600_000, "retryElapsedMs": 120_000, "stepCap": 10 } })).is_err(), "unknown fields are refused");
+        assert!(
+            validate_params("harnessLimits", &json!({ "agentId": "muse", "limits": { "maxSteps": 80, "maxSubagentSteps": 24, "approvalTtlMs": 600_000, "retryElapsedMs": 120_000 } })).is_err(),
+            "no other agent exists"
+        );
+        assert!(
+            validate_params("harnessLimits", &json!({ "agentId": "harness", "limits": { "maxSteps": 0, "maxSubagentSteps": 24, "approvalTtlMs": 600_000, "retryElapsedMs": 120_000 } })).is_err(),
+            "maxSteps below the floor"
+        );
+        assert!(
+            validate_params("harnessLimits", &json!({ "agentId": "harness", "limits": { "maxSteps": 401, "maxSubagentSteps": 24, "approvalTtlMs": 600_000, "retryElapsedMs": 120_000 } })).is_err(),
+            "maxSteps above the ceiling"
+        );
+        assert!(
+            validate_params("harnessLimits", &json!({ "agentId": "harness", "limits": { "maxSteps": 80, "maxSubagentSteps": 101, "approvalTtlMs": 600_000, "retryElapsedMs": 120_000 } })).is_err(),
+            "maxSubagentSteps above the ceiling"
+        );
+        assert!(
+            validate_params("harnessLimits", &json!({ "agentId": "harness", "limits": { "maxSteps": 80, "maxSubagentSteps": 24, "approvalTtlMs": 29_999, "retryElapsedMs": 120_000 } })).is_err(),
+            "approvalTtlMs below the floor"
+        );
+        assert!(
+            validate_params("harnessLimits", &json!({ "agentId": "harness", "limits": { "maxSteps": 80, "maxSubagentSteps": 24, "approvalTtlMs": 3_600_001, "retryElapsedMs": 120_000 } })).is_err(),
+            "approvalTtlMs above the ceiling"
+        );
+        assert!(
+            validate_params("harnessLimits", &json!({ "agentId": "harness", "limits": { "maxSteps": 80, "maxSubagentSteps": 24, "approvalTtlMs": 600_000, "retryElapsedMs": 600_001 } })).is_err(),
+            "retryElapsedMs above the ceiling"
+        );
+        assert!(
+            validate_params("harnessLimits", &json!({ "agentId": "harness", "limits": { "maxSteps": 80, "maxSubagentSteps": 24, "approvalTtlMs": 600_000, "retryElapsedMs": -1 } })).is_err(),
+            "negative retry budget"
+        );
+        assert!(
+            validate_params("harnessLimits", &json!({ "agentId": "harness", "limits": { "maxSteps": 80.5, "maxSubagentSteps": 24, "approvalTtlMs": 600_000, "retryElapsedMs": 120_000 } })).is_err(),
+            "a fractional step cap is refused"
+        );
+        assert!(
+            validate_params("harnessLimits", &json!({ "agentId": "harness", "limits": { "maxSteps": 80, "maxSubagentSteps": 24, "approvalTtlMs": 600_000 } })).is_err(),
+            "a field may not be missing"
+        );
+        assert!(
+            validate_params(
+                "harnessLimits",
+                &json!({ "agentId": "harness", "limits": { "maxSteps": 80, "maxSubagentSteps": 24, "approvalTtlMs": 600_000, "retryElapsedMs": 120_000, "stepCap": 10 } })
+            )
+            .is_err(),
+            "unknown fields are refused"
+        );
         assert!(validate_params("harnessRules", &json!({ "agentId": "harness", "rules": [], "protectedPaths": [".env", "*.pem", ".glitter/**"] })).is_ok());
         for bad in ["../x", "/etc/passwd", "~/.ssh", "a//b", "a\"b", "a\\b", "[a]", ""] {
             assert!(validate_params("harnessRules", &json!({ "agentId": "harness", "rules": [], "protectedPaths": [bad] })).is_err(), "{bad}");
@@ -2351,17 +2406,40 @@ mod tests {
         assert!(validate_params("harnessDiagnostics", &json!({ "agentId": "harness", "enabled": true, "rules": [{ "extensions": [".ts"], "command": "" }] })).is_err());
         assert!(validate_params("harnessDiagnostics", &json!({ "agentId": "harness", "enabled": true, "rules": [{ "extensions": [".ts"], "command": "x\u{0}" }] })).is_err());
         assert!(validate_params("harnessDiagnostics", &json!({ "agentId": "harness", "enabled": true, "rules": [{ "extensions": [".ts"], "command": "x".repeat(4097) }] })).is_err());
-        assert!(validate_params("harnessDiagnostics", &json!({ "agentId": "harness", "enabled": true, "rules": (0..13).map(|_| json!({ "extensions": [".ts"], "command": "x" })).collect::<Vec<_>>() })).is_err());
+        assert!(validate_params(
+            "harnessDiagnostics",
+            &json!({ "agentId": "harness", "enabled": true, "rules": (0..13).map(|_| json!({ "extensions": [".ts"], "command": "x" })).collect::<Vec<_>>() })
+        )
+        .is_err());
         assert!(validate_params("harnessFallbacks", &json!({ "agentId": "harness", "models": (0..6).map(|n| format!("p/m{n}")).collect::<Vec<_>>() })).is_err());
         assert!(validate_params("harnessFallbacks", &json!({ "agentId": "harness", "models": [""] })).is_err());
         assert!(validate_params("harnessWorkingStyle", &json!({ "agentId": "harness", "leanLoop": "yes" })).is_err());
         assert!(validate_params("harnessWorkingStyle", &json!({ "agentId": "harness" })).is_err());
         assert!(validate_params("harnessWorkingStyle", &json!({ "agentId": "harness", "leanLoop": true, "prompt": "x" })).is_err());
-        assert!(validate_params("harnessWorkingStyle", &json!({ "agentId": "harness", "leanLoop": true, "outputStyles": [{ "name": "", "instructions": "Be brief." }] })).is_err(), "an unnamed style is refused");
-        assert!(validate_params("harnessWorkingStyle", &json!({ "agentId": "harness", "leanLoop": true, "outputStyles": [{ "name": "Bad\u{7f}", "instructions": "Be brief." }] })).is_err(), "a control character in a name is refused");
-        assert!(validate_params("harnessWorkingStyle", &json!({ "agentId": "harness", "leanLoop": true, "outputStyles": [{ "name": "x".repeat(61), "instructions": "Be brief." }] })).is_err(), "an overlong name is refused");
-        assert!(validate_params("harnessWorkingStyle", &json!({ "agentId": "harness", "leanLoop": true, "outputStyles": [{ "name": "Brief", "instructions": "x".repeat(4097) }] })).is_err(), "overlong instructions are refused");
-        assert!(validate_params("harnessWorkingStyle", &json!({ "agentId": "harness", "leanLoop": true, "outputStyles": (0..13).map(|n| json!({ "name": format!("s{n}"), "instructions": "x" })).collect::<Vec<_>>() })).is_err(), "more than twelve styles are refused");
+        assert!(
+            validate_params("harnessWorkingStyle", &json!({ "agentId": "harness", "leanLoop": true, "outputStyles": [{ "name": "", "instructions": "Be brief." }] })).is_err(),
+            "an unnamed style is refused"
+        );
+        assert!(
+            validate_params("harnessWorkingStyle", &json!({ "agentId": "harness", "leanLoop": true, "outputStyles": [{ "name": "Bad\u{7f}", "instructions": "Be brief." }] })).is_err(),
+            "a control character in a name is refused"
+        );
+        assert!(
+            validate_params("harnessWorkingStyle", &json!({ "agentId": "harness", "leanLoop": true, "outputStyles": [{ "name": "x".repeat(61), "instructions": "Be brief." }] })).is_err(),
+            "an overlong name is refused"
+        );
+        assert!(
+            validate_params("harnessWorkingStyle", &json!({ "agentId": "harness", "leanLoop": true, "outputStyles": [{ "name": "Brief", "instructions": "x".repeat(4097) }] })).is_err(),
+            "overlong instructions are refused"
+        );
+        assert!(
+            validate_params(
+                "harnessWorkingStyle",
+                &json!({ "agentId": "harness", "leanLoop": true, "outputStyles": (0..13).map(|n| json!({ "name": format!("s{n}"), "instructions": "x" })).collect::<Vec<_>>() })
+            )
+            .is_err(),
+            "more than twelve styles are refused"
+        );
         assert!(validate_params("harnessWorkingStyle", &json!({ "agentId": "harness", "leanLoop": true, "outputStyleId": "x".repeat(61) })).is_err(), "an overlong style id is refused");
         assert!(validate_params("harnessFallbacks", &json!({ "agentId": "harness", "models": ["x".repeat(201)] })).is_err());
         assert!(validate_params("harnessFallbacks", &json!({ "agentId": "harness", "models": ["bad\u{7f}id"] })).is_err());
@@ -2380,11 +2458,24 @@ mod tests {
         assert!(validate_params("startSession", &json!({ "agentId": "muse", "orchestrator": orchestrator.clone() })).is_err());
         assert!(validate_params("startSession", &json!({ "agentId": "harness", "modelId": "anthropic/m", "orchestrator": orchestrator.clone() })).is_err());
         assert!(validate_params("startSession", &json!({ "agentId": "harness", "reasoningEffort": "high", "orchestrator": orchestrator.clone() })).is_err());
-        assert!(validate_params("startSession", &json!({ "agentId": "harness", "orchestrator": { "goal": "fast", "models": { "lead": { "modelId": "anthropic/lead" }, "builder": { "modelId": "deepseek/build" } } } })).is_err());
+        assert!(validate_params(
+            "startSession",
+            &json!({ "agentId": "harness", "orchestrator": { "goal": "fast", "models": { "lead": { "modelId": "anthropic/lead" }, "builder": { "modelId": "deepseek/build" } } } })
+        )
+        .is_err());
         assert!(validate_params("startSession", &json!({ "agentId": "harness", "orchestrator": { "models": { "lead": { "modelId": "anthropic/lead" } } } })).is_err());
-        assert!(validate_params("startSession", &json!({ "agentId": "harness", "orchestrator": { "models": { "lead": { "modelId": "unslashed" }, "builder": { "modelId": "deepseek/build" } } } })).is_err());
-        assert!(validate_params("startSession", &json!({ "agentId": "harness", "orchestrator": { "models": { "lead": { "modelId": "anthropic/lead", "providerId": "openai" }, "builder": { "modelId": "deepseek/build" } } } })).is_err());
-        assert!(validate_params("startSession", &json!({ "agentId": "harness", "orchestrator": { "models": { "lead": { "modelId": "anthropic/lead" }, "builder": { "modelId": "deepseek/build" } }, "shape": "lead-only" } })).is_err());
+        assert!(validate_params("startSession", &json!({ "agentId": "harness", "orchestrator": { "models": { "lead": { "modelId": "unslashed" }, "builder": { "modelId": "deepseek/build" } } } }))
+            .is_err());
+        assert!(validate_params(
+            "startSession",
+            &json!({ "agentId": "harness", "orchestrator": { "models": { "lead": { "modelId": "anthropic/lead", "providerId": "openai" }, "builder": { "modelId": "deepseek/build" } } } })
+        )
+        .is_err());
+        assert!(validate_params(
+            "startSession",
+            &json!({ "agentId": "harness", "orchestrator": { "models": { "lead": { "modelId": "anthropic/lead" }, "builder": { "modelId": "deepseek/build" } }, "shape": "lead-only" } })
+        )
+        .is_err());
         assert!(validate_params("startSession", &json!({ "agentId": "harness", "orchestrator": { "models": { "lead": { "modelId": "anthropic/lead" }, "builder": { "modelId": "deepseek/build" }, "judge": { "modelId": "deepseek/build" } } } })).is_err());
         // A live switch carries the same role block; absent means off, and it stays built-in only.
         let live = validate_params("setOrchestrator", &json!({ "agentId": "harness", "sessionId": "h-1", "orchestrator": orchestrator.clone() })).expect("switch on");
@@ -2392,7 +2483,11 @@ mod tests {
         let off = validate_params("setOrchestrator", &json!({ "agentId": "harness", "sessionId": "h-1" })).expect("switch off");
         assert!(off.get("orchestrator").is_none());
         assert!(validate_params("setOrchestrator", &json!({ "agentId": "muse", "sessionId": "s-1", "orchestrator": orchestrator.clone() })).is_err());
-        assert!(validate_params("setOrchestrator", &json!({ "agentId": "harness", "sessionId": "h-1", "orchestrator": { "goal": "fast", "models": { "lead": { "modelId": "anthropic/lead" }, "builder": { "modelId": "deepseek/build" } } } })).is_err());
+        assert!(validate_params(
+            "setOrchestrator",
+            &json!({ "agentId": "harness", "sessionId": "h-1", "orchestrator": { "goal": "fast", "models": { "lead": { "modelId": "anthropic/lead" }, "builder": { "modelId": "deepseek/build" } } } })
+        )
+        .is_err());
         assert!(validate_params("setOrchestrator", &json!({ "agentId": "harness", "sessionId": "h-1", "orchestrator": { "models": { "lead": { "modelId": "anthropic/lead" } } } })).is_err());
         assert!(validate_params("harnessMcpRemoveServer", &json!({ "sessionId": "s", "scope": "workspace" })).is_err());
         assert!(validate_params("harnessMcpRemoveServer", &json!({ "sessionId": "s", "scope": "workspace", "name": "" })).is_err());
@@ -2470,12 +2565,7 @@ mod tests {
 
     #[test]
     fn aggregate_image_budget_is_enforced() {
-        let mut images: Vec<ImageAttachment> = (0..3)
-            .map(|_| ImageAttachment {
-                media_type: "image/png".into(),
-                base64_data: "x".repeat(11 * 1024 * 1024),
-            })
-            .collect();
+        let mut images: Vec<ImageAttachment> = (0..3).map(|_| ImageAttachment { media_type: "image/png".into(), base64_data: "x".repeat(11 * 1024 * 1024) }).collect();
         assert!(check_images("sendTurn", Some(&images)).is_err());
         images.pop();
         assert!(check_images("sendTurn", Some(&images)).is_ok());

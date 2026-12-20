@@ -131,18 +131,11 @@ pub struct SourceRequest {
 }
 
 fn valid_owner(owner: &str) -> bool {
-    !owner.is_empty()
-        && owner.len() <= 39
-        && owner.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-        && !owner.starts_with('-')
+    !owner.is_empty() && owner.len() <= 39 && owner.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-') && !owner.starts_with('-')
 }
 
 fn valid_repo(repo: &str) -> bool {
-    !repo.is_empty()
-        && repo.len() <= 100
-        && repo != "."
-        && repo != ".."
-        && repo.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+    !repo.is_empty() && repo.len() <= 100 && repo != "." && repo != ".." && repo.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
 }
 
 fn valid_reference(reference: &str) -> bool {
@@ -669,7 +662,8 @@ fn convert_server(name: &str, raw: &Value, plugin_root: &str) -> Result<ServerIn
     } else {
         let command = object.get("command").and_then(Value::as_str).map(str::trim).filter(|command| !command.is_empty()).ok_or_else(|| format!("The {name} server has no command."))?;
         let command = expand(command, plugin_root, &mut needs);
-        let args: Vec<String> = object.get("args").and_then(Value::as_array).map(|items| items.iter().filter_map(Value::as_str).map(|arg| expand(arg, plugin_root, &mut needs)).collect()).unwrap_or_default();
+        let args: Vec<String> =
+            object.get("args").and_then(Value::as_array).map(|items| items.iter().filter_map(Value::as_str).map(|arg| expand(arg, plugin_root, &mut needs)).collect()).unwrap_or_default();
         if args.len() > 64 {
             return Err(format!("The {name} server has more than 64 arguments."));
         }
@@ -1298,7 +1292,18 @@ fn inspect_into(home: &Path, dir: &Path, token: &str, request: SourceRequest, pl
     let avatar_url = data_url(&dir.join("avatar.png"));
     if kind == "marketplace" {
         let marketplace = analyze_marketplace(&dir.join(&plugin_root))?.ok_or("The marketplace could not be read.")?;
-        return Ok(Preview { token: token.into(), kind: kind.into(), origin: origin.view(), plugin: None, marketplace: Some(marketplace), icon: None, avatar: avatar_url, plugin_id: None, installed: false, conflicts: Vec::new() });
+        return Ok(Preview {
+            token: token.into(),
+            kind: kind.into(),
+            origin: origin.view(),
+            plugin: None,
+            marketplace: Some(marketplace),
+            icon: None,
+            avatar: avatar_url,
+            plugin_id: None,
+            installed: false,
+            conflicts: Vec::new(),
+        });
     }
     let folder = dir.join(&plugin_root);
     let id = slug(&analyze_plugin(&folder, entry.as_ref(), &fallback, "")?.name);
@@ -1694,9 +1699,7 @@ fn apply(home: &Path, record: &mut PluginRecord, analysis: &PluginAnalysis, sour
     // installed tree — never the preview — convert them with absolute paths
     // under that tree, and stamp them with this plugin's id.
     let mut hook_documents: Vec<Value> = Vec::new();
-    if let Some(manifest) = read_json(&source.join(".claude-plugin/plugin.json")).ok().flatten()
-        .and_then(|value| value.get("hooks").filter(|value| value.is_object()).cloned())
-    {
+    if let Some(manifest) = read_json(&source.join(".claude-plugin/plugin.json")).ok().flatten().and_then(|value| value.get("hooks").filter(|value| value.is_object()).cloned()) {
         hook_documents.push(manifest);
     }
     if is_plain_file(&source.join("hooks/hooks.json")) {
@@ -1762,14 +1765,19 @@ fn withdraw_plugin_hooks(home: &Path, id: &str, owned: &[crate::hook_convert::Co
     let owned_values: Vec<Value> = owned.iter().map(|hook| serde_json::to_value(hook).unwrap_or(Value::Null)).collect();
     let entries = read_plugin_hooks(home);
     let kept_count = entries.iter().filter(|entry| entry.get("plugin").and_then(Value::as_str) == Some(id) && !owned_values.contains(entry)).count();
-    let remaining: Vec<Value> = entries.into_iter().filter(|entry| {
-        entry.get("plugin").and_then(Value::as_str) != Some(id) || !owned_values.contains(entry)
-    }).collect();
+    let remaining: Vec<Value> = entries.into_iter().filter(|entry| entry.get("plugin").and_then(Value::as_str) != Some(id) || !owned_values.contains(entry)).collect();
     let file = plugin_hooks_path(home);
     let mut problems = Vec::new();
     if kept_count > 0 {
         let plural = kept_count != 1;
-        problems.push(format!("{} hook{} in {} {} changed after installing, so {} kept.", kept_count, if plural { "s" } else { "" }, file.display(), if plural { "were" } else { "was" }, if plural { "they were" } else { "it was" }));
+        problems.push(format!(
+            "{} hook{} in {} {} changed after installing, so {} kept.",
+            kept_count,
+            if plural { "s" } else { "" },
+            file.display(),
+            if plural { "were" } else { "was" },
+            if plural { "they were" } else { "it was" }
+        ));
     }
     let write = (|| -> Result<(), String> {
         if let Some(parent) = file.parent() {
@@ -2137,7 +2145,12 @@ fn avatar_state(root: &Path, owner: &str) -> AvatarState {
         return AvatarState::Cached(file);
     }
     let marker = root.join(format!("{owner}.missing"));
-    let recent = fs::symlink_metadata(&marker).ok().filter(|meta| meta.is_file()).and_then(|meta| meta.modified().ok()).and_then(|at| SystemTime::now().duration_since(at).ok()).is_some_and(|age| age < AVATAR_RETRY);
+    let recent = fs::symlink_metadata(&marker)
+        .ok()
+        .filter(|meta| meta.is_file())
+        .and_then(|meta| meta.modified().ok())
+        .and_then(|at| SystemTime::now().duration_since(at).ok())
+        .is_some_and(|age| age < AVATAR_RETRY);
     if recent {
         AvatarState::Missing
     } else {
@@ -2287,7 +2300,8 @@ pub fn check_updates(home: &Path, git: Git<'_>) -> Vec<UpdateInfo> {
         }
     }
     for marketplace in &library.marketplaces {
-        let source = GithubSource { owner: marketplace.origin.owner.clone(), repo: marketplace.origin.repo.clone(), reference: marketplace.origin.reference.clone(), path: marketplace.origin.path.clone() };
+        let source =
+            GithubSource { owner: marketplace.origin.owner.clone(), repo: marketplace.origin.repo.clone(), reference: marketplace.origin.reference.clone(), path: marketplace.origin.path.clone() };
         if let Some(sha) = latest(&source) {
             if sha != marketplace.origin.commit {
                 updates.push(UpdateInfo { id: marketplace.id.clone(), kind: "marketplace".into(), commit: marketplace.origin.commit.clone(), latest: sha });
@@ -2366,8 +2380,16 @@ mod tests {
         write(root, "skills/nodesc/SKILL.md", "---\nname: nodesc\n---\nBody");
         write(root, "commands/ship.md", "---\ndescription: Ship it\nallowed-tools: Bash\n---\nRun the release.");
         write(root, "agents/helper.md", "---\nname: helper\n---\n");
-        write(root, "hooks/hooks.json", r#"{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"${CLAUDE_PLUGIN_ROOT}/bin/guard.sh"}]}],"PostToolUse":[{"matcher":"Edit","hooks":[{"type":"command","command":"npm run format"}]}]}"#);
-        write(root, ".mcp.json", r#"{"mcpServers":{"docs":{"command":"${CLAUDE_PLUGIN_ROOT}/bin/docs","args":["--token","${DOCS_TOKEN}","--port","${PORT:-8080}"]},"remote":{"type":"http","url":"https://example.com/mcp"},"old":{"type":"sse","url":"https://example.com/sse"}}}"#);
+        write(
+            root,
+            "hooks/hooks.json",
+            r#"{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"${CLAUDE_PLUGIN_ROOT}/bin/guard.sh"}]}],"PostToolUse":[{"matcher":"Edit","hooks":[{"type":"command","command":"npm run format"}]}]}"#,
+        );
+        write(
+            root,
+            ".mcp.json",
+            r#"{"mcpServers":{"docs":{"command":"${CLAUDE_PLUGIN_ROOT}/bin/docs","args":["--token","${DOCS_TOKEN}","--port","${PORT:-8080}"]},"remote":{"type":"http","url":"https://example.com/mcp"},"old":{"type":"sse","url":"https://example.com/sse"}}}"#,
+        );
     }
 
     #[test]
@@ -2446,13 +2468,17 @@ mod tests {
     #[test]
     fn marketplace_sources_resolve_local_github_and_unsupported() {
         let root = TempDir::new("market");
-        write(&root.0, ".claude-plugin/marketplace.json", r#"{"name":"Team Tools","owner":{"name":"Team"},"plugins":[
+        write(
+            &root.0,
+            ".claude-plugin/marketplace.json",
+            r#"{"name":"Team Tools","owner":{"name":"Team"},"plugins":[
             {"name":"local-kit","source":"./plugins/local","description":"Local"},
             {"name":"remote-kit","source":{"source":"git-subdir","url":"https://github.com/acme/tools.git","path":"plugins/r","sha":"0123456789abcdef0123456789abcdef01234567"}},
             {"name":"gh-kit","source":{"source":"github","repo":"acme/gh"}},
             {"name":"npm-kit","source":{"source":"npm","package":"x"}},
             {"name":"bad name!","source":"./x"}
-        ]}"#);
+        ]}"#,
+        );
         let market = analyze_marketplace(&root.0).unwrap().unwrap();
         assert_eq!(market.name, "Team Tools");
         assert_eq!(market.owner.as_deref(), Some("Team"));
@@ -2582,11 +2608,15 @@ mod tests {
         let home = TempDir::new("mkt-home");
         let fixtures = TempDir::new("mkt-fixtures");
         let market = fixtures.0.join("team_market");
-        write(&market, ".claude-plugin/marketplace.json", r#"{"name":"Team Tools","plugins":[
+        write(
+            &market,
+            ".claude-plugin/marketplace.json",
+            r#"{"name":"Team Tools","plugins":[
             {"name":"local-kit","source":"./plugins/local","description":"Local"},
             {"name":"docs-kit","description":"Doc skills","source":"./","strict":false,"skills":["./skills/docx"]},
             {"name":"remote-kit","source":{"source":"git-subdir","url":"https://github.com/acme/tools.git","path":"plugins/r"}}
-        ]}"#);
+        ]}"#,
+        );
         write(&market, "plugins/local/.claude-plugin/plugin.json", r#"{"name":"local-kit"}"#);
         write(&market, "plugins/local/skills/lint/SKILL.md", "---\nname: lint\ndescription: Lint\n---\n");
         write(&market, "skills/docx/SKILL.md", "---\nname: docx\ndescription: Word\n---\n");
@@ -2627,12 +2657,16 @@ mod tests {
     fn listings_in_other_repositories_get_their_owners_avatars() {
         let home = TempDir::new("avatar-home");
         let fixtures = TempDir::new("avatar-fixtures");
-        write(&fixtures.0.join("team_market"), ".claude-plugin/marketplace.json", r#"{"name":"Team","plugins":[
+        write(
+            &fixtures.0.join("team_market"),
+            ".claude-plugin/marketplace.json",
+            r#"{"name":"Team","plugins":[
             {"name":"local-kit","source":"./plugins/local"},
             {"name":"own-kit","source":{"source":"github","repo":"Team/other"}},
             {"name":"acme-kit","source":{"source":"github","repo":"Acme/tools"}},
             {"name":"ghost-kit","source":{"source":"github","repo":"ghost/kit"}}
-        ]}"#);
+        ]}"#,
+        );
         let git = fake_git(fixtures.0.clone());
         let preview = inspect(&home.0, "team/market", None, &git, &no_avatar).unwrap();
         add_marketplace(&home.0, &preview.token).unwrap();

@@ -42,15 +42,7 @@ pub(crate) fn parse_grants(raw: &str) -> HashMap<String, PathBuf> {
 }
 
 pub(crate) fn render_grants(grants: &HashMap<String, PathBuf>) -> Result<String, String> {
-    let stored = StoredGrants {
-        grants: grants
-            .iter()
-            .map(|(id, root)| StoredGrant {
-                id: id.clone(),
-                path: root.to_string_lossy().into_owned(),
-            })
-            .collect(),
-    };
+    let stored = StoredGrants { grants: grants.iter().map(|(id, root)| StoredGrant { id: id.clone(), path: root.to_string_lossy().into_owned() }).collect() };
     serde_json::to_string(&stored).map_err(|err| err.to_string())
 }
 
@@ -156,11 +148,7 @@ pub(crate) fn mint_grant(state: &AppState, canon: PathBuf) -> Result<FolderGrant
     let (id, failed) = {
         let mut grants = state.grants.lock().map_err(|err| err.to_string())?;
         if let Some(id) = grants.iter().find(|(_, root)| *root == &canon).map(|(id, _)| id.clone()) {
-            return Ok(FolderGrant {
-                path: canon.to_string_lossy().into_owned(),
-                grant_id: id,
-                warning: None,
-            });
+            return Ok(FolderGrant { path: canon.to_string_lossy().into_owned(), grant_id: id, warning: None });
         }
         let id = mint_grant_id();
         let failed = {
@@ -170,11 +158,7 @@ pub(crate) fn mint_grant(state: &AppState, canon: PathBuf) -> Result<FolderGrant
         (id, failed)
     };
     let warning = failed.map(|err| format!("{err} This folder works until you quit, then it has to be opened again."));
-    Ok(FolderGrant {
-        path: canon.to_string_lossy().into_owned(),
-        grant_id: id,
-        warning,
-    })
+    Ok(FolderGrant { path: canon.to_string_lossy().into_owned(), grant_id: id, warning })
 }
 
 /// The ONLY way to grant a folder the user names: a successful native folder
@@ -236,15 +220,7 @@ pub async fn verify_grants(app: AppHandle, entries: Vec<GrantCheck>) -> Result<V
                     (Some(root), Some(canon)) => &canon == root,
                     _ => false,
                 };
-                GrantVerdict {
-                    id: entry.id,
-                    ok,
-                    path: if ok {
-                        root.map(|root| root.to_string_lossy().into_owned())
-                    } else {
-                        None
-                    },
-                }
+                GrantVerdict { id: entry.id, ok, path: if ok { root.map(|root| root.to_string_lossy().into_owned()) } else { None } }
             })
             .collect())
     })
@@ -305,7 +281,13 @@ pub async fn remove_grant(app: AppHandle, grant_id: String) -> Result<(), String
         if bridge_alive {
             for (id, root) in browser_roots {
                 if let Some(sessions) = browser_sessions.get(&id) {
-                    let _ = send_bridge_request(&state, &app, &format!("browser-revoke-{}", uuid::Uuid::new_v4().simple()), "browserCloseWorkspace", json!({ "workspaceRoot": root, "sessionIds": sessions }));
+                    let _ = send_bridge_request(
+                        &state,
+                        &app,
+                        &format!("browser-revoke-{}", uuid::Uuid::new_v4().simple()),
+                        "browserCloseWorkspace",
+                        json!({ "workspaceRoot": root, "sessionIds": sessions }),
+                    );
                 }
             }
         }

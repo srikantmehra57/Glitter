@@ -43,13 +43,20 @@ pub(crate) fn plugin_git(dir: &Path, args: &[String]) -> Result<String, String> 
         cmd.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
     }
     cmd.args([
-        "-c", "protocol.allow=never",
-        "-c", "protocol.https.allow=always",
-        "-c", "core.symlinks=false",
-        "-c", "core.hooksPath=/dev/null",
-        "-c", "core.fsmonitor=false",
-        "-c", "submodule.recurse=false",
-        "-c", "init.defaultBranch=main",
+        "-c",
+        "protocol.allow=never",
+        "-c",
+        "protocol.https.allow=always",
+        "-c",
+        "core.symlinks=false",
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "submodule.recurse=false",
+        "-c",
+        "init.defaultBranch=main",
     ]);
     cmd.args(args);
     let output = run_bounded(cmd, "git", NETWORK_TIMEOUT)?;
@@ -77,9 +84,7 @@ pub(crate) fn github_avatar(owner: &str, dest: &Path, size: u32) {
         return;
     }
     let mut cmd = command("curl");
-    cmd.args(["-fsSL", "--proto", "=https", "--proto-redir", "=https", "--max-time", "15", "--max-filesize", "524288", "-o"])
-        .arg(dest)
-        .arg(format!("https://github.com/{owner}.png?size={size}"));
+    cmd.args(["-fsSL", "--proto", "=https", "--proto-redir", "=https", "--max-time", "15", "--max-filesize", "524288", "-o"]).arg(dest).arg(format!("https://github.com/{owner}.png?size={size}"));
     let fetched = run_bounded(cmd, "curl", Duration::from_secs(20)).map(|output| output.status.success()).unwrap_or(false);
     if !fetched {
         let _ = std::fs::remove_file(dest);

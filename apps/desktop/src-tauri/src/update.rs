@@ -19,10 +19,8 @@ use crate::native_log;
 
 /// Rolling releases the release workflow rewrites on every tag. Fixed HTTPS
 /// URLs, so the renderer can never point the updater at another host.
-pub const FEED_STABLE: &str =
-    "https://github.com/srikantmehra57/Glitter/releases/download/update-stable/latest.json";
-pub const FEED_BETA: &str =
-    "https://github.com/srikantmehra57/Glitter/releases/download/update-beta/latest.json";
+pub const FEED_STABLE: &str = "https://github.com/srikantmehra57/Glitter/releases/download/update-stable/latest.json";
+pub const FEED_BETA: &str = "https://github.com/srikantmehra57/Glitter/releases/download/update-beta/latest.json";
 
 /// Download progress: `{ downloaded, total }` (total is absent when the server
 /// sends no length).
@@ -114,25 +112,13 @@ impl Updates {
 /// a person can act on instead; the detail goes to the log, not the UI.
 pub fn reason(error: &UpdaterError) -> String {
     match error {
-        UpdaterError::Minisign(_) | UpdaterError::Base64(_) | UpdaterError::SignatureUtf8(_) => {
-            "The downloaded update failed its signature check, so nothing was installed.".into()
-        }
-        UpdaterError::ReleaseNotFound | UpdaterError::Serialization(_) => {
-            "The update feed did not offer a build for this version.".into()
-        }
-        UpdaterError::TargetNotFound(_) | UpdaterError::TargetsNotFound(_) => {
-            "The update feed has no build for this Mac.".into()
-        }
-        UpdaterError::UnsupportedArch | UpdaterError::UnsupportedOs => {
-            "This update does not support this Mac.".into()
-        }
+        UpdaterError::Minisign(_) | UpdaterError::Base64(_) | UpdaterError::SignatureUtf8(_) => "The downloaded update failed its signature check, so nothing was installed.".into(),
+        UpdaterError::ReleaseNotFound | UpdaterError::Serialization(_) => "The update feed did not offer a build for this version.".into(),
+        UpdaterError::TargetNotFound(_) | UpdaterError::TargetsNotFound(_) => "The update feed has no build for this Mac.".into(),
+        UpdaterError::UnsupportedArch | UpdaterError::UnsupportedOs => "This update does not support this Mac.".into(),
         UpdaterError::EmptyEndpoints => "No update feed is configured.".into(),
-        UpdaterError::PreviousAppNotRestored(_) => {
-            "The update could not be installed and the previous copy could not be put back. Reinstall Glitter from the release page.".into()
-        }
-        UpdaterError::Io(_) | UpdaterError::Reqwest(_) | UpdaterError::Network(_) => {
-            "The update could not be downloaded. Check the connection and try again.".into()
-        }
+        UpdaterError::PreviousAppNotRestored(_) => "The update could not be installed and the previous copy could not be put back. Reinstall Glitter from the release page.".into(),
+        UpdaterError::Io(_) | UpdaterError::Reqwest(_) | UpdaterError::Network(_) => "The update could not be downloaded. Check the connection and try again.".into(),
         _ => "The update failed. Try again, or download the latest release by hand.".into(),
     }
 }
@@ -156,20 +142,9 @@ pub fn check<R: Runtime>(app: &AppHandle<R>, channel: Channel) -> Result<Option<
 
 /// Builds an updater for one fixed feed. The endpoint is chosen here, never by
 /// the caller, and the public key comes from `tauri.conf.json`.
-async fn ready<R: Runtime>(
-    app: &AppHandle<R>,
-    channel: Channel,
-) -> Result<Option<UpdateInfo>, String> {
-    let endpoint = channel
-        .feed()
-        .parse()
-        .map_err(|_| "The update feed is not a valid URL.".to_string())?;
-    let updater = app
-        .updater_builder()
-        .endpoints(vec![endpoint])
-        .map_err(|error| reason(&error))?
-        .build()
-        .map_err(|error| reason(&error))?;
+async fn ready<R: Runtime>(app: &AppHandle<R>, channel: Channel) -> Result<Option<UpdateInfo>, String> {
+    let endpoint = channel.feed().parse().map_err(|_| "The update feed is not a valid URL.".to_string())?;
+    let updater = app.updater_builder().endpoints(vec![endpoint]).map_err(|error| reason(&error))?.build().map_err(|error| reason(&error))?;
     let found = updater.check().await;
     match found {
         Ok(update) => {
@@ -211,29 +186,13 @@ pub fn install<R: Runtime>(app: &AppHandle<R>, channel: Channel, updates: Arc<Up
     });
 }
 
-async fn run_install<R: Runtime>(
-    app: &AppHandle<R>,
-    channel: Channel,
-    updates: &Updates,
-) -> Result<String, String> {
-    let endpoint = channel
-        .feed()
-        .parse()
-        .map_err(|_| "The update feed is not a valid URL.".to_string())?;
-    let updater = app
-        .updater_builder()
-        .endpoints(vec![endpoint])
-        .map_err(|error| reason(&error))?
-        .build()
-        .map_err(|error| reason(&error))?;
+async fn run_install<R: Runtime>(app: &AppHandle<R>, channel: Channel, updates: &Updates) -> Result<String, String> {
+    let endpoint = channel.feed().parse().map_err(|_| "The update feed is not a valid URL.".to_string())?;
+    let updater = app.updater_builder().endpoints(vec![endpoint]).map_err(|error| reason(&error))?.build().map_err(|error| reason(&error))?;
     // Re-check at install time: the manifest is fetched over TLS but is not
     // itself signed, so an artifact is only installed while the feed announces
     // it now, and `requireSignedVersion` binds the signature to that version.
-    let update = updater
-        .check()
-        .await
-        .map_err(|error| reason(&error))?
-        .ok_or_else(|| "That update is no longer offered.".to_string())?;
+    let update = updater.check().await.map_err(|error| reason(&error))?.ok_or_else(|| "That update is no longer offered.".to_string())?;
     let version = update.version.clone();
     updates.downloaded.store(0, Ordering::SeqCst);
     let progress = app.clone();
@@ -253,17 +212,11 @@ async fn run_install<R: Runtime>(
                 };
                 if step != last {
                     last = step;
-                    let _ = progress.emit(
-                        EVENT_PROGRESS,
-                        serde_json::json!({ "downloaded": downloaded, "total": total }),
-                    );
+                    let _ = progress.emit(EVENT_PROGRESS, serde_json::json!({ "downloaded": downloaded, "total": total }));
                 }
             },
             move || {
-                let _ = installing.emit(
-                    EVENT_STATE,
-                    serde_json::json!({ "phase": "installing", "version": installing_version }),
-                );
+                let _ = installing.emit(EVENT_STATE, serde_json::json!({ "phase": "installing", "version": installing_version }));
             },
         )
         .await

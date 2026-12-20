@@ -23,9 +23,7 @@ pub struct ExecPins {
 
 impl ExecPins {
     pub fn new() -> Self {
-        ExecPins {
-            inner: Mutex::new(HashMap::new()),
-        }
+        ExecPins { inner: Mutex::new(HashMap::new()) }
     }
 
     /// Record the digest on first sighting, or verify it matches. Fails
@@ -84,13 +82,7 @@ struct Fingerprint {
 fn fingerprint(path: &Path) -> Option<Fingerprint> {
     use std::os::unix::fs::MetadataExt;
     let meta = std::fs::metadata(path).ok()?;
-    Some(Fingerprint {
-        dev: meta.dev(),
-        ino: meta.ino(),
-        len: meta.len(),
-        mtime: (meta.mtime(), meta.mtime_nsec()),
-        ctime: (meta.ctime(), meta.ctime_nsec()),
-    })
+    Some(Fingerprint { dev: meta.dev(), ino: meta.ino(), len: meta.len(), mtime: (meta.mtime(), meta.mtime_nsec()), ctime: (meta.ctime(), meta.ctime_nsec()) })
 }
 
 /// A file modified within this window of being hashed is "racy": a later write
@@ -148,13 +140,7 @@ fn digest_with_window(path: &Path, window: Duration) -> Result<String, String> {
     if let (Some(before), Some(after)) = (before, fingerprint(path)) {
         if before == after && settled(&before, window) {
             if let Ok(mut cache) = digest_cache().lock() {
-                cache.insert(
-                    path.to_path_buf(),
-                    CachedDigest {
-                        print: before,
-                        digest: digest.clone(),
-                    },
-                );
+                cache.insert(path.to_path_buf(), CachedDigest { print: before, digest: digest.clone() });
             }
         }
     }
@@ -163,7 +149,11 @@ fn digest_with_window(path: &Path, window: Duration) -> Result<String, String> {
 
 fn in_temp_dir(canonical: &Path) -> bool {
     let lowered = canonical.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
-    lowered.starts_with("/tmp/") || lowered.starts_with("/var/tmp/") || lowered.starts_with("/private/tmp/") || lowered.contains("/appdata/local/temp/") || std::env::temp_dir().canonicalize().is_ok_and(|tmp| canonical.starts_with(tmp))
+    lowered.starts_with("/tmp/")
+        || lowered.starts_with("/var/tmp/")
+        || lowered.starts_with("/private/tmp/")
+        || lowered.contains("/appdata/local/temp/")
+        || std::env::temp_dir().canonicalize().is_ok_and(|tmp| canonical.starts_with(tmp))
 }
 
 fn has_exec_bit(path: &Path) -> bool {
@@ -319,15 +309,7 @@ mod tests {
         let first = digest_with_window(&canon, Duration::ZERO).expect("digest");
         let again = digest_with_window(&canon, Duration::ZERO).expect("digest");
         assert_eq!(first, again);
-        assert_eq!(
-            times_hashed(&canon),
-            if cfg!(unix) {
-                1
-            } else {
-                2
-            },
-            "an unchanged file must not be re-read"
-        );
+        assert_eq!(times_hashed(&canon), if cfg!(unix) { 1 } else { 2 }, "an unchanged file must not be re-read");
         // Replacement by rename (new inode) and a rewrite (new size) both miss the cache.
         let swap = fixture("cached-bin-next");
         write_exec(&swap, b"version two, replaced");

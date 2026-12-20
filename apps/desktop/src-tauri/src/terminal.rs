@@ -53,12 +53,7 @@ pub struct Terminals {
 }
 
 fn size(cols: u16, rows: u16) -> PtySize {
-    PtySize {
-        cols: cols.clamp(2, 500),
-        rows: rows.clamp(1, 300),
-        pixel_width: 0,
-        pixel_height: 0,
-    }
+    PtySize { cols: cols.clamp(2, 500), rows: rows.clamp(1, 300), pixel_width: 0, pixel_height: 0 }
 }
 
 /// The user's own shell as a login shell, so the PATH a GUI app never
@@ -91,16 +86,7 @@ impl Terminals {
         let mut reader = pair.master.try_clone_reader().map_err(|err| format!("Could not read from the terminal: {err}"))?;
         let writer = pair.master.take_writer().map_err(|err| format!("Could not write to the terminal: {err}"))?;
         let id = format!("pt-{}", uuid::Uuid::new_v4().simple());
-        self.sessions.insert(
-            id.clone(),
-            Session {
-                grant: grant.to_string(),
-                master: pair.master,
-                writer: Arc::new(Mutex::new(writer)),
-                killer: child.clone_killer(),
-                pid: child.process_id(),
-            },
-        );
+        self.sessions.insert(id.clone(), Session { grant: grant.to_string(), master: pair.master, writer: Arc::new(Mutex::new(writer)), killer: child.clone_killer(), pid: child.process_id() });
         let reader_id = id.clone();
         // Reads are at most 8 KiB, so a busy shell would otherwise put a
         // serialized `terminal-output` event on the wire per read — over a
@@ -342,7 +328,9 @@ mod tests {
             self.release.recv().map_err(std::io::Error::other)?;
             Ok(bytes.len())
         }
-        fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
     }
 
     #[test]
@@ -356,13 +344,7 @@ mod tests {
         let (release_tx, release_rx) = channel();
         let writer = Arc::new(Mutex::new(Box::new(BlockWriter { started: started_tx, release: release_rx }) as Box<dyn Write + Send>));
         let mut terminals = Terminals::default();
-        terminals.sessions.insert("blocked".into(), super::Session {
-            grant: "grant".into(),
-            master: pair.master,
-            writer: Arc::clone(&writer),
-            killer: child.clone_killer(),
-            pid: child.process_id(),
-        });
+        terminals.sessions.insert("blocked".into(), super::Session { grant: "grant".into(), master: pair.master, writer: Arc::clone(&writer), killer: child.clone_killer(), pid: child.process_id() });
         let writer = terminals.writer("blocked").expect("writer");
         let writer_thread = thread::spawn(move || {
             let mut writer = writer.lock().unwrap();

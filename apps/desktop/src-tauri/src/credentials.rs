@@ -215,11 +215,7 @@ fn provider_keys_write_locked(keys: &std::collections::BTreeMap<String, Provider
 fn migrate_legacy_custom(keys: &mut std::collections::BTreeMap<String, ProviderCredential>) -> Result<bool, String> {
     let Some(legacy) = keys.remove(CUSTOM_CREATE_ID) else { return Ok(false) };
     let id = mint_custom_id(keys)?;
-    keys.insert(id, ProviderCredential {
-        name: legacy.name.or_else(|| Some("Custom endpoint".into())),
-        wire: legacy.wire.or_else(|| Some("openai".into())),
-        ..legacy
-    });
+    keys.insert(id, ProviderCredential { name: legacy.name.or_else(|| Some("Custom endpoint".into())), wire: legacy.wire.or_else(|| Some("openai".into())), ..legacy });
     Ok(true)
 }
 
@@ -328,7 +324,15 @@ fn check_provider_wire(raw: &str) -> Result<String, String> {
 /// endpoint under a minted id; a minted id edits that endpoint. A changed
 /// address without a new key drops the old key, so a key is never re-pointed
 /// at a server it was not entered for.
-fn apply_provider_change(keys: &mut std::collections::BTreeMap<String, ProviderCredential>, provider: &str, key: Option<String>, base_url: Option<String>, name: Option<String>, wire: Option<String>, clear: bool) -> Result<(), String> {
+fn apply_provider_change(
+    keys: &mut std::collections::BTreeMap<String, ProviderCredential>,
+    provider: &str,
+    key: Option<String>,
+    base_url: Option<String>,
+    name: Option<String>,
+    wire: Option<String>,
+    clear: bool,
+) -> Result<(), String> {
     let create = provider == CUSTOM_CREATE_ID;
     let custom = create || is_custom_provider(provider);
     if !custom && !known_provider(provider) {
@@ -370,12 +374,7 @@ fn apply_provider_change(keys: &mut std::collections::BTreeMap<String, ProviderC
 
     let previous = keys.get(provider).cloned().unwrap_or_default();
     let url_changed = base_url.is_some() && base_url != previous.base_url;
-    let next = ProviderCredential {
-        key: key.or(if url_changed { None } else { previous.key }),
-        base_url: base_url.or(previous.base_url),
-        name: name.or(previous.name),
-        wire: wire.or(previous.wire),
-    };
+    let next = ProviderCredential { key: key.or(if url_changed { None } else { previous.key }), base_url: base_url.or(previous.base_url), name: name.or(previous.name), wire: wire.or(previous.wire) };
     let local = provider == "ollama" || provider == "lmstudio";
     // A custom endpoint may run without a key (a local vLLM, an internal
     // gateway); every hosted provider needs one.
@@ -536,7 +535,11 @@ pub fn canonical_mcp_url(raw: &str, keep_query: bool) -> Result<String, String> 
         }
     } else {
         let p = path_and_query.split('?').next().unwrap_or("/");
-        if p.is_empty() { "/".to_string() } else { p.to_string() }
+        if p.is_empty() {
+            "/".to_string()
+        } else {
+            p.to_string()
+        }
     };
     Ok(format!("{scheme}://{host}{port_suffix}{path}"))
 }
@@ -628,13 +631,16 @@ pub fn mcp_oauth_tokens_value() -> Result<std::collections::BTreeMap<String, Mcp
 }
 
 fn mcp_oauth_status_list(tokens: &std::collections::BTreeMap<String, McpOAuthCredential>) -> Vec<McpOAuthStatus> {
-    tokens.iter().map(|(server_url, cred)| McpOAuthStatus {
-        server_url: server_url.clone(),
-        connected: true,
-        expires_at: cred.expires_at,
-        scope: cred.scope.clone(),
-        has_refresh_token: cred.refresh_token.is_some(),
-    }).collect()
+    tokens
+        .iter()
+        .map(|(server_url, cred)| McpOAuthStatus {
+            server_url: server_url.clone(),
+            connected: true,
+            expires_at: cred.expires_at,
+            scope: cred.scope.clone(),
+            has_refresh_token: cred.refresh_token.is_some(),
+        })
+        .collect()
 }
 
 pub fn mcp_oauth_save(server_url: &str, cred: McpOAuthCredential) -> Result<McpOAuthStatus, String> {
@@ -657,13 +663,7 @@ pub fn mcp_oauth_save(server_url: &str, cred: McpOAuthCredential) -> Result<McpO
     if !tokens.contains_key(&key) && tokens.len() >= MCP_OAUTH_MAX_SERVERS {
         return Err("Sign out from an MCP server before connecting another.".into());
     }
-    let status = McpOAuthStatus {
-        server_url: key.clone(),
-        connected: true,
-        expires_at: normalized.expires_at,
-        scope: normalized.scope.clone(),
-        has_refresh_token: normalized.refresh_token.is_some(),
-    };
+    let status = McpOAuthStatus { server_url: key.clone(), connected: true, expires_at: normalized.expires_at, scope: normalized.scope.clone(), has_refresh_token: normalized.refresh_token.is_some() };
     tokens.insert(key, normalized);
     mcp_oauth_write_locked(&tokens)?;
     Ok(status)
@@ -680,16 +680,12 @@ pub fn mcp_oauth_remove(server_url: &str) -> Result<Vec<McpOAuthStatus>, String>
 
 #[tauri::command]
 pub async fn mcp_oauth_status() -> Result<Vec<McpOAuthStatus>, String> {
-    tauri::async_runtime::spawn_blocking(|| mcp_oauth_tokens_value().map(|tokens| mcp_oauth_status_list(&tokens)))
-        .await
-        .map_err(|_| "Credential store task failed".to_string())?
+    tauri::async_runtime::spawn_blocking(|| mcp_oauth_tokens_value().map(|tokens| mcp_oauth_status_list(&tokens))).await.map_err(|_| "Credential store task failed".to_string())?
 }
 
 #[tauri::command]
 pub async fn mcp_oauth_disconnect(server_url: String) -> Result<Vec<McpOAuthStatus>, String> {
-    tauri::async_runtime::spawn_blocking(move || mcp_oauth_remove(&server_url))
-        .await
-        .map_err(|_| "Credential store task failed".to_string())?
+    tauri::async_runtime::spawn_blocking(move || mcp_oauth_remove(&server_url)).await.map_err(|_| "Credential store task failed".to_string())?
 }
 
 /// Every account this app keeps under its keychain service.
@@ -732,10 +728,17 @@ pub async fn preserve_legacy_muse_key(value: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = CREDENTIAL_LOCK.lock().map_err(|_| "Credential store lock failed")?;
         #[cfg(target_os = "macos")]
-        { preserve_legacy_key(&Keychain, SERVICE, &value).map_err(|_| "The old API key could not be moved to the keychain.".into()) }
+        {
+            preserve_legacy_key(&Keychain, SERVICE, &value).map_err(|_| "The old API key could not be moved to the keychain.".into())
+        }
         #[cfg(not(target_os = "macos"))]
-        { let _ = value; Err("Secure credential storage is unavailable on this platform".into()) }
-    }).await.map_err(|_| "Credential store task failed".to_string())?
+        {
+            let _ = value;
+            Err("Secure credential storage is unavailable on this platform".into())
+        }
+    })
+    .await
+    .map_err(|_| "Credential store task failed".to_string())?
 }
 
 /// Move every account from service `from` to `to`. A value already saved under
@@ -820,7 +823,10 @@ mod tests {
     fn provider_keys_bind_to_their_address_and_never_leave_as_text() {
         let mut keys = std::collections::BTreeMap::new();
         assert!(apply_provider_change(&mut keys, "nope", Some("k".into()), None, None, None, false).is_err(), "unknown ids are refused");
-        assert!(apply_provider_change(&mut keys, "custom-1", Some("k".into()), Some("https://llm.example/v1".into()), Some("Gateway".into()), Some("openai".into()), false).is_err(), "an unset custom id cannot be written directly");
+        assert!(
+            apply_provider_change(&mut keys, "custom-1", Some("k".into()), Some("https://llm.example/v1".into()), Some("Gateway".into()), Some("openai".into()), false).is_err(),
+            "an unset custom id cannot be written directly"
+        );
         assert!(apply_provider_change(&mut keys, "tavily", None, Some("https://evil.example".into()), None, None, false).is_err(), "a search provider's address is fixed");
         apply_provider_change(&mut keys, "tavily", Some("tvly-abcd1234".into()), None, None, None, false).expect("save a search key");
         assert!(provider_status(&keys).iter().any(|row| row.id == "tavily" && row.configured), "a search key is listed, masked");
@@ -852,22 +858,31 @@ mod tests {
         assert!(apply_provider_change(&mut keys, "custom", None, Some("https://llm.example/v1".into()), None, None, false).is_err(), "a name is required");
         assert!(apply_provider_change(&mut keys, "custom", None, Some("https://llm.example/v1".into()), Some("Gateway".into()), None, false).is_err(), "an API type is required");
         assert!(apply_provider_change(&mut keys, "custom", None, None, Some("Gateway".into()), Some("openai".into()), false).is_err(), "an address is required");
-        assert!(apply_provider_change(&mut keys, "custom", None, Some("https://llm.example/v1".into()), Some("A name that goes on far too long for a provider".into()), Some("openai".into()), false).is_err(), "names are bounded");
+        assert!(
+            apply_provider_change(&mut keys, "custom", None, Some("https://llm.example/v1".into()), Some("A name that goes on far too long for a provider".into()), Some("openai".into()), false)
+                .is_err(),
+            "names are bounded"
+        );
         assert!(apply_provider_change(&mut keys, "custom", None, Some("https://llm.example/v1".into()), Some("Gateway".into()), Some("grpc".into()), false).is_err(), "the API type is one of two");
-        assert!(apply_provider_change(&mut keys, "custom", None, Some("https://user:pw@host/v1".into()), Some("Gateway".into()), Some("openai".into()), false).is_err(), "credentials in the URL are refused");
+        assert!(
+            apply_provider_change(&mut keys, "custom", None, Some("https://user:pw@host/v1".into()), Some("Gateway".into()), Some("openai".into()), false).is_err(),
+            "credentials in the URL are refused"
+        );
         apply_provider_change(&mut keys, "custom", None, Some("https://llm.example/v1".into()), Some("Gateway".into()), Some("openai".into()), false).expect("keyless custom");
         let first = keys.get("custom-1").cloned().expect("minted id");
         assert_eq!((first.name.as_deref(), first.wire.as_deref(), first.base_url.as_deref()), (Some("Gateway"), Some("openai"), Some("https://llm.example/v1")));
 
         // A second custom provider lands under the next id.
-        apply_provider_change(&mut keys, "custom", Some("sk-gw-2233".into()), Some("https://other.example/v1".into()), Some("Anthropic gateway".into()), Some("anthropic".into()), false).expect("second custom");
+        apply_provider_change(&mut keys, "custom", Some("sk-gw-2233".into()), Some("https://other.example/v1".into()), Some("Anthropic gateway".into()), Some("anthropic".into()), false)
+            .expect("second custom");
         assert!(keys.contains_key("custom-2"));
         let rows = provider_status(&keys);
         let custom_rows: Vec<&ProviderStatus> = rows.iter().filter(|row| is_custom_provider(&row.id)).collect();
-        assert_eq!(custom_rows.iter().map(|row| (row.id.as_str(), row.name.as_deref(), row.wire.as_deref(), row.configured)).collect::<Vec<_>>(), [
-            ("custom-1", Some("Gateway"), Some("openai"), true),
-            ("custom-2", Some("Anthropic gateway"), Some("anthropic"), true),
-        ], "custom endpoints appear after the built-ins, in id order");
+        assert_eq!(
+            custom_rows.iter().map(|row| (row.id.as_str(), row.name.as_deref(), row.wire.as_deref(), row.configured)).collect::<Vec<_>>(),
+            [("custom-1", Some("Gateway"), Some("openai"), true), ("custom-2", Some("Anthropic gateway"), Some("anthropic"), true),],
+            "custom endpoints appear after the built-ins, in id order"
+        );
 
         // A rename or retype alone keeps the key; changing the address without a
         // new key drops it, so a saved key is never re-pointed at another server.
@@ -1051,7 +1066,8 @@ mod tests {
                 token_endpoint: "https://auth.example.com/token".into(),
                 authorization_server: Some("https://auth.example.com".into()),
             },
-        ).unwrap();
+        )
+        .unwrap();
         assert_eq!(saved.server_url, "https://mcp.example.com/mcp");
         assert!(saved.connected);
         assert!(saved.has_refresh_token);

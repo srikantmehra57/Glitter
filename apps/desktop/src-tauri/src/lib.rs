@@ -168,10 +168,14 @@ fn nvm_default_bin(root: &Path) -> Option<PathBuf> {
         std::fs::File::open(root.join("alias").join(name)).ok()?.take(1025).read_to_string(&mut value).ok()?;
         (value.len() <= 1024).then(|| value.trim().to_string())
     }
-    let mut versions: Vec<_> = std::fs::read_dir(root.join("versions/node")).ok()?.flatten().filter_map(|entry| {
-        let number = version(entry.file_name().to_str()?)?;
-        (number.len() == 3 && entry.path().join("bin").is_dir()).then(|| (number, entry.path().join("bin")))
-    }).collect();
+    let mut versions: Vec<_> = std::fs::read_dir(root.join("versions/node"))
+        .ok()?
+        .flatten()
+        .filter_map(|entry| {
+            let number = version(entry.file_name().to_str()?)?;
+            (number.len() == 3 && entry.path().join("bin").is_dir()).then(|| (number, entry.path().join("bin")))
+        })
+        .collect();
     versions.sort_by(|a, b| b.0.cmp(&a.0));
     let mut selector = if root.join("alias/default").exists() { alias(root, "default")? } else { "node".into() };
     let mut seen = HashSet::new();
@@ -216,24 +220,36 @@ fn observe_snapshots<R: Runtime>(app: &AppHandle<R>, value: &Value) {
     let payload = &value["payload"];
     // Streaming deltas and ordinary facts have no snapshot work. In
     // particular, do not put every token behind the native git write lock.
-    if value.get("id").is_none() && !matches!(event, "turnStarted" | "turnCompleted" | "turnError" | "hostStopping" | "hostExit" | "bridgeExit" | "connectionError" | "agentExit") && !(event == "item" && (payload["item"]["kind"].as_str() == Some("userShell") || matches!(payload["item"]["status"].as_str(), Some("inProgress" | "running")))) {
+    if value.get("id").is_none()
+        && !matches!(event, "turnStarted" | "turnCompleted" | "turnError" | "hostStopping" | "hostExit" | "bridgeExit" | "connectionError" | "agentExit")
+        && !(event == "item" && (payload["item"]["kind"].as_str() == Some("userShell") || matches!(payload["item"]["status"].as_str(), Some("inProgress" | "running"))))
+    {
         return;
     }
-    let binding = payload.get("sessionId").and_then(Value::as_str).and_then(|session| require_session(&state, session).ok()).and_then(|grant| grant_root(&state, &grant).ok().map(|root| (grant, root)));
+    let binding =
+        payload.get("sessionId").and_then(Value::as_str).and_then(|session| require_session(&state, session).ok()).and_then(|grant| grant_root(&state, &grant).ok().map(|root| (grant, root)));
     if matches!(event, "turnCompleted" | "turnError") {
         if let Some((grant, root)) = &binding {
             let session = payload.get("sessionId").and_then(Value::as_str).unwrap_or("");
-            let infos = snapshot_window(root, || {
-                if let Ok(mut snapshots) = state.snapshots.lock() {
-                    snapshots.response(value);
-                    snapshots.event_deferred(event, payload, Some((grant, root.as_path())))
-                } else { Vec::new() }
-            }, |infos, clean| {
-                let safe = clean && snapshot_owner(&state, grant, session).ok().as_ref() == Some(root);
-                if let Ok(mut snapshots) = state.snapshots.lock() {
-                    infos.into_iter().map(|info| snapshots.finish_validation(&info, safe)).collect::<Vec<_>>()
-                } else { Vec::new() }
-            });
+            let infos = snapshot_window(
+                root,
+                || {
+                    if let Ok(mut snapshots) = state.snapshots.lock() {
+                        snapshots.response(value);
+                        snapshots.event_deferred(event, payload, Some((grant, root.as_path())))
+                    } else {
+                        Vec::new()
+                    }
+                },
+                |infos, clean| {
+                    let safe = clean && snapshot_owner(&state, grant, session).ok().as_ref() == Some(root);
+                    if let Ok(mut snapshots) = state.snapshots.lock() {
+                        infos.into_iter().map(|info| snapshots.finish_validation(&info, safe)).collect::<Vec<_>>()
+                    } else {
+                        Vec::new()
+                    }
+                },
+            );
             for info in infos {
                 let _ = app.emit("bridge-line", json!({ "type": "event", "event": "turnSnapshot", "payload": info }));
             }
@@ -335,7 +351,9 @@ impl WorkspaceMutations {
         self.sequence = self.sequence.saturating_add(1);
         self.entries.push_back((self.sequence, root.to_path_buf()));
         if self.entries.len() > 4096 {
-            if let Some((sequence, _)) = self.entries.pop_front() { self.discarded_through = sequence; }
+            if let Some((sequence, _)) = self.entries.pop_front() {
+                self.discarded_through = sequence;
+            }
         }
     }
 
@@ -479,13 +497,7 @@ fn read_workspace_file_at(root: &Path, raw: &str) -> Result<WorkspaceFile, Strin
     let size = meta.len();
     let path = raw.replace('\\', "/");
     if bytes.iter().take(8192).any(|byte| *byte == 0) {
-        return Ok(WorkspaceFile {
-            path,
-            content: None,
-            size,
-            truncated: false,
-            skipped: Some("binary".into()),
-        });
+        return Ok(WorkspaceFile { path, content: None, size, truncated: false, skipped: Some("binary".into()) });
     }
     let truncated = size > bytes.len() as u64;
     // A cut can land inside a multi-byte character; drop the broken tail rather than show a replacement mark.
@@ -497,13 +509,7 @@ fn read_workspace_file_at(root: &Path, raw: &str) -> Result<WorkspaceFile, Strin
         }
         Err(err) => String::from_utf8_lossy(err.as_bytes()).into_owned(),
     };
-    Ok(WorkspaceFile {
-        path,
-        content: Some(text),
-        size,
-        truncated,
-        skipped: None,
-    })
+    Ok(WorkspaceFile { path, content: Some(text), size, truncated, skipped: None })
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -565,21 +571,13 @@ type SessionBindings = Vec<(String, String)>;
 /// threads populate immediately on launch before Node starts. Returns `None`
 /// whenever the index is missing alongside `.jsonl` logs or fails validation,
 /// letting the bridge's `SessionStore` run its backup recovery & repair notice.
-fn read_native_sessions(
-    harness_dir: &Path,
-    granted: &[(String, PathBuf)],
-) -> Option<(Vec<NativeSessionRow>, SessionBindings)> {
+fn read_native_sessions(harness_dir: &Path, granted: &[(String, PathBuf)]) -> Option<(Vec<NativeSessionRow>, SessionBindings)> {
     let index_path = harness_dir.join("index.json");
     let index_raw = match std::fs::read_to_string(&index_path) {
         Ok(raw) => raw,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            let has_logs = std::fs::read_dir(harness_dir.join("sessions"))
-                .ok()
-                .is_some_and(|entries| {
-                    entries
-                        .flatten()
-                        .any(|entry| entry.file_name().to_str().is_some_and(|name| name.ends_with(".jsonl")))
-                });
+            let has_logs =
+                std::fs::read_dir(harness_dir.join("sessions")).ok().is_some_and(|entries| entries.flatten().any(|entry| entry.file_name().to_str().is_some_and(|name| name.ends_with(".jsonl"))));
             if has_logs {
                 return None;
             }
@@ -633,11 +631,7 @@ fn read_native_sessions(
         let _created_at = obj.get("createdAt").and_then(Value::as_str)?;
         let updated_at = obj.get("updatedAt").and_then(Value::as_str)?;
         let title_val = obj.get("title")?;
-        let title = if title_val.is_null() {
-            None
-        } else {
-            Some(title_val.as_str()?.to_string())
-        };
+        let title = if title_val.is_null() { None } else { Some(title_val.as_str()?.to_string()) };
         let check_opt_bool = |key: &str| -> Option<Option<bool>> {
             match obj.get(key) {
                 None => Some(None),
@@ -665,9 +659,7 @@ fn read_native_sessions(
         let matched_grant = if let Some(grant) = direct_grant {
             Some(grant.clone())
         } else {
-            let canon = canon_cache
-                .entry(workspace_root.to_string())
-                .or_insert_with(|| PathBuf::from(workspace_root).canonicalize().ok());
+            let canon = canon_cache.entry(workspace_root.to_string()).or_insert_with(|| PathBuf::from(workspace_root).canonicalize().ok());
             canon.as_ref().and_then(|path| by_root.get(path)).cloned()
         };
         let Some(grant_id) = matched_grant else {
@@ -705,12 +697,7 @@ async fn list_sessions_native(app: AppHandle, grant_ids: Vec<String>) -> Result<
         let harness_dir = base.join("harness");
         let granted: Vec<(String, PathBuf)> = {
             let grants = state.grants.lock().map_err(|err| err.to_string())?;
-            grant_ids
-                .into_iter()
-                .take(256)
-                .filter(|id| valid_grant_id(id))
-                .filter_map(|id| grants.get(&id).cloned().map(|root| (id, root)))
-                .collect()
+            grant_ids.into_iter().take(256).filter(|id| valid_grant_id(id)).filter_map(|id| grants.get(&id).cloned().map(|root| (id, root))).collect()
         };
         if granted.is_empty() {
             return Ok(Some(Vec::new()));
@@ -766,11 +753,7 @@ fn read_rules_preview(root: &Path) -> Option<TrustRules> {
     let text = String::from_utf8_lossy(&bytes);
     let excerpt: String = text.chars().take(2000).collect();
     let truncated = text.len() > excerpt.len() || read == RULES_PREVIEW_LIMIT as usize;
-    Some(TrustRules {
-        path: "AGENTS.md".into(),
-        excerpt,
-        truncated,
-    })
+    Some(TrustRules { path: "AGENTS.md".into(), excerpt, truncated })
 }
 
 /// Project skill folders the Harness loads from a trusted workspace, in its
@@ -841,10 +824,7 @@ fn project_skills(root: &Path) -> Vec<TrustSkill> {
             if name.is_empty() || !seen.insert(name.clone()) {
                 continue;
             }
-            skills.push(TrustSkill {
-                name,
-                description: description.unwrap_or_default(),
-            });
+            skills.push(TrustSkill { name, description: description.unwrap_or_default() });
             if skills.len() >= SKILL_PREVIEW_COUNT {
                 return skills;
             }
@@ -863,10 +843,7 @@ async fn trust_preview(app: AppHandle, grant_id: String) -> Result<TrustPreview,
     blocking(move || {
         let state = app.state::<AppState>();
         let root = grant_root(&state, &grant_id)?;
-        Ok(TrustPreview {
-            skills: project_skills(&root),
-            rules: read_rules_preview(&root),
-        })
+        Ok(TrustPreview { skills: project_skills(&root), rules: read_rules_preview(&root) })
     })
     .await
 }
@@ -916,31 +893,9 @@ async fn save_output_text(app: AppHandle, window: tauri::WebviewWindow, file_nam
         if bytes.len() > OUTPUT_SAVE_LIMIT {
             return Err("That output is too large to save (over 32 MiB).".into());
         }
-        let stem: String = file_name
-            .chars()
-            .map(|ch| {
-                if ch.is_ascii_alphanumeric() || ch == '.' || ch == '-' || ch == '_' {
-                    ch
-                } else {
-                    '-'
-                }
-            })
-            .collect::<String>()
-            .trim_matches('-')
-            .chars()
-            .take(80)
-            .collect();
-        let selected = app
-            .dialog()
-            .file()
-            .set_parent(&window)
-            .set_title("Save file")
-            .set_file_name(if stem.is_empty() {
-                "tool-output.txt".to_string()
-            } else {
-                stem
-            })
-            .blocking_save_file();
+        let stem: String =
+            file_name.chars().map(|ch| if ch.is_ascii_alphanumeric() || ch == '.' || ch == '-' || ch == '_' { ch } else { '-' }).collect::<String>().trim_matches('-').chars().take(80).collect();
+        let selected = app.dialog().file().set_parent(&window).set_title("Save file").set_file_name(if stem.is_empty() { "tool-output.txt".to_string() } else { stem }).blocking_save_file();
         let Some(path) = selected.and_then(|value| value.into_path().ok()) else {
             return Ok(None);
         };
@@ -998,86 +953,30 @@ fn inspect_dropped_files(paths: Vec<String>) -> Result<Vec<DroppedFile>, String>
         let name = path.file_name().and_then(|name| name.to_str()).unwrap_or(&raw).to_string();
         let meta = std::fs::metadata(&path);
         let Ok(meta) = meta else {
-            out.push(DroppedFile {
-                path: raw,
-                name,
-                is_dir: false,
-                size: 0,
-                media_type: None,
-                base64_data: None,
-                error: Some("File no longer exists.".into()),
-            });
+            out.push(DroppedFile { path: raw, name, is_dir: false, size: 0, media_type: None, base64_data: None, error: Some("File no longer exists.".into()) });
             continue;
         };
         if meta.is_dir() {
-            out.push(DroppedFile {
-                path: raw,
-                name,
-                is_dir: true,
-                size: 0,
-                media_type: None,
-                base64_data: None,
-                error: None,
-            });
+            out.push(DroppedFile { path: raw, name, is_dir: true, size: 0, media_type: None, base64_data: None, error: None });
             continue;
         }
         let size = meta.len();
         let media_type = drop_media_type(&path).map(str::to_string);
         if media_type.is_none() {
-            out.push(DroppedFile {
-                path: raw,
-                name,
-                is_dir: false,
-                size,
-                media_type: None,
-                base64_data: None,
-                error: None,
-            });
+            out.push(DroppedFile { path: raw, name, is_dir: false, size, media_type: None, base64_data: None, error: None });
             continue;
         }
         if size == 0 {
-            out.push(DroppedFile {
-                path: raw,
-                name,
-                is_dir: false,
-                size,
-                media_type,
-                base64_data: None,
-                error: Some("Image is empty; attached as a file reference instead.".into()),
-            });
+            out.push(DroppedFile { path: raw, name, is_dir: false, size, media_type, base64_data: None, error: Some("Image is empty; attached as a file reference instead.".into()) });
             continue;
         }
         if size > DROP_IMAGE_LIMIT {
-            out.push(DroppedFile {
-                path: raw,
-                name,
-                is_dir: false,
-                size,
-                media_type,
-                base64_data: None,
-                error: Some("Image is larger than 10 MB; attached as a file reference instead.".into()),
-            });
+            out.push(DroppedFile { path: raw, name, is_dir: false, size, media_type, base64_data: None, error: Some("Image is larger than 10 MB; attached as a file reference instead.".into()) });
             continue;
         }
         match std::fs::read(&path) {
-            Ok(bytes) => out.push(DroppedFile {
-                path: raw,
-                name,
-                is_dir: false,
-                size,
-                media_type,
-                base64_data: Some(engine.encode(bytes)),
-                error: None,
-            }),
-            Err(err) => out.push(DroppedFile {
-                path: raw,
-                name,
-                is_dir: false,
-                size,
-                media_type,
-                base64_data: None,
-                error: Some(format!("Could not read file: {err}")),
-            }),
+            Ok(bytes) => out.push(DroppedFile { path: raw, name, is_dir: false, size, media_type, base64_data: Some(engine.encode(bytes)), error: None }),
+            Err(err) => out.push(DroppedFile { path: raw, name, is_dir: false, size, media_type, base64_data: None, error: Some(format!("Could not read file: {err}")) }),
         }
     }
     Ok(out)
@@ -1125,16 +1024,29 @@ fn editor_program(editor: Option<&str>) -> Result<Option<&'static str>, String> 
 /// code. Only a system-default open is refused: a chosen editor reads the same
 /// file as a document, which is safe.
 const EXECUTABLE_EXTENSIONS: &[&str] = &[
-    "app", "command", "tool", "terminal", "scpt", "scptd", "applescript", "workflow", "action", "fileloc", "webloc", "inetloc", "jar", "pkg", "mpkg", "prefpane",
-    "mobileconfig", "shortcut", "saver",
+    "app",
+    "command",
+    "tool",
+    "terminal",
+    "scpt",
+    "scptd",
+    "applescript",
+    "workflow",
+    "action",
+    "fileloc",
+    "webloc",
+    "inetloc",
+    "jar",
+    "pkg",
+    "mpkg",
+    "prefpane",
+    "mobileconfig",
+    "shortcut",
+    "saver",
 ];
 
 fn default_open_would_execute(path: &Path) -> bool {
-    if path
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| EXECUTABLE_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))
-    {
+    if path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| EXECUTABLE_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str())) {
         return true;
     }
     // The extension list misses executable files with no extension: `open`
@@ -1144,9 +1056,7 @@ fn default_open_would_execute(path: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        if std::fs::metadata(path)
-            .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
-        {
+        if std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0) {
             return true;
         }
     }
@@ -1196,9 +1106,12 @@ fn open_path(app: AppHandle, state: State<AppState>, path: String, grant_id: Str
         if name == "IntelliJ IDEA" {
             cmd.arg("--line").arg(line_no.to_string());
         }
-        return cmd.spawn().map(|mut child| {
-            let _ = child.wait();
-        }).map_err(|err| format!("Could not open the file in {name}. Check that it is installed, or choose another editor in Settings. ({err})"));
+        return cmd
+            .spawn()
+            .map(|mut child| {
+                let _ = child.wait();
+            })
+            .map_err(|err| format!("Could not open the file in {name}. Check that it is installed, or choose another editor in Settings. ({err})"));
     }
     // Open exactly what was authorized, closing any swap window on the original string.
     app.opener().open_path(canon.to_string_lossy(), program).map_err(|err| match program {
@@ -1347,7 +1260,8 @@ async fn terminal_write(app: AppHandle, id: String, data: String) -> Result<(), 
     blocking(move || {
         let mut writer = writer.lock().map_err(|_| "Terminal writer lock failed")?;
         writer.write_all(data.as_bytes()).and_then(|_| writer.flush()).map_err(|err| format!("Could not write to the terminal: {err}"))
-    }).await
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1463,8 +1377,21 @@ fn build_app_menu<R: Runtime>(app: &AppHandle<R>, rebound: &HashMap<String, Stri
     use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
     // A shortcut the user rebound replaces the item's default accelerator.
     let item = |id: &str, text: &str, accelerator: &str| MenuItemBuilder::with_id(id, text).accelerator(rebound.get(id).map(String::as_str).unwrap_or(accelerator)).build(app);
-    let file = SubmenuBuilder::new(app, "File").item(&item("new-thread", "New Thread", "CmdOrCtrl+N")?).item(&item("open-workspace", "Open Workspace…", "CmdOrCtrl+P")?).separator().item(&PredefinedMenuItem::close_window(app, None)?).build()?;
-    let edit = SubmenuBuilder::new(app, "Edit").item(&PredefinedMenuItem::undo(app, None)?).item(&PredefinedMenuItem::redo(app, None)?).separator().item(&PredefinedMenuItem::cut(app, None)?).item(&PredefinedMenuItem::copy(app, None)?).item(&PredefinedMenuItem::paste(app, None)?).item(&PredefinedMenuItem::select_all(app, None)?).build()?;
+    let file = SubmenuBuilder::new(app, "File")
+        .item(&item("new-thread", "New Thread", "CmdOrCtrl+N")?)
+        .item(&item("open-workspace", "Open Workspace…", "CmdOrCtrl+P")?)
+        .separator()
+        .item(&PredefinedMenuItem::close_window(app, None)?)
+        .build()?;
+    let edit = SubmenuBuilder::new(app, "Edit")
+        .item(&PredefinedMenuItem::undo(app, None)?)
+        .item(&PredefinedMenuItem::redo(app, None)?)
+        .separator()
+        .item(&PredefinedMenuItem::cut(app, None)?)
+        .item(&PredefinedMenuItem::copy(app, None)?)
+        .item(&PredefinedMenuItem::paste(app, None)?)
+        .item(&PredefinedMenuItem::select_all(app, None)?)
+        .build()?;
     let view = SubmenuBuilder::new(app, "View")
         .item(&item("toggle-sidebar", "Toggle Sidebar", "CmdOrCtrl+B")?)
         .item(&item("toggle-changes", "Toggle Changes", "CmdOrCtrl+I")?)
@@ -1482,7 +1409,12 @@ fn build_app_menu<R: Runtime>(app: &AppHandle<R>, rebound: &HashMap<String, Stri
         .item(&item("zoom-out", "Zoom Out", "CmdOrCtrl+-")?)
         .item(&item("zoom-reset", "Actual Size", "CmdOrCtrl+0")?)
         .build()?;
-    let window = SubmenuBuilder::new(app, "Window").item(&PredefinedMenuItem::minimize(app, None)?).item(&PredefinedMenuItem::maximize(app, None)?).separator().item(&PredefinedMenuItem::fullscreen(app, None)?).build()?;
+    let window = SubmenuBuilder::new(app, "Window")
+        .item(&PredefinedMenuItem::minimize(app, None)?)
+        .item(&PredefinedMenuItem::maximize(app, None)?)
+        .separator()
+        .item(&PredefinedMenuItem::fullscreen(app, None)?)
+        .build()?;
     #[allow(unused_mut)]
     let mut menu = MenuBuilder::new(app);
     #[cfg(target_os = "macos")]
@@ -1505,7 +1437,22 @@ fn build_app_menu<R: Runtime>(app: &AppHandle<R>, rebound: &HashMap<String, Stri
 }
 
 /// Renderer-facing ids emitted as `app-menu`; anything else keeps its native behavior.
-const APP_MENU_IDS: &[&str] = &["settings", "new-thread", "open-workspace", "toggle-sidebar", "toggle-changes", "command-palette", "search-threads", "find-in-thread", "next-thread", "previous-thread", "shortcuts", "zoom-in", "zoom-out", "zoom-reset"];
+const APP_MENU_IDS: &[&str] = &[
+    "settings",
+    "new-thread",
+    "open-workspace",
+    "toggle-sidebar",
+    "toggle-changes",
+    "command-palette",
+    "search-threads",
+    "find-in-thread",
+    "next-thread",
+    "previous-thread",
+    "shortcuts",
+    "zoom-in",
+    "zoom-out",
+    "zoom-reset",
+];
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -1679,11 +1626,7 @@ pub fn run() {
                     app_icon::update(window.app_handle(), *theme);
                 }
             }
-            if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop {
-                paths,
-                ..
-            }) = event
-            {
+            if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
                 if let Ok(mut grants) = window.state::<AppState>().dropped_paths.lock() {
                     grants.clear();
                     grants.extend(paths.iter().filter_map(|path| path.canonicalize().ok()));

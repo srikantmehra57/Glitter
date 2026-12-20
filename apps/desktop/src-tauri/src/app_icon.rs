@@ -8,11 +8,7 @@ const DARK: &[u8] = include_bytes!("../icons/glitter-dark.png");
 
 /// The Dock follows macOS appearance independently of the webview's UI theme.
 pub fn update<R: Runtime>(app: &AppHandle<R>, theme: Theme) {
-    let bytes = if theme == Theme::Dark {
-        DARK
-    } else {
-        LIGHT
-    };
+    let bytes = if theme == Theme::Dark { DARK } else { LIGHT };
     if let Err(error) = app.run_on_main_thread(move || {
         let Some(main) = MainThreadMarker::new() else {
             return;

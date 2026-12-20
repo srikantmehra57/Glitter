@@ -42,17 +42,7 @@ pub(crate) fn append_audit_line(path: &Path, line: &str) -> Result<(), String> {
     let line: String = line.chars().take(8_192).collect();
     // Control characters (tabs included) become spaces, as in append_log_line:
     // the audit log is TSV, and a renderer-chosen id must not forge columns.
-    let safe = redact_log_detail(&line)
-        .replace(['\n', '\r', '\t'], " ")
-        .chars()
-        .map(|ch| {
-            if ch.is_control() {
-                ' '
-            } else {
-                ch
-            }
-        })
-        .collect::<String>();
+    let safe = redact_log_detail(&line).replace(['\n', '\r', '\t'], " ").chars().map(|ch| if ch.is_control() { ' ' } else { ch }).collect::<String>();
     let timestamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|elapsed| elapsed.as_secs().to_string()).unwrap_or_else(|_| "0".into());
     let full_line = format!("{timestamp}\t{safe}\n");
     let _guard = log_write_guard();
@@ -90,7 +80,32 @@ pub(crate) fn redact_stderr_line(line: &str, private_key: &mut bool) -> Option<S
 
 pub(crate) fn redact_log_detail(detail: &str) -> String {
     let lowered = detail.to_ascii_lowercase();
-    if ["meta_api_key", "api_key", "apikey", "authorization", "password", "token", "bearer ", "basic ", "private key", "private_key", "privatekey", "secret", "cookie", "passwd", "sk-", "ghp_", "github_pat_", "?code=", "&code=", "?sig=", "&sig=", "signature="].iter().any(|marker| lowered.contains(marker))
+    if [
+        "meta_api_key",
+        "api_key",
+        "apikey",
+        "authorization",
+        "password",
+        "token",
+        "bearer ",
+        "basic ",
+        "private key",
+        "private_key",
+        "privatekey",
+        "secret",
+        "cookie",
+        "passwd",
+        "sk-",
+        "ghp_",
+        "github_pat_",
+        "?code=",
+        "&code=",
+        "?sig=",
+        "&sig=",
+        "signature=",
+    ]
+    .iter()
+    .any(|marker| lowered.contains(marker))
         || lowered.split_once("://").map(|(_, rest)| rest.split('/').next().unwrap_or("").contains('@')).unwrap_or(false)
         || unlabelled_secret(detail)
     {
@@ -193,7 +208,12 @@ pub(crate) fn unlabelled_secret(detail: &str) -> bool {
                     return true;
                 }
                 // Slack: `xox` + one of b/a/p/r/s + `-` + 10+.
-                if piece.starts_with("xox") && piece.len() > 14 && matches!(piece.as_bytes().get(3), Some(b'b' | b'a' | b'p' | b'r' | b's')) && piece.as_bytes().get(4) == Some(&b'-') && counted_token(piece, &piece[..5], &slack, 10, usize::MAX) {
+                if piece.starts_with("xox")
+                    && piece.len() > 14
+                    && matches!(piece.as_bytes().get(3), Some(b'b' | b'a' | b'p' | b'r' | b's'))
+                    && piece.as_bytes().get(4) == Some(&b'-')
+                    && counted_token(piece, &piece[..5], &slack, 10, usize::MAX)
+                {
                     return true;
                 }
                 // High-entropy runs the formats above miss: 45+ token chars
@@ -265,17 +285,7 @@ pub(crate) fn append_log_line(path: &Path, level: &str, event: &str, detail: &st
     let event: String = redact_log_detail(event).chars().filter(|ch| !ch.is_control()).take(160).collect();
     // Control characters become spaces so a renderer-supplied detail cannot
     // forge extra TSV columns in the log (8 KiB cap).
-    let detail: String = redact_log_detail(detail)
-        .chars()
-        .map(|ch| {
-            if ch.is_control() {
-                ' '
-            } else {
-                ch
-            }
-        })
-        .take(8192)
-        .collect();
+    let detail: String = redact_log_detail(detail).chars().map(|ch| if ch.is_control() { ' ' } else { ch }).take(8192).collect();
     let timestamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|value| value.as_millis()).unwrap_or_default();
     let full_line = format!("{timestamp}\t{level}\t{event}\t{detail}\n");
     // No logging or app callbacks run under this lock; filesystem operations
@@ -292,11 +302,7 @@ pub(crate) fn native_log(level: &str, event: &str, detail: &str) {
         _ => "info",
     };
     let event: String = redact_log_detail(event).chars().filter(|ch| !ch.is_control()).take(160).collect();
-    let detail: String = redact_log_detail(detail)
-        .chars()
-        .map(|ch| if ch.is_control() { ' ' } else { ch })
-        .take(8192)
-        .collect();
+    let detail: String = redact_log_detail(detail).chars().map(|ch| if ch.is_control() { ' ' } else { ch }).take(8192).collect();
     eprintln!("[glitter] {level} {event}: {detail}");
     if let Some(path) = APP_LOG_PATH.get() {
         let _ = append_log_line(path, level, &event, &detail);
@@ -362,11 +368,7 @@ pub fn open_config_file(app: AppHandle) -> Result<(), String> {
 pub async fn diagnostics_snapshot(app: AppHandle) -> Result<DiagnosticsSnapshot, String> {
     blocking(move || {
         let path = app_log_path(&app)?;
-        Ok(DiagnosticsSnapshot {
-            os: std::env::consts::OS,
-            arch: std::env::consts::ARCH,
-            log_tail: log_tail(&path, 200, 64 * 1024)?,
-        })
+        Ok(DiagnosticsSnapshot { os: std::env::consts::OS, arch: std::env::consts::ARCH, log_tail: log_tail(&path, 200, 64 * 1024)? })
     })
     .await
 }

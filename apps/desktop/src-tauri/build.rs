@@ -8,10 +8,8 @@ fn main() {
     // consult the digest, and release packaging always builds the bridge via
     // `beforeBuildCommand` first.
     // Cargo can reuse a compiled build script from another checkout.
-    let manifest_dir =
-        std::env::var_os("CARGO_MANIFEST_DIR").expect("Cargo sets CARGO_MANIFEST_DIR");
-    let script =
-        PathBuf::from(manifest_dir).join("../../../packages/glitter-harness/dist/index.js");
+    let manifest_dir = std::env::var_os("CARGO_MANIFEST_DIR").expect("Cargo sets CARGO_MANIFEST_DIR");
+    let script = PathBuf::from(manifest_dir).join("../../../packages/glitter-harness/dist/index.js");
     println!("cargo:rerun-if-changed={}", script.display());
     let chromium_revision = script.with_file_name("chromium-revision");
     println!("cargo:rerun-if-changed={}", chromium_revision.display());
@@ -23,10 +21,7 @@ fn main() {
     match std::fs::read(&script) {
         Ok(bytes) => {
             // Hex by hand: sha2 0.11's digest type has no `LowerHex`.
-            let digest: String = sha2::Sha256::digest(&bytes)
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect();
+            let digest: String = sha2::Sha256::digest(&bytes).iter().map(|byte| format!("{byte:02x}")).collect();
             println!("cargo:rustc-env=BRIDGE_SCRIPT_SHA256={digest}");
         }
         Err(err) if std::env::var("PROFILE").as_deref() == Ok("release") => {
@@ -40,10 +35,7 @@ fn main() {
     println!("cargo:rerun-if-changed={}", browser.display());
     match std::fs::read(&browser) {
         Ok(bytes) => {
-            let digest: String = sha2::Sha256::digest(&bytes)
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect();
+            let digest: String = sha2::Sha256::digest(&bytes).iter().map(|byte| format!("{byte:02x}")).collect();
             println!("cargo:rustc-env=BRIDGE_BROWSER_SHA256={digest}");
         }
         Err(err) if std::env::var("PROFILE").as_deref() == Ok("release") => {

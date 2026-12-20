@@ -61,16 +61,13 @@ pub fn create(repo: &Path, store: &Path, base: Option<&str>) -> Result<Created, 
                 return Err("Choose a valid base branch or commit (at most 256 characters).".into());
             }
             let commit = format!("{base}^{{commit}}");
-            let oid = run_git_read(repo, &["rev-parse", "--verify", "--end-of-options", &commit]).map_err(|_| "The base branch or commit was not found. Check its name and try again.")?.trim().to_string();
+            let oid =
+                run_git_read(repo, &["rev-parse", "--verify", "--end-of-options", &commit]).map_err(|_| "The base branch or commit was not found. Check its name and try again.")?.trim().to_string();
             (oid, base.to_string())
         }
         None => {
             let branch = run_git_read(repo, &["symbolic-ref", "--short", "-q", "HEAD"]).map(|out| out.trim().to_string()).unwrap_or_default();
-            let label = if branch.is_empty() {
-                head.chars().take(8).collect()
-            } else {
-                branch
-            };
+            let label = if branch.is_empty() { head.chars().take(8).collect() } else { branch };
             (head, label)
         }
     };
@@ -82,11 +79,7 @@ pub fn create(repo: &Path, store: &Path, base: Option<&str>) -> Result<Created, 
     let target = dir.to_string_lossy().into_owned();
     run_git(repo, &["worktree", "add", "--quiet", "-b", &branch, "--", &target, &start]).map_err(|err| format!("Could not create the worktree: {err}"))?;
     let path = dir.canonicalize().map_err(|err| format!("The new worktree cannot be opened: {err}"))?;
-    Ok(Created {
-        path,
-        branch,
-        base: label,
-    })
+    Ok(Created { path, branch, base: label })
 }
 
 /// Largest patch a handoff or cherry-pick will carry. Past this the user is better served by merging the branch.
@@ -111,20 +104,7 @@ fn build_worktree_patch(dir: &Path, from_commit: &str, scoped_path: Option<&str>
         with_index(&["add", "-A", "--", "."])?;
         let tree = String::from_utf8_lossy(&with_index(&["write-tree"])?).trim().to_string();
         // Raw bytes, not text: a file in another encoding must survive the trip.
-        let mut diff_args = vec![
-            "diff",
-            "--binary",
-            "--no-color",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--full-index",
-            "-U3",
-            "--src-prefix=a/",
-            "--dst-prefix=b/",
-            "--relative",
-            from_commit,
-            &tree,
-        ];
+        let mut diff_args = vec!["diff", "--binary", "--no-color", "--no-ext-diff", "--no-textconv", "--full-index", "-U3", "--src-prefix=a/", "--dst-prefix=b/", "--relative", from_commit, &tree];
         if let Some(scoped) = scoped_path {
             diff_args.extend(["--", scoped]);
         }
@@ -220,12 +200,7 @@ pub fn remove(repo: Option<&Path>, dir: &Path, force: bool) -> Result<Removed, S
 /// Remove a worktree, optionally force-deleting an app-created `glitter/` or
 /// `muse/` branch even when it holds unmerged commits (used when discarding a
 /// losing Worktree Arena candidate). Non-app branches are never deleted.
-pub fn remove_with_options(
-    repo: Option<&Path>,
-    dir: &Path,
-    force: bool,
-    force_delete_branch: bool,
-) -> Result<Removed, String> {
+pub fn remove_with_options(repo: Option<&Path>, dir: &Path, force: bool, force_delete_branch: bool) -> Result<Removed, String> {
     let branch = repo.and_then(|repo| registered_branch(repo, dir));
     if let Some(repo) = repo {
         if dir.exists() {
@@ -268,10 +243,7 @@ pub fn remove_with_options(
             branch_kept = !deleted;
         }
     }
-    Ok(Removed {
-        branch,
-        branch_kept,
-    })
+    Ok(Removed { branch, branch_kept })
 }
 
 #[cfg(test)]

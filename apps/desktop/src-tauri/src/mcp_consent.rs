@@ -28,13 +28,17 @@ pub struct WorkspaceSecurity {
 
 impl WorkspaceSecurity {
     pub fn load(path: &Path) -> Self {
-        let records = fs::read_to_string(path).ok()
+        let records = fs::read_to_string(path)
+            .ok()
             .and_then(|raw| serde_json::from_str::<HashMap<String, Permission>>(&raw).ok())
-            .unwrap_or_default().into_iter().filter_map(|(root, permission)| {
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(root, permission)| {
                 let root = PathBuf::from(root).canonicalize().ok()?;
                 let valid = permission.configuration.as_ref().is_none_or(|digest| digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()));
                 valid.then_some((root.to_string_lossy().into_owned(), permission))
-            }).collect();
+            })
+            .collect();
         Self { records: Mutex::new(records), path: Mutex::new(path.to_path_buf()) }
     }
 
@@ -151,7 +155,12 @@ pub fn review_mcp(state: tauri::State<'_, AppState>, grant_id: String) -> Result
     let home = read_config(&home)?;
     let fingerprint = fingerprint(&root, &workspace, &home);
     let permission = state.workspace_security.records.lock().map_err(|err| err.to_string())?.get(&root.to_string_lossy().into_owned()).cloned().unwrap_or_default();
-    Ok(McpReview { trusted: permission.trusted && permission.configuration.is_some(), current: permission.configuration.as_deref() == Some(fingerprint.as_str()), has_workspace_config: !workspace.is_empty(), configuration_digest: fingerprint })
+    Ok(McpReview {
+        trusted: permission.trusted && permission.configuration.is_some(),
+        current: permission.configuration.as_deref() == Some(fingerprint.as_str()),
+        has_workspace_config: !workspace.is_empty(),
+        configuration_digest: fingerprint,
+    })
 }
 
 #[tauri::command]
@@ -215,11 +224,14 @@ pub fn inject(state: &AppState, grant_id: &str, origin: Option<&Path>, params: &
     let trusted = trusted_at(&root) || origin.and_then(|origin| origin.canonicalize().ok()).is_some_and(|origin| trusted_at(&origin));
     drop(records);
     let object = params.as_object_mut().ok_or("Bridge parameters must be an object")?;
-    object.insert("harnessMcpTrust".into(), serde_json::json!({
-        "workspaceTrusted": trusted,
-        "configurationDigest": approved,
-        "homeConfigurationDigest": home_digest(&home),
-    }));
+    object.insert(
+        "harnessMcpTrust".into(),
+        serde_json::json!({
+            "workspaceTrusted": trusted,
+            "configurationDigest": approved,
+            "homeConfigurationDigest": home_digest(&home),
+        }),
+    );
     Ok(())
 }
 

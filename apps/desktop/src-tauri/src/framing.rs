@@ -91,9 +91,14 @@ mod tests {
 
     #[test]
     fn interrupted_reads_are_retried() {
-        struct InterruptOnce { pending: bool, data: &'static [u8] }
+        struct InterruptOnce {
+            pending: bool,
+            data: &'static [u8],
+        }
         impl io::Read for InterruptOnce {
-            fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> { Ok(0) }
+            fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+                Ok(0)
+            }
         }
         impl io::BufRead for InterruptOnce {
             fn fill_buf(&mut self) -> io::Result<&[u8]> {
@@ -103,7 +108,9 @@ mod tests {
                 }
                 Ok(self.data)
             }
-            fn consume(&mut self, amount: usize) { self.data = &self.data[amount..]; }
+            fn consume(&mut self, amount: usize) {
+                self.data = &self.data[amount..];
+            }
         }
         let mut reader = InterruptOnce { pending: true, data: b"line\n" };
         // The interruption consumed nothing: the same read then completes.

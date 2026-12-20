@@ -34,28 +34,38 @@ fn managed_browser_cache_prefers_newer_revisions_and_full_chromium() {
 fn snapshot_scan_releases_git_lock_and_detects_overlapping_mutations() {
     let root = std::env::temp_dir().join(format!("snapshot-window-{}", uuid::Uuid::new_v4()));
     let other = std::env::temp_dir().join(format!("snapshot-other-{}", uuid::Uuid::new_v4()));
-    let clean = snapshot_window(&root, || {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let nested = root.join("nested");
-        std::thread::spawn(move || {
-            let _write = git_write_lock();
-            record_workspace_mutation(&nested);
-            tx.send(()).unwrap();
-        });
-        rx.recv_timeout(Duration::from_secs(3)).expect("scan held the Git write lock");
-    }, |(), clean| clean);
+    let clean = snapshot_window(
+        &root,
+        || {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let nested = root.join("nested");
+            std::thread::spawn(move || {
+                let _write = git_write_lock();
+                record_workspace_mutation(&nested);
+                tx.send(()).unwrap();
+            });
+            rx.recv_timeout(Duration::from_secs(3)).expect("scan held the Git write lock");
+        },
+        |(), clean| clean,
+    );
     assert!(!clean, "an overlapping mutation must invalidate the scan");
-    let clean = snapshot_window(&root, || {
-        let _write = git_write_lock();
-        record_workspace_mutation(&other);
-    }, |(), clean| clean);
+    let clean = snapshot_window(
+        &root,
+        || {
+            let _write = git_write_lock();
+            record_workspace_mutation(&other);
+        },
+        |(), clean| clean,
+    );
     assert!(clean, "an unrelated workspace must not invalidate the scan");
 }
 
 #[test]
 fn snapshot_mutation_journal_fails_closed_when_history_is_evicted() {
     let mut journal = WorkspaceMutations::default();
-    for index in 0..4097 { journal.record(&PathBuf::from(format!("/other/{index}"))); }
+    for index in 0..4097 {
+        journal.record(&PathBuf::from(format!("/other/{index}")));
+    }
     assert!(journal.changed_since(Path::new("/workspace"), 0));
     assert!(!journal.changed_since(Path::new("/workspace"), journal.sequence));
 }
@@ -76,13 +86,17 @@ fn a_native_mutation_during_completion_cannot_publish_a_restorable_snapshot() {
         snapshots.prepare_mutation("grant", &root, "s", "t");
     }
     std::fs::write(root.join("a"), b"agent").unwrap();
-    let info = snapshot_window(&root, || {
-        let info = store.lock().unwrap().event_deferred("turnCompleted", &json!({"sessionId":"s", "turnId":"t"}), Some(("grant", &root))).pop().unwrap();
-        let _write = git_write_lock();
-        record_workspace_mutation(&root);
-        std::fs::write(root.join("a"), b"native change").unwrap();
-        info
-    }, |info, clean| store.lock().unwrap().finish_validation(&info, clean));
+    let info = snapshot_window(
+        &root,
+        || {
+            let info = store.lock().unwrap().event_deferred("turnCompleted", &json!({"sessionId":"s", "turnId":"t"}), Some(("grant", &root))).pop().unwrap();
+            let _write = git_write_lock();
+            record_workspace_mutation(&root);
+            std::fs::write(root.join("a"), b"native change").unwrap();
+            info
+        },
+        |info, clean| store.lock().unwrap().finish_validation(&info, clean),
+    );
     assert_eq!(info.state, "unavailable");
     assert!(store.lock().unwrap().restore("grant", &root, "s", &info.snapshot_id, false).is_err());
     assert_eq!(std::fs::read(root.join("a")).unwrap(), b"native change");
@@ -219,18 +233,8 @@ fn overlapping_store_writes_stay_whole_and_leave_no_temp_files() {
         handle.join().expect("writer");
     }
     let saved: Value = serde_json::from_slice(&std::fs::read(&target).expect("read")).expect("final document must parse");
-    assert_eq!(
-        saved["pad"].as_str().unwrap_or_default().len(),
-        saved["writer"].as_u64().unwrap_or(u64::MAX) as usize,
-        "a document whose pad does not match its writer means two saves interleaved"
-    );
-    assert!(
-        std::fs::read_dir(&dir)
-            .expect("dir")
-            .flatten()
-            .all(|entry| !entry.file_name().to_str().is_some_and(is_store_temp_name)),
-        "a completed save must sweep every interrupted temp"
-    );
+    assert_eq!(saved["pad"].as_str().unwrap_or_default().len(), saved["writer"].as_u64().unwrap_or(u64::MAX) as usize, "a document whose pad does not match its writer means two saves interleaved");
+    assert!(std::fs::read_dir(&dir).expect("dir").flatten().all(|entry| !entry.file_name().to_str().is_some_and(is_store_temp_name)), "a completed save must sweep every interrupted temp");
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -376,12 +380,7 @@ fn commit_all(dir: &Path, message: &str) {
 }
 
 fn review_request(scope: ReviewScope, base: Option<&str>) -> GitReviewRequest {
-    GitReviewRequest {
-        scope,
-        base: base.map(String::from),
-        session_id: None,
-        snapshot_id: None,
-    }
+    GitReviewRequest { scope, base: base.map(String::from), session_id: None, snapshot_id: None }
 }
 
 #[test]
@@ -770,7 +769,8 @@ fn menu_accelerators_follow_a_closed_grammar() {
     for ok in ["CmdOrCtrl+K", "CmdOrCtrl+Shift+F", "CmdOrCtrl+Shift+Alt+]", "CmdOrCtrl+Alt+A", "CmdOrCtrl+=", "CmdOrCtrl+0", "CmdOrCtrl+F12", "CmdOrCtrl+/", "CmdOrCtrl+Shift+\\"] {
         assert!(valid_accelerator(ok), "{ok}");
     }
-    for bad in ["K", "Cmd+K", "CmdOrCtrl+", "CmdOrCtrl+k", "CmdOrCtrl+Alt+Shift+K", "CmdOrCtrl+F13", "CmdOrCtrl+F0", "CmdOrCtrl+Space", "CmdOrCtrl+KK", "CmdOrCtrl+Shift+Shift+K", "CmdOrCtrl+K;rm", ""] {
+    for bad in ["K", "Cmd+K", "CmdOrCtrl+", "CmdOrCtrl+k", "CmdOrCtrl+Alt+Shift+K", "CmdOrCtrl+F13", "CmdOrCtrl+F0", "CmdOrCtrl+Space", "CmdOrCtrl+KK", "CmdOrCtrl+Shift+Shift+K", "CmdOrCtrl+K;rm", ""]
+    {
         assert!(!valid_accelerator(bad), "{bad}");
     }
 }
@@ -848,7 +848,15 @@ fn persisted_log_details_fail_closed_on_secret_markers() {
 
 #[test]
 fn native_diagnostics_suppress_credentials_and_multiline_keys() {
-    for text in ["Authorization: Bearer CANARY-BEARER", "Basic CANARY-BASIC", "https://user:CANARY-URL@example.invalid/path", "client_secret=CANARY-SECRET", "cookie=CANARY-COOKIE", "sk-CANARY-PROVIDER", "https://auth.invalid/?code=CANARY-CODE"] {
+    for text in [
+        "Authorization: Bearer CANARY-BEARER",
+        "Basic CANARY-BASIC",
+        "https://user:CANARY-URL@example.invalid/path",
+        "client_secret=CANARY-SECRET",
+        "cookie=CANARY-COOKIE",
+        "sk-CANARY-PROVIDER",
+        "https://auth.invalid/?code=CANARY-CODE",
+    ] {
         assert!(!redact_log_detail(text).contains("CANARY"));
     }
     let mut private_key = false;
@@ -1199,17 +1207,7 @@ fn the_session_binding_table_is_capped() {
 fn the_security_audit_log_refuses_forged_columns() {
     // The log is TSV. A renderer-chosen id carrying a tab must not be able
     // to append columns to an approval decision.
-    let safe = redact_log_detail("approval a-1\tchoice\tfake")
-        .replace(['\n', '\r', '\t'], " ")
-        .chars()
-        .map(|ch| {
-            if ch.is_control() {
-                ' '
-            } else {
-                ch
-            }
-        })
-        .collect::<String>();
+    let safe = redact_log_detail("approval a-1\tchoice\tfake").replace(['\n', '\r', '\t'], " ").chars().map(|ch| if ch.is_control() { ' ' } else { ch }).collect::<String>();
     assert!(!safe.contains('\t'), "tabs must not survive into the audit log");
     assert!(!safe.contains('\n'));
     assert!(safe.starts_with("approval a-1 choice fake"));
@@ -1573,22 +1571,12 @@ fn native_shell_e2e_grant_session_approval_relaunch() {
     assert_eq!(saved.len(), 1);
     assert_eq!(saved[0].state, "ready");
     assert_eq!(saved[0].files, ["checkpoint.txt"]);
-    let last_request = || GitReviewRequest {
-        scope: ReviewScope::LastTurn,
-        base: None,
-        session_id: Some("s-1".into()),
-        snapshot_id: Some(saved[0].snapshot_id.clone()),
-    };
+    let last_request = || GitReviewRequest { scope: ReviewScope::LastTurn, base: None, session_id: Some("s-1".into()), snapshot_id: Some(saved[0].snapshot_id.clone()) };
     let reviewed = tauri::async_runtime::block_on(git_review(handle.clone(), grant.grant_id.clone(), last_request())).unwrap();
     assert!(reviewed.diff.contains("-user edit\n+agent edit"));
     assert_eq!(reviewed.files[0].path, "checkpoint.txt");
     assert!(tauri::async_runtime::block_on(git_review(handle.clone(), "ungranted".into(), review_request(ReviewScope::Staged, None))).is_err());
-    let wrong_thread = GitReviewRequest {
-        scope: ReviewScope::LastTurn,
-        base: None,
-        session_id: Some("s-nope".into()),
-        snapshot_id: Some(saved[0].snapshot_id.clone()),
-    };
+    let wrong_thread = GitReviewRequest { scope: ReviewScope::LastTurn, base: None, session_id: Some("s-nope".into()), snapshot_id: Some(saved[0].snapshot_id.clone()) };
     assert!(tauri::async_runtime::block_on(git_review(handle.clone(), grant.grant_id.clone(), wrong_thread)).is_err());
     let restored = tauri::async_runtime::block_on(turn_snapshot_restore(handle.clone(), grant.grant_id.clone(), "s-1".into(), saved[0].snapshot_id.clone(), false)).unwrap();
     assert!(restored.conflicts.is_empty());
@@ -1636,7 +1624,9 @@ fn native_shell_captures_and_rewinds_an_approved_delegated_step() {
 
     struct Scratch(PathBuf);
     impl Drop for Scratch {
-        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
     struct StopBridge<'a>(&'a AppState);
     impl Drop for StopBridge<'_> {
@@ -1683,21 +1673,35 @@ fn native_shell_captures_and_rewinds_an_approved_delegated_step() {
     // Only the provider is scripted. The bridge's private checkpoint event
     // goes through the production native reader and receives the real ack.
     let child = Command::new(node)
-        .arg(repo.join("tests/fixtures/delegated-approval-native-bridge.mjs")).arg(script)
-        .current_dir(&workspace).env_clear().env("PATH", "/usr/bin:/bin")
-        .env("HOME", &home).env("GLITTER_HARNESS_DIR", home.join("harness"))
+        .arg(repo.join("tests/fixtures/delegated-approval-native-bridge.mjs"))
+        .arg(script)
+        .current_dir(&workspace)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", &home)
+        .env("GLITTER_HARNESS_DIR", home.join("harness"))
         .env("GLITTER_SNAPSHOT_BARRIER", "1")
-        .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped())
-        .spawn().unwrap();
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
     *state.bridge.lock().unwrap() = Some(spawn_bridge_stdio(child, &handle).unwrap());
 
     let receive = |label: &str, matches: &dyn Fn(&Value) -> bool| {
         let mut matched = None;
-        assert!(wait_until(|| {
-            let traffic = lines.lock().unwrap();
-            matched = traffic.iter().find(|frame| matches(frame)).cloned();
-            matched.is_some()
-        }, E2E_WAIT_MS), "no {label}: {:?}", lines.lock().unwrap());
+        assert!(
+            wait_until(
+                || {
+                    let traffic = lines.lock().unwrap();
+                    matched = traffic.iter().find(|frame| matches(frame)).cloned();
+                    matched.is_some()
+                },
+                E2E_WAIT_MS
+            ),
+            "no {label}: {:?}",
+            lines.lock().unwrap()
+        );
         matched.unwrap()
     };
     let request = |id: &str, method: &str, params: Value| {
@@ -1706,16 +1710,18 @@ fn native_shell_captures_and_rewinds_an_approved_delegated_step() {
         assert_eq!(reply["ok"], true, "{method}: {reply}");
         reply["result"].clone()
     };
-    let started = request("start", "startSession", json!({
-        "grantId": grant, "modelId": "custom-1/claude-fixture", "approvalMode": "promptUnmatched"
-    }));
+    let started = request(
+        "start",
+        "startSession",
+        json!({
+            "grantId": grant, "modelId": "custom-1/claude-fixture", "approvalMode": "promptUnmatched"
+        }),
+    );
     let session = started["sessionId"].as_str().unwrap();
     for (index, (file, choice)) in [("allowed.txt", "allow-once"), ("denied.txt", "deny")].into_iter().enumerate() {
         let result = request(&format!("turn-{index}"), "sendTurn", json!({ "sessionId": session, "text": format!("Delegate writing {file}.") }));
         let turn = result["turnId"].as_str().unwrap();
-        let approval = receive("parent approval or terminal", &|frame| {
-            matches!(frame["event"].as_str(), Some("approval" | "turnCompleted")) && frame["payload"]["turnId"] == turn
-        });
+        let approval = receive("parent approval or terminal", &|frame| matches!(frame["event"].as_str(), Some("approval" | "turnCompleted")) && frame["payload"]["turnId"] == turn);
         assert_eq!(approval["event"], "approval", "{approval}");
         let approval = &approval["payload"];
         assert_eq!(approval["sessionId"], session);
@@ -1744,8 +1750,7 @@ fn native_shell_captures_and_rewinds_an_approved_delegated_step() {
             let step = shell_step.expect("native checkpoint for the delegated shell");
             assert_eq!(step.state, "ready");
             let receipt = receive("child receipt", &|frame| {
-                frame["event"] == "item" && frame["payload"]["sessionId"] == session
-                    && frame["payload"]["item"]["kind"] == "subagent" && frame["payload"]["item"]["turnId"] == turn
+                frame["event"] == "item" && frame["payload"]["sessionId"] == session && frame["payload"]["item"]["kind"] == "subagent" && frame["payload"]["item"]["turnId"] == turn
             });
             let child = receipt["payload"]["item"]["childSessionId"].as_str().unwrap();
             assert!(step.item_id.starts_with(&format!("{child}:")), "the checkpoint names the child's tool item");
@@ -2204,16 +2209,7 @@ fn pull_request_checks_fold_into_one_word() {
     assert_eq!(checks_summary(&json!([{ "status": "IN_PROGRESS" }, { "status": "COMPLETED", "conclusion": "FAILURE" }])), "failing");
     assert_eq!(checks_summary(&json!([{ "state": "ERROR" }])), "failing");
     let pr = parse_pull_request(r#"{"url":"https://github.com/o/r/pull/7","number":7,"state":"OPEN","statusCheckRollup":[{"status":"QUEUED"}]}"#).expect("parse");
-    assert_eq!(
-        pr,
-        PullRequest {
-            unavailable: None,
-            url: Some("https://github.com/o/r/pull/7".into()),
-            number: Some(7),
-            state: Some("OPEN".into()),
-            checks: Some("pending".into())
-        }
-    );
+    assert_eq!(pr, PullRequest { unavailable: None, url: Some("https://github.com/o/r/pull/7".into()), number: Some(7), state: Some("OPEN".into()), checks: Some("pending".into()) });
     // A link that is not http(s) is never handed to the renderer to open.
     assert!(parse_pull_request(r#"{"url":"file:///etc/passwd","number":1}"#).expect("parse").url.is_none());
     assert!(parse_pull_request("not json").is_err());
@@ -2834,10 +2830,7 @@ fn native_session_listing_filters_grants_deletions_delegations_and_side_chats() 
     });
     std::fs::write(harness.join("deletions.json"), deletions.to_string()).unwrap();
 
-    let granted = vec![
-        ("wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(), canon_a),
-        ("wg-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_string(), canon_b),
-    ];
+    let granted = vec![("wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(), canon_a), ("wg-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_string(), canon_b)];
     let (rows, bindings) = read_native_sessions(&harness, &granted).expect("native rows");
     let ids: Vec<&str> = rows.iter().map(|row| row.session_id.as_str()).collect();
     assert_eq!(ids, vec!["h-22222222", "h-11111111"]);
@@ -2936,16 +2929,12 @@ fn git_worktree_cherry_pick_merges_non_overlapping_hunks_and_files_across_candid
     let root_b = PathBuf::from(&wt_b.path);
 
     // Candidate A modifies near the top (hunk 0) and bottom (hunk 1) as uncommitted edits, plus adds file_a.txt.
-    let text_a = base_lines.join("\n")
-        .replacen("line 2\n", "line 2 from A\n", 1)
-        .replacen("line 28\n", "line 28 from A (discarded)\n", 1);
+    let text_a = base_lines.join("\n").replacen("line 2\n", "line 2 from A\n", 1).replacen("line 28\n", "line 28 from A (discarded)\n", 1);
     std::fs::write(root_a.join("app.txt"), &text_a).expect("edit a");
     std::fs::write(root_a.join("file_a.txt"), "only from a\n").expect("file a");
 
     // Candidate B modifies top (hunk 0) and bottom (hunk 1) and commits, plus leaves untracked file_b.txt.
-    let text_b = base_lines.join("\n")
-        .replacen("line 2\n", "line 2 from B (not picked)\n", 1)
-        .replacen("line 28\n", "line 28 from B\n", 1);
+    let text_b = base_lines.join("\n").replacen("line 2\n", "line 2 from B (not picked)\n", 1).replacen("line 28\n", "line 28 from B\n", 1);
     std::fs::write(root_b.join("app.txt"), &text_b).expect("edit b");
     commit_all(&root_b, "candidate b edits");
     std::fs::write(root_b.join("file_b.txt"), "only from b\n").expect("file b");
