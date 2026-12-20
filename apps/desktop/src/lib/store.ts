@@ -193,7 +193,7 @@ let chatGptRevision = 0;
 let providerWrites: Promise<unknown> = Promise.resolve();
 /** Library/key changes supersede even a listing for the same session. */
 function invalidateModelCatalog() {
-  ++modelVersion;
+  ++versions.model;
   modelsInFlight = null;
   modelCatalogs.clear();
   const listing = (modelListings.get("harness") ?? 0) + 1;
@@ -253,12 +253,11 @@ async function readModelCatalog(agentId: AgentId, preview: boolean, sessionId?: 
   const result = await bridge<{ models: Model[]; modes?: AgentModes["modes"]; defaultMode?: string }>("listModels", { agentId, sessionId, ...(refresh ? { refresh: true } : {}), ...(modelId && !sessionId ? { modelId } : {}) });
   return { models: result.models ?? [], ...(preview ? { modes: { modes: HARNESS_MODES, defaultMode: "build" } } : result.modes?.length ? { modes: { modes: result.modes, defaultMode: result.defaultMode } } : {}) };
 }
-let selectionVersion = 0;
-let contextXRayVersion = 0;
-let gitVersion = 0;
-let gitGraphVersion = 0;
-let reviewVersion = 0;
-let modelVersion = 0;
+/**
+ * Request versions: a read bumps its counter and drops its answer once a newer
+ * read has started. One object, so the store's slices can bump them as well.
+ */
+export const versions = { selection: 0, contextXRay: 0, git: 0, gitGraph: 0, review: 0, model: 0 };
 /** Coalesced Changes-pane refresh: one debounce timer, armed with the
  * workspace/grant it was scheduled for, plus a flag for a read owed while
  * `gitLoading` is mid-flight. */
@@ -318,7 +317,7 @@ async function runGitMutation(
   cancelScheduledGitRefresh();
   // The token doubles as the write's request identity and the "latest"
   // marker; bumping the version here invalidates reads already in flight.
-  const token = ++gitVersion;
+  const token = ++versions.git;
   const grantId = workspace.grantId ?? null;
   const key = gitWriteKey(workspace.id, grantId);
   const entry = gitWrites.get(key) ?? { count: 0, latest: 0 };
@@ -336,9 +335,9 @@ async function runGitMutation(
   /** Applies only when nothing newer displaced the write: same workspace,
    *  same grant, same selection generation, and this is the latest write. */
   const applies = () => current()
-    && selection === selectionVersion
+    && selection === versions.selection
     && gitWrites.get(key)?.latest === token;
-  ++gitGraphVersion;
+  ++versions.gitGraph;
   useAppStore.setState({ gitLoading: true, gitError: null, review: null, reviewError: null, gitGraph: null, gitGraphLoading: null, gitGraphError: null });
   let applied = false;
   try {
@@ -347,7 +346,7 @@ async function runGitMutation(
       // Reads that started while this write ran raced its result — invalidate
       // them before the write's authoritative snapshot lands. A stale answer
       // from another workspace/grant/selection never advances the version.
-      ++gitVersion;
+      ++versions.git;
       useAppStore.setState({ git, gitError: null, gitLoading: false });
       applied = true;
       after?.();
@@ -360,7 +359,7 @@ async function runGitMutation(
     }
     // Clear the spinner only while this write still owns it: the workspace
     // and grant match and nothing newer (read or write) started since.
-    if (!applied && current() && token === gitVersion) useAppStore.setState({ gitLoading: false });
+    if (!applied && current() && token === versions.git) useAppStore.setState({ gitLoading: false });
     if (!gitWrites.get(key)) {
       if (!applied && current()) {
         // Nothing landed for the still-selected workspace/grant (a selection
@@ -1583,9 +1582,9 @@ function beginWorkspaceSelection(
 ): { workspace: Workspace; version: number } | null {
   const workspace = get().workspaces.find((item) => item.id === id);
   if (!workspace) return null;
-  const version = ++selectionVersion;
-  ++reviewVersion;
-  ++gitGraphVersion;
+  const version = ++versions.selection;
+  ++versions.review;
+  ++versions.gitGraph;
   set({ ...switchDraft(get(), id, null), error: null, git: null, gitGraph: null, gitGraphLoading: null, gitGraphError: null, fileView: null, branches: null, pullRequest: null, reviewBase: "", review: null, reviewError: null, reviewLoading: null, diffTabs: null, diffActive: null, browserState: null, browserFrame: null, browserBusy: false, browserError: null });
   void get().refreshGit();
   void get().refreshFileIndex(id);
@@ -1899,7 +1898,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
               // Reopen the last thread directly without waiting for `detect`
               // (which performs a ChatGPT Keychain round trip); detection
               // finishes alongside it.
-              const reopening = memory.selectedSessionId && selectionVersion === begun.version && get().threads.some((thread) => thread.sessionId === memory.selectedSessionId)
+              const reopening = memory.selectedSessionId && versions.selection === begun.version && get().threads.some((thread) => thread.sessionId === memory.selectedSessionId)
                 ? get().selectThread(memory.selectedSessionId)
                 : Promise.resolve();
               await Promise.all([detecting, reopening]);
@@ -1916,7 +1915,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
               // reopening a thread only if the user has not navigated on their own.
               await listWorkspaceThreads(get, set, begun.workspace, () => get().selectedWorkspaceId === begun.workspace.id, false);
               void get().promptWorkspaceTrust(restoreId);
-              if (memory.selectedSessionId && selectionVersion === begun.version && get().threads.some((thread) => thread.sessionId === memory.selectedSessionId)) {
+              if (memory.selectedSessionId && versions.selection === begun.version && get().threads.some((thread) => thread.sessionId === memory.selectedSessionId)) {
                 await get().selectThread(memory.selectedSessionId);
               }
             }
@@ -2327,7 +2326,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     // event); one listing per session is enough for all of them.
     const key = `${sessionId ?? ""}\u0000${refresh}\u0000${draftModel ?? ""}`;
     if (modelsInFlight?.key === key) return modelsInFlight.promise;
-    const version = ++modelVersion;
+    const version = ++versions.model;
     const listing = (modelListings.get(agentId) ?? 0) + 1;
     modelListings.set(agentId, listing);
     // Models already on screen stay there while the refresh runs: blanking the
@@ -2352,11 +2351,11 @@ export const useAppStore = create<AppStore>((set, get) => ({
           modelCatalogs.set(agentId, models);
           modelCatalogAt.set(agentId, listing);
         }
-        if (version === modelVersion) set({ models });
+        if (version === versions.model) set({ models });
       } catch (error) {
-        if (version === modelVersion) set({ ...(showing ? {} : { models: [] }), modelsError: describeError("Could not load models", error) });
+        if (version === versions.model) set({ ...(showing ? {} : { models: [] }), modelsError: describeError("Could not load models", error) });
       } finally {
-        if (version === modelVersion) set({ modelsLoading: false });
+        if (version === versions.model) set({ modelsLoading: false });
       }
     })();
     modelsInFlight = { key, promise: run };
@@ -2446,7 +2445,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     }
     const arenaRace = get().arenaRace;
     const clearingArena = arenaRace?.workspaceId === id;
-    ++selectionVersion;
+    ++versions.selection;
     set({
       workspaces,
       ...(get().selectedWorkspaceId === id ? switchDraft(get(), workspaces[0]?.id ?? null, null) : {}),
@@ -2775,7 +2774,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const thread = currentThread(get());
     if (!thread) return;
     const sessionId = thread.sessionId;
-    const version = ++contextXRayVersion;
+    const version = ++versions.contextXRay;
     set({
       contextXRayOpen: true,
       contextXRayLoading: true,
@@ -2784,10 +2783,10 @@ export const useAppStore = create<AppStore>((set, get) => ({
     });
     try {
       const inspection = await bridge<ContextInspection>("inspectContext", { agentId: "harness", sessionId });
-      if (version !== contextXRayVersion || get().selectedSessionId !== sessionId) return;
+      if (version !== versions.contextXRay || get().selectedSessionId !== sessionId) return;
       set({ contextXRay: inspection, contextXRayLoading: false });
     } catch (error) {
-      if (version !== contextXRayVersion || get().selectedSessionId !== sessionId) return;
+      if (version !== versions.contextXRay || get().selectedSessionId !== sessionId) return;
       set({ contextXRayLoading: false, contextXRayError: describeError("Could not inspect context", error) });
     }
   },
@@ -2795,33 +2794,33 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const thread = currentThread(get());
     if (!thread || !get().contextXRayOpen) return;
     const sessionId = thread.sessionId;
-    const version = ++contextXRayVersion;
+    const version = ++versions.contextXRay;
     set({ contextXRayLoading: true, contextXRayError: null });
     try {
       const inspection = await bridge<ContextInspection>("inspectContext", { agentId: "harness", sessionId });
-      if (version !== contextXRayVersion || get().selectedSessionId !== sessionId) return;
+      if (version !== versions.contextXRay || get().selectedSessionId !== sessionId) return;
       set({ contextXRay: inspection, contextXRayLoading: false });
     } catch (error) {
-      if (version !== contextXRayVersion || get().selectedSessionId !== sessionId) return;
+      if (version !== versions.contextXRay || get().selectedSessionId !== sessionId) return;
       set({ contextXRayLoading: false, contextXRayError: describeError("Could not inspect context", error) });
     }
   },
   closeContextXRay: () => {
-    ++contextXRayVersion;
+    ++versions.contextXRay;
     set({ contextXRayOpen: false, contextXRayLoading: false, contextXRayError: null });
   },
   setContextEvictions: async (callIds) => {
     const thread = currentThread(get());
     if (!thread) return;
     const sessionId = thread.sessionId;
-    const version = ++contextXRayVersion;
+    const version = ++versions.contextXRay;
     set({ contextXRayLoading: true, contextXRayError: null });
     try {
       const inspection = await bridge<ContextInspection>("setContextEvictions", { agentId: "harness", sessionId, callIds });
-      if (version !== contextXRayVersion || get().selectedSessionId !== sessionId) return;
+      if (version !== versions.contextXRay || get().selectedSessionId !== sessionId) return;
       set({ contextXRay: inspection, contextXRayLoading: false });
     } catch (error) {
-      if (version !== contextXRayVersion || get().selectedSessionId !== sessionId) return;
+      if (version !== versions.contextXRay || get().selectedSessionId !== sessionId) return;
       set({ contextXRayLoading: false, contextXRayError: describeError("Could not update context evictions", error) });
     }
   },
@@ -2829,14 +2828,14 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const thread = currentThread(get());
     if (!thread) return;
     const sessionId = thread.sessionId;
-    const version = ++contextXRayVersion;
+    const version = ++versions.contextXRay;
     set({ contextXRayLoading: true, contextXRayError: null });
     try {
       const inspection = await bridge<ContextInspection>("setContextPins", { agentId: "harness", sessionId, pinIds });
-      if (version !== contextXRayVersion || get().selectedSessionId !== sessionId) return;
+      if (version !== versions.contextXRay || get().selectedSessionId !== sessionId) return;
       set({ contextXRay: inspection, contextXRayLoading: false });
     } catch (error) {
-      if (version !== contextXRayVersion || get().selectedSessionId !== sessionId) return;
+      if (version !== versions.contextXRay || get().selectedSessionId !== sessionId) return;
       set({ contextXRayLoading: false, contextXRayError: describeError("Could not update context pins", error) });
     }
   },
@@ -3645,9 +3644,9 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const workspaceChanged = get().selectedWorkspaceId !== workspace.id;
     const viewChanged = get().selectedSessionId !== sessionId;
     const scope = activeWorkspace(get())?.grantId;
-    ++selectionVersion;
-    ++reviewVersion;
-    if (viewChanged) ++contextXRayVersion;
+    ++versions.selection;
+    ++versions.review;
+    if (viewChanged) ++versions.contextXRay;
     set({ ...switchDraft(get(), workspace.id, sessionId), error: null, review: null, reviewError: null, reviewLoading: null, ...(viewChanged ? { browserState: null, browserFrame: null, browserBusy: false, browserError: null, contextXRayOpen: false, contextXRay: null, contextXRayLoading: false, contextXRayError: null } : {}), ...(workspaceChanged || get().reviewScope === "lastTurn" ? { diffTabs: null, diffActive: null } : {}), ...(workspaceChanged ? { git: null, gitError: null, gitGraph: null, gitGraphLoading: null, gitGraphError: null, reviewBase: "" } : {}), threads: get().threads.map((item) => item.sessionId === sessionId ? { ...item, unread: false } : item) });
     scheduleMemory(get);
     if (workspaceChanged) void get().refreshGit();
@@ -3739,14 +3738,14 @@ export const useAppStore = create<AppStore>((set, get) => ({
     // session (sendPrompt → createThread). Starting one here left an empty
     // "New thread" row and a live CLI session behind whenever nothing was sent.
     // The version bump also stops a launch restore from pulling the user back.
-    ++selectionVersion;
+    ++versions.selection;
     const scope = activeWorkspace(get())?.grantId;
     if (get().selectedSessionId) {
       const projectKey = `project:${workspace.id}`;
       const next = switchDraft(get(), workspace.id, null);
       // Like a fresh session, the draft starts from the defaults rather than
       // whatever agent or model an earlier draft left behind.
-      ++contextXRayVersion;
+      ++versions.contextXRay;
       set({ ...next, drafts: { ...next.drafts, [projectKey]: { ...next.drafts[projectKey], text: next.composer, images: next.images, config: undefined } }, browserState: null, browserFrame: null, browserBusy: false, browserError: null, contextXRayOpen: false, contextXRay: null, contextXRayLoading: false, contextXRayError: null, error: null });
       scheduleMemory(get);
       if (!get().models.length) void get().refreshModels();
@@ -3772,13 +3771,13 @@ export const useAppStore = create<AppStore>((set, get) => ({
     // was created in whichever folder was current and the user was pulled onto it.
     const workspace = currentWorkspace(get());
     if (!workspace) { set({ error: "Add a workspace folder first." }); return null; }
-    const versionBeforeDetection = selectionVersion;
+    const versionBeforeDetection = versions.selection;
     if (detectionInFlight) await detectionSettled();
-    if (selectionVersion !== versionBeforeDetection) return null;
+    if (versions.selection !== versionBeforeDetection) return null;
     if (get().starting) return null;
     if (get().selectedWorkspaceId !== workspace.id) return null;
     if (!workspace.grantId && isTauri() && !get().preview) { set({ error: UNGRANTED_ERROR }); return null; }
-    const version = ++selectionVersion;
+    const version = ++versions.selection;
     const scope = activeWorkspace(get())?.grantId;
     const sourceKey = draftKey(get());
     const fromProject = !get().selectedSessionId;
@@ -3828,7 +3827,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       const opened = { sessionId: thread.sessionId };
       set({ threads: [thread, ...get().threads] });
       scheduleMemory(get);
-      if (version === selectionVersion) {
+      if (version === versions.selection) {
         const draft = { text: get().composer, images: get().images, refs: get().contextRefs, config };
         set(switchDraft(get(), workspace.id, opened.sessionId));
         // The Local or Worktree choice stays with the workspace for the next new thread.
@@ -3876,7 +3875,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
         return true;
       }
       if (!workspace.grantId) throw new Error(UNGRANTED_ERROR);
-      const selection = selectionVersion;
+      const selection = versions.selection;
       await runGitMutation(workspace, selection, async () => {
         const result = await restoreTurnSnapshot(workspace.grantId!, sessionId, snapshot.snapshotId, reapply);
         if (result.conflicts.length) throw new Error(`Files changed since the saved state: ${result.conflicts.slice(0, 8).join(", ")}${result.conflicts.length > 8 ? ` and ${result.conflicts.length - 8} more` : ""}. Nothing was restored.`);
@@ -3912,7 +3911,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
         return true;
       }
       if (!workspace.grantId) throw new Error(UNGRANTED_ERROR);
-      const selection = selectionVersion;
+      const selection = versions.selection;
       await runGitMutation(workspace, selection, async () => {
         const result = await rewindSnapshotStep(workspace.grantId!, sessionId, snapshot.snapshotId, itemId);
         if (result.conflicts.length) throw new Error(`Files changed since this step: ${result.conflicts.slice(0, 8).join(", ")}${result.conflicts.length > 8 ? ` and ${result.conflicts.length - 8} more` : ""}. Nothing was restored.`);
@@ -4193,16 +4192,16 @@ export const useAppStore = create<AppStore>((set, get) => ({
   },
 
   setReviewScope: (scope) => {
-    ++reviewVersion;
+    ++versions.review;
     set({ reviewScope: scope, review: null, reviewError: null, reviewLoading: null, diffTabs: null, diffActive: null });
   },
   setReviewBase: (base) => {
-    ++reviewVersion;
+    ++versions.review;
     set({ reviewBase: base.trim(), review: null, reviewError: null, reviewLoading: null, diffTabs: null, diffActive: null });
   },
   refreshReview: async () => {
     const state = get();
-    const version = ++reviewVersion;
+    const version = ++versions.review;
     const target = reviewTarget(state);
     const workspace = activeWorkspace(state);
     if (state.reviewScope === "all" || !workspace || !target.request || state.gitLoading) {
@@ -4211,9 +4210,9 @@ export const useAppStore = create<AppStore>((set, get) => ({
     if (!workspace.grantId && isTauri() && !state.preview) {
       set({ review: null, reviewLoading: null, reviewError: { key: target.key, message: UNGRANTED_ERROR } }); return;
     }
-    const selection = selectionVersion;
-    const gitReadVersion = gitVersion;
-    const owns = () => version === reviewVersion && selection === selectionVersion && gitReadVersion === gitVersion && target.key === reviewTarget(get()).key;
+    const selection = versions.selection;
+    const gitReadVersion = versions.git;
+    const owns = () => version === versions.review && selection === versions.selection && gitReadVersion === versions.git && target.key === reviewTarget(get()).key;
     set({ review: null, reviewLoading: target.key, reviewError: null });
     try {
       const data = state.preview ? mockGitReview(target.request) : await gitReview(workspace.grantId ?? "preview", target.request);
@@ -4221,7 +4220,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     } catch (error) {
       if (owns()) set({ reviewError: { key: target.key, message: describeError("Could not load the review", error) } });
     } finally {
-      if (version === reviewVersion) set({ reviewLoading: null });
+      if (version === versions.review) set({ reviewLoading: null });
     }
   },
 
@@ -4229,16 +4228,16 @@ export const useAppStore = create<AppStore>((set, get) => ({
     // An explicit read supersedes anything the debounce armed — otherwise the
     // trailing timer would fire a second, identical read right behind this one.
     cancelScheduledGitRefresh();
-    ++gitGraphVersion;
+    ++versions.gitGraph;
     if (get().preview) { set({ git: MOCK_GIT, gitError: null, gitLoading: false, gitGraph: null, gitGraphLoading: null, gitGraphError: null }); return; }
-    const version = ++gitVersion;
+    const version = ++versions.git;
     const workspace = activeWorkspace(get());
     if (!workspace) { set({ git: null, gitError: null, gitLoading: false, gitGraph: null, gitGraphLoading: null, gitGraphError: null }); return; }
     if (!workspace.grantId && isTauri()) { set({ git: null, gitError: UNGRANTED_ERROR, gitLoading: false, gitGraph: null, gitGraphLoading: null, gitGraphError: null }); return; }
     const grantId = workspace.grantId ?? null;
     // A read applies only while the workspace, grant and request version are
     // all still current — a grant re-issue or a newer call owns the answer.
-    const owns = () => version === gitVersion
+    const owns = () => version === versions.git
       && get().selectedWorkspaceId === workspace.id
       && (activeWorkspace(get())?.grantId ?? null) === grantId;
     set({ gitLoading: true, gitError: null, gitGraphLoading: null });
@@ -4257,8 +4256,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
   refreshGitGraph: async () => {
     const state = get();
-    const version = ++gitGraphVersion;
-    const selection = selectionVersion;
+    const version = ++versions.gitGraph;
+    const selection = versions.selection;
     const workspace = activeWorkspace(state);
     if (!workspace) { set({ gitGraph: null, gitGraphLoading: null, gitGraphError: null }); return; }
     const grantId = workspace.grantId ?? null;
@@ -4266,8 +4265,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
     if (!grantId && isTauri() && !state.preview) {
       set({ gitGraph: null, gitGraphLoading: null, gitGraphError: { key, message: UNGRANTED_ERROR } }); return;
     }
-    const owns = () => version === gitGraphVersion
-      && selection === selectionVersion
+    const owns = () => version === versions.gitGraph
+      && selection === versions.selection
       && get().selectedWorkspaceId === workspace.id
       && (activeWorkspace(get())?.grantId ?? null) === grantId;
     set({ gitGraphLoading: key, gitGraphError: null });
@@ -4277,7 +4276,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     } catch (error) {
       if (owns()) set({ gitGraph: null, gitGraphError: { key, message: describeError("Could not load the Git graph", error) } });
     } finally {
-      if (version === gitGraphVersion) set({ gitGraphLoading: null });
+      if (version === versions.gitGraph) set({ gitGraphLoading: null });
     }
   },
 
@@ -4310,7 +4309,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const workspace = activeWorkspace(get());
     if (!workspace) return;
     if (!workspace.grantId && isTauri()) throw new Error(UNGRANTED_ERROR);
-    await runGitMutation(workspace, selectionVersion, () => gitInit(workspace.grantId ?? "preview"));
+    await runGitMutation(workspace, versions.selection, () => gitInit(workspace.grantId ?? "preview"));
   },
 
   discardGitFiles: async (paths) => {
@@ -4326,7 +4325,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       return;
     }
     if (!workspace || (!workspace.grantId && isTauri())) throw new Error(UNGRANTED_ERROR);
-    await runGitMutation(workspace, selectionVersion, () => gitDiscardFiles(workspace.grantId ?? "preview", paths), () => pruneDiffTabs(new Set(paths)));
+    await runGitMutation(workspace, versions.selection, () => gitDiscardFiles(workspace.grantId ?? "preview", paths), () => pruneDiffTabs(new Set(paths)));
   },
 
   discardGitHunk: async (path, hunk) => {
@@ -4337,7 +4336,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       return;
     }
     if (!workspace || (!workspace.grantId && isTauri())) throw new Error(UNGRANTED_ERROR);
-    await runGitMutation(workspace, selectionVersion, () => gitDiscardHunk(workspace.grantId ?? "preview", path, hunk));
+    await runGitMutation(workspace, versions.selection, () => gitDiscardHunk(workspace.grantId ?? "preview", path, hunk));
   },
 
   stageGitFiles: async (paths, stage) => {
@@ -4355,13 +4354,13 @@ export const useAppStore = create<AppStore>((set, get) => ({
       return;
     }
     if (!workspace || (!workspace.grantId && isTauri())) throw new Error(UNGRANTED_ERROR);
-    await runGitMutation(workspace, selectionVersion, () => gitStage(workspace.grantId ?? "preview", paths, stage));
+    await runGitMutation(workspace, versions.selection, () => gitStage(workspace.grantId ?? "preview", paths, stage));
   },
 
   resolveGitConflict: async (path, hunk, choice) => {
     const workspace = activeWorkspace(get());
     if (!workspace || (!workspace.grantId && isTauri())) throw new Error(UNGRANTED_ERROR);
-    await runGitMutation(workspace, selectionVersion, () => gitResolveConflict(workspace.grantId ?? "preview", path, hunk, choice));
+    await runGitMutation(workspace, versions.selection, () => gitResolveConflict(workspace.grantId ?? "preview", path, hunk, choice));
   },
 
   abortGitOperation: async () => {
@@ -4372,7 +4371,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       return;
     }
     if (!workspace || (!workspace.grantId && isTauri())) throw new Error(UNGRANTED_ERROR);
-    await runGitMutation(workspace, selectionVersion, () => gitAbortOperation(workspace.grantId ?? "preview"));
+    await runGitMutation(workspace, versions.selection, () => gitAbortOperation(workspace.grantId ?? "preview"));
   },
 
   commitGit: async (message, includeUnstaged = false) => {
@@ -4380,12 +4379,12 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const workspace = activeWorkspace(state);
     if (state.preview && state.git) {
       const files = includeUnstaged ? [] : state.git.files.filter((file) => file.status[0] === " " || file.status[0] === "?");
-      ++gitGraphVersion;
+      ++versions.gitGraph;
       set({ git: { ...state.git, files, dirty: files.length > 0 }, gitGraph: null, gitGraphLoading: null, gitGraphError: null });
       return;
     }
     if (!workspace || (!workspace.grantId && isTauri())) throw new Error(UNGRANTED_ERROR);
-    await runGitMutation(workspace, selectionVersion, () => gitCommit(workspace.grantId ?? "preview", message, includeUnstaged));
+    await runGitMutation(workspace, versions.selection, () => gitCommit(workspace.grantId ?? "preview", message, includeUnstaged));
   },
 
   lineComments: {},
@@ -4463,7 +4462,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const workspace = activeWorkspace(state);
     if (state.preview && state.git) { set({ git: { ...state.git, branch }, branches: null }); return; }
     if (!workspace || (!workspace.grantId && isTauri())) throw new Error(UNGRANTED_ERROR);
-    await runGitMutation(workspace, selectionVersion, () => gitSwitch(workspace.grantId ?? "preview", branch, create), () => {
+    await runGitMutation(workspace, versions.selection, () => gitSwitch(workspace.grantId ?? "preview", branch, create), () => {
       // Another branch means other files, another diff and another pull request.
       pruneDiffTabs(null);
       set({ branches: null, pullRequest: null, fileView: null });
@@ -4473,7 +4472,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   pullBranch: async () => {
     const workspace = activeWorkspace(get());
     if (!workspace || (!workspace.grantId && isTauri())) throw new Error(UNGRANTED_ERROR);
-    await runGitMutation(workspace, selectionVersion, () => gitPull(workspace.grantId ?? "preview"), () => {
+    await runGitMutation(workspace, versions.selection, () => gitPull(workspace.grantId ?? "preview"), () => {
       set({ fileView: null });
       get().refreshFileIndex();
     });
@@ -4525,7 +4524,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       return;
     }
     if (!workspace || (!workspace.grantId && isTauri())) throw new Error(UNGRANTED_ERROR);
-    await runGitMutation(workspace, selectionVersion, () => gitDiscardAll(workspace.grantId ?? "preview"), () => pruneDiffTabs(null));
+    await runGitMutation(workspace, versions.selection, () => gitDiscardAll(workspace.grantId ?? "preview"), () => pruneDiffTabs(null));
   },
 
   attachImages: async (files) => {
@@ -4712,9 +4711,9 @@ export const useAppStore = create<AppStore>((set, get) => ({
     previewTimers.clear();
     const snapshot = previewSnapshot;
     previewSnapshot = null;
-    ++selectionVersion;
-    ++gitVersion;
-    ++modelVersion;
+    ++versions.selection;
+    ++versions.git;
+    ++versions.model;
     modelsInFlight = null;
     set({ preview: false, error: null, models: [], ...(snapshot ?? { workspaces: [], selectedWorkspaceId: null, selectedSessionId: null, threads: [], drafts: {}, composer: "", images: [], contextRefs: [], git: null }) });
     try {
@@ -5184,7 +5183,7 @@ export function bindBridgeEvents() {
       if (shouldNotify({ enabled: state.notifications !== false, focused, selected: sessionId === state.selectedSessionId, preview: state.preview })) void notify(title, body);
     };
     if (event === "hostExit" || event === "bridgeExit" || event === "connectionError" || event === "hostStopping") {
-      ++modelVersion;
+      ++versions.model;
       modelsInFlight = null;
       harnessRulesApplied = null;
       harnessRulesGeneration += 1;
@@ -5225,7 +5224,7 @@ export function bindBridgeEvents() {
           threadMeta[sessionId] = { ...threadMeta[sessionId], deleted: true, archived: true };
         }
         const xRayDropped = state.contextXRay && ids.has(state.contextXRay.sessionId);
-        if (xRayDropped) ++contextXRayVersion;
+        if (xRayDropped) ++versions.contextXRay;
         return { ...switched, drafts, lineComments, threadMeta, ...(xRayDropped ? { contextXRayOpen: false, contextXRay: null, contextXRayLoading: false, contextXRayError: null } : {}), threads: state.threads.filter((thread) => !ids.has(thread.sessionId)) };
       });
       scheduleMemory(useAppStore.getState);
@@ -5652,8 +5651,8 @@ function sharesActiveScope(state: Pick<AppStore, "workspaces" | "selectedWorkspa
  */
 export function rescope(get: () => AppStore, set: (patch: Partial<AppStore>) => void, from: string | null | undefined) {
   if ((activeWorkspace(get())?.grantId ?? null) === (from ?? null)) return;
-  ++reviewVersion;
-  ++gitGraphVersion;
+  ++versions.review;
+  ++versions.gitGraph;
   set({ git: null, gitError: null, gitGraph: null, gitGraphLoading: null, gitGraphError: null, reviewBase: "", review: null, reviewError: null, reviewLoading: null, diffTabs: null, diffActive: null, fileView: null, branches: null, pullRequest: null });
   void get().refreshGit();
   get().refreshFileIndex();
