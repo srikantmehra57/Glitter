@@ -1521,7 +1521,8 @@ export class HarnessHost {
     if (signal.aborted) return undefined;
     const ok = gates.every((gate) => gate.ok);
     const files = changed();
-    const receipt: DoneReceipt = { ok, rounds, gates, files, markdown: receiptMarkdown({ request, ok, rounds, gates, files }) };
+    const audit = live.turnAudit?.turnId === turnId ? { modelId: live.turnAudit.modelId, criteria: live.turnAudit.criteria } : undefined;
+    const receipt: DoneReceipt = { ok, rounds, gates, files, ...(audit ? { audit } : {}), markdown: receiptMarkdown({ request, ok, rounds, gates, files, ...(audit ? { audit } : {}) }) };
     this.emitItem(live, { itemId: `${turnId}:done`, kind: "doneReceipt", status: ok ? "completed" : "failed", turnId, receipt }, true);
     if (!ok) this.notice(live, "warning", "This turn did not meet the workspace's Done contract. See the receipt for what failed.");
     return { ok, rounds };

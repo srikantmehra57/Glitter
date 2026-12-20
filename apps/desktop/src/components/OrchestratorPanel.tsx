@@ -7,10 +7,12 @@ import {
   ORCHESTRATOR_ROLE_LABELS,
   effectiveOrchestratorAssignments,
   normalizeOrchestratorGoal,
+  orchestratorBlindReviewProblem,
   orchestratorDisclosure,
   orchestratorReady,
   storedOrchestratorModel,
 } from "../lib/orchestrator";
+import { auditorFamilyErrors, modelFamily } from "../../../../packages/glitter-harness/src/harness/orchestrator/families";
 import { PROVIDERS, providerName, type ProviderEntry } from "../lib/providers";
 import { useAppStore } from "../lib/store";
 import { ORCHESTRATOR_GOALS, type Model, type OrchestratorAssignments, type OrchestratorModel, type OrchestratorRole, type Settings } from "../lib/types";
@@ -24,6 +26,7 @@ const ROLE_HELP: Record<OrchestratorRole, string> = {
   builder: "Follows the plan through the long tool loop. A cheap, capable coding model keeps the cost down.",
   small: "Handles trivial edits, copy and plain questions without involving the Lead.",
   router: "Judges each prompt with one short call and no tools. Any reliable JSON model will do.",
+  auditor: "Takes the Lead’s review of the Builder’s work. It must come from another model family than the Builder.",
 };
 
 type ProbeView = { key: string; status: "checking" | "passed" | "failed"; detail: string };
@@ -34,8 +37,9 @@ const sameModel = (left?: OrchestratorModel, right?: OrchestratorModel) => Boole
 
 /**
  * Settings → Models → Orchestrator: which models take the Lead, Builder, Small-task and
- * Router roles for built-in agent threads, the goal that decides how often the
- * Lead is involved, and who receives the user's prompts and code.
+ * Router roles for built-in agent threads, the optional Blind reviewer that
+ * takes the Lead's reviews, the goal that decides how often the Lead is
+ * involved, and who receives the user's prompts and code.
  */
 export function OrchestratorPanel({ draft, onChange, customProviders: customs = [], onManageProviders }: {
   draft: Settings;
@@ -79,6 +83,7 @@ export function OrchestratorPanel({ draft, onChange, customProviders: customs = 
     ? { probeRole: "builder", model: effective.small, inherits: "builder" }
     : { probeRole: "small", model: effective.small };
   if (effective.router && advancedOpen) targets.router = { probeRole: "router", model: effective.router };
+  if (effective.auditor) targets.auditor = { probeRole: "auditor", model: effective.auditor };
 
   const runProbe = useCallback(async (role: OrchestratorRole, target: RoleTarget, refresh: boolean) => {
     const key = targetKey(target.probeRole, target.model);
@@ -168,10 +173,13 @@ export function OrchestratorPanel({ draft, onChange, customProviders: customs = 
     }
     for (const model of listed) {
       if (model.unavailable) continue;
+      // A Blind reviewer from the Builder's family, or one the harness cannot place, could not run.
+      const blocked = role === "auditor" && effective.builder ? auditorFamilyErrors(model, effective.builder).length > 0 : false;
       options.push({
         value: modelKey(model),
         label: humanizeModelLabel(model.modelId, model.displayLabel),
-        description: providerName(model.providerId, customs),
+        ...(blocked ? { disabled: true } : {}),
+        description: blocked ? (modelFamily(model.modelId) ? "Same model family as the Builder" : "Model family unknown") : providerName(model.providerId, customs),
         icon: <ModelIcon modelId={model.modelId} providerId={model.providerId} size={18} hostName={providerName(model.providerId, customs)} fallback={<AgentMark id="harness" size={18} />} />,
       });
     }
@@ -188,14 +196,17 @@ export function OrchestratorPanel({ draft, onChange, customProviders: customs = 
     return `${providerName(providerId, customs)}${local ? " on this Mac" : ""} (${roles.map((role) => ORCHESTRATOR_ROLE_LABELS[role]).join(", ")})`;
   });
 
+  const blindProblem = orchestratorBlindReviewProblem(assignments);
   const status = !enabled
     ? "Off. New threads use the one model chosen in the composer."
     : ready
       ? "On. New built-in agent threads split work between the roles below."
-      : "Choose a Lead and a Builder to start a thread with Orchestrator.";
+      : blindProblem
+        ? "Choose a Blind reviewer from another model family than the Builder, or turn Blind review off, to start a thread with Orchestrator."
+        : "Choose a Lead and a Builder to start a thread with Orchestrator.";
 
-  const choose = (role: OrchestratorRole, label: string, inherit?: { label: string; description: string }) =>
-    <Row setting={`orch-${role}`} label={<label htmlFor={`orchestrator-${role}`} className="setting-label">{label}</label>} help={ROLE_HELP[role]}>
+  const choose = (role: OrchestratorRole, label: string, inherit?: { label: string; description: string }, problem?: string) =>
+    <Row setting={`orch-${role}`} label={<label htmlFor={`orchestrator-${role}`} className="setting-label">{label}</label>} help={problem ? <span className="orchestrator-status warn" role="alert">{problem}</span> : ROLE_HELP[role]}>
       {roleControl(role, <SelectMenu id={`orchestrator-${role}`} ariaLabel={label} value={roleValue(role)} placeholder={catalog.loading ? "Loading models…" : "Choose a model"} options={roleOptions(role, inherit)} disabled={catalog.loading} onChange={(value) => setRole(role, value)} />)}
     </Row>;
 
@@ -218,6 +229,10 @@ export function OrchestratorPanel({ draft, onChange, customProviders: customs = 
       {choose("lead", "Lead model")}
       {choose("builder", "Builder model")}
       {choose("small", "Small-task model", { label: "Same as Builder", description: modelLabel("small") ? `Uses ${modelLabel("small")}` : "Choose a Builder first" })}
+    </Group>
+
+    <Group title="Blind review" dataSection="orch-blind" footer="Used wherever the Lead would review. The reviewer sees the request, the acceptance criteria, the diff, the commands and their output, never the Builder’s own account. A turn it cannot review does not start.">
+      {choose("auditor", "Blind reviewer", { label: "Off", description: "The Lead reviews the Builder’s work" }, blindProblem)}
     </Group>
 
     {catalog.error ? <p className="settings-error" role="alert">{catalog.error} Add a provider key, then reopen this page.</p> : null}

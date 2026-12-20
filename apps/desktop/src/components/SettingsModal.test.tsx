@@ -726,6 +726,52 @@ describe("Settings: Models → Orchestrator", () => {
     probe.mockRestore();
   });
 
+  it("offers a Blind reviewer only from another model family than the Builder, checks it and discloses it", async () => {
+    const probe = vi.spyOn(useAppStore.getState(), "probeOrchestratorRole");
+    seedStore({
+      orchestratorEnabled: true,
+      orchestratorModels: {
+        lead: { modelId: "anthropic/claude-sonnet-5", providerId: "anthropic" },
+        builder: { modelId: "anthropic/claude-haiku-4-5", providerId: "anthropic" },
+      },
+    });
+    render(<SettingsModal />);
+    const reviewer = screen.getByRole("button", { name: "Blind reviewer" });
+    await vi.waitFor(() => expect(reviewer).toBeEnabled());
+    expect(reviewer).toHaveTextContent("Off");
+    fireEvent.click(reviewer);
+    const list = within(screen.getByRole("listbox", { name: "Blind reviewer" }));
+    expect(list.getByRole("option", { name: /Claude Sonnet 5/ })).toBeDisabled();
+    expect(list.getAllByText("Same model family as the Builder").length).toBeGreaterThan(0);
+    fireEvent.click(list.getByRole("option", { name: /gpt-5.5/ }));
+    await vi.waitFor(() => expect(useAppStore.getState().orchestratorModels?.auditor).toEqual({ modelId: "openai/gpt-5.5", providerId: "openai" }));
+    const row = reviewer.closest(".setting-row") as HTMLElement;
+    expect(await within(row).findByText("Ready", undefined, { timeout: 4000 })).toBeInTheDocument();
+    expect(probe).toHaveBeenCalledWith("auditor", { modelId: "openai/gpt-5.5", providerId: "openai" }, undefined);
+    expect(screen.getByText(/^Sent to /)).toHaveTextContent("OpenAI (Blind reviewer)");
+    probe.mockRestore();
+  });
+
+  it("warns, and starts no Orchestrator thread, while the Blind reviewer shares the Builder's family", async () => {
+    seedStore({
+      orchestratorEnabled: true,
+      orchestratorModels: {
+        lead: { modelId: "anthropic/claude-sonnet-5", providerId: "anthropic" },
+        builder: { modelId: "anthropic/claude-haiku-4-5", providerId: "anthropic" },
+        auditor: { modelId: "anthropic/claude-sonnet-5", providerId: "anthropic" },
+      },
+    });
+    render(<SettingsModal />);
+    expect(screen.getByRole("alert")).toHaveTextContent(/must come from a different model family than the Builder/);
+    expect(screen.getByText(/Choose a Blind reviewer from another model family/)).toBeInTheDocument();
+    const reviewer = screen.getByRole("button", { name: "Blind reviewer" });
+    await vi.waitFor(() => expect(reviewer).toBeEnabled());
+    fireEvent.click(reviewer);
+    fireEvent.click(within(screen.getByRole("listbox", { name: "Blind reviewer" })).getByRole("option", { name: /^Off/ }));
+    await vi.waitFor(() => expect(useAppStore.getState().orchestratorModels?.auditor).toBeUndefined());
+    expect(screen.queryByText(/Choose a Blind reviewer from another model family/)).toBeNull();
+  });
+
   it("sends a page with no connected providers back to Models", async () => {
     seedStore({ loadModelCatalog: vi.fn(async () => []) });
     render(<SettingsModal />);

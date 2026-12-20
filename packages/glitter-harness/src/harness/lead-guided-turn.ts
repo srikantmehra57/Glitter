@@ -728,7 +728,12 @@ class LeadGuidedTurn {
       }
       record.reviewCount += 1;
       this.host.reason(record, `audit:${notes.value.outcome}`);
-      const reference = this.host.emitHandoff(live, "orchestratorReview", auditSummary(notes.value, this.plan.acceptanceCriteria, auditor.modelId));
+      const reference = this.host.emitHandoff(live, "orchestratorReview", auditSummary(notes.value, this.plan.acceptanceCriteria, auditor.modelId), { reviewer: "blind" });
+      live.turnAudit = {
+        turnId: input.turnId,
+        modelId: auditor.modelId,
+        criteria: [...notes.value.criteria].sort((left, right) => left.index - right.index).map((entry) => ({ criterion: this.plan.acceptanceCriteria[entry.index] ?? "", verdict: entry.verdict, evidence: entry.evidence })),
+      };
       record.references.reviewNotes = reference;
       entry(notes.value.outcome, auditCounts(notes.value), reference);
       return auditAsReview(notes.value);

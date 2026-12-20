@@ -47,7 +47,7 @@ async function auditedHost(script, { probed = true } = {}) {
   };
   const root = await workspace();
   const { sessionId } = await instance.startSession({ workspaceRoot: root, approvalMode: 'allowAll', orchestrator: { goal: 'output', models: roles } });
-  return { ...stub, instance, events, sessionId };
+  return { ...stub, instance, events, sessionId, root };
 }
 
 const audit = (outcome, criteria, fixes = []) => JSON.stringify({ kind: 'audit-notes', version: 1, outcome, criteria, fixes });
@@ -113,6 +113,7 @@ test('the Blind reviewer audits the build on recorded evidence only, and its fix
   const reviews = handoffs(events).filter((item) => item.kind === 'orchestratorReview');
   assert.equal(reviews.length, 2);
   assert.match(reviews[0].text, /^Blind review · custom-1\/gpt-5: changes-required/);
+  assert.deepEqual(reviews.map((item) => item.reviewer), ['blind', 'blind'], 'the app can tell a blind review from the Lead\'s');
   assert.match(reviews[0].text, new RegExp(`✗ 1\\. ${CRITERION} — unmet: hello\\.txt still has a lowercase two\\.`));
   assert.match(reviews[1].text, /✓ 1\./);
   assert.deepEqual(route.audits.map((entry) => entry.reference), reviews.map((item) => item.itemId));
@@ -176,5 +177,23 @@ test('a Blind reviewer that fails its check blocks a turn it would audit, before
   assert.match(JSON.stringify(done.payload), /Blind reviewer \(custom-1\/gpt-5\) has not passed its check/);
   const probe = instance.checks.probes.results.find((result) => result.role === 'auditor');
   assert.equal(probe.status, 'failed');
+  await instance.stop();
+});
+
+test('a gated turn\'s Done receipt lists the Blind reviewer\'s verdicts as its judgment, not a gate', async () => {
+  const { events, instance, sessionId, root } = await auditedHost([
+    () => textReply(JSON.stringify(stagedPlan)),
+    () => toolReply('tu_edit', 'edit_file', { path: 'hello.txt', old_string: 'one', new_string: 'ONE' }),
+    () => textReply('Changed one to ONE.'),
+    () => textReply(audit('pass', [{ index: 0, verdict: 'met', evidence: 'hello.txt shows ONE.' }])),
+  ]);
+  instance.setDoneContract(root, { enabled: true, maxChangedFiles: 5 });
+  await instance.sendTurn({ sessionId, text: 'make the change', forcedShape: 'lead-guided' });
+  await until(events, ({ event }) => event === 'turnCompleted');
+  const item = events.filter(({ event, payload }) => event === 'item' && payload.item.kind === 'doneReceipt').at(-1)?.payload.item;
+  assert.ok(item, 'the turn was gated');
+  assert.deepEqual(item.receipt.audit, { modelId: auditor.modelId, criteria: [{ criterion: CRITERION, verdict: 'met', evidence: 'hello.txt shows ONE.' }] });
+  assert.equal(item.receipt.gates.some((gate) => /criteria|review/i.test(gate.label)), false, 'the audit never becomes a gate');
+  assert.match(item.receipt.markdown, /### Acceptance criteria\nJudged by the Blind reviewer, custom-1\/gpt-5, from the recorded evidence\. This is the model's judgment, not a gate\.\n\n- ✅ The change is present and checked\. — met: hello\.txt shows ONE\./);
   await instance.stop();
 });

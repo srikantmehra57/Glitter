@@ -1,14 +1,17 @@
 import { memo, useState } from "react";
-import { Check, ChevronRight, Copy, X } from "lucide-react";
+import { Check, ChevronRight, CircleHelp, Copy, X } from "lucide-react";
 import type { DoneReceiptView } from "../lib/doneReceipt";
-import { copyText, formatDuration } from "../lib/format";
+import { copyText, formatDuration, humanizeModelLabel } from "../lib/format";
 import { Collapse } from "./Presence";
 
 /**
  * The end of a turn the workspace's Done contract checked (Differentiation 4.2):
- * Done or Not done, each gate with its proof, and the files the turn changed.
- * Copy as Markdown gives the same summary for a pull request.
+ * Done or Not done, each gate with its proof, the Blind reviewer's verdict for
+ * each acceptance criterion when one audited the turn, and the files the turn
+ * changed. Copy as Markdown gives the same summary for a pull request.
  */
+const VERDICT_LABEL = { met: "Met", unmet: "Not met", unverified: "Not verified" } as const;
+
 function DoneReceiptCardView({ receipt }: { receipt: DoneReceiptView }) {
   const [open, setOpen] = useState(!receipt.ok);
   const [copied, setCopied] = useState(false);
@@ -40,6 +43,24 @@ function DoneReceiptCardView({ receipt }: { receipt: DoneReceiptView }) {
               </li>
             ))}
           </ul>
+          {receipt.audit ? (
+            <div className="done-receipt-audit">
+              <p className="done-receipt-audit-head">Acceptance criteria · judged by {humanizeModelLabel(receipt.audit.modelId)}, not a check</p>
+              <ul className="done-receipt-gates" aria-label="Acceptance criteria">
+                {receipt.audit.criteria.map((entry, index) => (
+                  <li key={`${index}:${entry.criterion}`} className={entry.verdict === "met" ? "ok" : entry.verdict === "unmet" ? "failed" : "unverified"}>
+                    <span className="done-receipt-mark" aria-label={VERDICT_LABEL[entry.verdict]}>
+                      {entry.verdict === "met" ? <Check size={12} strokeWidth={2.6} aria-hidden="true" /> : entry.verdict === "unmet" ? <X size={12} strokeWidth={2.6} aria-hidden="true" /> : <CircleHelp size={12} aria-hidden="true" />}
+                    </span>
+                    <span className="done-receipt-gate">
+                      {entry.criterion}
+                      <span className="done-receipt-detail">{VERDICT_LABEL[entry.verdict]} · {entry.evidence}</span>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
           {receipt.files.length ? (
             <ul className="done-receipt-files" aria-label="Changed files">
               {receipt.files.map((file) => <li key={file.path}><code>{file.path}</code><span className="done-receipt-delta">+{file.added} −{file.removed}</span></li>)}

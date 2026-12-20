@@ -65,6 +65,7 @@ document should be corrected.
 | Suggested thread | A separate task the agent offers as a new thread, shown as a card under its answer. It never starts on its own |
 | Lesson | A correction the user chose to keep: saved as a project memory from their own words, after a turn that acted on line comments, an edit and resend, or a stuck loop the Lead resolved. Not “rule” (rules are their own page) or “training” |
 | Done contract / Done receipt | A workspace's checks a Build turn that changed files must pass before it counts as done, and the card that closes such a turn with each check's proof. A turn that fails them is **Not done**, not failed: the turn itself ended normally. Not “gate” in the UI, “CI” or “quality check” |
+| Blind reviewer / Blind review | The optional Orchestrator role that takes the Lead's review of the Builder's work: a model from another model family that sees the request, the acceptance criteria, the diff and the commands with their output, never the Builder's own account. Its verdicts are its judgment, not a check. Not “auditor”, “judge” or “second opinion” in copy |
 
 An approval requested by a delegated run names that run in the approval card.
 Its decisions apply to that call only, so the card does not offer an
@@ -664,6 +665,13 @@ so a settled turn never wears a paused one.
    with a 12px check or cross, the label (a command as inline code in the
    interface face), the result and its duration in `--tertiary`, and for a
    failed check its output tail in a bounded `--font-code` output well; then
+   then, when a Blind reviewer audited the turn, an **Acceptance criteria**
+   block above a `--border` rule: a `--text-xs` `--tertiary` line naming the
+   reviewer's model and saying its verdicts are not a check, then one row per
+   criterion with a check (met, `--success`), a cross (not met, `--danger`)
+   or a circled question mark (not verified, `--tertiary`), the criterion,
+   and the verdict and its evidence in `--tertiary`. These verdicts never
+   change Done or Not done or the count of failed checks; then
    the changed files. A Not done receipt opens with
    its details shown, a Done receipt folded. The foot's **Copy as Markdown**
    copies the proof-of-work summary and reads **Copied** for a moment.
@@ -1045,10 +1053,13 @@ itself fell back (the reason on hover), the calls and models it used, and the
 model that executed it as the last fact. A staged Orchestrator turn adds one
 quiet route-facts line under the head: `--text-xs` `--tertiary`, dot-separated,
 with a Scout when one ran, the Lead plan and Builder, consults spent, any
-takeover and the reviewer. Single-role routes add no line. The plan, context
+takeover and the reviewer — **Blind review · model · passed** (or changes
+required, unreadable, unavailable) when the Blind reviewer took it, with its
+count after two. Single-role routes add no line. The plan, context
 pack, build report, review notes and automatic guidance appear as ordinary
 collapsed trajectory steps titled **Lead plan**, **Context pack**, **Build
-report**, **Lead review** and **Lead guidance**. A completed answer keeps this
+report**, **Lead review** (**Blind review** when the Blind reviewer wrote it)
+and **Lead guidance**. A completed answer keeps this
 line even when the host supplies no usage or edit summary, so Review always
 opens the Changes pane. Undo appears only when a saved file state lets it run;
 the strip never explains why it is absent. Only an Undo or Reapply that failed
@@ -1269,7 +1280,13 @@ diagnostics, saving a connection and similar confirmations use the same toast.
   - *Orchestrator*: **Use Orchestrator for new threads** and **Goal** (cost,
     balanced or output), **Roles** (Lead, Builder, Small-task, each with its
     capability check: a spinner, then **Ready** or **Not supported** and a
-    retry), the Router under **Advanced**, and **Where your code goes**, naming
+    retry), the Router under **Advanced**, **Blind review** (one **Blind
+    reviewer** picker, **Off** by default, with the same check; models from
+    the Builder's family, or of a family Glitter cannot identify, are listed
+    but disabled with that reason as their description, and a saved reviewer
+    that no longer qualifies replaces the row's help with the reason as a
+    warning and keeps new threads from starting until it is changed or
+    turned off), and **Where your code goes**, naming
     each provider that will receive prompts and code. With no providers it
     links back to Models.
   - *Web search*: Tavily, Brave Search and Exa as rows with an **Active** or

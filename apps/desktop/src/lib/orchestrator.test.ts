@@ -3,6 +3,7 @@ import {
   effectiveOrchestratorAssignments,
   normalizeOrchestratorGoal,
   normalizeOrchestratorModels,
+  orchestratorBlindReviewProblem,
   orchestratorDisclosure,
   orchestratorModelName,
   orchestratorReady,
@@ -317,5 +318,58 @@ describe("route facts", () => {
     expect(orchestratorModelName("anthropic/claude-opus-5")).toBe("claude-opus-5");
     expect(orchestratorModelName("openrouter/anthropic/claude-opus-5")).toBe("claude-opus-5");
     expect(orchestratorModelName("local")).toBe("local");
+  });
+});
+
+describe("Blind reviewer", () => {
+  const auditor = { modelId: "openai/gpt-5", providerId: "openai" };
+
+  it("is stored like any role, has no fallback, and is disclosed as a receiver of code", () => {
+    expect(normalizeOrchestratorModels({ lead, builder, auditor: { modelId: " openai/gpt-5 ", providerId: "openai" } }).auditor).toEqual(auditor);
+    expect(effectiveOrchestratorAssignments({ lead, builder }).auditor).toBeUndefined();
+    expect(effectiveOrchestratorAssignments({ lead, builder, auditor }).auditor).toEqual(auditor);
+    expect(orchestratorDisclosure({ lead, builder, auditor })).toEqual([
+      { providerId: "anthropic", roles: ["lead"] },
+      { providerId: "deepseek", roles: ["builder", "small", "router"] },
+      { providerId: "openai", roles: ["auditor"] },
+    ]);
+  });
+
+  it("must come from another known family than the Builder before a thread can start", () => {
+    expect(orchestratorBlindReviewProblem({ lead, builder, auditor })).toBeUndefined();
+    expect(orchestratorReady({ lead, builder, auditor })).toBe(true);
+    const same = { lead, builder, auditor: { modelId: "openrouter/deepseek/deepseek-r1" } };
+    expect(orchestratorBlindReviewProblem(same)).toMatch(/different model family than the Builder[\s\S]*DeepSeek/);
+    expect(orchestratorReady(same)).toBe(false);
+    expect(orchestratorStart({ orchestratorEnabled: true, orchestratorModels: same })).toBeUndefined();
+    expect(orchestratorBlindReviewProblem({ lead, builder, auditor: { modelId: "custom-1/my-model" } })).toMatch(/cannot identify/);
+    expect(orchestratorStart({ orchestratorEnabled: true, orchestratorModels: { lead, builder, auditor } })?.models.auditor).toEqual(auditor);
+  });
+
+  it("states the audits in the route facts and explains an audit that fell through", () => {
+    const audited = route({
+      roles: { ...route().roles, auditor },
+      stages: [
+        { stage: "lead-plan", providerId: "anthropic", modelId: "anthropic/claude-opus-5" },
+        { stage: "builder", providerId: "deepseek", modelId: "deepseek/deepseek-v4" },
+        { stage: "audit", providerId: "openai", modelId: "openai/gpt-5" },
+        { stage: "repair", providerId: "deepseek", modelId: "deepseek/deepseek-v4" },
+        { stage: "audit", providerId: "openai", modelId: "openai/gpt-5" },
+      ],
+      reviewCount: 2,
+      audits: [
+        { ...auditor, round: 1, family: "openai", builderFamily: "deepseek", outcome: "changes-required", met: 0, unmet: 1, unverified: 0 },
+        { ...auditor, round: 2, family: "openai", builderFamily: "deepseek", outcome: "pass", met: 1, unmet: 0, unverified: 0 },
+      ],
+    });
+    expect(orchestratorRouteFacts(audited)).toEqual([
+      "Lead plan · claude-opus-5 → Builder · deepseek-v4",
+      "Blind review · gpt-5 · passed · 2 reviews",
+    ]);
+    expect(orchestratorRouteExecution(audited)?.role).toBe("builder");
+    const unreadable = route({ audits: [{ ...auditor, round: 1, family: "openai", builderFamily: "deepseek", outcome: "invalid", met: 0, unmet: 0, unverified: 0 }], reasonCodes: ["audit:invalid"] });
+    expect(orchestratorRouteFacts(unreadable)).toContain("Blind review · gpt-5 · unreadable");
+    expect(orchestratorRouteNote(unreadable)).toMatch(/audit could not be read, so the build stands without review/);
+    expect(orchestratorRouteNote(route({ reasonCodes: ["audit:unavailable"] }))).toMatch(/Blind reviewer was unavailable/);
   });
 });

@@ -39,6 +39,26 @@ describe("DoneReceiptCard", () => {
     expect(await screen.findByRole("button", { name: "Copied" })).toBeInTheDocument();
   });
 
+  it("lists the Blind reviewer's verdicts as its judgment, apart from the checks", () => {
+    const audit = { modelId: "openai/gpt-5", criteria: [
+      { criterion: "Empty input returns []", verdict: "met", evidence: "src/parse.ts adds the guard." },
+      { criterion: "npm test passes", verdict: "unmet", evidence: "npm test exited 1." },
+      { criterion: "Docs mention it", verdict: "unverified", evidence: "No file covers it." },
+      { criterion: "Bad", verdict: "probably", evidence: "x" },
+    ] };
+    const receipt = doneReceiptOf(item({ ...notDone, audit }))!;
+    expect(receipt.audit?.criteria.map((entry) => entry.verdict)).toEqual(["met", "unmet", "unverified"]);
+    expect(doneReceiptOf(item({ ...notDone, audit: { modelId: "openai/gpt-5", criteria: [] } }))?.audit).toBeUndefined();
+    render(<DoneReceiptCard receipt={receipt} />);
+    expect(screen.getByText(/Acceptance criteria · judged by .*, not a check/)).toBeInTheDocument();
+    const criteria = screen.getByRole("list", { name: "Acceptance criteria" });
+    expect(criteria.querySelectorAll("li")).toHaveLength(3);
+    expect(screen.getByLabelText("Not met")).toBeInTheDocument();
+    expect(screen.getByLabelText("Not verified")).toBeInTheDocument();
+    expect(screen.getByText(/Not met · npm test exited 1\./)).toBeInTheDocument();
+    expect(screen.getByRole("list", { name: "Gates" }).querySelectorAll("li")).toHaveLength(2);
+  });
+
   it("keeps a Done receipt folded until asked", () => {
     render(<DoneReceiptCard receipt={doneReceiptOf(item({ ...notDone, ok: true, rounds: 0, gates: [notDone.gates[0]] }, "completed"))!} />);
     expect(screen.getByRole("heading", { name: "Done contract met" })).toBeInTheDocument();

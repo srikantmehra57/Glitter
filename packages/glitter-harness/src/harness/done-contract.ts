@@ -23,12 +23,20 @@ export type GateResult = {
 
 export type ChangedFile = { path: string; added: number; removed: number };
 
+/** The Blind reviewer's latest verdicts for the turn (Differentiation 4.1): its judgment, not a gate. */
+export type ReceiptAudit = {
+  modelId: string;
+  criteria: Array<{ criterion: string; verdict: "met" | "unmet" | "unverified"; evidence: string }>;
+};
+
 export type DoneReceipt = {
   ok: boolean;
   /** Extra rounds the model took after a failure. */
   rounds: number;
   gates: GateResult[];
   files: ChangedFile[];
+  /** Present when the turn was audited by a Blind reviewer. */
+  audit?: ReceiptAudit;
   markdown: string;
 };
 
@@ -99,8 +107,14 @@ export function gateFeedback(results: readonly GateResult[], roundsLeft: number)
   ].join("\n\n");
 }
 
-/** A copyable proof-of-work summary: the request, each gate and its proof, and the changed files. */
-export function receiptMarkdown(input: { request: string; ok: boolean; rounds: number; gates: readonly GateResult[]; files: readonly ChangedFile[] }): string {
+const VERDICT_MARK = { met: "✅", unmet: "❌", unverified: "❔" } as const;
+
+/**
+ * A copyable proof-of-work summary: the request, each gate and its proof, the
+ * Blind reviewer's verdict for each acceptance criterion when there was one,
+ * and the changed files.
+ */
+export function receiptMarkdown(input: { request: string; ok: boolean; rounds: number; gates: readonly GateResult[]; files: readonly ChangedFile[]; audit?: ReceiptAudit }): string {
   const request = input.request.trim().split("\n")[0]?.slice(0, 200) || "(no request text)";
   return [
     `## ${input.ok ? "Done" : "Not done"}: ${request}`,
@@ -108,6 +122,13 @@ export function receiptMarkdown(input: { request: string; ok: boolean; rounds: n
     "### Done contract",
     ...input.gates.map((gate) => `- ${gate.ok ? "✅" : "❌"} ${gate.gate === "check" ? `\`${gate.label}\`` : gate.label} — ${gate.detail}${gate.durationMs !== undefined ? ` (${(gate.durationMs / 1000).toFixed(1)}s)` : ""}`),
     ...(input.rounds ? ["", `Took ${input.rounds} extra round${input.rounds === 1 ? "" : "s"} after a failing gate.`] : []),
+    ...(input.audit ? [
+      "",
+      "### Acceptance criteria",
+      `Judged by the Blind reviewer, ${input.audit.modelId}, from the recorded evidence. This is the model's judgment, not a gate.`,
+      "",
+      ...input.audit.criteria.map((entry) => `- ${VERDICT_MARK[entry.verdict]} ${entry.criterion} — ${entry.verdict}: ${entry.evidence}`),
+    ] : []),
     "",
     "### Changed files",
     ...(input.files.length ? input.files.map((file) => `- \`${file.path}\` (+${file.added} −${file.removed})`) : ["- None through the edit tools."]),

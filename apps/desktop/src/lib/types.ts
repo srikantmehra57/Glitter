@@ -364,12 +364,12 @@ export type ContextRef =
 export type SessionConfig = { agentId?: AgentId; modelId?: string; providerId?: string; approvalMode?: ApprovalMode; effort?: ReasoningEffort; mode?: string; orchestrator?: OrchestratorConfig | null; /** This thread's output style name; "" (or absent on change) clears to the app-wide choice. */
   outputStyleId?: string | null };
 
-/** Orchestrator roles, in the order Settings lists them. Router is under Advanced. */
-export const ORCHESTRATOR_ROLES = ["lead", "builder", "small", "router"] as const;
+/** Orchestrator roles, in the order Settings lists them. Router is under Advanced; the Blind reviewer (Differentiation 4.1) is optional. */
+export const ORCHESTRATOR_ROLES = ["lead", "builder", "small", "router", "auditor"] as const;
 export type OrchestratorRole = (typeof ORCHESTRATOR_ROLES)[number];
 export const ORCHESTRATOR_GOALS = ["cost", "balanced", "output"] as const;
 export type OrchestratorGoal = (typeof ORCHESTRATOR_GOALS)[number];
-/** A role's model. Absent `small` means the Builder; absent `router` means Small-task. */
+/** A role's model. Absent `small` means the Builder; absent `router` means Small-task; absent `auditor` means the Lead reviews. */
 export type OrchestratorModel = { modelId: string; providerId?: string };
 export type OrchestratorAssignments = Partial<Record<OrchestratorRole, OrchestratorModel>>;
 /** Orchestrator mode as a live session reports it: the goal and the role models to route with. */
@@ -388,7 +388,18 @@ export type OrchestratorProbeResult = {
 
 export const ORCHESTRATOR_SHAPES = ["direct-small", "direct-builder", "lead-guided", "lead-only"] as const;
 export type OrchestratorShape = (typeof ORCHESTRATOR_SHAPES)[number];
-export type OrchestratorRouteStage = "router" | "scout" | "lead-plan" | "lead" | "builder" | "consult" | "review" | "repair" | "takeover" | "small";
+export type OrchestratorRouteStage = "router" | "scout" | "lead-plan" | "lead" | "builder" | "consult" | "review" | "audit" | "repair" | "takeover" | "small";
+/** One blind audit's outcome on a route: counts and families, never the reviewer's words. */
+export type OrchestratorRouteAudit = OrchestratorRouteModel & {
+  round: 1 | 2;
+  family: string;
+  builderFamily: string;
+  outcome: "pass" | "changes-required" | "invalid" | "unavailable";
+  met: number;
+  unmet: number;
+  unverified: number;
+  reference?: string;
+};
 export type OrchestratorRouteModel = { providerId: string; modelId: string };
 /** One routed turn's durable decision: models, stages and counts, never prompts or private reasoning. */
 export type OrchestratorRoute = {
@@ -403,12 +414,14 @@ export type OrchestratorRoute = {
   preRouteRule?: string;
   /** The shape this message asked for, before the policy floors ran. */
   requestedShape?: OrchestratorShape;
-  roles: Record<"lead" | "builder" | "small", OrchestratorRouteModel> & { router?: OrchestratorRouteModel };
+  roles: Record<"lead" | "builder" | "small", OrchestratorRouteModel> & { router?: OrchestratorRouteModel; auditor?: OrchestratorRouteModel };
   stages: Array<OrchestratorRouteModel & { stage: OrchestratorRouteStage; effectiveEffort?: string }>;
   /** The consult budget the policy gave this turn; absent on older records. */
   consultBudget?: number;
   consultCount: number;
   reviewCount: number;
+  /** Present when the Blind reviewer took this turn's reviews. */
+  audits?: OrchestratorRouteAudit[];
   fallbacks: string[];
   takeovers: string[];
   escalations: string[];
@@ -472,6 +485,8 @@ export type TranscriptItem = {
   plan?: PlanItem[];
   /** doneReceipt: the harness's receipt, as sent; read through `doneReceiptOf`, which checks its shape. */
   receipt?: unknown;
+  /** orchestratorReview: "blind" when the Blind reviewer wrote it rather than the Lead. */
+  reviewer?: string;
   images?: ComposerImage[];
   refs?: ContextRef[];
   optimistic?: boolean;
@@ -554,8 +569,8 @@ export type TokenUsage = { promptTokens?: number; totalTokens?: number; outputTo
  * One model call inside a turn, as the harness reports it. A turn with tools
  * makes several; the sequence is the turn's trajectory.
  */
-export type OrchestratorUsageRole = "lead" | "builder" | "small" | "router";
-export type OrchestratorUsageStage = "router" | "scout" | "lead-plan" | "lead" | "builder" | "consult" | "review" | "repair" | "takeover" | "small";
+export type OrchestratorUsageRole = "lead" | "builder" | "small" | "router" | "auditor";
+export type OrchestratorUsageStage = "router" | "scout" | "lead-plan" | "lead" | "builder" | "consult" | "review" | "audit" | "repair" | "takeover" | "small";
 export type EstimatedCost = { amount: number; currency: string; /** One or more token legs had no catalog price. */ partial: boolean };
 export type ModelCall = {
   /** Stable host id, used to deduplicate late or replayed accounting. */

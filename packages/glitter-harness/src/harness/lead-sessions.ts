@@ -245,10 +245,10 @@ export class LeadSessions {
     return valid.value;
   }
 
-  /** Put a handoff document in the turn's trajectory and return its item id. */
-  emitHandoff(live: Live, kind: HandoffItemKind, text: string): string {
+  /** Put a handoff document in the turn's trajectory and return its item id. A blind audit's review is marked `reviewer: "blind"`. */
+  emitHandoff(live: Live, kind: HandoffItemKind, text: string, extra: { reviewer?: "blind" } = {}): string {
     const itemId = this.host.itemId(live, "orchestrator");
-    this.host.emitItem(live, { itemId, kind, status: "completed", text: text.slice(0, 12_000), turnId: live.turnId }, true);
+    this.host.emitItem(live, { itemId, kind, status: "completed", text: text.slice(0, 12_000), turnId: live.turnId, ...(extra.reviewer ? { reviewer: extra.reviewer } : {}) }, true);
     return itemId;
   }
 

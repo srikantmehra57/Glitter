@@ -1,5 +1,7 @@
 import { splitModelId } from "../providers.js";
-import { MODEL_FAMILY_LABEL, modelFamily } from "./families.js";
+import { auditorFamilyErrors } from "./families.js";
+
+export { auditorFamilyErrors };
 import type { OrchestratorGoal, OrchestratorModel, OrchestratorRole, OrchestratorSettings } from "./types.js";
 
 export type OrchestratorSettingsValidation = { ok: true; value: OrchestratorSettings } | { ok: false; errors: string[] };
@@ -86,16 +88,3 @@ export function normalizeOrchestratorSettings(input: unknown): OrchestratorSetti
   };
 }
 
-/**
- * Why a Blind reviewer cannot audit this Builder: its family is unknown, or it
- * is the Builder's. Empty when the two are provably different families. The
- * app shows the same words beside its picker.
- */
-export function auditorFamilyErrors(auditor: OrchestratorModel, builder: OrchestratorModel): string[] {
-  const family = modelFamily(auditor.modelId);
-  if (!family) return [`Blind reviewer ${auditor.modelId} is from a model family Glitter cannot identify, so it cannot show that it differs from the Builder.`];
-  const builderFamily = modelFamily(builder.modelId);
-  if (!builderFamily) return [`Builder ${builder.modelId} is from a model family Glitter cannot identify, so a Blind reviewer cannot show that it differs.`];
-  if (family === builderFamily) return [`The Blind reviewer (${auditor.modelId}) must come from a different model family than the Builder (${builder.modelId}); both are ${MODEL_FAMILY_LABEL[family]}.`];
-  return [];
-}

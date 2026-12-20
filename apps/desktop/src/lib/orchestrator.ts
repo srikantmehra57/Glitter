@@ -12,13 +12,14 @@ import {
   type OrchestratorShape,
   type OrchestratorUsageRole,
 } from "./types";
+import { auditorFamilyErrors } from "../../../../packages/glitter-harness/src/harness/orchestrator/families";
 
 /**
  * Settings-side rules for the Orchestrator roles, plus the short route facts
  * the thread and Usage show. The bridge owns routing and execution; this module
  * only validates what Settings stores, resolves the role fallbacks the plan
- * defines (Small-task follows Builder, Router follows Small-task), and names
- * what a recorded route ran.
+ * defines (Small-task follows Builder, Router follows Small-task; the Blind
+ * reviewer has none), and names what a recorded route ran.
  */
 
 export const ORCHESTRATOR_ROLE_LABELS: Record<OrchestratorRole, string> = {
@@ -26,6 +27,7 @@ export const ORCHESTRATOR_ROLE_LABELS: Record<OrchestratorRole, string> = {
   builder: "Builder",
   small: "Small-task",
   router: "Router",
+  auditor: "Blind reviewer",
 };
 
 export const ORCHESTRATOR_GOAL_COPY: Record<OrchestratorGoal, { label: string; summary: string }> = {
@@ -73,7 +75,7 @@ export function normalizeOrchestratorModels(value: unknown): OrchestratorAssignm
   return assignments;
 }
 
-/** The models a turn will actually use: Small-task defaults to Builder, Router to Small-task. */
+/** The models a turn will actually use: Small-task defaults to Builder, Router to Small-task. A Blind reviewer is used only when set. */
 export function effectiveOrchestratorAssignments(assignments: OrchestratorAssignments): OrchestratorAssignments {
   const small = assignments.small ?? assignments.builder;
   const router = assignments.router ?? small;
@@ -82,12 +84,23 @@ export function effectiveOrchestratorAssignments(assignments: OrchestratorAssign
     ...(assignments.builder ? { builder: assignments.builder } : {}),
     ...(small ? { small } : {}),
     ...(router ? { router } : {}),
+    ...(assignments.auditor ? { auditor: assignments.auditor } : {}),
   };
 }
 
-/** A turn needs a Lead and a Builder; every other role has a defined fallback. */
+/**
+ * Why the chosen Blind reviewer cannot audit the chosen Builder, in the
+ * harness's own words, or undefined when it can (or none is set). The harness
+ * refuses such a session, so the app does not start one.
+ */
+export function orchestratorBlindReviewProblem(assignments: OrchestratorAssignments): string | undefined {
+  if (!assignments.auditor || !assignments.builder) return undefined;
+  return auditorFamilyErrors(assignments.auditor, assignments.builder)[0];
+}
+
+/** A turn needs a Lead and a Builder, and a Blind reviewer from another family when one is set; every other role has a defined fallback. */
 export function orchestratorReady(assignments: OrchestratorAssignments): boolean {
-  return Boolean(assignments.lead && assignments.builder);
+  return Boolean(assignments.lead && assignments.builder) && !orchestratorBlindReviewProblem(assignments);
 }
 
 /** The block a new built-in session starts with. The bridge resolves the routers it owns. */
@@ -149,6 +162,7 @@ export const ORCHESTRATOR_USAGE_ROLE_LABELS: Record<OrchestratorUsageRole, strin
   small: "Small",
   builder: "Builder",
   lead: "Lead",
+  auditor: "Blind reviewer",
 };
 
 type ExecutedRouteRole = "lead" | "builder" | "small";
@@ -174,6 +188,8 @@ const ROUTE_FALLBACK_NOTES: Record<string, string> = {
   "scout:unavailable": "The Scout could not use read tools, so the Lead planned without a context pack.",
   "scout:small-no-tools": "The Small-task model has no tools, so scouting was skipped.",
   "lead-read:unavailable": "The Lead could not use read tools, so it planned from the brief.",
+  "audit:invalid": "The Blind reviewer's audit could not be read, so the build stands without review.",
+  "audit:unavailable": "The Blind reviewer was unavailable, so the build stands without review.",
 };
 
 const SHAPE_RANK: Record<OrchestratorShape, number> = Object.fromEntries(ORCHESTRATOR_SHAPES.map((shape, index) => [shape, index])) as Record<OrchestratorShape, number>;
@@ -237,6 +253,13 @@ export function orchestratorModelName(modelId: string): string {
 
 const CONSULT_BUDGET: Record<OrchestratorGoal, number> = { cost: 1, balanced: 2, output: 4 };
 
+const AUDIT_OUTCOME: Record<NonNullable<OrchestratorRoute["audits"]>[number]["outcome"], string> = {
+  pass: "passed",
+  "changes-required": "changes required",
+  invalid: "unreadable",
+  unavailable: "unavailable",
+};
+
 function lastStage(route: OrchestratorRoute, stage: OrchestratorRoute["stages"][number]["stage"]): OrchestratorRoute["stages"][number] | undefined {
   return [...route.stages].reverse().find((entry) => entry.stage === stage);
 }
@@ -272,7 +295,12 @@ export function orchestratorRouteFacts(route: OrchestratorRoute): string[] {
     const reason = takeover.replace(/^builder:/, "").trim();
     facts.push(`Lead took over${reason ? ` · ${reason.length > 90 ? `${reason.slice(0, 89)}…` : reason}` : ""}`);
   }
-  if (route.reviewCount > 0) {
+  const audits = route.audits ?? [];
+  if (audits.length) {
+    const last = audits[audits.length - 1];
+    const outcome = AUDIT_OUTCOME[last.outcome];
+    facts.push(`Blind review · ${orchestratorModelName(last.modelId)} · ${outcome}${audits.length > 1 ? ` · ${audits.length} reviews` : ""}`);
+  } else if (route.reviewCount > 0) {
     const review = lastStage(route, "review");
     const name = orchestratorModelName(review?.modelId ?? route.roles.lead.modelId);
     facts.push(`Reviewed by ${name}${route.reviewCount > 1 ? ` · ${route.reviewCount} reviews` : ""}`);

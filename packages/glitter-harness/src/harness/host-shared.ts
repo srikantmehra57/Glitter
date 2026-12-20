@@ -4,6 +4,7 @@
 // there is no runtime import cycle.
 import type { SeenFile } from "./edit-delta.js";
 import type { BrowserConsoleError, BrowserErrorMark, BrowserNetworkError } from "../browser-types.js";
+import type { ReceiptAudit } from "./done-contract.js";
 import {
   UNKNOWN_CONTEXT_WINDOW,
   type CacheCallSnapshot,
@@ -358,6 +359,8 @@ export type Live = {
   seenFiles?: Map<string, SeenFile>;
   /** Files the current turn changed through its edit tools, with line counts, for the Done contract and its receipt. */
   turnEdits?: { turnId: string; files: Map<string, { added: number; removed: number }> };
+  /** The Blind reviewer's latest readable verdicts in this turn, for its Done receipt. */
+  turnAudit?: { turnId: string } & ReceiptAudit;
   /**
    * The prefix of the thread's latest unrouted call on its own history, and
    * whether the provider reported it cached. A compaction soon after reuses it,

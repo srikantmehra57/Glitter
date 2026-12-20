@@ -142,6 +142,8 @@ describe("ledger", () => {
     expect(storedCalls(ledger)).toHaveLength(1);
     expect(storedCalls(ledger)[0]).not.toHaveProperty("role");
     expect(storedCalls(ledger)[0]).not.toHaveProperty("stage");
+    const audited = asLedger({ version: 2, turns: [turn()], days: [], calls: [{ ...usageCall(), role: "auditor", stage: "audit" }] });
+    expect(storedCalls(audited)[0]).toMatchObject({ role: "auditor", stage: "audit" });
   });
 
   it("retains the cache read and write breakdown across reloads", () => {

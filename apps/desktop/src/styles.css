@@ -4917,6 +4917,9 @@ dialog.arena-dialog { width: min(760px, calc(100% - 32px)); padding: 0; overflow
 .done-receipt-gate code, .done-receipt-files code { font-size: var(--text-sm); }
 .done-receipt-detail { color: var(--tertiary); font-size: var(--text-xs); }
 .done-receipt-output { max-height: 160px; margin: 4px 0 0; padding: 8px 10px; overflow: auto; border-radius: var(--r-sm); background: var(--chat-fill); color: var(--secondary); font-family: var(--font-code); font-size: var(--text-xs); line-height: 1.5; white-space: pre-wrap; }
+.done-receipt-audit { display: flex; flex-direction: column; gap: 6px; padding-top: 8px; border-top: 1px solid var(--border); }
+.done-receipt-audit-head { margin: 0; color: var(--tertiary); font-size: var(--text-xs); }
+.done-receipt-gates li.unverified .done-receipt-mark { color: var(--tertiary); }
 .done-receipt-files li { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; min-width: 0; color: var(--secondary); }
 .done-receipt-files code { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .done-receipt-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 6px 10px 10px 8px; }

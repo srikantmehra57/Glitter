@@ -453,7 +453,7 @@ function mockBridge(method: string, params: Record<string, unknown>): unknown {
         if (/kimi/i.test(modelId)) reject(bridgeError("The model did not return the format the check asks for.", "SERVER", true));
         else resolve({
           role, providerId, modelId, probeVersion: 1, status: "passed",
-          detail: role === "router" ? "Strict router JSON verified." : role === "lead" ? "Plan format verified." : "Builder tool use and edit verified.",
+          detail: role === "router" ? "Strict router JSON verified." : role === "lead" ? "Plan format verified." : role === "auditor" ? "Strict audit JSON verified." : "Builder tool use and edit verified.",
           capabilities: role === "builder" || role === "small" ? ["tools"] : [],
           checkedAt: Date.now(),
         } satisfies OrchestratorProbeResult);

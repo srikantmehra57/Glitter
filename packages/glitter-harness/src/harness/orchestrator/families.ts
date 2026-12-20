@@ -61,7 +61,8 @@ const DOTTED_VENDOR = /^(?:(?:us|eu|apac|global)\.)?(?:anthropic|openai|google|x
 
 /** The family of a `provider/model` id, or null when it cannot be told for certain. */
 export function modelFamily(modelId: string): ModelFamily | null {
-  const name = (modelId.split("/").at(-1) ?? "").trim().toLowerCase().replace(DOTTED_VENDOR, "");
+  // The app bundles this module too, on an older library target: no `.at()`.
+  const name = modelId.slice(modelId.lastIndexOf("/") + 1).trim().toLowerCase().replace(DOTTED_VENDOR, "");
   if (!name) return null;
   const family = LEADING.find(([, pattern]) => pattern.test(name))?.[0];
   if (!family) return null;
@@ -74,4 +75,18 @@ export function crossFamily(left: string, right: string): boolean {
   const a = modelFamily(left);
   const b = modelFamily(right);
   return a !== null && b !== null && a !== b;
+}
+
+/**
+ * Why a Blind reviewer cannot audit this Builder: its family is unknown, or it
+ * is the Builder's. Empty when the two are provably different families. The
+ * app shows the same words beside its picker.
+ */
+export function auditorFamilyErrors(auditor: { modelId: string }, builder: { modelId: string }): string[] {
+  const family = modelFamily(auditor.modelId);
+  if (!family) return [`Blind reviewer ${auditor.modelId} is from a model family Glitter cannot identify, so it cannot show that it differs from the Builder.`];
+  const builderFamily = modelFamily(builder.modelId);
+  if (!builderFamily) return [`Builder ${builder.modelId} is from a model family Glitter cannot identify, so a Blind reviewer cannot show that it differs.`];
+  if (family === builderFamily) return [`The Blind reviewer (${auditor.modelId}) must come from a different model family than the Builder (${builder.modelId}); both are ${MODEL_FAMILY_LABEL[family]}.`];
+  return [];
 }

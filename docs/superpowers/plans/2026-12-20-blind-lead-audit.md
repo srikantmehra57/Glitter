@@ -3,7 +3,7 @@
 Created 2026-12-20. **Reviewed the same day:** every open question settled as
 proposed (see the end).
 
-**Status (2026-12-20): steps 1–3 done.** Changes from the design, made while
+**Status (2026-12-20): steps 1–4 done.** Changes from the design, made while
 building:
 
 - An audit that fails validation (most often evidence that cites no file or
@@ -13,6 +13,15 @@ building:
   and Orchestrator change passes through, so the app shows the same message.
 - The CLI copies the app's role normalization field by field, so it needed the
   reviewer added to its role list, not just a test.
+- The family check lives in `families.ts`, which imports nothing, so the app
+  uses the harness's own words to disable same-family models in the picker
+  and to keep a thread from starting with one.
+- The review handoff carries `reviewer: "blind"`, so the trajectory can title
+  it **Blind review** without reading its text. The receipt takes the turn's
+  latest readable verdicts; an unreadable or unavailable audit adds no
+  section.
+- The usage ledger keeps the `auditor` role and `audit` stage, so the
+  reviewer's calls are attributed in Usage.
 
 ## The problem, in this codebase
 

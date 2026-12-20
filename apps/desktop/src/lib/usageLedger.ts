@@ -233,8 +233,8 @@ export function turnEntry(
 const isRecord = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === "object" && !Array.isArray(value);
 const num = (value: unknown) => (typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0);
 const tools = (value: unknown) => Object.fromEntries(Object.entries(isRecord(value) ? value : {}).filter(([, count]) => typeof count === "number" && count > 0)) as Record<string, number>;
-const ROLES = new Set(["lead", "builder", "small", "router"]);
-const STAGES = new Set(["router", "scout", "lead-plan", "lead", "builder", "consult", "review", "repair", "takeover", "small"]);
+const ROLES = new Set(["lead", "builder", "small", "router", "auditor"]);
+const STAGES = new Set(["router", "scout", "lead-plan", "lead", "builder", "consult", "review", "audit", "repair", "takeover", "small"]);
 
 function asCost(value: unknown): ModelCall["estimatedCost"] {
   if (!isRecord(value) || typeof value.amount !== "number" || !Number.isFinite(value.amount) || value.amount < 0 || typeof value.currency !== "string" || !value.currency.trim()) return undefined;
