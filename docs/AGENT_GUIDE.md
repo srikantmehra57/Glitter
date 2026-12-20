@@ -43,7 +43,7 @@ files (see the README's known limitations).
 | Per-thread worktrees and their derived grants | `apps/desktop/src-tauri/src/worktrees.rs`, `git_worktree_*` in `git.rs`, `threadScope` / `activeWorkspace` in `store.ts` |
 | The Files view and read-only viewer | `FilesPanel.tsx`, `lib/fileTree.ts`, native `read_workspace_file` in `lib.rs` |
 | Branches, commits, push, history and pull requests | `BranchMenu.tsx`, `CommitDialog.tsx`, `GitGraphPanel.tsx`, `ReviewDock.tsx`, native `git_branches` / `git_switch` / `git_commit` / `git_push` / `git_graph` / `git_pull_request` in `git.rs` |
-| Diff line comments | `lib/lineComments.ts`, `DiffLines.tsx`, `sendLineComments` in `store.ts` |
+| Diff line comments | `lib/lineComments.ts`, `DiffLines.tsx`, `sendLineComments` in `lib/slices/git.ts` |
 | The terminal pane | `TerminalPane.tsx`, native `terminal.rs` and `terminal_*` commands in `lib.rs` |
 | Per-thread browser control | `BrowserPane.tsx`, `lib/browser.ts`, `browser-types.ts` (state/frame events carry `sessionId`) and `browser.ts` in the bridge; the Harness `browser` extension builds its tool per turn (`definition(root, sessionId)`) and `BrowserManager` keys pages with `browserViewKey`. `browserOpen` / `browserControl` / `browserClose` in `index.ts`, `dto.rs` (optional session) and `BRIDGE_METHODS`; native authorization requires the session to be bound to the named grant. The app ignores another thread's events, and opening the panel queries state without launching. Decision: "Each thread has its own browser page" in `DECISIONS.md` |
 | Review scopes and their grant-scoped reads | `ReviewDock.tsx`, `lib/diff.ts`, native `git_review` in `git.rs` (+ `snapshots.rs` for Last turn) |

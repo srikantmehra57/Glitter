@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { build } from 'esbuild';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, posix, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 
@@ -41,7 +41,12 @@ await build({
   entryPoints: [resolve('packages/glitter-harness/src/index.ts')],
   bundle: true, platform: 'node', format: 'esm', outfile, logLevel: 'silent',
   plugins: [{ name: 'test-boundaries', setup(builder) {
-    builder.onResolve({ filter: /.*/ }, ({ path }) => Object.hasOwn(replacements, path) ? { path, namespace: 'test-boundary' } : undefined);
+    builder.onResolve({ filter: /.*/ }, ({ path, importer }) => {
+      // A store slice in lib/slices/ names lib/ modules one level up; it gets the same stub.
+      const sliced = /[\\/]lib[\\/]slices[\\/]/.test(importer) && path.startsWith('../') ? posix.normalize(`slices/${path}`) : path;
+      const key = sliced === path || sliced.startsWith('.') ? sliced : `./${sliced}`;
+      return Object.hasOwn(replacements, key) ? { path: key, namespace: 'test-boundary' } : undefined;
+    });
     builder.onLoad({ filter: /.*/, namespace: 'test-boundary' }, ({ path }) => ({ contents: replacements[path], loader: 'ts', resolveDir: resolve('packages/glitter-harness/src') }));
   } }],
 });
