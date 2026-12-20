@@ -106,8 +106,13 @@ bridge-parity/background-shell/mcp-sse suites all green.
       `WorkspaceCommands` (`workspace-commands.ts`); host.ts 6,196 → ~5.2k.
       Remaining: the turn engine (sessions, compaction, delegation, questions,
       orchestrator, model and tool calls), which works on `Live` directly
-- [ ] Split `lib/store.ts` (4,961): extract selectors/theme/preview slices;
-      `test:ui` after each
+- [x] Split `lib/store.ts` (4,961): extract selectors/theme/preview slices;
+      `test:ui` after each — done 2026-12-20 as eleven Zustand slices in
+      `lib/slices/` (arena, git, extensions, browser, context-xray, models,
+      layout, threads, workspaces, composer, turns); store.ts 6,156 → ~3.4k.
+      Actions that order work through module state (startup, settings sync,
+      the model listing, provider writes, refresh timers, preview) stay in
+      store.ts beside that state
 - [x] Split `tests/harness.test.mjs` (10,526) into per-area files sharing the
       existing esbuild-entry preamble via a helper module — done 2026-12-20:
       twelve `tests/harness-<area>.test.mjs` files and `tests/helpers/harness.mjs`;

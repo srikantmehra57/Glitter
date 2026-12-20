@@ -45,7 +45,7 @@ renderer, native validation and preview contracts.
 
 | Data | Where | Owner |
 |---|---|---|
-| UI state, threads, transcripts in view | Zustand store (`useAppStore`, `apps/desktop/src/lib/store.ts`) | Renderer |
+| UI state, threads, transcripts in view | Zustand store (`useAppStore`, `apps/desktop/src/lib/store.ts`, composed from `lib/slices/`) | Renderer |
 | Settings (`DEFAULT_SETTINGS` in `types.ts`) and session memory (drafts, titles, pins, layout) | `glitter.json` in the app data dir, written atomically by the native `persist_store_atomic` (temp file + rename, `.bak` kept, corrupt file quarantined) | `settingsPersistence.ts`, `sessionMemory.ts` |
 | Provider keys (BYOK), workspace grants | OS keyring, service `com.glitter.desktop` | `credentials.rs`, `grants.rs` |
 | App and security logs | OS log dir (`glitter.log`, `security-audit.log`) | `logging.rs`, `logger.ts` |

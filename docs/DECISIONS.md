@@ -2251,8 +2251,13 @@ must respect. Don't log routine changes here; they belong in git history and
   subscribe through narrow `useShallow` selectors, and long replies re-render
   only the block being written.
 - **Reason:** Per-token `setState` re-rendered the whole window while streaming.
-- **Consequences:** `store.ts` is large; splitting it is open work (see the
-  README's known limitations). Use selectors, not whole-store subscriptions.
+- **Consequences:** The one store is composed from slices (2026-12-20): each
+  area's state and actions live in `lib/slices/<area>.ts` as a
+  `create<Area>Slice(set, get)` returning `Pick<AppStore, …>`, spread into
+  `useAppStore`. `store.ts` keeps the `AppStore` type, shared helpers, bridge
+  event wiring and the actions that order work through module state (queues,
+  timers, in-flight requests) beside that state. A new action goes in its
+  area's slice. Use selectors, not whole-store subscriptions.
 
 ### Permission vocabulary matches the CLI
 
