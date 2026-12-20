@@ -17,7 +17,6 @@ import { type LineComment } from "./lineComments";
 import { rememberCommand } from "./palette";
 import { menuAccelerators } from "./shortcuts";
 import { buildSuggestionPrompt, cheapestModel, parseSuggestions, suggestionSignature, SUGGESTION_BRIDGE_TIMEOUT_MS, SUGGESTION_BUDGET_MS, SUGGESTION_MIN_GAP_MS, SUGGESTION_TTL_MS } from "./suggestions";
-import { stepZoom } from "./zoom";
 import { asLedger, compact, EMPTY_LEDGER, recordTurn, turnEntry, type UsageLedger } from "./usageLedger";
 import { estimateCallCost, estimateUsageCost, formatCost, usageSpendUsd } from "./cost";
 import { computeArenaTotalSpend, shouldTripSpendCap } from "./arena";
@@ -35,7 +34,6 @@ import { continuationPrompt } from "./continuation";
 import { browserViewKey } from "../../../../packages/glitter-harness/src/browser-types";
 import { composePrompt, humanizeToolName, isMacPlatform, isTauri, nextAttentionThread, timeFilterCutoff, titleFromText, uid, untitledThreadTitle, workspaceName } from "./format";
 import { notify, shouldNotify } from "./notify";
-import { DOCK_DEFAULT_WIDTH, normalizeDockWidth, normalizeSidebarWidth } from "./reviewLayout";
 import { resolveTheme, type ThemeSettings } from "./theme";
 import {
   DEFAULT_SETTINGS,
@@ -115,6 +113,7 @@ import { createExtensionsSlice } from "./slices/extensions";
 import { createBrowserSlice } from "./slices/browser";
 import { createContextXRaySlice } from "./slices/context-xray";
 import { createModelsSlice } from "./slices/models";
+import { createLayoutSlice } from "./slices/layout";
 
 const persist = isTauri() ? new LazyStore("glitter.json", { autoSave: false, defaults: {} }) : null;
 /**
@@ -1717,19 +1716,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   harnessDiagnosticsError: null,
   harnessFallbacksError: null,
   harnessWorkingStyleError: null,
-  settingsOpen: false,
-  settingsTab: "General",
-  settingsStack: [],
-  trajectoryThreadId: null,
-  composerFocus: 0,
-  titleEditRequest: 0,
-  requestTitleEdit: () => set({ titleEditRequest: get().titleEditRequest + 1 }),
-  dockOpen: true,
-  dockTab: "changes",
-  dockWidth: DOCK_DEFAULT_WIDTH,
-  zoom: 1,
-  dockExpanded: false,
-  inspectorTab: "changes",
+  ...createLayoutSlice(set, get),
   selectedWorkspaceId: null,
   selectedSessionId: null,
   threads: [],
@@ -1738,9 +1725,6 @@ export const useAppStore = create<AppStore>((set, get) => ({
   threadMeta: {},
   threadSearch: "",
   threadSearchOpen: false,
-  sidebarCollapsed: false,
-  sidebarWidth: null,
-  paletteOpen: false,
   offline: typeof navigator !== "undefined" ? navigator.onLine === false : false,
   showArchived: false,
   ...createGitSlice(set, get),
@@ -2983,15 +2967,9 @@ export const useAppStore = create<AppStore>((set, get) => ({
     if (open && get().sidebarCollapsed) get().setSidebarCollapsed(false);
     set(open ? { threadSearchOpen: true } : { threadSearchOpen: false, threadSearch: "" });
   },
-  setSidebarCollapsed: (collapsed) => { set({ sidebarCollapsed: collapsed }); scheduleMemory(get); },
-  setSidebarWidth: (width) => { set({ sidebarWidth: normalizeSidebarWidth(width) }); scheduleMemory(get); },
-  setPaletteOpen: (open) => set({ paletteOpen: open }),
   terminalOpen: false,
   setTerminalOpen: (open) => set({ terminalOpen: open, ...(open ? { dockOpen: false, dockExpanded: false, browserOpen: false } : {}) }),
   ...createBrowserSlice(set, get),
-  findOpen: false,
-  findFocus: 0,
-  setFindOpen: (open) => set({ findOpen: open, findFocus: get().findFocus + 1 }),
   selectThreadAt: async (index) => {
     const target = workspaceThreads(get())[index];
     if (target && target.sessionId !== get().selectedSessionId) await get().selectThread(target.sessionId);
@@ -3007,8 +2985,6 @@ export const useAppStore = create<AppStore>((set, get) => ({
   noteCommand: (id) => { set({ recentCommands: rememberCommand(get().recentCommands, id) }); scheduleMemory(get); },
   setOffline: (offline) => set({ offline }),
   setShowArchived: (show) => set({ showArchived: show }),
-  setInspectorTab: (tab) => set({ inspectorTab: tab, dockTab: tab }),
-
   selectWorkspace: async (id) => {
     const begun = beginWorkspaceSelection(get, set, id);
     if (!begun) return;
@@ -3733,32 +3709,6 @@ export const useAppStore = create<AppStore>((set, get) => ({
     set({ drafts: { ...get().drafts, [key]: { ...draft, worktree: worktree ? { base: worktree.base.trim().slice(0, 256) } : undefined } } });
     scheduleMemory(get);
   },
-  viewer: null,
-  openViewer: (images, index = 0) => set({ viewer: images.length ? { images, index: Math.min(Math.max(index, 0), images.length - 1) } : null }),
-  closeViewer: () => set({ viewer: null }),
-  stepViewer: (delta) => set((state) => state.viewer ? { viewer: { images: state.viewer.images, index: (state.viewer.index + delta + state.viewer.images.length) % state.viewer.images.length } } : {}),
-  openThreadTrajectory: (sessionId) => {
-    if (!get().threads.some((thread) => thread.sessionId === sessionId)) return;
-    set({ settingsOpen: true, settingsTab: "Usage", settingsStack: [], trajectoryThreadId: sessionId });
-    scheduleMemory(get);
-  },
-  clearThreadTrajectory: () => set({ trajectoryThreadId: null }),
-  setSettingsOpen: (open, tab, stack) => {
-    set({ settingsOpen: open, trajectoryThreadId: null, ...(tab ? { settingsTab: tab, settingsStack: stack ?? [] } : {}) });
-    if (tab) scheduleMemory(get);
-  },
-  setSettingsStack: (stack) => set({ settingsStack: stack }),
-  setDockOpen: (open) => { set({ dockOpen: open, ...(open ? { terminalOpen: false, browserOpen: false } : { dockExpanded: false }) }); scheduleMemory(get); },
-  setDockTab: (tab) => set({ dockTab: tab, inspectorTab: tab }),
-  setDockWidth: (width) => { set({ dockWidth: normalizeDockWidth(width) }); scheduleMemory(get); },
-  zoomBy: (direction) => {
-    const zoom = direction === 0 ? 1 : stepZoom(get().zoom, direction);
-    if (zoom === get().zoom) return;
-    set({ zoom });
-    scheduleMemory(get);
-    void setInterfaceZoom(zoom).catch((error) => log.warn("zoom.failed", { error: message(error) }));
-  },
-  setDockExpanded: (expanded) => set({ dockExpanded: expanded }),
   exitPreview: async () => {
     if (!get().preview) return;
     for (const timer of previewTimers.values()) window.clearTimeout(timer);
