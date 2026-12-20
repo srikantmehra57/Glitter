@@ -643,6 +643,10 @@ superseded, including the retired Muse and ACP integrations.
 
 ### Fixed
 
+- **The suggested next prompt follows the turn.** The "Next" chip under the
+  composer now appears when a turn finishes while the thread is open, and
+  leaves when the next turn starts. Before, it only updated after switching
+  threads.
 - **Agent startup after a local release build.** The build embeds the bridge
   checksum from the current checkout. A missing script stops packaging before
   an unusable app can be installed.

@@ -187,9 +187,8 @@ export function ThreadView() {
   const latest = usePresence(showLatest, EXIT_FAST_MS);
   const activeAgentId: AgentId = "harness";
   const activeAgentName = s.agents.find((agent) => agent.id === activeAgentId)?.name ?? AGENT_LABELS[activeAgentId];
-  useEffect(() => { document.title = `${thread?.title ?? (workspace ? "No thread selected" : "Welcome")} · ${activeAgentName}`; }, [activeAgentName, thread?.title, workspace?.name]);
-
   const topTitle = thread?.title ?? (workspace ? "No thread selected" : "Welcome");
+  useEffect(() => { document.title = `${topTitle} · ${activeAgentName}`; }, [topTitle, activeAgentName]);
   const branch = s.git?.branch ?? thread?.hostBranch;
   const find = usePresence(Boolean(findOpen && thread && workspace && !newThreadView), EXIT_FAST_MS);
   // The live cards leave on the shared `closing` convention: presence keeps them
@@ -243,6 +242,9 @@ export function ThreadView() {
     const questionDock = sessionId ? <div className="question-dock"><UserInputCards filter="questions" /></div> : null;
     return jumpRow || questionDock ? <>{jumpRow}{questionDock}</> : undefined;
   }, [latest.mounted, latest.closing, jump, jumpButton, thread?.status, sessionId]);
+  const setComposer = s.setComposer;
+  // The next-prompt chip follows the thread's turn state, so the memo lists
+  // each field it reads; the thread object itself changes on every delta.
   const belowComposer = useMemo(() => {
     if (thread?.lastTurnId && thread.lastOutcome === "completed" && thread.status !== "running" && !thread.pendingApproval && !thread.userInputs?.length) {
       const reply = [...thread.items].reverse().find((item) => item.kind === "agentMessage" && item.status === "completed");
@@ -255,14 +257,14 @@ export function ThreadView() {
     return (
       <div className={`suggestions${starters.closing ? " closing" : ""}`} key={predicted?.signature ?? "static"} inert={starters.closing} style={{ "--n": chips.length } as CSSProperties}>
         {chips.map(({ icon: Icon = ArrowUpRight, title, prompt }, index) => (
-          <button key={title} className="suggestion" aria-label={title} title={prompt} style={{ "--i": index } as CSSProperties} onClick={() => { s.setComposer(prompt); document.getElementById("prompt")?.focus(); }}>
+          <button key={title} className="suggestion" aria-label={title} title={prompt} style={{ "--i": index } as CSSProperties} onClick={() => { setComposer(prompt); document.getElementById("prompt")?.focus(); }}>
             <Icon size={13} className="suggestion-icon" aria-hidden="true" />
             <span className="suggestion-title">{title}</span>
           </button>
         ))}
       </div>
     );
-  }, [starters.mounted, starters.closing, workspace, s.suggestionsEnabled, s.suggestions, s.setComposer]);
+  }, [thread?.lastTurnId, thread?.lastOutcome, thread?.status, thread?.pendingApproval, thread?.userInputs?.length, thread?.items, starters.mounted, starters.closing, workspace, s.suggestionsEnabled, s.suggestions, setComposer]);
   // The right side sits inside one rounded frame so the left navigation shell wraps smoothly around it.
   return <div className="workspace-frame">
     <header className="topbar" data-tauri-drag-region>
