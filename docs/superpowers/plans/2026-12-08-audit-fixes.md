@@ -122,8 +122,10 @@ bridge-parity/background-shell/mcp-sse suites all green.
       `TurnKernel` (see `2026-12-20-host-turn-engine.md` and DECISIONS.md):
       `QuestionDesk`, `DelegationRunner`, `ContextEngine`, `ModelCaller`,
       `ToolRunner` and `TurnRouter`, with shared declarations in
-      `host-shared.ts`; host.ts ~5.2k → ~3.3k, holding the turn loops and
-      session lifecycle. Cutting `runLeadGuided` into stages is planned there
+      `host-shared.ts`; host.ts ~5.2k → ~3.3k; then Phase 2 the same day moved the
+      Lead/Builder sessions (`LeadSessions`) and cut `runLeadGuided` into a
+      per-turn `LeadGuidedTurn`, leaving host.ts ~2.5k: the turn loop and
+      session lifecycle
 - [x] Split `lib/store.ts` (4,961): extract selectors/theme/preview slices;
       `test:ui` after each — done 2026-12-20 as eleven Zustand slices in
       `lib/slices/` (arena, git, extensions, browser, context-xray, models,

@@ -3290,12 +3290,13 @@ must respect. Don't log routine changes here; they belong in git history and
 ### The turn engine's areas share one kernel and own no session state
 
 - **Date:** 2026-12-20
-- **Decision:** `HarnessHost` keeps the turn loops (`runTurn`,
-  `runStageLoop`, `runReadOnlyStage`, `runLeadGuided`) and session lifecycle.
-  Questions, delegation, context and compaction, model calls, one tool call and
-  Orchestrator routing are collaborator classes (`question-desk.ts`,
-  `delegation-runner.ts`, `context-engine.ts`, `model-caller.ts`,
-  `tool-runner.ts`, `turn-router.ts`) that receive one `TurnKernel`
+- **Decision:** `HarnessHost` keeps the turn loop every route uses (`runTurn`,
+  `runStageLoop`, `runReadOnlyStage`) and session lifecycle. Questions,
+  delegation, context and compaction, model calls, one tool call, Orchestrator
+  routing, the Lead and Builder sessions and the staged Lead-guided turn are
+  collaborator classes (`question-desk.ts`, `delegation-runner.ts`,
+  `context-engine.ts`, `model-caller.ts`, `tool-runner.ts`, `turn-router.ts`,
+  `lead-sessions.ts`, `lead-guided-turn.ts`) that receive one `TurnKernel`
   (`turn-kernel.ts`), built by the host and typed from its own members.
   Declarations they share live in `host-shared.ts`.
 - **Why:** Every area works on the per-session `Live` record, so splitting by
@@ -3311,6 +3312,9 @@ must respect. Don't log routine changes here; they belong in git history and
     `host-shared.ts`, never `host.ts`, so there is no runtime import cycle.
   - Public entry points stay on `HarnessHost` as one-line delegates, so the
     bridge, CLI, ACP server, delegation extension and tests are unchanged.
-  - Splitting the turn loops further first needs `runLeadGuided` cut into its
-    stages, which changes control flow and is planned separately
+  - A Lead-guided turn is one `LeadGuidedTurn` object: its fields are the state
+    the stages share (one step budget, the answer so far, the consult budget,
+    the stuck detector, observations, whether the Builder session is ours to
+    close), and each stage method either returns a value for the next or an
+    early exit, so `run()` reads as the turn's sequence
     (`docs/superpowers/plans/2026-12-20-host-turn-engine.md`).

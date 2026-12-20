@@ -1,7 +1,8 @@
 # Host turn engine — design and plan
 
-**Status (2026-12-20): steps 1–7 done.** host.ts 5,211 → 3,305 lines;
-`npm run verify` green. The turn loops remain, as planned below.
+**Status (2026-12-20): steps 1–7 and Phase 2 done.** host.ts 5,211 → ~2.5k
+lines. The loop every route uses (`runTurn`, `runStageLoop`,
+`runReadOnlyStage`) stays in host.ts.
 
 Created 2026-12-20. Finishes the audit plan's "Split `harness/host.ts`" item
 after the self-contained areas (`ModelCatalog`, `ModelChecks`,
@@ -80,7 +81,11 @@ them in `host.ts` until that is designed.
 
 ## Phase 2 — cutting `runLeadGuided` into stages (design, for review)
 
-Not started; this section is the design to approve first.
+**Done 2026-12-20**, in three commits: a test for the Builder spending the
+step budget (the one uncovered exit), `LeadSessions` (`lead-sessions.ts`)
+by the extractor, then `LeadGuidedTurn` (`lead-guided-turn.ts`) by hand, its
+stage bodies kept verbatim and compared with the moved function by an
+independent review.
 
 ### Today
 
