@@ -66,6 +66,8 @@ export const MAX_TAGS = 8;
 export const MAX_TAG_CHARS = 40;
 export const MAX_MEMORY_PROMPT_CHARS = 4_000;
 export const MAX_PROMPT_ENTRIES_PER_SCOPE = 12;
+/** How many threads' last-shown summaries the extension remembers. */
+const MAX_SHOWN_THREADS = 256;
 export const MAX_SEARCH_RESULTS = 20;
 
 const ENTRY_ID = /^m-[a-z0-9]{4,32}$/;
@@ -610,15 +612,36 @@ export class MemoryStore {
   }
 
   promptSummary(options: { workspaceRoot?: string; workspaceTrusted: boolean; writable: boolean; prompt?: string }): string {
+    return this.promptSelection(options).text;
+  }
+
+  /**
+   * The summary, plus what a thread needs to keep it byte-identical on its
+   * next turn. Every provider wire puts the system prompt before the
+   * conversation, so a summary whose text moves between turns makes the next
+   * request re-write the whole conversation's prompt cache instead of reading
+   * it. A thread therefore passes back what it was last shown (`prior`), and
+   * gets the same text again unless the saved memories changed or this prompt
+   * matches a memory that text does not show. Ranking decides which entries
+   * make the cut; it does not reorder a summary that already holds them.
+   */
+  promptSelection(options: { workspaceRoot?: string; workspaceTrusted: boolean; writable: boolean; prompt?: string; prior?: MemoryPromptSelection }): MemoryPromptSelection {
     const globalEntries = this.listSync("global");
     const projectEntries = options.workspaceTrusted && options.workspaceRoot?.trim()
       ? this.listSync("project", options.workspaceRoot)
       : [];
+    // Everything the text depends on besides the prompt. Search hits are left
+    // out: they only nudge the ranking and change on every `memory_search`.
+    const stamp = [
+      options.writable ? "w" : "r",
+      ...[projectEntries, globalEntries].map((entries) => entries.map((entry) => `${entry.id}@${entry.updatedAt}`).join(",")),
+    ].join("|");
 
     if (!globalEntries.length && !projectEntries.length) {
-      return options.writable
+      const text = options.writable
         ? "Memory: use `memory_save` for durable conventions or preferences (no secrets)."
         : "";
+      return { text, ids: [], stamp };
     }
 
     const header = options.writable
@@ -631,47 +654,78 @@ export class MemoryStore {
     // about are worth more than the first ones saved. Same cheap keyword
     // scoring as `memory_search`; no prompt means stored order, as before.
     const promptTerms = (options.prompt ?? "").toLowerCase().split(/[^a-z0-9]+/).filter((term) => term.length > 1).slice(0, 16);
-    const rankForPrompt = (entries: readonly MemoryEntry[]): MemoryEntry[] => {
-      if (!promptTerms.length) return [...entries];
-      const nowMs = Date.now();
+    const nowMs = Date.now();
+    const rankForPrompt = (entries: readonly MemoryEntry[]): Array<{ entry: MemoryEntry; score: number }> => {
+      if (!promptTerms.length) return entries.map((entry) => ({ entry, score: 0 }));
       return [...entries]
         .map((entry) => ({ entry, score: scoreEntry(entry, promptTerms, nowMs) }))
         .sort((a, b) => {
           if (b.score !== a.score) return b.score - a.score;
           return Date.parse(b.entry.updatedAt) - Date.parse(a.entry.updatedAt);
-        })
-        .map((row) => row.entry);
+        });
     };
-    const appendGroup = (label: string, entries: readonly MemoryEntry[]) => {
+    const ranked = { project: rankForPrompt(projectEntries), global: rankForPrompt(globalEntries) };
+
+    const prior = options.prior?.stamp === stamp ? options.prior : undefined;
+    if (prior) {
+      // The entries this prompt would pull in. If the text already shows all
+      // of them there is nothing to gain from re-ranking, and a cache to lose.
+      const shown = new Set(prior.ids);
+      const wanted = [ranked.project, ranked.global].flatMap((rows) => rows.filter((row) => row.score > 0).slice(0, MAX_PROMPT_ENTRIES_PER_SCOPE));
+      if (wanted.every((row) => shown.has(row.entry.id))) return prior;
+    }
+
+    // Entries the thread was already shown keep their place ahead of the
+    // unmatched rest, so a re-rank adds what the prompt asked for and moves
+    // as little else as it can.
+    const kept = new Set(prior?.ids);
+    const ids: string[] = [];
+    const appendGroup = (label: string, entries: readonly MemoryEntry[], rows: ReadonlyArray<{ entry: MemoryEntry; score: number }>) => {
       if (!entries.length) return;
-      const selected = rankForPrompt(entries).slice(0, MAX_PROMPT_ENTRIES_PER_SCOPE);
-      const groupLines = [`${label} (${entries.length} saved):`];
-      for (const entry of selected) {
+      const order = kept.size
+        ? [...rows.filter((row) => row.score > 0), ...rows.filter((row) => row.score <= 0 && kept.has(row.entry.id)), ...rows.filter((row) => row.score <= 0 && !kept.has(row.entry.id))]
+        : rows;
+      const selected = order.slice(0, MAX_PROMPT_ENTRIES_PER_SCOPE).map((row) => row.entry);
+      const lineFor = (entry: MemoryEntry) => {
         const tags = entry.tags.length ? ` [${entry.tags.join(", ")}]` : "";
-        groupLines.push(`- (${entry.id}, ${entry.kind}${tags}) ${entry.title}: ${compactSnippet(entry.content, 160)}`);
-      }
+        return `- (${entry.id}, ${entry.kind}${tags}) ${entry.title}: ${compactSnippet(entry.content, 160)}`;
+      };
+      const groupLines = [`${label} (${entries.length} saved):`, ...selected.map(lineFor)];
       if (entries.length > selected.length) {
         groupLines.push(`- … ${entries.length - selected.length} more; call \`memory_search\` to find them.`);
       }
       const next = [...lines, "", ...groupLines].join("\n");
       if (next.length <= MAX_MEMORY_PROMPT_CHARS) {
         lines.push("", ...groupLines);
+        ids.push(...selected.map((entry) => entry.id));
       } else {
-        for (const line of groupLines) {
+        for (const [index, line] of groupLines.entries()) {
           const candidate = [...lines, line].join("\n");
           if (candidate.length > MAX_MEMORY_PROMPT_CHARS - 60) {
             lines.push(`- … remaining memories omitted for prompt budget; call \`memory_search\`.`);
             break;
           }
           lines.push(line);
+          // Line 0 is the group label; the entries follow it in order.
+          const entry = selected[index - 1];
+          if (index > 0 && entry) ids.push(entry.id);
         }
       }
     };
 
-    appendGroup("Project memories", projectEntries);
-    appendGroup("Global memories", globalEntries);
-    return lines.join("\n").slice(0, MAX_MEMORY_PROMPT_CHARS);
+    appendGroup("Project memories", projectEntries, ranked.project);
+    appendGroup("Global memories", globalEntries, ranked.global);
+    return { text: lines.join("\n").slice(0, MAX_MEMORY_PROMPT_CHARS), ids, stamp };
   }
+}
+
+/** A rendered memory summary and what it was built from, so a thread can be handed the same text again. */
+export interface MemoryPromptSelection {
+  text: string;
+  /** The entries the text shows. */
+  ids: string[];
+  /** The saved memories (and whether they are writable) the text was built from. */
+  stamp: string;
 }
 
 export function memoryExtension(options: {
@@ -856,16 +910,30 @@ export function memoryExtension(options: {
     };
   };
 
-  const summaryText = (context: TurnContext) => store.promptSummary({
-    workspaceRoot: projectRoot(context),
-    workspaceTrusted: context.workspaceTrusted,
-    writable: context.mode === "build" && context.delegationDepth === 0,
-    prompt: options.promptFor?.(context),
-  });
+  // What each thread was last shown. The volatile half still sits ahead of the
+  // conversation on the wire, so the summary is held still between turns
+  // (see `promptSelection`) or every turn would re-write the conversation's
+  // prompt cache. Bounded: the oldest thread is forgotten, and only pays one
+  // fresh ranking if it comes back.
+  const shown = new Map<string, MemoryPromptSelection>();
+  const summaryText = (context: TurnContext) => {
+    const selection = store.promptSelection({
+      workspaceRoot: projectRoot(context),
+      workspaceTrusted: context.workspaceTrusted,
+      writable: context.mode === "build" && context.delegationDepth === 0,
+      prompt: options.promptFor?.(context),
+      prior: shown.get(context.sessionId),
+    });
+    shown.delete(context.sessionId);
+    shown.set(context.sessionId, selection);
+    if (shown.size > MAX_SHOWN_THREADS) shown.delete(shown.keys().next().value!);
+    return selection.text;
+  };
   // Placement is decided per turn: ranked against the user prompt the summary
-  // changes turn to turn, so it rides volatile and leaves the cached stable
-  // prefix alone; unranked it is the old stable block. Two sections, one
-  // always-empty per turn, so `placement` stays a plain literal.
+  // can change when the prompt asks about a memory it does not show, so it
+  // rides volatile and leaves the cached stable prefix alone; unranked it is
+  // the old stable block. Two sections, one always-empty per turn, so
+  // `placement` stays a plain literal.
   const stableText = (context: TurnContext) => (options.placementFor?.(context) ?? "stable") === "stable" ? summaryText(context) : undefined;
   const volatileText = (context: TurnContext) => (options.placementFor?.(context) ?? "stable") === "volatile" ? summaryText(context) : undefined;
   return {

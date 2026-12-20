@@ -3238,6 +3238,28 @@ must respect. Don't log routine changes here; they belong in git history and
   an error that does not name it. Whether hit rates rise under live traffic is
   measured by the usage ledger's cached share, not asserted here.
 
+### A thread's memory summary holds still between turns
+
+- **Date:** 2026-12-20
+- **Decision:** The prompt-ranked memory summary rides the volatile system
+  half, which every wire sends before the conversation. `memoryExtension`
+  remembers the summary each thread was last shown, and
+  `MemoryStore.promptSelection` returns that same text unless the saved
+  memories changed (ids and update times; search hit counts are ignored) or
+  the new prompt matches a memory the text does not show. When it does
+  re-rank, entries the thread already saw stay ahead of the unmatched rest.
+- **Why:** Ranked fresh each turn, two saved memories were enough for the
+  block to reorder whenever the prompt's keywords moved from one to the other.
+  A changed system block invalidates every cached token after it, so the first
+  call of such a turn re-wrote the whole conversation's cache instead of
+  reading it.
+- **Tradeoffs:** Ranking now chooses which memories make the cut, not their
+  order: a summary that already shows what the prompt asks about keeps the
+  order of the turn that built it. The last-shown summary lives in memory for
+  256 threads; after a restart a thread ranks once from scratch, by which time
+  a five-minute provider cache has usually expired anyway. A prompt that names
+  a hidden memory still costs one cache re-write to surface it.
+
 ---
 
 ### The app updates from one signed feed it cannot name

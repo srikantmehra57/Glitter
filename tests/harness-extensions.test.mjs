@@ -16,6 +16,7 @@ import {
   memoryExtension,
   MAX_ENTRIES_PER_SCOPE,
   MAX_MEMORY_PROMPT_CHARS,
+  MAX_PROMPT_ENTRIES_PER_SCOPE,
   diagnostics,
   anthropicStub,
   textReply,
@@ -511,6 +512,64 @@ test('memoryExtension gates Plan mode, delegation, and untrusted workspaces safe
   assert.match(untrustedSnap.prompt.stable.join('\n'), /Global habit/);
   assert.match(untrustedSnap.tools.get('memory_search').validate(trustedRepo, { scope: 'project' }), /untrusted/i);
   assert.match(untrustedSnap.tools.get('memory_save').validate(trustedRepo, { scope: 'project', title: 'x', content: 'y' }), /untrusted/i);
+});
+
+test('a thread keeps its memory summary byte-identical between turns unless the prompt needs a memory it does not show', async () => {
+  const store = new MemoryStore(await mkdtemp(join(temporary, 'mem-sticky-')));
+  await store.save({ scope: 'global', title: 'Deploy checklist', content: 'Tag the release before deploying.' });
+  await store.save({ scope: 'global', title: 'Testing habit', content: 'Run the unit suite before pushing.' });
+  const base = { workspaceTrusted: true, writable: true };
+
+  // Without the thread's last summary, each prompt ranks its own match first:
+  // the text moves, and with it every cached token that follows the system prompt.
+  const deploy = store.promptSelection({ ...base, prompt: 'How do we deploy?' });
+  const testing = store.promptSelection({ ...base, prompt: 'What about testing?' });
+  assert.notEqual(deploy.text, testing.text);
+  assert.ok(deploy.text.indexOf('Deploy checklist') < deploy.text.indexOf('Testing habit'));
+
+  // With it, a prompt whose matches are already shown gets the same text back.
+  assert.equal(store.promptSelection({ ...base, prompt: 'What about testing?', prior: deploy }).text, deploy.text);
+  assert.equal(store.promptSelection({ ...base, prompt: 'Nothing related here', prior: deploy }).text, deploy.text);
+  // A search only bumps hit counts, which the summary does not show.
+  await store.search({ query: 'testing', scope: 'global' });
+  assert.equal(store.promptSelection({ ...base, prompt: 'What about testing?', prior: deploy }).text, deploy.text);
+
+  // A saved memory is new information: the summary is rebuilt to carry it.
+  await store.save({ scope: 'global', title: 'Review rule', content: 'Two approvals for schema changes.' });
+  const afterSave = store.promptSelection({ ...base, prompt: 'What about testing?', prior: deploy });
+  assert.match(afterSave.text, /Review rule/);
+  // Read-only modes word the header differently, so they never reuse a writable summary.
+  assert.notEqual(store.promptSelection({ ...base, writable: false, prompt: 'x', prior: afterSave }).text, afterSave.text);
+
+  // Past the per-scope cut, a prompt that names a hidden memory still pulls it
+  // in, and what the thread was already shown stays ahead of the unmatched rest.
+  const big = new MemoryStore(await mkdtemp(join(temporary, 'mem-sticky-big-')));
+  for (let i = 0; i < MAX_PROMPT_ENTRIES_PER_SCOPE + 6; i += 1) await big.save({ scope: 'global', title: `Note ${i}`, content: i === 0 ? 'The zebra migration needs a lock.' : `Plain detail ${i}.` });
+  const first = big.promptSelection({ ...base, prompt: 'Plain question' });
+  assert.equal(first.ids.length, MAX_PROMPT_ENTRIES_PER_SCOPE);
+  assert.doesNotMatch(first.text, /zebra/);
+  assert.equal(big.promptSelection({ ...base, prompt: 'Another plain question', prior: first }), first, 'nothing new to show: the same selection comes back');
+  const pulled = big.promptSelection({ ...base, prompt: 'Tell me about the zebra migration', prior: first });
+  assert.match(pulled.text, /zebra/);
+  assert.equal(pulled.ids.filter((id) => first.ids.includes(id)).length, MAX_PROMPT_ENTRIES_PER_SCOPE - 1, 'one entry made room; the rest stayed');
+});
+
+test('HarnessHost sends the same memory block on a later turn, so the conversation cache is read, not re-written', async () => {
+  const repo = await workspace();
+  const storeDir = await seededStore();
+  const memory = new MemoryStore(storeDir);
+  await memory.save({ scope: 'global', title: 'Deploy checklist', content: 'Tag the release before deploying.' });
+  await memory.save({ scope: 'global', title: 'Testing habit', content: 'Run the unit suite before pushing.' });
+  const { calls, fetchImpl } = anthropicStub([() => textReply('Tag first.'), () => textReply('Run the suite.')]);
+  const { instance, events } = host(fetchImpl, new SessionStore(storeDir), {}, () => ({ workspaceTrusted: true }));
+  const started = await instance.startSession({ workspaceRoot: repo, approvalMode: 'onRequest' });
+  await instance.sendTurn({ sessionId: started.sessionId, text: 'How do we deploy?' });
+  await settled(events, 1);
+  await instance.sendTurn({ sessionId: started.sessionId, text: 'What about testing?' });
+  await settled(events, 2);
+  assert.match(calls[0].body.system[1].text, /Deploy checklist[\s\S]*Testing habit/);
+  assert.deepEqual(calls[1].body.system, calls[0].body.system, 'the system prompt, memory block included, is identical on turn two');
+  await instance.stop();
 });
 
 test('HarnessHost shares project memory across worktrees, preserves stable cache mid-turn, and survives host restart', async () => {
