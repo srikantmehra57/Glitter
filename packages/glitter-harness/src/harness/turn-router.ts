@@ -3,7 +3,6 @@ import { randomUUID } from "node:crypto";
 import { missingProvider } from "./model-catalog.js";
 import { effortTiers, resolveProvider, splitModelId } from "./providers.js";
 import { isChecklistNote } from "./checklist.js";
-export type { DiagnosticRule, DiagnosticsSettings, OutputStyle, UserHook } from "../settings-policy.js";
 import { isTruncatedStop } from "./wire.js";
 import { PROBE_VERSION, findProbe, probeNeeded, recordProbe, roleCapabilitiesFromProbes, type ProbeRole } from "./orchestrator/probes.js";
 import { parseRouterAssessment } from "./orchestrator/assessment.js";

@@ -8,7 +8,6 @@ import { decide, type Verdict } from "./permission/policy.js";
 import { type TurnContributions } from "./registry.js";
 import { DELEGATE_READONLY_PROFILE } from "./delegation.js";
 import { confine, executeTool, prepareTool } from "./tools.js";
-export type { DiagnosticRule, DiagnosticsSettings, OutputStyle, UserHook } from "../settings-policy.js";
 import { type ToolCall } from "./wire.js";
 
 import {

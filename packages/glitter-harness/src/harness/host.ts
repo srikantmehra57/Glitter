@@ -28,7 +28,7 @@ import { McpManager, addMcpServer as writeMcpServer, mcpExtension, readMcpConfig
 import type { McpOAuthCredentials } from "./mcp-oauth.js";
 import { MemoryStore, memoryExtension, type MemoryDeleteInput, type MemorySaveInput } from "./memory.js";
 import { DELEGATE_READONLY_PROFILE, MAX_DELEGATED_STEPS, delegationExtension } from "./delegation.js";
-import { ASK_USER_TOOL, EXIT_PLAN_TOOL, planReviewQuestion, questionRequest, type Asked } from "./questions.js";
+import { ASK_USER_TOOL, EXIT_PLAN_TOOL, questionRequest } from "./questions.js";
 import { discoverSkills, expandInvocation, setSkillDisabled as setSkillDisabledMarker, skillIcon, skillsExtension } from "./skills.js";
 import { playbooksExtension } from "./playbooks.js";
 import { CHECKLIST_NUDGES, checklistContinuation, checklistItem, checklistProgress, checklistReminder, unfinishedChecklist } from "./checklist.js";
@@ -53,27 +53,20 @@ import { modelCapabilities } from "./capabilities.js";
 import { imageRequestProblem } from "./images.js";
 import { ProviderError, isTransientProviderError, isTruncatedStop, requestOutputTokens, truncatedToolResult, type AssistantMessage, type ChatMessage, type ContentPart, type ImagePart, type SystemPrompt, type ToolCall, type ToolSchema } from "./wire.js";
 import { type ProbeResult } from "./orchestrator/probes.js";
-import { ASK_LEAD_TOOL, LEAD_CONSULT_INSTRUCTIONS, leadConsultPrompt, stuckConsultPrompt } from "./orchestrator/consult.js";
-import { parseContextPack, parsePlan, parseReviewNotes, type BuildReport, type ContextPack, type ReviewNotes } from "./orchestrator/handoffs.js";
+import { ASK_LEAD_TOOL } from "./orchestrator/consult.js";
 import { continuationAssessment } from "./orchestrator/policy.js";
-import { approvedPlanFromHistory, pendingPlanFromHistory, planMarkdown } from "./orchestrator/plan-mode.js";
-import { builderInstructions, LEAD_PLAN_INSTRUCTIONS, LEAD_PLAN_READ_INSTRUCTIONS, LEAD_REVIEW_INSTRUCTIONS, leadExecutionNote, leadPlanPrompt, leadPlanReadPrompt, leadPlanRetryPrompt, leadReviewPrompt, repairInstructions } from "./orchestrator/prompts.js";
-import { SCOUT_INSTRUCTIONS, scoutPackSummary, scoutPrompt, scoutRetryPrompt } from "./orchestrator/scout.js";
+import { approvedPlanFromHistory, pendingPlanFromHistory } from "./orchestrator/plan-mode.js";
 import { normalizeOrchestratorSettings } from "./orchestrator/settings.js";
-import { contentKey, createStuckState, observeStuck, planChecksSignal, rearmStuck, stepLimitSignal, type StuckObservation, type StuckSignal } from "./orchestrator/stuck.js";
+import { contentKey } from "./orchestrator/stuck.js";
 import { READ_ONLY_TOOL_NAMES } from "./orchestrator/read.js";
-import { neutralEntries, threadBrief } from "./orchestrator/transcript.js";
 import { resolveOrchestratorTuning } from "./orchestrator/tuning.js";
 import { leanLoopPrompt } from "./leanLoop.js";
 import type {
   EffortTarget,
   OrchestratorModel,
-  OrchestratorRole,
-  OrchestratorSettings,
   OrchestratorShape,
   OrchestratorStage,
   OrchestratorTuning,
-  RoutePolicyDecision,
   RouteRecord,
   RouteStageRecord,
   RouterAssessment,
@@ -105,6 +98,7 @@ import {
   SESSION_MODEL_NOTICE_LIMIT,
 } from "./host-shared.js";
 import type { TurnKernel } from "./turn-kernel.js";
+import { LeadGuidedRunner } from "./lead-guided-turn.js";
 import { LeadSessions } from "./lead-sessions.js";
 import { TurnRouter } from "./turn-router.js";
 import { ToolRunner } from "./tool-runner.js";
@@ -175,6 +169,7 @@ export class HarnessHost {
   private readonly emit: Emit;
   /** Shared host services for the turn-engine collaborators. */
   private readonly kernel: TurnKernel;
+  private readonly leadGuided: LeadGuidedRunner;
   private readonly leads: LeadSessions;
   private readonly routing: TurnRouter;
   private readonly tools: ToolRunner;
@@ -191,6 +186,7 @@ export class HarnessHost {
   constructor(emit: Emit, private readonly store = new SessionStore(), private readonly fetchImpl: typeof fetch = fetch, private limits: HostLimits = {}, private readonly authorization: (sessionId: string, workspaceRoot?: string) => McpAuthorization | undefined = () => undefined) {
     this.emit = emit;
     this.kernel = this.buildKernel();
+    this.leadGuided = new LeadGuidedRunner(this.kernel);
     this.leads = new LeadSessions(this.kernel);
     this.routing = new TurnRouter(this.kernel);
     this.tools = new ToolRunner(this.kernel);
@@ -1887,7 +1883,7 @@ export class HarnessHost {
         if (routed.blocked) throw new Error(routed.blocked);
       }
       if (routed?.decision?.shape === "lead-guided" && routed.route) {
-        const run = await this.runLeadGuided({
+        const run = await this.leadGuided.runLeadGuided({
           live,
           turn: contributions,
           turnId,
@@ -2317,547 +2313,6 @@ export class HarnessHost {
   }
 
   /**
-   * The staged Lead-guided turn: plan, build, review and, in Output mode, one
-   * repair. Each stage keeps its own route row; only the builder and repair
-   * loops add to the thread's message history, so the plan and review calls
-   * never become part of another model's conversation.
-   */
-  private async runLeadGuided(input: {
-    live: Live;
-    turn: TurnContributions;
-    turnId: string;
-    prompt: string;
-    system: SystemPrompt;
-    signal: AbortSignal;
-    routeId: string;
-    record: RouteRecord;
-    decision: RoutePolicyDecision;
-    settings: OrchestratorSettings;
-    assessment?: RouterAssessment;
-    stepCap: number;
-    active: Set<string>;
-    offered: () => readonly ToolSchema[];
-  }): Promise<{ text: string; capped: boolean; asked: boolean }> {
-    const { live, record, decision, settings, signal } = input;
-    const lead = settings.roles.lead;
-    const builder = settings.roles.builder;
-    let remaining = input.stepCap;
-    let capped = false;
-    let text = "";
-
-    const stage = async (options: {
-      role: OrchestratorRole;
-      stage: OrchestratorStage;
-      model: OrchestratorModel;
-      effort: EffortTarget;
-      system: SystemPrompt;
-      collect?: BuildObservations;
-      /** Builder and repair stages may ask the Lead within the goal's budget. */
-      consult?: { askLead: (call: ToolCall) => Promise<CallResult>; toolSchemas: () => readonly ToolSchema[]; afterTools: (results: readonly CallResult[], context: { step: number; stepsLeft: number; calls: readonly ToolCall[] }) => Promise<void> };
-      /** A Builder stage uses its own fresh/resumed session. */
-      history?: { messages: ChatMessage[]; push: (message: ChatMessage) => Promise<void> };
-      questionTarget?: "builder";
-    }) => {
-      if (remaining <= 0) throw new Error(`${HARNESS_NAME} reached this turn's step limit before the next stage could start.`);
-      const effort = await this.routing.effortFor(options.model.modelId, options.effort);
-      const row: RouteStageRecord = { providerId: options.model.providerId, modelId: options.model.modelId, stage: options.stage, ...(effort ? { effectiveEffort: effort } : {}) };
-      record.stages.push(row);
-      const route: StageRoute = { routeId: input.routeId, record: row, role: options.role, stage: options.stage, model: options.model, ...(effort ? { effort } : {}) };
-      const run = await this.runStageLoop(live, input.turn, {
-        turnId: input.turnId,
-        system: options.system,
-        signal,
-        stepCap: remaining,
-        noticeCap: input.stepCap,
-        active: input.active,
-        offered: input.offered,
-        stage: route,
-        ...(options.collect ? { collect: options.collect } : {}),
-        ...(options.consult ? { askLead: options.consult.askLead, toolSchemas: options.consult.toolSchemas, afterTools: options.consult.afterTools } : {}),
-        ...(options.history ? { history: options.history } : {}),
-        ...(options.questionTarget ? { questionTarget: options.questionTarget } : {}),
-      });
-      remaining = Math.max(0, remaining - run.steps);
-      if (run.capped) capped = true;
-      return run;
-    };
-
-    const objective = input.prompt.trim() || neutralEntries(live.messages).filter((entry) => entry.kind === "user").at(-1)?.text || "The current request.";
-    const brief = threadBrief({ ...(live.meta.title ? { title: live.meta.title } : {}), objective, transcript: neutralEntries(live.messages) });
-    const images = this.currentImages(live);
-    await this.leads.ensureRoleSessions(live);
-    const planImages = this.missingLeadImages(live, images);
-
-    // A question needs no plan: the Lead answers it directly.
-    if (input.assessment?.taskKind === "question") {
-      live.activeModelId = lead.modelId;
-      const run = await stage({ role: "lead", stage: "lead", model: lead, effort: decision.efforts.lead ?? "highest", system: this.leads.stageSystem(input.system, leadExecutionNote("question")) });
-      record.executedShape = "lead-only";
-      record.reasonCodes.push("execution:lead-question");
-      return { text: run.text, capped, asked: run.asked };
-    }
-
-    const approved = live.approvedPlan;
-    const resumed = live.builder;
-    // The plan call carries the image on a fresh plan; an approved or resumed
-    // plan still needs it in the Lead's session for review and consults. Skip
-    // an image the session already holds, so an approval does not duplicate it.
-    if (planImages.length && (approved || resumed)) {
-      await this.leads.appendLeadMessage(live, { role: "user", content: [{ type: "text", text: "The current request includes this attachment." }, ...planImages] });
-    }
-    let scoutPack: ContextPack | undefined;
-    if (decision.scout && !resumed && !approved) {
-      const small = settings.roles.small;
-      try {
-        const probe = await this.checks.orchestratorReadProbe({ modelId: small.modelId, signal });
-        if (!probe.ok) {
-          this.reason(record, "scout:unavailable");
-          record.fallbacks.push("scout:unavailable");
-          this.notice(live, "info", `Scouting was skipped: ${probe.detail}`);
-        } else {
-          const scoutMessages: ChatMessage[] = [];
-          const scoutHistory = { messages: scoutMessages, push: async (message: ChatMessage) => { scoutMessages.push(message); } };
-          const scoutSystem = this.leads.stageSystem(input.system, SCOUT_INSTRUCTIONS);
-          const runScout = (briefText: string) => this.runReadOnlyStage({
-            live,
-            turn: input.turn,
-            turnId: input.turnId,
-            signal,
-            routeId: input.routeId,
-            record,
-            role: "small",
-            stage: "scout",
-            model: small,
-            effort: "low",
-            system: scoutSystem,
-            brief: briefText,
-            maxSteps: this.tuning.scout.maxReadCalls,
-            maxChars: this.tuning.scout.maxPackChars,
-            history: scoutHistory,
-          });
-          let run = await runScout(scoutPrompt({ brief, maxPackChars: this.tuning.scout.maxPackChars, maxExcerptChars: this.tuning.scout.maxExcerptChars }));
-          let parsed = parseContextPack(run.text);
-          let errors = parsed.ok ? this.leads.validateScoutPack(parsed.value, run.toolsUsed) : parsed.errors;
-          if (errors.length) {
-            run = await runScout(scoutRetryPrompt(errors));
-            parsed = parseContextPack(run.text);
-            errors = parsed.ok ? this.leads.validateScoutPack(parsed.value, run.toolsUsed) : parsed.errors;
-          }
-          if (parsed.ok && !errors.length) {
-            scoutPack = parsed.value;
-            record.references.contextPack = this.leads.emitHandoff(live, "orchestratorContextPack", scoutPackSummary(scoutPack));
-            this.reason(record, "scout:used");
-          } else {
-            this.reason(record, "scout:invalid");
-            record.fallbacks.push("scout:invalid");
-            this.notice(live, "warning", `Scouting did not produce a usable context pack: ${errors.join(" ")}`);
-          }
-        }
-      } catch (error) {
-        if (signal.aborted) throw error;
-        this.reason(record, "scout:unavailable");
-        record.fallbacks.push("scout:unavailable");
-        this.notice(live, "warning", `Scouting was skipped: ${error instanceof Error ? error.message : String(error)}`);
-      }
-    }
-    let plan: ReturnType<typeof parsePlan> | undefined;
-    if (resumed) {
-      // A user answer continued the same plan; keep the Builder's own session.
-      plan = { ok: true, value: resumed.plan };
-      record.reasonCodes.push("execution:resumed-builder");
-      record.references.plan = resumed.planId;
-    } else if (approved) {
-      plan = { ok: true, value: approved.plan };
-      record.reasonCodes.push("execution:approved-plan");
-      if (approved.itemId) record.references.plan = approved.itemId;
-    } else {
-      const planBrief = scoutPack ? `${brief}\n\nScout context pack (read-only excerpts):\n${JSON.stringify(scoutPack)}` : brief;
-      const reads = this.tuning.leadReads[settings.goal];
-      let readAttempted = false;
-      if (reads.calls > 0 && reads.chars > 0) {
-        try {
-          const probe = await this.checks.orchestratorReadProbe({ modelId: lead.modelId, signal });
-          if (!probe.ok) {
-            this.reason(record, "lead-read:unavailable");
-            record.fallbacks.push("lead-read:unavailable");
-            this.notice(live, "info", `Lead reads were skipped: ${probe.detail}`);
-          } else {
-            readAttempted = true;
-            const readSystem = this.leads.stageSystem(input.system, LEAD_PLAN_READ_INSTRUCTIONS);
-            const leadHistory = { messages: live.leadMessages, push: (message: ChatMessage) => this.leads.appendLeadMessage(live, message) };
-            const runPlan = (text: string, withImages = false) => this.runReadOnlyStage({
-              live,
-              turn: input.turn,
-              turnId: input.turnId,
-              signal,
-              routeId: input.routeId,
-              record,
-              role: "lead",
-              stage: "lead-plan",
-              model: lead,
-              effort: decision.efforts.lead ?? "high",
-              system: readSystem,
-              brief: text,
-              ...(withImages && planImages.length ? { images: planImages } : {}),
-              maxSteps: reads.calls,
-              maxChars: reads.chars,
-              history: leadHistory,
-            });
-            const first = await runPlan(leadPlanReadPrompt(planBrief, reads.calls, reads.chars), true);
-            plan = parsePlan(first.text);
-            if (!plan.ok) {
-              this.reason(record, "plan:retry");
-              const retry = await runPlan(leadPlanRetryPrompt(plan.errors));
-              plan = parsePlan(retry.text);
-            }
-          }
-        } catch (error) {
-          if (signal.aborted) throw error;
-          readAttempted = false;
-          this.reason(record, "lead-read:unavailable");
-          record.fallbacks.push("lead-read:unavailable");
-          this.notice(live, "warning", `Lead reads failed: ${error instanceof Error ? error.message : String(error)}`);
-        }
-      }
-      if (!readAttempted) {
-        const leadPlanSystem = this.leads.stageSystem(input.system, LEAD_PLAN_INSTRUCTIONS);
-        const first = await this.leads.leadTurn({
-          live,
-          signal,
-          routeId: input.routeId,
-          record,
-          stage: "lead-plan",
-          model: lead,
-          effort: decision.efforts.lead ?? "high",
-          system: leadPlanSystem,
-          user: leadPlanPrompt(planBrief),
-          ...(planImages.length ? { images: planImages } : {}),
-        });
-        plan = parsePlan(first.text);
-        if (!plan.ok) {
-          this.reason(record, "plan:retry");
-          const retry = await this.leads.leadTurn({
-            live,
-            signal,
-            routeId: input.routeId,
-            record,
-            stage: "lead-plan",
-            model: lead,
-            effort: decision.efforts.lead ?? "high",
-            system: leadPlanSystem,
-            user: leadPlanRetryPrompt(plan.errors),
-          });
-          plan = parsePlan(retry.text);
-        }
-      }
-    }
-
-    // Two rejected plans: the Lead does the work itself, as the plan specifies.
-    if (!plan) throw new Error("The Lead plan stage did not produce a result.");
-    if (!plan.ok) {
-      live.activeModelId = lead.modelId;
-      const run = await stage({ role: "lead", stage: "lead", model: lead, effort: "highest", system: this.leads.stageSystem(input.system, leadExecutionNote("plan-invalid")) });
-      record.executedShape = "lead-only";
-      record.executionFallback = "plan-invalid";
-      record.reasonCodes.push("execution:plan-invalid");
-      record.fallbacks.push("plan:invalid");
-      return { text: run.text, capped, asked: run.asked };
-    }
-    const validPlan = plan.value;
-    if (!approved && !resumed) record.references.plan = this.leads.emitHandoff(live, "orchestratorPlan", this.leads.planSummary(validPlan));
-
-    // Plan mode stops at the Lead's plan: the Builder starts only after the
-    // user approves the same card a model's exit_plan_mode call produces.
-    if (live.meta.mode === "plan" && !approved && !resumed) {
-      const markdown = planMarkdown(validPlan);
-      const call: ToolCall = { id: `plan-${randomUUID()}`, name: "exit_plan_mode", input: { plan: markdown, orchestratorPlan: validPlan } };
-      const message: ChatMessage = { role: "assistant", text: "", toolCalls: [call], modelId: lead.modelId };
-      live.messages.push(message);
-      await this.store.append(live.meta.sessionId, [{ type: "message", message }]);
-      const item = this.toolBase(live, call, { plan: markdown });
-      live.pendingPlan = { plan: validPlan, markdown, ...(record.references.plan ? { itemId: record.references.plan } : {}) };
-      this.emitItem(live, { ...item, status: "inProgress" });
-      const asked: Asked = { questions: [planReviewQuestion(markdown)], intent: { kind: "planReview", plan: markdown } };
-      await this.questions.parkQuestion(live, input.turnId, [{ id: call.id, name: call.name, output: "", question: asked, item }]);
-      record.executedShape = "lead-guided";
-      record.reasonCodes.push("execution:plan-review");
-      return { text: "", capped, asked: true };
-    }
-
-    let consultsLeft = decision.consultBudget;
-    const consultSystem = this.leads.stageSystem(input.system, LEAD_CONSULT_INSTRUCTIONS);
-    const askLead = async (call: ToolCall): Promise<CallResult> => {
-      const question = typeof call.input.question === "string" ? call.input.question.trim() : "";
-      const excerpt = typeof call.input.excerpt === "string" ? call.input.excerpt.trim() : "";
-      const base = this.toolBase(live, call, call.input);
-      const refuse = (output: string): CallResult => {
-        this.emitItem(live, { ...base, status: "failed", failureReason: output, visibleOutput: output }, true);
-        return { id: call.id, name: call.name, output, isError: true };
-      };
-      if (!question) return refuse("ask_lead needs a question.");
-      if (question.length > 4_000) return refuse("The question is too long; keep it under 4,000 characters.");
-      if (excerpt.length > 20_000) return refuse("The excerpt is too long; keep it under 20,000 characters.");
-      if (consultsLeft <= 0) {
-        this.reason(record, "consult:budget-exhausted");
-        return refuse("No Lead consults remain for this turn. Continue with the plan, or finish and explain what is blocked.");
-      }
-      consultsLeft -= 1;
-      record.consultCount += 1;
-      this.reason(record, "consult:explicit");
-      this.emitItem(live, { ...base, status: "inProgress" });
-      try {
-        const answer = await this.leads.leadTurn({
-          live,
-          signal,
-          routeId: input.routeId,
-          record,
-          stage: "consult",
-          model: lead,
-          effort: decision.efforts.lead ?? "high",
-          system: consultSystem,
-          user: leadConsultPrompt({ plan: validPlan, question, ...(excerpt ? { excerpt } : {}) }),
-        });
-        const guidance = answer.text.trim().slice(0, 8_000) || "The Lead returned no guidance.";
-        this.emitItem(live, { ...base, status: "completed", visibleOutput: guidance }, true);
-        return { id: call.id, name: call.name, output: guidance };
-      } catch (error) {
-        if (signal.aborted) throw error;
-        this.reason(record, "consult:unavailable");
-        record.fallbacks.push("consult:unavailable");
-        return refuse(`The Lead could not answer: ${error instanceof Error ? error.message : String(error)}`);
-      }
-    };
-    const stuckState = createStuckState();
-    const builderTools = () => [...input.offered(), ASK_LEAD_TOOL];
-    const afterTools = async (results: readonly CallResult[], context: { step: number; stepsLeft: number; calls: readonly ToolCall[] }) => {
-      const asked = results.some((result) => result.name === ASK_LEAD_TOOL.name);
-      let stuck: StuckSignal | undefined;
-      for (const [index, result] of results.entries()) {
-        if (result.name === ASK_LEAD_TOOL.name) continue;
-        const call = context.calls[index];
-        const observation: StuckObservation = {
-          ...result.observation,
-          ...(call ? { tool: call.name, inputKey: JSON.stringify(canonicalize(call.input)) } : {}),
-          ...(result.isError ? { failed: true, detail: (result.output.split("\n")[0] ?? result.output).slice(0, 300) } : {}),
-          ...(call && typeof call.input.path === "string" && !result.observation?.path ? { path: call.input.path } : {}),
-        };
-        const found = observeStuck(stuckState, observation, this.tuning.stuck, context.step);
-        if (!stuck && found) stuck = found;
-      }
-      if (asked) return;
-      if (context.stepsLeft <= 0) return;
-      stuck ??= planChecksSignal(stuckState, validPlan.checks, context.stepsLeft, this.tuning.stuck);
-      stuck ??= stepLimitSignal(stuckState, context.stepsLeft, this.tuning.stuck.stepLimitStepsLeft);
-      if (!stuck) return;
-      this.reason(record, `stuck:${stuck.code}`);
-      if (consultsLeft <= 0) return;
-      consultsLeft -= 1;
-      record.consultCount += 1;
-      this.reason(record, `consult:auto:${stuck.code}`);
-      const evidence = [
-        ...stuckState.recentFailures,
-        ...(stuckState.editedPaths.size ? [`Edited: ${[...stuckState.editedPaths].slice(-6).join(", ")}`] : []),
-      ].join("\n");
-      this.notice(live, "info", `The Builder looks stuck (${stuck.code}); the Lead was consulted.`);
-      try {
-        const answer = await this.leads.leadTurn({
-          live,
-          signal,
-          routeId: input.routeId,
-          record,
-          stage: "consult",
-          model: lead,
-          effort: decision.efforts.lead ?? "high",
-          system: consultSystem,
-          user: stuckConsultPrompt({ plan: validPlan, reason: stuck.detail, ...(evidence ? { evidence } : {}) }),
-        });
-        const guidance = answer.text.trim();
-        if (!guidance) {
-          this.notice(live, "warning", "The Lead returned no guidance for the stuck check.");
-          return;
-        }
-        this.leads.emitHandoff(live, "orchestratorConsult", `Automatic consult · ${stuck.code}\n${guidance.slice(0, 8_000)}`);
-        const message: ChatMessage = { role: "user", content: [{ type: "text", text: `Lead guidance (automatic consult · ${stuck.code}):\n${guidance.slice(0, 8_000)}` }] };
-        if (live.builder) await this.leads.appendBuilderMessage(live, message);
-        else {
-          live.messages.push(message);
-          await this.store.append(live.meta.sessionId, [{ type: "message", message }]);
-        }
-        // One further attempt may ask again; the first consult is never repeated without new work.
-        rearmStuck(stuckState, stuck.code);
-      } catch (error) {
-        if (signal.aborted) throw error;
-        this.reason(record, "consult:unavailable");
-        record.fallbacks.push("consult:unavailable");
-        this.notice(live, "warning", `The Lead could not answer the stuck check: ${error instanceof Error ? error.message : String(error)}`);
-      }
-    };
-    const consult = { askLead, toolSchemas: builderTools, afterTools };
-    const planId = resumed ? resumed.planId : record.references.plan ?? `plan-${randomUUID()}`;
-    let builderTouched = Boolean(resumed);
-    let builderOpen = false;
-    if (!resumed) {
-      const seed: ChatMessage = {
-        role: "user",
-        content: [{ type: "text", text: `Execute the Lead's plan.\n\n${threadBrief({ ...(live.meta.title ? { title: live.meta.title } : {}), objective, transcript: neutralEntries(live.messages) })}` }],
-      };
-      await this.leads.startBuilderSession(live, planId, validPlan, seed);
-      builderTouched = true;
-    }
-    const builderHistory = { messages: live.builder!.messages, push: (message: ChatMessage) => this.leads.appendBuilderMessage(live, message) };
-    const closeBuilder = async () => {
-      if (builderTouched && !builderOpen) await this.leads.endBuilderSession(live);
-    };
-
-    const observations: BuildObservations = { files: new Map(), checks: [], patches: [] };
-    for (const earlier of resumed?.observations ?? []) {
-      this.leads.collectObservation(observations, {
-        id: "resumed",
-        name: "resumed",
-        output: earlier.output ?? "",
-        ...(earlier.isError ? { isError: true } : {}),
-        observation: {
-          ...(earlier.path ? { path: earlier.path } : {}),
-          ...(earlier.command ? { command: earlier.command } : {}),
-          ...(earlier.exitCode !== undefined ? { exitCode: earlier.exitCode } : {}),
-          ...(earlier.oldText !== undefined ? { oldText: earlier.oldText } : {}),
-          ...(earlier.newText !== undefined ? { newText: earlier.newText } : {}),
-        },
-      });
-    }
-    const takeOver = async (reason: string, builtText: string): Promise<{ text: string; capped: boolean; asked: boolean }> => {
-      record.takeovers.push(`builder:${reason}`.slice(0, 300));
-      record.reasonCodes.push("execution:takeover");
-      live.activeModelId = lead.modelId;
-      await this.leads.endBuilderSession(live);
-      builderOpen = false;
-      const note = [
-        builderInstructions(validPlan),
-        `The Builder could not finish: ${reason}`,
-        "Take over and complete the plan yourself. State what changed and what you checked.",
-      ].join("\n\n");
-      const run = await stage({ role: "lead", stage: "takeover", model: lead, effort: "highest", system: this.leads.stageSystem(input.system, note) });
-      record.executedShape = "lead-guided";
-      return { text: run.text || builtText, capped, asked: run.asked };
-    };
-
-    live.activeModelId = builder.modelId;
-    const builderSystem = this.leads.stageSystem(input.system, builderInstructions(validPlan));
-    let build: Awaited<ReturnType<typeof stage>>;
-    try {
-      build = await stage({ role: "builder", stage: "builder", model: builder, effort: decision.efforts.builder ?? "highest", system: builderSystem, collect: observations, consult, history: builderHistory, questionTarget: "builder" });
-    } catch (error) {
-      if (signal.aborted) { await closeBuilder(); throw error; }
-      if (decision.builderFailure === "takeover") return takeOver(error instanceof Error ? error.message : String(error), text);
-      await closeBuilder();
-      throw error;
-    }
-    text = build.text;
-    if (build.cancelled) {
-      if (text.trim()) await this.leads.appendThreadAnswer(live, text, builder.modelId);
-      await closeBuilder();
-      record.executedShape = "lead-guided";
-      return { text, capped, asked: false };
-    }
-    if (build.asked) {
-      builderOpen = true;
-      record.executedShape = "lead-guided";
-      return { text, capped, asked: true };
-    }
-    if (build.capped) {
-      // The Builder spent the turn's step budget, so there is no budget left
-      // for a takeover in this turn. Stop with the work that exists.
-      if (text.trim()) await this.leads.appendThreadAnswer(live, text, builder.modelId);
-      await closeBuilder();
-      this.notice(live, "warning", "The Builder hit the turn's step limit before finishing. Send a message to continue.");
-      record.executedShape = "lead-guided";
-      return { text, capped, asked: false };
-    }
-
-    const review = async (answer: string, report: BuildReport): Promise<ReviewNotes | undefined> => {
-      const reviewSystem = this.leads.stageSystem(input.system, LEAD_REVIEW_INSTRUCTIONS);
-      try {
-        const reviewRaw = await this.leads.leadTurn({
-          live,
-          signal,
-          routeId: input.routeId,
-          record,
-          stage: "review",
-          model: lead,
-          effort: decision.efforts.lead ?? "high",
-          system: reviewSystem,
-          user: leadReviewPrompt({ plan: validPlan, report, answer }),
-        });
-        const notes = parseReviewNotes(reviewRaw.text);
-        if (!notes.ok) {
-          this.reason(record, "review:invalid");
-          record.fallbacks.push("review:invalid");
-          this.notice(live, "warning", "The Lead's review could not be read, so the build stands without review notes.");
-          return undefined;
-        }
-        record.reviewCount += 1;
-        this.reason(record, `review:${notes.value.outcome}`);
-        record.references.reviewNotes = this.leads.emitHandoff(live, "orchestratorReview", this.leads.reviewSummary(notes.value));
-        return notes.value;
-      } catch (error) {
-        if (signal.aborted) throw error;
-        this.reason(record, "review:unavailable");
-        record.fallbacks.push("review:unavailable");
-        this.notice(live, "warning", `The Lead could not review the build: ${error instanceof Error ? error.message : String(error)}`);
-        return undefined;
-      }
-    };
-
-    let report = this.leads.buildReport(observations, text);
-    record.references.buildReport = this.leads.emitHandoff(live, "orchestratorBuildReport", this.leads.reportSummary(report, "Build report"));
-
-    if (decision.leadReview) {
-      const notes = await review(text, report);
-      if (notes?.outcome === "changes-required") {
-        if (decision.repairBudget > 0 && remaining > 0) {
-          try {
-            const repair = await stage({ role: "builder", stage: "repair", model: builder, effort: decision.efforts.builder ?? "highest", system: this.leads.stageSystem(input.system, repairInstructions(validPlan, notes)), collect: observations, consult, history: builderHistory, questionTarget: "builder" });
-            text = repair.text || text;
-            if (repair.cancelled) {
-              if (text.trim()) await this.leads.appendThreadAnswer(live, text, builder.modelId);
-              await closeBuilder();
-              record.executedShape = "lead-guided";
-              return { text, capped, asked: false };
-            }
-            if (repair.asked) {
-              builderOpen = true;
-              record.executedShape = "lead-guided";
-              return { text, capped, asked: true };
-            }
-            if (repair.capped) {
-              this.notice(live, "warning", "The Builder hit the turn's step limit during the repair.");
-            } else {
-              report = this.leads.buildReport(observations, text);
-              record.references.buildReport = this.leads.emitHandoff(live, "orchestratorBuildReport", this.leads.reportSummary(report, "Build report after repair"));
-              const again = await review(text, report);
-              if (again?.outcome === "changes-required") {
-                this.notice(live, "warning", `The Lead still requires fixes: ${again.fixes.join("; ").slice(0, 500)}`);
-              }
-            }
-          } catch (error) {
-            if (signal.aborted) { await closeBuilder(); throw error; }
-            if (decision.builderFailure === "takeover") return takeOver(error instanceof Error ? error.message : String(error), text);
-            await closeBuilder();
-            throw error;
-          }
-        } else {
-          this.notice(live, "warning", `The Lead reviewed the build and requires fixes: ${notes.fixes.join("; ").slice(0, 500)}`);
-        }
-      }
-    }
-
-    if (text.trim()) await this.leads.appendThreadAnswer(live, text, builder.modelId);
-    await closeBuilder();
-    record.executedShape = "lead-guided";
-    return { text, capped, asked: false };
-  }
-
-  /**
    * A model cannot see its own routing, so an identity question is answered from
    * its training prior — a distilled model may name its teacher. The volatile
    * half keeps the cached prefix intact, and the name is per call so a routed
@@ -2980,6 +2435,7 @@ export class HarnessHost {
 
 
 
+
   /** The services the turn-engine collaborators share (turn-kernel.ts). */
   private buildKernel(): TurnKernel {
     // eslint-disable-next-line @typescript-eslint/no-this-alias -- getters below read the live field
@@ -2988,21 +2444,27 @@ export class HarnessHost {
       accumulateUsage: (...args) => this.accumulateUsage(...args),
       appendBuilderMessage: (...args) => this.leads.appendBuilderMessage(...args),
       appendLeadMessage: (...args) => this.leads.appendLeadMessage(...args),
+      appendThreadAnswer: (...args) => this.leads.appendThreadAnswer(...args),
       ask: (...args) => this.ask(...args),
+      buildReport: (...args) => this.leads.buildReport(...args),
       cacheKey: (...args) => this.cacheKey(...args),
       callModel: (...args) => this.modelCalls.callModel(...args),
       changed: (...args) => this.changed(...args),
       get checks() { return host.checks; },
+      collectObservation: (...args) => this.leads.collectObservation(...args),
       commandContext: (...args) => this.commandContext(...args),
       get commands() { return host.commands; },
       get credentials() { return host.credentials; },
       currentAttachments: (...args) => this.currentAttachments(...args),
+      currentImages: (...args) => this.currentImages(...args),
       get delegating() { return host.delegating; },
       effortFor: (...args) => this.routing.effortFor(...args),
       get emit() { return host.emit; },
       emitCall: (...args) => this.emitCall(...args),
+      emitHandoff: (...args) => this.leads.emitHandoff(...args),
       emitItem: (...args) => this.emitItem(...args),
       endBuilderSession: (...args) => this.leads.endBuilderSession(...args),
+      ensureRoleSessions: (...args) => this.leads.ensureRoleSessions(...args),
       get fetchImpl() { return host.fetchImpl; },
       guardTurn: (...args) => this.guardTurn(...args),
       history: (...args) => this.history(...args),
@@ -3011,26 +2473,37 @@ export class HarnessHost {
       hook: (...args) => this.hook(...args),
       itemId: (...args) => this.itemId(...args),
       itemPresentation: (...args) => this.itemPresentation(...args),
+      leadTurn: (...args) => this.leads.leadTurn(...args),
       get limits() { return host.limits; },
       markStarted: (...args) => this.markStarted(...args),
       mintTurnId: (...args) => this.mintTurnId(...args),
+      missingLeadImages: (...args) => this.missingLeadImages(...args),
       get models() { return host.models; },
       notice: (...args) => this.notice(...args),
       orchestratorProbe: (...args) => this.orchestratorProbe(...args),
+      parkQuestion: (...args) => this.questions.parkQuestion(...args),
+      planSummary: (...args) => this.leads.planSummary(...args),
       get protected() { return host.protected; },
       pump: (...args) => this.pump(...args),
+      reason: (...args) => this.reason(...args),
       get registry() { return host.registry; },
       rememberModelId: (...args) => this.rememberModelId(...args),
+      reportSummary: (...args) => this.leads.reportSummary(...args),
       requireLive: (...args) => this.requireLive(...args),
       resetRepeat: (...args) => this.resetRepeat(...args),
       resumeSession: (...args) => this.resumeSession(...args),
+      reviewSummary: (...args) => this.leads.reviewSummary(...args),
       get rules() { return host.rules; },
+      runReadOnlyStage: (...args) => this.runReadOnlyStage(...args),
+      runStageLoop: (...args) => this.runStageLoop(...args),
       runTurn: (...args) => this.runTurn(...args),
       scopedRules: (...args) => this.scopedRules(...args),
       servingSystem: (...args) => this.servingSystem(...args),
       get sessions() { return host.sessions; },
       shellState: (...args) => this.shellState(...args),
       get shellStates() { return host.shellStates; },
+      stageSystem: (...args) => this.leads.stageSystem(...args),
+      startBuilderSession: (...args) => this.leads.startBuilderSession(...args),
       get store() { return host.store; },
       streamAuxiliaryChat: (...args) => this.modelCalls.streamAuxiliaryChat(...args),
       surface: (...args) => this.surface(...args),
@@ -3042,6 +2515,7 @@ export class HarnessHost {
       updateChecklist: (...args) => this.updateChecklist(...args),
       userContent: (...args) => this.userContent(...args),
       userText: (...args) => this.userText(...args),
+      validateScoutPack: (...args) => this.leads.validateScoutPack(...args),
       withRepeat: (...args) => this.withRepeat(...args),
       workspaceTrusted: (...args) => this.workspaceTrusted(...args),
     };

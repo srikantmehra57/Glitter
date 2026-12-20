@@ -1,7 +1,6 @@
 // The Orchestrator's Lead and Builder sessions, their stage prompts and calls, and the handoff records (plans, build reports, reviews).
 import { missingProvider } from "./model-catalog.js";
 import { resolveProvider, splitModelId } from "./providers.js";
-export type { DiagnosticRule, DiagnosticsSettings, OutputStyle, UserHook } from "../settings-policy.js";
 import { isTruncatedStop, type AssistantMessage, type ChatMessage, type ImagePart, type SystemPrompt } from "./wire.js";
 import { validateBuildReport, type BuildReport, type ContextPack, type OrchestratorPlan, type ReviewNotes } from "./orchestrator/handoffs.js";
 import type {

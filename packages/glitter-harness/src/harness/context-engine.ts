@@ -35,7 +35,6 @@ import {
   summaryRequest,
   validateSpanBounds,
 } from "./compaction.js";
-export type { DiagnosticRule, DiagnosticsSettings, OutputStyle, UserHook } from "../settings-policy.js";
 import { CONTEXT_WINDOW, ProviderError, isTruncatedStop, parseContextLimit, requestOutputTokens, type ChatMessage, type SystemPrompt } from "./wire.js";
 
 import {

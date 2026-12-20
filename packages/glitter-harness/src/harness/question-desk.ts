@@ -4,7 +4,6 @@ import { HARNESS_NAME } from "./identity.js";
 import type { UserInputResponse } from "../protocol.js";
 import { ASK_USER_TOOL, questionRequest, settlement, type PendingQuestion } from "./questions.js";
 import { checklistRows, unfinishedChecklist } from "./checklist.js";
-export type { DiagnosticRule, DiagnosticsSettings, OutputStyle, UserHook } from "../settings-policy.js";
 import { type ChatMessage } from "./wire.js";
 
 import {

@@ -10,7 +10,6 @@ import {
   fitRequest,
 } from "./context.js";
 import { SENDS_NONE, effortTiers, splitModelId, type ResolvedProvider } from "./providers.js";
-export type { DiagnosticRule, DiagnosticsSettings, OutputStyle, UserHook } from "../settings-policy.js";
 import { capabilityGaps, modelCapabilities } from "./capabilities.js";
 import { CONTEXT_WINDOW, ProviderError, isTransientProviderError, parseContextLimit, requestOutputTokens, streamChat, type AssistantMessage, type ChatMessage, type ChatRequest, type StreamEvent, type SystemPrompt, type ToolSchema } from "./wire.js";
 import { sanitizeHistory } from "./orchestrator/history.js";

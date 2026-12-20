@@ -6,7 +6,6 @@ import { DELEGATE_LEAF_PROFILE, DELEGATE_PROFILE, DELEGATE_READONLY_PROFILE, MAX
 import { type DelegationPolicy, type SessionMeta } from "./store.js";
 import { BUILTIN_EXTENSION } from "./tools.js";
 import { discoverAgents, type AgentDefinition } from "./agents.js";
-export type { DiagnosticRule, DiagnosticsSettings, OutputStyle, UserHook } from "../settings-policy.js";
 import { interruptedOutput, type ChatMessage, type ToolCall } from "./wire.js";
 
 import {

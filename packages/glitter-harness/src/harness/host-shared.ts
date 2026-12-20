@@ -13,7 +13,6 @@ import { type McpAuthorization } from "./mcp.js";
 import { type Asked, type PendingQuestion } from "./questions.js";
 import { checklistItem } from "./checklist.js";
 import { type BuilderSessionRecord, type PendingSteer, type SessionMeta, type WorkspaceRestore } from "./store.js";
-export type { DiagnosticRule, DiagnosticsSettings, OutputStyle, UserHook } from "../settings-policy.js";
 import { ProviderError, type ChatMessage, type ImagePart, type SystemPrompt, type ToolSchema } from "./wire.js";
 import { type BuildReport, type OrchestratorPlan } from "./orchestrator/handoffs.js";
 import { type StagedPlan } from "./orchestrator/plan-mode.js";
