@@ -6,6 +6,8 @@ import { describe, it } from "node:test";
 import squircle, {
   CIRCLE_FACTOR,
   HANDLE,
+  CLIP_GATE_OPEN,
+  CLIP_GATE_VAR,
   POLYFILL_SUPPORTS,
   classify,
   clipShape,
@@ -68,11 +70,27 @@ describe("Squircle corners for WebKit", () => {
     assert.ok(shape.includes((1 - HANDLE).toFixed(4)));
   });
 
+  it("writes the clip shape once and lets each curved twin only open its gate", () => {
+    const out = run(".card { border-radius: var(--r-lg); } .chip { border-radius: 8px; } .dot { border-radius: 50%; } .tip::before { border-radius: 6px; }");
+    const shape = clipShape();
+    // One copy per clip rule (plain elements, ::before), never one per twin:
+    // repeated in every twin it was about 1MB of the startup stylesheet.
+    assert.equal(out.split(shape).length - 1, 2);
+    assert.ok(out.includes(`clip-path: var(${CLIP_GATE_VAR}) ${shape}`));
+    for (const selector of [".card", ".chip", ".tip::before"]) assert.ok(twinOf(out, selector).includes(`${CLIP_GATE_VAR}: ${CLIP_GATE_OPEN}`), selector);
+    assert.ok(!twinOf(out, ".dot").includes(CLIP_GATE_VAR), "a circle never opens the gate");
+    // Closed by default: the gate is registered without an initial value, so
+    // the clip declaration is invalid (computes to none) until a twin opens it.
+    const gate = out.match(new RegExp(`@property ${CLIP_GATE_VAR} \\{([^}]*)\\}`));
+    assert.ok(gate && /syntax: "\*"/.test(gate[1]) && /inherits: false/.test(gate[1]) && !/initial-value/.test(gate[1]));
+  });
+
   it("is wired into the desktop build, and the circle opt-out list resets the polyfill", () => {
     const vite = readFileSync(new URL("../apps/desktop/vite.config.ts", import.meta.url), "utf8");
     assert.ok(vite.includes("plugins: [squircle()]"));
     const styles = readFileSync(new URL("../apps/desktop/src/styles.css", import.meta.url), "utf8");
     assert.ok(styles.includes("@supports (corner-shape: squircle) or (clip-path: shape(from 0 0, line to 0 0))"));
     assert.ok(/corner-shape: round;\s*--sq-k: 1 !important;/.test(styles));
+    assert.equal(styles.split(`${CLIP_GATE_VAR}: initial !important;`).length - 1, 2, "both opt-outs close the clip gate");
   });
 });

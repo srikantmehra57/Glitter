@@ -115,18 +115,24 @@ export function clipShape() {
 /**
  * The clip rule's gate. `clip-path: shape()` makes WebKit re-rasterize the
  * element on every paint it participates in (scroll, animations, tab
- * switches — essentially all of Settings), so the shared clip rule resolves
- * through `--sq-clip`, which the radius twins set to the shape only where
- * they narrowed a corner (see `curved` below); the opt-out list in
- * styles.css resets it to `none`. An element whose winning radius is not
- * squircle therefore computes `clip-path: none` and pays no raster, while
- * curved elements keep the exact squircle they had before. The variable is
- * registered below (`inherits: false`, initial `none`) so a corner never
- * leaks into a child and elements that never matched a twin never paint it.
+ * switches — essentially all of Settings), so the shared clip rule only
+ * resolves where a radius twin narrowed a corner (see `curved` below) and the
+ * opt-out list in styles.css has not closed it again.
+ *
+ * The gate is a registered, non-inherited property with no initial value, so
+ * it is guaranteed-invalid until a curved twin sets it to `border-box` (the
+ * reference box `clip-path` already uses). The shared rule reads
+ * `clip-path: var(--sq-on) shape(...)`: with the gate open that is the exact
+ * squircle clip; with it closed the declaration is invalid at computed-value
+ * time and `clip-path` falls back to `none`, so the element pays no raster.
+ *
+ * The shape itself is ~1.3KB of text. Writing it into the gate (as this
+ * plugin once did) repeated it in every curved twin — over 700 times, about
+ * 1MB of the startup stylesheet. The gate keeps it to one copy per clip rule.
  */
-export const CLIP_VALUE_VAR = "--sq-clip";
-/** The shape the gate opens with; computed once per file, like the old clip. */
-let cachedClipShape = null;
+export const CLIP_GATE_VAR = "--sq-on";
+/** What a curved twin opens the gate with: a keyword `clip-path` accepts in front of the shape. */
+export const CLIP_GATE_OPEN = "border-box";
 
 /** Pull `::before` / `::after` off a selector so it can sit outside :where(). */
 function splitPseudo(selector) {
@@ -203,11 +209,11 @@ export default function squircle() {
           const narrowed = values.map((v, i) => (kinds[i] === "squircle" ? scaled(v) : v));
           add("border-radius", narrowed.every((r) => r === narrowed[0]) ? narrowed[0] : narrowed.join(" "));
           CORNERS.forEach((corner, i) => add(`--sq-${corner}`, kinds[i] === "squircle" ? values[i] : "0px"));
-          // Open the clip gate with the real shape: the shared rule below
-          // paints only what `--sq-clip` holds, so elements whose winning
-          // radius is not squircle (opt-outs, circles, later overrides)
-          // compute `clip-path: none` and pay no shape() raster.
-          add(CLIP_VALUE_VAR, (cachedClipShape ??= clipShape()));
+          // Open the clip gate: the shared rule below clips only where it
+          // is open, so an element no curved twin matched, or one the
+          // opt-out list closed again, computes `clip-path: none` and pays
+          // no shape() raster.
+          add(CLIP_GATE_VAR, CLIP_GATE_OPEN);
         }
 
         if (curved) {
@@ -227,13 +233,14 @@ export default function squircle() {
       if (!touched) return;
 
       const source = root.source;
+      const shape = clipShape();
       const block = postcss.atRule({ name: "supports", params: POLYFILL_SUPPORTS, source });
       for (const [pseudo, bases] of clipped) {
         block.append(
           postcss.rule({ selector: `:where(${[...bases].join(", ")})${pseudo}`, source }).append(
-            // Gated clip: paints only what `--sq-clip` holds — the shape the
-            // curved twins set, or `none` for opt-outs and round corners.
-            postcss.decl({ prop: "clip-path", value: `var(${CLIP_VALUE_VAR}, none)`, source }),
+            // Gated clip: the one copy of the shape. A closed gate makes the
+            // whole declaration invalid, which computes to `none`.
+            postcss.decl({ prop: "clip-path", value: `var(${CLIP_GATE_VAR}) ${shape}`, source }),
           ),
         );
       }
@@ -241,17 +248,21 @@ export default function squircle() {
 
       // Registered so a corner never leaks into a child, and so an element
       // that sets only one longhand reads 0 for the rest.
-      const register = (name, syntax, initial) =>
-        postcss.atRule({ name: "property", params: name, source }).append(
+      const register = (name, syntax, initial) => {
+        const rule = postcss.atRule({ name: "property", params: name, source }).append(
           postcss.decl({ prop: "syntax", value: `"${syntax}"`, source }),
           postcss.decl({ prop: "inherits", value: "false", source }),
-          postcss.decl({ prop: "initial-value", value: initial, source }),
         );
+        if (initial != null) rule.append(postcss.decl({ prop: "initial-value", value: initial, source }));
+        return rule;
+      };
       const properties = [
         register("--sq-k", "<number>", String(CIRCLE_FACTOR)),
         ...CORNERS.map((corner) => register(`--sq-${corner}`, "<length-percentage>", "0px")),
-        // The clip gate: `none` unless a curved twin opened it with the shape.
-        register(CLIP_VALUE_VAR, "*", "none"),
+        // The clip gate: no initial value, so it stays guaranteed-invalid
+        // (closed) until a curved twin opens it. Only the universal syntax
+        // may omit `initial-value`.
+        register(CLIP_GATE_VAR, "*", null),
       ];
       // After any @charset / @import / @layer statement, which must lead.
       let lead;

@@ -235,6 +235,24 @@ impl RepoGitConfig {
         }
     }
 
+    /// `git` in `cwd` under these settings. One read can back several
+    /// commands: a status refresh runs eight, and reading the settings again
+    /// before each one doubled its process count.
+    pub(crate) fn command(&self, cwd: &Path) -> Command {
+        let mut cmd = command("git");
+        strip_ambient_git_env(&mut cmd);
+        self.apply_args(&mut cmd);
+        cmd.current_dir(cwd);
+        cmd
+    }
+
+    /// The read-only form: never takes an optional lock, so it cannot race a write.
+    pub(crate) fn read_command(&self, cwd: &Path) -> Command {
+        let mut cmd = self.command(cwd);
+        cmd.arg("--no-optional-locks");
+        cmd
+    }
+
     pub(crate) fn apply_args(&self, cmd: &mut Command) {
         for (key, value) in self.pairs() {
             cmd.arg("-c").arg(format!("{key}={value}"));
@@ -255,12 +273,7 @@ impl RepoGitConfig {
 }
 
 pub(crate) fn workspace_git_command_for(cwd: &Path, used: GitUse) -> Result<Command, String> {
-    let config = RepoGitConfig::guard(cwd, used)?;
-    let mut cmd = command("git");
-    strip_ambient_git_env(&mut cmd);
-    config.apply_args(&mut cmd);
-    cmd.current_dir(cwd);
-    Ok(cmd)
+    Ok(RepoGitConfig::guard(cwd, used)?.command(cwd))
 }
 
 pub(crate) fn workspace_git_command(cwd: &Path) -> Result<Command, String> {
@@ -736,29 +749,40 @@ pub(crate) fn git_snapshot_for(cwd: &Path) -> Result<GitSnapshot, String> {
     // honest empty snapshot. Real failures — git missing, permissions, a
     // corrupt repo — stay errors; only the "not a git repository" failure and
     // a bare/inside-work-tree=false answer mean non-repo.
-    match run_git_read(cwd, &["rev-parse", "--is-inside-work-tree"]) {
+    // The repository's settings are read once for the whole snapshot. Every
+    // read below runs under that one answer instead of asking again first,
+    // which halves the processes a refresh starts (16 to 9). The settings are
+    // still read at call time, immediately before the commands they guard.
+    let not_a_repo = |err: &str| err.contains("not a git repository");
+    let config = match RepoGitConfig::guard(cwd, GitUse::Local) {
+        Ok(config) => config,
+        Err(err) if not_a_repo(&err) => return Ok(GitSnapshot::plain()),
+        Err(err) => return Err(err),
+    };
+    let read = |args: &[&str]| run_git_output(config.read_command(cwd), args);
+    let capped = |args: &[&str]| run_git_command_capped(config.read_command(cwd), args, DIFF_LIMIT);
+    match read(&["rev-parse", "--is-inside-work-tree"]) {
         Ok(inside) if inside.trim() == "true" => {}
         Ok(_) => return Ok(GitSnapshot::plain()),
-        Err(err) if err.contains("not a git repository") => return Ok(GitSnapshot::plain()),
+        Err(err) if not_a_repo(&err) => return Ok(GitSnapshot::plain()),
         Err(err) => return Err(err),
     }
     // The grant may sit inside a larger repository. `status -- .` scopes the
     // work to the granted subtree, and stripping the cwd prefix keeps every
     // reported path cwd-relative so siblings of the grant are never revealed.
-    let prefix = run_git_read(cwd, &["rev-parse", "--show-prefix"])?.trim_end().to_string();
+    let prefix = read(&["rev-parse", "--show-prefix"])?.trim_end().to_string();
     // These five reads are independent, so they run side by side: the snapshot
     // costs as much as the slowest one instead of the sum of all of them. The
     // `HEAD` forms are speculative; an unborn branch discards them below.
     // `--relative` keeps diff paths cwd-relative, matching the status scoping.
     let (porcelain, branch, has_head, numstat, diff) = std::thread::scope(|scope| {
-        let status = scope.spawn(|| run_git_read(cwd, &["status", "--porcelain", "-z", "--untracked-files=all", "--", "."]));
-        let branch = scope.spawn(|| run_git_read(cwd, &["symbolic-ref", "--short", "HEAD"]).or_else(|_| run_git_read(cwd, &["rev-parse", "--short", "HEAD"])));
-        let head = scope.spawn(|| run_git_read(cwd, &["rev-parse", "--verify", "HEAD"]).is_ok());
-        let numstat = scope.spawn(|| run_git_read(cwd, &["diff", "--numstat", "-z", "--relative", "HEAD", "--", "."]));
+        let status = scope.spawn(|| read(&["status", "--porcelain", "-z", "--untracked-files=all", "--", "."]));
+        let branch = scope.spawn(|| read(&["symbolic-ref", "--short", "HEAD"]).or_else(|_| read(&["rev-parse", "--short", "HEAD"])));
+        let head = scope.spawn(|| read(&["rev-parse", "--verify", "HEAD"]).is_ok());
+        let numstat = scope.spawn(|| read(&["diff", "--numstat", "-z", "--relative", "HEAD", "--", "."]));
         // Static decoration/context flags: the dock's hunk indices and colors
         // must not move when the user's gitconfig changes.
-        let diff =
-            scope.spawn(|| run_git_capped(cwd, &["diff", "--no-color", "--no-ext-diff", "--no-textconv", "-U3", "--src-prefix=a/", "--dst-prefix=b/", "--relative", "HEAD", "--", "."], DIFF_LIMIT));
+        let diff = scope.spawn(|| capped(&["diff", "--no-color", "--no-ext-diff", "--no-textconv", "-U3", "--src-prefix=a/", "--dst-prefix=b/", "--relative", "HEAD", "--", "."]));
         (status.join(), branch.join(), head.join(), numstat.join(), diff.join())
     });
     let panicked = || "git failed: a background read did not finish".to_string();
@@ -771,11 +795,9 @@ pub(crate) fn git_snapshot_for(cwd: &Path) -> Result<GitSnapshot, String> {
         let (diff, cut) = diff?;
         (numstat?, diff, cut)
     } else {
-        let (staged, staged_cut) =
-            run_git_capped(cwd, &["diff", "--cached", "--no-color", "--no-ext-diff", "--no-textconv", "-U3", "--src-prefix=a/", "--dst-prefix=b/", "--relative", "--", "."], DIFF_LIMIT)?;
-        let (worktree, worktree_cut) =
-            run_git_capped(cwd, &["diff", "--no-color", "--no-ext-diff", "--no-textconv", "-U3", "--src-prefix=a/", "--dst-prefix=b/", "--relative", "--", "."], DIFF_LIMIT)?;
-        (run_git_read(cwd, &["diff", "--numstat", "-z", "--cached", "--relative", "--", "."])?, format!("{staged}{worktree}"), staged_cut || worktree_cut)
+        let (staged, staged_cut) = capped(&["diff", "--cached", "--no-color", "--no-ext-diff", "--no-textconv", "-U3", "--src-prefix=a/", "--dst-prefix=b/", "--relative", "--", "."])?;
+        let (worktree, worktree_cut) = capped(&["diff", "--no-color", "--no-ext-diff", "--no-textconv", "-U3", "--src-prefix=a/", "--dst-prefix=b/", "--relative", "--", "."])?;
+        (read(&["diff", "--numstat", "-z", "--cached", "--relative", "--", "."])?, format!("{staged}{worktree}"), staged_cut || worktree_cut)
     };
     truncated |= cap_text(&mut diff, DIFF_LIMIT);
     let counts = parse_numstat_z(&numstat);
@@ -798,7 +820,7 @@ pub(crate) fn git_snapshot_for(cwd: &Path) -> Result<GitSnapshot, String> {
         diff.push_str("\n…truncated");
     }
     let conflicted: Vec<String> = files.iter().filter(|file| file.status.contains('U') || file.status == "AA" || file.status == "DD").map(|file| file.path.clone()).collect();
-    let operation = git_operation(cwd);
+    let operation = git_operation_in(cwd, read(&["rev-parse", "--git-dir"]).ok());
     Ok(GitSnapshot { repository: true, dirty: !files.is_empty(), files, diff, truncated, conflicted, operation, branch: if branch.is_empty() { "HEAD".into() } else { branch } })
 }
 
@@ -806,8 +828,12 @@ pub(crate) fn git_snapshot_for(cwd: &Path) -> Result<GitSnapshot, String> {
 /// the state directory rather than guessing paths. Read-only; an unreadable
 /// state dir simply reports no operation.
 pub(crate) fn git_operation(cwd: &Path) -> Option<String> {
-    let git_dir = run_git_read(cwd, &["rev-parse", "--git-dir"]).ok()?;
-    let dir = cwd.join(git_dir.trim());
+    git_operation_in(cwd, run_git_read(cwd, &["rev-parse", "--git-dir"]).ok())
+}
+
+/// The same answer from a `rev-parse --git-dir` the caller already ran.
+fn git_operation_in(cwd: &Path, git_dir: Option<String>) -> Option<String> {
+    let dir = cwd.join(git_dir?.trim());
     for (name, marker) in [("merge", "MERGE_HEAD"), ("rebase", "rebase-merge"), ("rebase", "rebase-apply"), ("cherry-pick", "CHERRY_PICK_HEAD"), ("revert", "REVERT_HEAD"), ("bisect", "BISECT_LOG")] {
         if dir.join(marker).exists() {
             return Some(name.to_string());
