@@ -360,7 +360,8 @@ Coding agents should start with [AGENTS.md](AGENTS.md).
   areas, ~3.4k lines). Native code is split by area: `src-tauri/src/lib.rs`
   (~1.7k lines, mostly commands and app setup) with `git.rs` (~2.2k),
   `bridge.rs`, `grants.rs`, `logging.rs`, `store.rs`, `extensions.rs` and
-  `tests.rs`.
+  `tests.rs`; `plugins.rs` keeps its shared types and tests and puts its five
+  areas in `src/plugins/`.
   The startup script is the app itself. The terminal and syntax highlighter
   load later, and `scripts/check-chunks.mjs` fails the build if they move back
   into that script.
