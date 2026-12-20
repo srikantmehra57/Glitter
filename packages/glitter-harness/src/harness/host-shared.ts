@@ -336,6 +336,8 @@ export type Live = {
    * changed outside its tool calls. In memory only; bounded (`edit-delta.ts`).
    */
   seenFiles?: Map<string, SeenFile>;
+  /** Files the current turn changed through its edit tools, with line counts, for the Done contract and its receipt. */
+  turnEdits?: { turnId: string; files: Map<string, { added: number; removed: number }> };
   /**
    * The prefix of the thread's latest unrouted call on its own history, and
    * whether the provider reported it cached. A compaction soon after reuses it,

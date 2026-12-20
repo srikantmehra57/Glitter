@@ -268,7 +268,7 @@ const createCache = new Map<string, { expires: number; result: unknown }>();
 
 const LIFECYCLE = new Set(["ping", "detect", "startHost", "stopHost"]);
 const MODEL_METHODS = new Set(["listModels", "listProviderModels", "modelLibraryList", "modelLibraryPut", "modelLibraryRemove", "testModel", "orchestratorProbe"]);
-const CONFIG_METHODS = new Set(["harnessRules", "harnessLimits", "harnessHooks", "harnessDiagnostics", "harnessFallbacks", "harnessWorkingStyle"]);
+const CONFIG_METHODS = new Set(["harnessRules", "harnessLimits", "harnessHooks", "harnessDiagnostics", "harnessDoneContract", "harnessFallbacks", "harnessWorkingStyle"]);
 
 function queueKey(method: string, params: Record<string, unknown>) {
   if (method.startsWith("chatGpt")) return "chatgpt";
@@ -622,6 +622,16 @@ async function dispatchHarness(method: string, params: Record<string, unknown>) 
           .filter((entry) => typeof entry?.command === "string" && Array.isArray(entry.extensions))
           .map((entry) => ({ extensions: (entry.extensions as unknown[]).filter((extension): extension is string => typeof extension === "string"), command: entry.command as string })) : [],
       });
+    case "harnessDoneContract": {
+      // The native side resolved the grant; a call without its root is refused.
+      if (typeof params.workspaceRoot !== "string" || !params.workspaceRoot) throw new Error("A Done contract needs its workspace.");
+      return harness.setDoneContract(params.workspaceRoot, {
+        enabled: params.enabled === true,
+        checks: Array.isArray(params.checks) ? params.checks : [],
+        maxChangedFiles: typeof params.maxChangedFiles === "number" ? params.maxChangedFiles : null,
+        protectedUntouched: params.protectedUntouched !== false,
+      });
+    }
     case "harnessWorkingStyle":
       return harness.setWorkingStyle({ leanLoop: params.leanLoop !== false, outputStyles: params.outputStyles, outputStyleId: typeof params.outputStyleId === "string" ? params.outputStyleId : undefined });
     case "harnessFallbacks":

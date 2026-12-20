@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
+import { realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { homedir, platform } from "node:os";
 import { CHATGPT_PROVIDER_ID } from "../chatgpt-plan.js";
 import { HARNESS_ID, HARNESS_NAME } from "./identity.js";
@@ -47,7 +48,7 @@ import {
 } from "./compaction.js";
 import { compileRules, type CompiledRules, type PermissionRule } from "./permission/rules.js";
 import { compileProtectedPaths, DEFAULT_PROTECTED_PATHS, type ProtectedPaths } from "./permission/protected.js";
-import { HARNESS_LIMITS_BOUNDS, normalizeOutputStyles, type DiagnosticsSettings, type OutputStyle, type UserHook } from "../settings-policy.js";
+import { HARNESS_LIMITS_BOUNDS, normalizeDoneContract, normalizeOutputStyles, type DiagnosticsSettings, type DoneContract, type OutputStyle, type UserHook } from "../settings-policy.js";
 export type { DiagnosticRule, DiagnosticsSettings, OutputStyle, UserHook } from "../settings-policy.js";
 import { modelCapabilities } from "./capabilities.js";
 import { imageRequestProblem } from "./images.js";
@@ -99,6 +100,7 @@ import {
 } from "./host-shared.js";
 import type { TurnKernel } from "./turn-kernel.js";
 import { seenFilesDelta, snapshotSeenFiles, type ExcludedPath } from "./edit-delta.js";
+import { DONE_RETRY_ROUNDS, gateFeedback, receiptMarkdown, runGates, type DoneReceipt } from "./done-contract.js";
 import { LeadGuidedRunner } from "./lead-guided-turn.js";
 import { LeadSessions } from "./lead-sessions.js";
 import { TurnRouter } from "./turn-router.js";
@@ -152,6 +154,8 @@ export class HarnessHost {
   private readonly shellStates = new Map<string, ShellState>();
   /** Ordered models tried after a manual thread's primary call fails transiently. */
   private fallbacks: string[] = [];
+  /** Done contracts by canonical workspace root (Settings → Agent, Differentiation 4.2). */
+  private readonly doneContracts = new Map<string, DoneContract>();
 
   /**
    * Add a model id to a per-session notice set, evicting oldest-first past
@@ -1456,6 +1460,68 @@ export class HarnessHost {
     return { turnId: options.turnId, unqueued: true as const };
   }
 
+  /** Settings → Agent's Done contract for one workspace (Differentiation 4.2). A disabled or empty contract removes it. */
+  setDoneContract(workspaceRoot: string, contract: unknown): DoneContract {
+    const normalized = normalizeDoneContract(contract);
+    const key = this.contractRoot(workspaceRoot);
+    if (normalized.enabled && (normalized.checks.length || normalized.maxChangedFiles !== null || normalized.protectedUntouched)) this.doneContracts.set(key, normalized);
+    else this.doneContracts.delete(key);
+    return normalized;
+  }
+
+  private contractRoot(workspaceRoot: string): string {
+    try {
+      return realpathSync(workspaceRoot);
+    } catch {
+      return resolve(workspaceRoot);
+    }
+  }
+
+  /**
+   * Run the workspace's Done contract when this Build turn changed files, give
+   * the model bounded rounds to fix what fails (`retry` runs one; undefined
+   * means no budget is left), and emit the receipt. Undefined when no contract
+   * applies or the turn ended early (a question or a stop).
+   */
+  private async checkDoneContract(live: Live, turnId: string, request: string, signal: AbortSignal, retry: (feedback: string) => Promise<"again" | "asked" | "cancelled" | undefined>): Promise<{ ok: boolean; rounds: number } | undefined> {
+    if (live.meta.delegation || live.muted || live.meta.mode === "plan") return undefined;
+    const contract = this.doneContracts.get(this.contractRoot(live.meta.workspaceRoot));
+    const changed = () => (live.turnEdits?.turnId === turnId ? [...live.turnEdits.files].map(([path, delta]) => ({ path, ...delta })) : []);
+    if (!contract || !changed().length) return undefined;
+    const evaluate = async () => {
+      this.notice(live, "info", "Checking this workspace's Done contract…");
+      return runGates(contract, {
+        files: changed(),
+        isProtected: (path) => Boolean(this.protected.matches(path)),
+        signal,
+        run: (command) => this.commands.runVerifyCommand({ workspaceRoot: live.meta.workspaceRoot, command }).catch((error: unknown) => ({ ok: false, exitCode: 1, timedOut: false, durationMs: 0, output: error instanceof Error ? error.message : String(error) })),
+      });
+    };
+    let gates = await evaluate();
+    let rounds = 0;
+    while (gates.some((gate) => !gate.ok) && rounds < DONE_RETRY_ROUNDS && !signal.aborted) {
+      const next = await retry(gateFeedback(gates, DONE_RETRY_ROUNDS - rounds));
+      if (!next) break;
+      rounds += 1;
+      if (next !== "again") return undefined;
+      gates = await evaluate();
+    }
+    if (signal.aborted) return undefined;
+    const ok = gates.every((gate) => gate.ok);
+    const files = changed();
+    const receipt: DoneReceipt = { ok, rounds, gates, files, markdown: receiptMarkdown({ request, ok, rounds, gates, files }) };
+    this.emitItem(live, { itemId: `${turnId}:done`, kind: "doneReceipt", status: ok ? "completed" : "failed", turnId, receipt }, true);
+    if (!ok) this.notice(live, "warning", "This turn did not meet the workspace's Done contract. See the receipt for what failed.");
+    return { ok, rounds };
+  }
+
+  /** A note from Glitter in the model's history, not shown as a user message. */
+  private async appendHarnessNote(live: Live, text: string) {
+    const message: ChatMessage = { role: "user", content: [{ type: "text", text }] };
+    live.messages.push(message);
+    await this.store.append(live.meta.sessionId, [{ type: "message", message }]);
+  }
+
   /** Paths a changed-file notice never shows: git internals, protected files, and files a Read rule denies. */
   private deltaExcluded(live: Live): ExcludedPath {
     return (path) => path === ".git" || path.startsWith(".git/") || Boolean(this.protected.matches(path)) || this.rules.readDenied(path) || this.scopedRules(live).readDenied(path);
@@ -1911,9 +1977,14 @@ export class HarnessHost {
         text = run.text;
         capped = run.capped;
         if (controller.signal.aborted) cancelled();
+        // A staged turn's gates run once, after review and repair: v1 reports them without another round.
+        else if (!run.asked) {
+          const done = await this.checkDoneContract(live, turnId, options.prompt ?? "", controller.signal, async () => undefined);
+          if (done) outcome = { kind: "completed", params: { terminal: "completed", done } };
+        }
       } else {
         const last = activeRoute?.record.stages.at(-1);
-        const run = await this.runStageLoop(live, contributions, {
+        const stageInput = {
           turnId,
           system,
           signal: controller.signal,
@@ -1926,10 +1997,26 @@ export class HarnessHost {
           ...(activeRoute && last
             ? { stage: { routeId: activeRoute.record.routeId, record: last, role: activeRoute.role, stage: activeRoute.stage, model: { providerId: activeRoute.providerId, modelId: activeRoute.modelId }, ...(activeRoute.effort ? { effort: activeRoute.effort } : {}) } }
             : {}),
-        });
+        };
+        let run = await this.runStageLoop(live, contributions, stageInput);
+        let used = run.steps;
         text = run.text;
         capped = run.capped;
         if (run.cancelled) cancelled();
+        else if (!run.asked) {
+          // A failing Done contract sends the model back with the results, inside the turn's step limit.
+          const done = await this.checkDoneContract(live, turnId, options.prompt ?? "", controller.signal, async (feedback) => {
+            if (capped || used >= stepCap || controller.signal.aborted) return undefined;
+            await this.appendHarnessNote(live, feedback);
+            run = await this.runStageLoop(live, contributions, { ...stageInput, stepCap: stepCap - used });
+            used += run.steps;
+            text = run.text || text;
+            capped = run.capped;
+            return run.cancelled ? "cancelled" : run.asked ? "asked" : "again";
+          });
+          if (run.cancelled) cancelled();
+          else if (done) outcome = { kind: "completed", params: { terminal: "completed", done } };
+        }
       }
     } catch (error) {
       outcome = controller.signal.aborted

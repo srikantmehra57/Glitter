@@ -75,6 +75,7 @@ export class HarnessHost {
   setHooks(hooks) { return { hooks }; }
   setWorkingStyle(style) { return { applied: true, leanLoop: style.leanLoop !== false, outputStyles: Array.isArray(style.outputStyles) ? style.outputStyles.length : 0, outputStyleId: typeof style.outputStyleId === "string" ? style.outputStyleId : null }; }
   setDiagnostics(settings) { return { ...settings, rules: settings.rules.filter((rule) => Array.isArray(rule.extensions) && typeof rule.command === 'string') }; }
+  setDoneContract(workspaceRoot, contract) { return { workspaceRoot, ...contract }; }
   async runStatusCommand(options) { return { ok: true, text: 'branch-ok', options }; }
   async runVerifyCommand(options) { return { ok: true, exitCode: 0, timedOut: false, durationMs: 12, output: '3 passed', options }; }
   async memoryList(options) { return { op: 'list', options }; }
@@ -506,6 +507,17 @@ test('post-edit diagnostics keep only rules with extensions and a command', asyn
     ] });
     assert.equal(response.result.enabled, true);
     assert.deepEqual(response.result.rules, [{ extensions: ['.ts'], command: 'npm run typecheck' }]);
+  });
+});
+
+test('a Done contract reaches the host with the root the native side resolved, and needs one', async () => {
+  await withBridge(async (bridge) => {
+    const response = await bridge.request('harnessDoneContract', { workspaceRoot: '/repo', enabled: true, checks: ['npm test'], maxChangedFiles: 10, protectedUntouched: true });
+    assert.deepEqual(response.result, { workspaceRoot: '/repo', enabled: true, checks: ['npm test'], maxChangedFiles: 10, protectedUntouched: true });
+    const loose = await bridge.request('harnessDoneContract', { workspaceRoot: '/repo', enabled: 'yes', checks: 'npm test' });
+    assert.deepEqual(loose.result, { workspaceRoot: '/repo', enabled: false, checks: [], maxChangedFiles: null, protectedUntouched: true });
+    const rootless = await bridge.request('harnessDoneContract', { enabled: true, checks: [] });
+    assert.match(rootless.error ?? '', /needs its workspace/);
   });
 });
 

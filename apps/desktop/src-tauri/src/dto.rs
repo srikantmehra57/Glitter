@@ -666,6 +666,25 @@ struct HarnessDiagnosticsParams {
     rules: Vec<DiagnosticRuleParam>,
 }
 
+/// Settings → Agent's Done contract for one workspace (Differentiation 4.2).
+/// Mirrors `DONE_CONTRACT_*` in the harness's `settings-policy.ts`; the native
+/// side resolves the grant to the workspace root itself.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct HarnessDoneContractParams {
+    agent_id: AgentId,
+    grant_id: String,
+    enabled: bool,
+    checks: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    max_changed_files: Option<u32>,
+    protected_untouched: bool,
+}
+
+const DONE_CHECKS_LIMIT: usize = 5;
+const DONE_COMMAND_LIMIT: usize = 512;
+const DONE_FILES_LIMIT: u32 = 1_000;
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct DiagnosticRuleParam {
@@ -1816,6 +1835,25 @@ pub fn validate_params(method: &str, params: &Value) -> Result<Value, String> {
             }
             emit(method, &parsed)
         }
+        "harnessDoneContract" => {
+            let parsed: HarnessDoneContractParams = parse(method, body)?;
+            required(method, "grantId", &parsed.grant_id)?;
+            capped(method, "grantId", &parsed.grant_id, GRANT_ID_LIMIT)?;
+            if parsed.checks.len() > DONE_CHECKS_LIMIT {
+                return Err(format!("Invalid {method} parameters: at most {DONE_CHECKS_LIMIT} checks."));
+            }
+            for check in &parsed.checks {
+                required(method, "checks", check)?;
+                capped(method, "checks", check, DONE_COMMAND_LIMIT)?;
+                if check.chars().any(char::is_control) {
+                    return Err(format!("Invalid {method} parameters: a check is a single line without control characters."));
+                }
+            }
+            if parsed.max_changed_files.is_some_and(|max| max == 0 || max > DONE_FILES_LIMIT) {
+                return Err(format!("Invalid {method} parameters: the changed-files limit is between 1 and {DONE_FILES_LIMIT}."));
+            }
+            emit(method, &parsed)
+        }
         "harnessWorkingStyle" => {
             let parsed: HarnessWorkingStyleParams = parse(method, body)?;
             if let Some(styles) = &parsed.output_styles {
@@ -2178,6 +2216,11 @@ mod tests {
             ("harnessHooks", json!({ "agentId": "harness", "hooks": [{ "tool": "*", "command": "echo done\nexit 0" }] })),
             ("harnessDiagnostics", json!({ "agentId": "harness", "enabled": true, "rules": [{ "extensions": [".ts", ".tsx"], "command": "npm run typecheck" }] })),
             ("harnessDiagnostics", json!({ "agentId": "harness", "enabled": true, "rules": [] })),
+            (
+                "harnessDoneContract",
+                json!({ "agentId": "harness", "grantId": "wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "enabled": true, "checks": ["npm test"], "maxChangedFiles": 20, "protectedUntouched": true }),
+            ),
+            ("harnessDoneContract", json!({ "agentId": "harness", "grantId": "wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "enabled": false, "checks": [], "protectedUntouched": false })),
             ("harnessDiagnostics", json!({ "agentId": "harness", "enabled": false, "rules": [{ "extensions": [".d.ts"], "command": "echo hi\nexit 0" }] })),
             ("harnessFallbacks", json!({ "agentId": "harness", "models": [] })),
             ("harnessWorkingStyle", json!({ "agentId": "harness", "leanLoop": true })),
@@ -2401,6 +2444,22 @@ mod tests {
         assert!(validate_params("harnessHooks", &json!({ "agentId": "harness", "hooks": [{ "tool": "bash", "command": "x", "when": "around" }] })).is_err(), "the timing is closed");
         assert!(validate_params("harnessHooks", &json!({ "agentId": "harness", "hooks": [{ "tool": "bash", "command": "x".repeat(4097) }] })).is_err());
         assert!(validate_params("harnessHooks", &json!({ "agentId": "harness", "hooks": (0..21).map(|_| json!({ "tool": "bash", "command": "x" })).collect::<Vec<_>>() })).is_err());
+        let done = |patch: serde_json::Value| {
+            let mut base = json!({ "agentId": "harness", "grantId": "wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "enabled": true, "checks": ["npm test"], "protectedUntouched": true });
+            for (key, value) in patch.as_object().unwrap() {
+                base[key] = value.clone();
+            }
+            validate_params("harnessDoneContract", &base)
+        };
+        assert!(done(json!({})).is_ok());
+        assert!(done(json!({ "grantId": "" })).is_err(), "a contract names its workspace's grant");
+        assert!(done(json!({ "checks": ["npm test\nrm -rf ."] })).is_err(), "a check is one line");
+        assert!(done(json!({ "checks": [""] })).is_err());
+        assert!(done(json!({ "checks": ["x".repeat(513)] })).is_err());
+        assert!(done(json!({ "checks": ["a", "b", "c", "d", "e", "f"] })).is_err());
+        assert!(done(json!({ "maxChangedFiles": 0 })).is_err());
+        assert!(done(json!({ "maxChangedFiles": 1001 })).is_err());
+        assert!(done(json!({ "workspaceRoot": "/" })).is_err(), "the renderer cannot name a root");
         assert!(validate_params("harnessDiagnostics", &json!({ "agentId": "harness", "enabled": true, "rules": [{ "extensions": [], "command": "x" }] })).is_err());
         assert!(validate_params("harnessDiagnostics", &json!({ "agentId": "harness", "enabled": true, "rules": [{ "extensions": ["ts"], "command": "x" }] })).is_err());
         assert!(validate_params("harnessDiagnostics", &json!({ "agentId": "harness", "enabled": true, "rules": [{ "extensions": [".ts"], "command": "" }] })).is_err());

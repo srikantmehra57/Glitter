@@ -15,6 +15,7 @@ import {
   type ToolObservation,
   type Live,
   type CallResult,
+  lineDelta,
 } from "./host-shared.js";
 import type { TurnKernel } from "./turn-kernel.js";
 import { noteSeenFile } from "./edit-delta.js";
@@ -167,6 +168,14 @@ export class ToolRunner {
       ...(presentation.oldText !== undefined ? { oldText: presentation.oldText } : {}),
       ...(presentation.newText !== undefined ? { newText: presentation.newText } : {}),
     } : undefined;
+    // What this turn changed, for the Done contract's receipt (Differentiation 4.2).
+    if (kind === "edit" && !result.isError && observation?.path) {
+      const edits = live.turnEdits?.turnId === turn.context.turnId ? live.turnEdits : (live.turnEdits = { turnId: turn.context.turnId, files: new Map() });
+      // A final newline ends the last line; it is not a line of its own.
+      const delta = lineDelta((observation.oldText ?? "").replace(/\n$/, ""), (observation.newText ?? "").replace(/\n$/, ""));
+      const total = edits.files.get(observation.path) ?? { added: 0, removed: 0 };
+      edits.files.set(observation.path, { added: total.added + delta.added, removed: total.removed + delta.removed });
+    }
     if (kind !== "delegate" || result.value.kind === "read") this.host.emitItem(live, {
       ...base,
       status: result.isError ? "failed" : "completed",

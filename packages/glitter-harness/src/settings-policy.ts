@@ -195,6 +195,55 @@ export function harnessDiagnosticProblem(rule: { extensions?: unknown; command?:
   return null;
 }
 
+/**
+ * A workspace's Done contract (Differentiation 4.2): what a Build turn that
+ * changed files must satisfy before it counts as done. Checks run offline in
+ * the workspace sandbox, like Arena verification.
+ */
+export type DoneContract = {
+  enabled: boolean;
+  /** Single-line commands that must exit 0. */
+  checks: string[];
+  /** Most files the turn may change through its edit tools; null for no limit. */
+  maxChangedFiles: number | null;
+  /** Fail when the turn edited a protected file (after approval). */
+  protectedUntouched: boolean;
+};
+
+export const DONE_CONTRACT_MAX_CHECKS = 5;
+export const DONE_CONTRACT_COMMAND_LIMIT = 512;
+export const DONE_CONTRACT_MAX_FILES_LIMIT = 1_000;
+export const DISABLED_DONE_CONTRACT: DoneContract = { enabled: false, checks: [], maxChangedFiles: null, protectedUntouched: true };
+
+/** Why a check command cannot be used, or null. The same rule as Arena verification. */
+export function doneCheckProblem(command: string): string | null {
+  if (!command) return "Enter a command.";
+  if (command.length > DONE_CONTRACT_COMMAND_LIMIT) return `Keep the command under ${DONE_CONTRACT_COMMAND_LIMIT} characters.`;
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(command)) return "Use a single line without control characters.";
+  return null;
+}
+
+/** A contract as the app or CLI stored it, made safe; anything unusable is dropped, never guessed. */
+export function normalizeDoneContract(value: unknown): DoneContract {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return { ...DISABLED_DONE_CONTRACT };
+  const source = value as Record<string, unknown>;
+  const checks: string[] = [];
+  for (const entry of Array.isArray(source.checks) ? source.checks : []) {
+    const command = typeof entry === "string" ? entry.trim() : "";
+    if (doneCheckProblem(command) || checks.includes(command)) continue;
+    checks.push(command);
+    if (checks.length >= DONE_CONTRACT_MAX_CHECKS) break;
+  }
+  const max = source.maxChangedFiles;
+  const maxChangedFiles = typeof max === "number" && Number.isInteger(max) && max >= 1 && max <= DONE_CONTRACT_MAX_FILES_LIMIT ? max : null;
+  return {
+    enabled: source.enabled === true,
+    checks,
+    maxChangedFiles,
+    protectedUntouched: source.protectedUntouched !== false,
+  };
+}
+
 export function normalizeHarnessDiagnostics(value: unknown): DiagnosticsSettings {
   if (!value || typeof value !== "object" || Array.isArray(value)) return { enabled: false, rules: [] };
   const source = value as Record<string, unknown>;

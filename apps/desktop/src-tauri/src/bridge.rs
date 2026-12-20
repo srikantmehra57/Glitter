@@ -63,6 +63,7 @@ pub(crate) const BRIDGE_METHODS: &[&str] = &[
     "harnessRules",
     "harnessHooks",
     "harnessDiagnostics",
+    "harnessDoneContract",
     "harnessFallbacks",
     "harnessWorkingStyle",
     "orchestratorProbe",
@@ -852,6 +853,11 @@ pub(crate) fn bridge_request_impl<R: Runtime>(state: &AppState, app: &AppHandle<
             let root = grant_root(state, grant_id)?;
             params.as_object_mut().ok_or("Bridge parameters must be an object")?.insert("workspaceRoot".into(), Value::String(root.to_string_lossy().into_owned()));
         }
+    }
+    if method == "harnessDoneContract" {
+        let grant_id = params.get("grantId").and_then(Value::as_str).unwrap_or("").to_string();
+        let root = grant_root(state, &grant_id)?;
+        params.as_object_mut().ok_or("Bridge parameters must be an object")?.insert("workspaceRoot".into(), Value::String(root.to_string_lossy().into_owned()));
     }
     if method == "startSession" {
         let grant_id = params.get("grantId").and_then(Value::as_str).unwrap_or("").to_string();
