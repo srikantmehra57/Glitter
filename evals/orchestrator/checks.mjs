@@ -57,7 +57,7 @@ export async function runChecks(root, task, options = {}) {
       results.push(await pathCheck(root, check));
     } else if (check.kind === "command") {
       const [program, ...args] = check.command;
-      const env = { ...process.env, ...(check.env ?? {}) };
+      const env = { ...process.env, ...check.env };
       // A command check may run from inside this repo's own node:test run; the
       // child runner must not inherit the parent's test context.
       delete env.NODE_TEST_CONTEXT;

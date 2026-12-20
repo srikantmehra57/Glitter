@@ -4,7 +4,6 @@ import { writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 const send = (message) => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
-let pendingPrompt = null;
 let grandchild = null;
 
 if (process.env.GLITTER_TEST_PID_FILE) {
@@ -17,10 +16,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   const { id, method } = message;
   if (method === "initialize") return send({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: false, promptCapabilities: { image: false }, sessionCapabilities: { list: {} } } } });
   if (method === "session/new") return send({ id, result: { sessionId: "s1", configOptions: [] } });
-  if (method === "session/prompt") {
-    pendingPrompt = id;
-    return;
-  }
+  // A prompt is never answered: the agent hangs, which is what the test needs.
+  if (method === "session/prompt") return;
   if (method === "session/cancel") return;
   if (id != null && method) send({ id, error: { code: -32601, message: `unsupported ${method}` } });
 });

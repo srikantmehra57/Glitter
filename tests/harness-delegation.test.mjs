@@ -1,9 +1,8 @@
 // Harness tests: Delegated children, parallel exploration and custom agent profiles.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { build } from 'esbuild';
 import { mkdtemp, mkdir, readFile, stat, symlink, writeFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import {
   temporary,
   SessionStore,
@@ -15,14 +14,9 @@ import {
   toolReply,
   workspace,
   host,
-  trusted,
   settled,
   until,
   seededStore,
-  replies,
-  gone,
-  plan,
-  toolNames,
 } from './helpers/harness.mjs';
 
 test('a delegated child follows the trust of the thread it works for', async () => {

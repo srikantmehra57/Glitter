@@ -549,7 +549,8 @@ export function initScene() {
 
   document.addEventListener("visibilitychange", () => {
     visible = !document.hidden;
-    visible ? start() : stop();
+    if (visible) start();
+    else stop();
   });
   window.addEventListener("resize", resize);
   window.addEventListener("scroll", () => (dirty = true), { passive: true });

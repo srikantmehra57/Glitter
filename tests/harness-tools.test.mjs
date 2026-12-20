@@ -1,9 +1,8 @@
 // Harness tests: The built-in tools: files, edits, search, shell and web.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { build } from 'esbuild';
 import { mkdtemp, mkdir, readFile, realpath, stat, symlink, writeFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import {
   temporary,
   heldShells,
@@ -41,7 +40,6 @@ import {
   gone,
   until_,
   legacyHtmlToText,
-  plan,
 } from './helpers/harness.mjs';
 
 test('paths stay inside the workspace, symlinks included', async () => {

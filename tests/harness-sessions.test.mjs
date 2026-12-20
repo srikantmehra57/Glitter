@@ -1,9 +1,8 @@
 // Harness tests: Session lifecycle: start, resume, fork, delete, queueing, steering, Stop and checklists.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { build } from 'esbuild';
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import {
   temporary,
   HarnessHost,
@@ -25,8 +24,6 @@ import {
   watchRejections,
   turnEnds,
   notices,
-  gone,
-  plan,
 } from './helpers/harness.mjs';
 
 test('a stopped turn\'s unanswered tool calls are filled in before the next request', () => {
@@ -476,7 +473,7 @@ test('fork cuts before a turn, keeping earlier history and tool pairing', async 
   const t1 = await instance.sendTurn({ sessionId, text: 'first' });
   await until(events, ({ event }) => event === 'turnCompleted');
   events.length = 0;
-  const t2 = await instance.sendTurn({ sessionId, text: 'second' });
+  await instance.sendTurn({ sessionId, text: 'second' });
   await until(events, ({ event }) => event === 'turnCompleted');
   events.length = 0;
   const t3 = await instance.sendTurn({ sessionId, text: 'third' });
@@ -867,7 +864,7 @@ test('D5.1: queued and steered admissions are bounded while a turn runs', async 
   const root = await workspace();
   let release;
   const gate = new Promise((resolve) => { release = resolve; });
-  const fetchImpl = async (url, init) => {
+  const fetchImpl = async (url) => {
     if (String(url).endsWith('/models?limit=1000')) return Response.json({ data: [{ id: 'claude-sonnet-9' }] });
     await gate;
     return sse(textReply('Done.'));
@@ -1679,7 +1676,6 @@ test('D5.1: per-session model notice collections stay bounded', async () => {
   const { sessionId } = await instance.startSession({ workspaceRoot: root, modelId: 'anthropic/claude-sonnet-9' });
   const live = instance.sessions.get(sessionId);
   const rejected = new Set();
-  const noted = new Set();
   for (let index = 0; index < 300; index += 1) {
     instance.rememberModelId(rejected, `model-${index}`);
     instance.noteCapabilities(live, `model-${index}`, `model-${index}`, 'custom', null);

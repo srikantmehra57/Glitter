@@ -8,7 +8,6 @@ import { initTheme, applyTheme, currentLook } from "./theme.js";
 const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
 const fine = window.matchMedia("(hover: hover) and (pointer: fine)");
 const narrow = window.matchMedia("(max-width: 860px)");
-const root = document.documentElement;
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
 
@@ -346,7 +345,8 @@ document.querySelectorAll("[data-split]").forEach((el) => {
       }
       const top = tour.getBoundingClientRect().top + window.scrollY;
       const y = top + (START + (k - 1) * SPAN + SPAN * 0.4) * (tour.offsetHeight - window.innerHeight);
-      lenis ? lenis.scrollTo(y, { duration: 1.4 }) : window.scrollTo({ top: y, behavior: reduced.matches ? "auto" : "smooth" });
+      if (lenis) lenis.scrollTo(y, { duration: 1.4 });
+      else window.scrollTo({ top: y, behavior: reduced.matches ? "auto" : "smooth" });
     }),
   );
 

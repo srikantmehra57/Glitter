@@ -1,7 +1,6 @@
 // Harness tests: Questions to the user, Plan mode and plan review.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { build } from 'esbuild';
 import { readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {

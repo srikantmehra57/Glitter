@@ -1,8 +1,7 @@
 // Harness tests: Orchestrator: routing, staged Lead/Builder turns, consults, scout and role probes.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { build } from 'esbuild';
-import { readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { readFile, stat, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import {
   temporary,
@@ -24,7 +23,6 @@ import {
   settled,
   until,
   seededStore,
-  plan,
   probeAssessment,
   probePlan,
   readStageRun,

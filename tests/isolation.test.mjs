@@ -493,7 +493,6 @@ test('a seatbelt profile parses and confines writes', () => {
   mkdirSync(blocked, { recursive: true });
   // macOS seatbelt matches the canonical path; /var is a symlink to /private/var.
   const allowedReal = realpathSync(allowed);
-  const blockedReal = realpathSync(blocked);
   const profile = `(version 1)\n(allow default)\n(deny file-write*)\n(allow file-write* (subpath "${allowedReal}"))\n`;
   const write = (path) => spawnSync('/usr/bin/sandbox-exec', ['-p', profile, '/bin/sh', '-c', `echo ok > ${JSON.stringify(join(path, 'probe'))}`], { timeout: 8000, encoding: 'utf8' });
   try {

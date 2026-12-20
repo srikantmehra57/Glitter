@@ -1,11 +1,9 @@
 // Harness tests: Context fitting, output caps, overflow recovery, compaction, pins and cache health.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { build } from 'esbuild';
-import { readFile, rm, stat, writeFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { readFile, stat, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import {
-  temporary,
   cacheHistory,
   HarnessHost,
   SessionStore,
@@ -47,13 +45,10 @@ import {
   settled,
   until,
   seededStore,
-  replies,
   runReadBigWindow,
   windowWithHistoryBudget,
   compactAfterTurns,
   withoutMarks,
-  notices,
-  plan,
 } from './helpers/harness.mjs';
 
 test('Continue restores the last unfinished checklist after reopening compacted history', async () => {
@@ -209,7 +204,7 @@ test('a large output maximum is reduced and identified as provisional when the w
 test('a listed context window is not announced as unknown', async () => {
   const root = await workspace();
   const window = await windowWithHistoryBudget(2_000);
-  const fetchImpl = async (url, init) => {
+  const fetchImpl = async (url) => {
     if (String(url).endsWith('/models')) {
       // A family-unknown model, but the listing states the window: catalog evidence.
       return Response.json({ data: [{ id: 'local-writer', context_length: window }] });
@@ -712,7 +707,7 @@ test('an overflow is recovered by a tighter trim, and a second overflow fails th
   assert.ok(bodies[2].length < bodies[1].length, 'the retry is strictly smaller');
   // And a provider that keeps overflowing fails after the one tighter trim, with its words.
   let again = 0;
-  const alwaysOverflow = async (url, init) => {
+  const alwaysOverflow = async (url) => {
     if (String(url).endsWith('/models?limit=1000')) return Response.json({ data: [{ id: 'claude-sonnet-9', context_length: window }] });
     again += 1;
     if (again === 1) {

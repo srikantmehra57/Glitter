@@ -1,9 +1,8 @@
 // Harness tests: Permission policy, guards, rules, grants and protected paths.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { build } from 'esbuild';
-import { mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { mkdtemp, mkdir, readFile, stat, symlink, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import {
   temporary,
   SessionStore,
@@ -32,7 +31,6 @@ import {
   until,
   seededStore,
   bashTurns,
-  plan,
 } from './helpers/harness.mjs';
 
 test('edits wait for approval in Ask mode, are refused in Plan mode, and denial reaches the model', async () => {
@@ -122,7 +120,7 @@ test('H8/M16: protected files ask before each edit in every mode, Full access in
 test('H8: a protected edit in Full access waits for approval each time, and the user can change the set', async () => {
   const root = await workspace();
   const store = new SessionStore(await seededStore());
-  const { calls, fetchImpl } = anthropicStub([
+  const { fetchImpl } = anthropicStub([
     () => toolReply('tu_1', 'write_file', { path: 'AGENTS.md', content: 'one\n' }),
     () => toolReply('tu_2', 'write_file', { path: 'AGENTS.md', content: 'two\n' }),
     () => toolReply('tu_3', 'write_file', { path: 'notes.txt', content: 'free\n' }),

@@ -5,7 +5,7 @@
 //   node apps/website/scripts/optimize.mjs [--keep-png]
 
 import sharp from "sharp";
-import { readdir, unlink, stat } from "node:fs/promises";
+import { readdir, unlink } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 

@@ -34,7 +34,7 @@ const tokenNames = {
 function colors(values) {
   const resolve = (token) => {
     let value = values[token];
-    for (let depth = 0; /^var\(--/.test(value ?? '') && depth < 4; depth++) {
+    for (let depth = 0; (value ?? '').startsWith('var(--') && depth < 4; depth++) {
       value = values[value.match(/^var\(--([\w-]+)\)$/)?.[1]];
     }
     return value;

@@ -1,7 +1,7 @@
 // Harness tests: Provider wires, streaming, retries, model calls, prices and capabilities.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile, rm } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import {
   anthropicReasoning,
@@ -36,7 +36,6 @@ import {
   errorFrame,
   cutOff,
   replies,
-  gone,
 } from './helpers/harness.mjs';
 
 test('missing capabilities are named and do not invent support', () => {

@@ -228,7 +228,6 @@ export default function squircle() {
 
       const source = root.source;
       const block = postcss.atRule({ name: "supports", params: POLYFILL_SUPPORTS, source });
-      const shape = clipShape();
       for (const [pseudo, bases] of clipped) {
         block.append(
           postcss.rule({ selector: `:where(${[...bases].join(", ")})${pseudo}`, source }).append(

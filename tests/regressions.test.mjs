@@ -699,7 +699,7 @@ function nodes(element) {
 async function settingsComponent() {
   globalThis.document ??= { documentElement: { dataset: {} } };
   // The notice's timer must not hold the test process open.
-  globalThis.window = { ...(globalThis.window ?? {}), setTimeout: (...args) => setTimeout(...args).unref(), clearTimeout };
+  globalThis.window = { ...globalThis.window, setTimeout: (...args) => setTimeout(...args).unref(), clearTimeout };
   const runtime = hooks(); globalThis.componentHooks = runtime;
   const commits = [];
   const state = { ...DEFAULT_SETTINGS, models: [], agents: [], threads: [], settingsOpen: true, settingsTab: "Agent", settingsStack: [], preview: false, hostInfo: null, providerStatus: [],

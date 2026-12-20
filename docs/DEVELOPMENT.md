@@ -45,7 +45,7 @@ The macOS DMG target shells out to `create-dmg` (`brew install create-dmg`). Wit
 | `npm run install:cli` | Install the `glitter` launcher in `~/.local/bin`; it runs the CLI shipped in `/Applications/Glitter.app` with the app's bundled Node (`--uninstall` removes it) |
 | `npm run preview` | Build the renderer and serve it with `vite preview` (mock data) |
 | `npm run typecheck` | `tsc --noEmit` for the bridge and the renderer |
-| `npm run lint` | oxlint over `apps/desktop/src` and `packages/glitter-harness/src` (config in `.oxlintrc.json`); errors fail, warnings are reported |
+| `npm run lint` | oxlint over every JS and TS file in the repo, skipping what `.gitignore` lists (config in `.oxlintrc.json`) |
 | `npm run check:fmt` | `cargo fmt --check` with `src-tauri/rustfmt.toml` (width 200); run `cargo fmt` in `apps/desktop/src-tauri` to fix |
 | `npm run check:clippy` | `cargo clippy --all-targets --no-deps -- -D warnings`; must pass on both the CI toolchain (1.90) and current stable |
 | `npm test` | Node test suite (`tests/*.test.mjs`) |
@@ -69,8 +69,8 @@ the triple; append `.exe` on Windows) — before `npm run test:native`.
 ### Linting
 
 `npm run lint` runs [oxlint](https://oxc.rs) with the correctness rules of its
-ESLint, TypeScript, React, react-hooks, unicorn and oxc plugins over the bridge
-and renderer sources. It is oxlint rather than ESLint because typescript-eslint
+ESLint, TypeScript, React, react-hooks, unicorn and oxc plugins over every
+JavaScript and TypeScript file: sources, tests, scripts, evals and the website. It is oxlint rather than ESLint because typescript-eslint
 does not support TypeScript 7.0. `.oxlintrc.json` says why each disabled rule is
 off: the React Compiler rules (Glitter doesn't use the compiler), control
 characters in the sanitizers' regexes, and spread copies that snapshot a
@@ -82,7 +82,7 @@ on open, rerun on an id rather than a rebuilt object), put
 `// eslint-disable-next-line react-hooks/exhaustive-deps -- <reason>` on the
 line directly above the dependency array: oxlint keys the comment to that
 line, not to the line it reports. A disable comment that no longer suppresses
-anything fails the gate. `tests/` and `scripts/` are not linted yet.
+anything fails the gate.
 
 `npm run check:clippy` treats clippy warnings as errors. Static checking is
 also strict TypeScript (`strict`; the renderer adds `noUnusedLocals` and

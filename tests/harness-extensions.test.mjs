@@ -1,7 +1,6 @@
 // Harness tests: The extension registry, skills, project rules, trust and memory.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { build } from 'esbuild';
 import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
@@ -18,7 +17,6 @@ import {
   MAX_ENTRIES_PER_SCOPE,
   MAX_MEMORY_PROMPT_CHARS,
   diagnostics,
-  authorization,
   anthropicStub,
   textReply,
   toolReply,
@@ -28,12 +26,9 @@ import {
   settled,
   until,
   seededStore,
-  notices,
   echoTool,
   turnContext,
-  gone,
   addSkill,
-  plan,
 } from './helpers/harness.mjs';
 
 test('an AGENTS.md symlink cannot disclose rules from outside the workspace', async () => {

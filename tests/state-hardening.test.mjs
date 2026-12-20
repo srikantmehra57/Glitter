@@ -1554,8 +1554,7 @@ test('a read started mid-mutation cannot overwrite the write answer', async () =
   workspace(store);
   const write = deferred();
   const read = deferred();
-  let reads = 0;
-  globalThis.readGit = () => { reads += 1; return read.promise; };
+  globalThis.readGit = () => read.promise;
   globalThis.mutationGit = write.promise;
 
   const writing = store.getState().stageGitFiles(['a.txt'], true);
@@ -1928,7 +1927,7 @@ test('the file viewer reads through the folder in view and drops answers it no l
   store.setState({ selectedSessionId: 's-wt', threads: [{ sessionId: 's-wt', workspacePath: '/repo', title: 'wt', status: 'idle', opened: true, items: [], worktree: { grantId: 'wt1', path: '/worktrees/one', branch: 'muse/one', base: 'main', workspaceId: 'w' } }] });
   await store.getState().openFile('/worktrees/one/c.ts');
   assert.deepEqual(calls.at(-1), ['wt1', 'c.ts']);
-  globalThis.readFile = (grant, path) => { throw new Error('gone'); };
+  globalThis.readFile = () => { throw new Error('gone'); };
   await store.getState().openFile('d.ts');
   assert.match(store.getState().fileView.error, /gone/);
 });
@@ -2055,7 +2054,7 @@ test('line comment delivery preserves both threads drafts after navigation', asy
   const store = await frontendStore();
   workspace(store);
   const gate = deferred();
-  globalThis.storeBridge = async (method, params) => {
+  globalThis.storeBridge = async (method) => {
     if (method === 'sendTurn') { await gate.promise; return { turnId: 't1' }; }
     return {};
   };

@@ -557,7 +557,7 @@ test('hunk headers drive old/new line numbers, meta never numbers', () => {
 @@ -40,0 +50,1 @@
 +fresh
 `);
-  const [first, second, third] = files[0].lines.filter((line) => line.type === 'hunk');
+  const [first] = files[0].lines.filter((line) => line.type === 'hunk');
   assert.equal(first.text, '@@ -7,2 +10,3 @@ title');
   const rows = files[0].lines;
   // ctx counts on both sides; del on old only; add on new only.

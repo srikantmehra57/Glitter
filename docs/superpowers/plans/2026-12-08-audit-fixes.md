@@ -83,8 +83,9 @@ bridge-parity/background-shell/mcp-sse suites all green.
       with a regression test), three always-new arrays memoized, equivalent
       rewrites where they exist, and a reasoned disable comment on each
       deliberate list; the rule is now an error. Fixed on the way: unused imports and helpers, empty spread
-      fallbacks. Not linted yet: `tests/` and `scripts/` (79 findings, mostly
-      unused test variables)
+      fallbacks. Widened the same day to the whole repo (tests, scripts,
+      evals, website): 80 findings fixed, mostly unused imports left by the
+      harness test split
 - [x] Add `cargo clippy --all-targets -- -D warnings` to `verify` — done
       2026-12-20 as `npm run check:clippy`; CI's separate clippy step removed
 - [x] Add `cargo fmt --check` to `verify` — done 2026-12-20 as

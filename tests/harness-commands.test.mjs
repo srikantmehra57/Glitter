@@ -1,12 +1,11 @@
 // Harness tests: User hooks, diagnostics, the status-line command and the verification command.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { mkdtemp, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import {
   temporary,
   SessionStore,
-  diagnostics,
   sse,
   anthropicStub,
   textReply,
@@ -16,7 +15,6 @@ import {
   trusted,
   until,
   seededStore,
-  notices,
 } from './helpers/harness.mjs';
 
 test('a post-tool hook runs after a matching tool and reports its output', async () => {
