@@ -120,7 +120,7 @@ test('H8/M16: protected files ask before each edit in every mode, Full access in
 test('H8: a protected edit in Full access waits for approval each time, and the user can change the set', async () => {
   const root = await workspace();
   const store = new SessionStore(await seededStore());
-  const { fetchImpl } = anthropicStub([
+  const { calls, fetchImpl } = anthropicStub([
     () => toolReply('tu_1', 'write_file', { path: 'AGENTS.md', content: 'one\n' }),
     () => toolReply('tu_2', 'write_file', { path: 'AGENTS.md', content: 'two\n' }),
     () => toolReply('tu_3', 'write_file', { path: 'notes.txt', content: 'free\n' }),
@@ -140,6 +140,8 @@ test('H8: a protected edit in Full access waits for approval each time, and the 
   assert.equal(await readFile(join(root, 'AGENTS.md'), 'utf8'), 'one\n', 'approved once, denied the second change');
   assert.equal(await readFile(join(root, 'notes.txt'), 'utf8'), 'free\n');
   assert.equal(events.filter(({ event }) => event === 'approval').length, 2);
+  // The request after tu_2 carries its result: the model is told the edit was denied.
+  assert.match(JSON.stringify(calls[2].body.messages.at(-1)), /denied/);
 
   instance.setPermissionRules([], ['.env']);
   events.length = 0;
@@ -147,6 +149,7 @@ test('H8: a protected edit in Full access waits for approval each time, and the 
   await until(events, ({ event }) => event === 'turnCompleted');
   assert.ok(!events.some(({ event }) => event === 'approval'), 'AGENTS.md is no longer in the set');
   assert.equal(await readFile(join(root, 'AGENTS.md'), 'utf8'), 'three\n');
+  assert.equal(calls.length, 6, 'one request per scripted reply');
 });
 
 test('Read rules keep the read tools and search out of a file without blocking its edits', async () => {

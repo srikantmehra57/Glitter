@@ -1554,7 +1554,8 @@ test('a read started mid-mutation cannot overwrite the write answer', async () =
   workspace(store);
   const write = deferred();
   const read = deferred();
-  globalThis.readGit = () => read.promise;
+  let reads = 0;
+  globalThis.readGit = () => { reads += 1; return read.promise; };
   globalThis.mutationGit = write.promise;
 
   const writing = store.getState().stageGitFiles(['a.txt'], true);
@@ -1566,6 +1567,7 @@ test('a read started mid-mutation cannot overwrite the write answer', async () =
   // The racing read lands last — the write's snapshot must win.
   read.resolve(git(['stale.txt']));
   await reading;
+  assert.equal(reads, 1, 'the racing read ran, so the race was exercised');
   assert.deepEqual(store.getState().git.files.map((file) => file.path), ['kept.txt']);
 });
 
