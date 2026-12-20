@@ -6,7 +6,6 @@ import { LazyStore } from "@tauri-apps/plugin-store";
 import { SettingsPersistence, settingsFields } from "./settingsPersistence";
 import { modelLibraryExclusions } from "../../../../packages/glitter-harness/src/model-library-migration";
 import { activeChatGptPlan, CHATGPT_PROVIDER_ID, type ChatGptStatus } from "../../../../packages/glitter-harness/src/chatgpt-plan";
-import { TRANSCRIPT_PAGE_SIZE } from "../../../../packages/glitter-harness/src/protocol";
 import { effectiveProtectedPaths, normalizeHarnessRules, normalizeWorkspaceHarnessRules } from "./permissionRules";
 import { normalizeHarnessLimits } from "./harnessLimits";
 import { normalizeHarnessHooks } from "./harnessHooks";
@@ -21,17 +20,15 @@ import { asLedger, compact, EMPTY_LEDGER, recordTurn, turnEntry, type UsageLedge
 import { estimateCallCost, estimateUsageCost, formatCost, usageSpendUsd } from "./cost";
 import { computeArenaTotalSpend, shouldTripSpendCap } from "./arena";
 import { persistableDrafts, rememberPrompt, NewerSessionMemoryError, SessionMemoryPersistence, SESSION_MEMORY_VERSION, type Draft, type SessionMemory, type ThreadMeta } from "./sessionMemory";
-import { bridge, marketplaceAvatars, gitWorktreeCreate, gitWorktreeRemove, listSessionsNative, listWorkspaceFiles, modelLibraryList, MOCK_FILES, mockThreads, mockWorktree, onBridgeEvent, onWindowCloseRequested, persistStoreDocument, preserveLegacyMuseKey, repairStoreDocument, setInterfaceZoom, setWindowAppearance, setMenuShortcuts, setWorkspaceTrust, verifyGrants, type BridgeEventPayloads } from "./bridge";
+import { bridge, marketplaceAvatars, listSessionsNative, listWorkspaceFiles, modelLibraryList, MOCK_FILES, mockThreads, onBridgeEvent, onWindowCloseRequested, persistStoreDocument, preserveLegacyMuseKey, repairStoreDocument, setInterfaceZoom, setWindowAppearance, setMenuShortcuts, setWorkspaceTrust, verifyGrants, type BridgeEventPayloads } from "./bridge";
 import { MOCK_AGENTS, MOCK_GIT } from "./mock";
 import { isCustomProviderId, KEYED_PROVIDER_IDS, withChatGptProvider, type ProviderStatus } from "./providers";
 import { clampTier, modelFor, tiersFor } from "./effort";
-import { orchestratorStart } from "./orchestrator";
 import { describeError, isGrantError, timeoutUnknown } from "./errors";
 import { log } from "./logger";
-import { commitSubjectFromReply, parseSkillInvocation } from "./composerText";
-import { continuationPrompt } from "./continuation";
+import { commitSubjectFromReply } from "./composerText";
 import { browserViewKey } from "../../../../packages/glitter-harness/src/browser-types";
-import { composePrompt, humanizeToolName, isMacPlatform, isTauri, nextAttentionThread, timeFilterCutoff, titleFromText, uid, untitledThreadTitle, workspaceName } from "./format";
+import { humanizeToolName, isMacPlatform, isTauri, timeFilterCutoff, titleFromText, uid, untitledThreadTitle, workspaceName } from "./format";
 import { notify, shouldNotify } from "./notify";
 import { resolveTheme, type ThemeSettings } from "./theme";
 import {
@@ -96,7 +93,6 @@ import {
   type OrchestratorModel,
   type OrchestratorProbeResult,
   type OrchestratorRole,
-  type OrchestratorRoute,
   type OrchestratorShape,
   type ArenaCandidate,
   type ArenaDraft,
@@ -115,6 +111,7 @@ import { createLayoutSlice } from "./slices/layout";
 import { createThreadsSlice } from "./slices/threads";
 import { createWorkspacesSlice } from "./slices/workspaces";
 import { createComposerSlice } from "./slices/composer";
+import { createTurnsSlice } from "./slices/turns";
 
 const persist = isTauri() ? new LazyStore("glitter.json", { autoSave: false, defaults: {} }) : null;
 /**
@@ -138,7 +135,7 @@ const pendingDeltas = new Map<string, { at: number; text?: string; output?: stri
 /** A stashed delta whose `item` never landed is orphaned after this long. */
 const DELTA_STASH_TTL_MS = 120_000;
 let memoryTimer: ReturnType<typeof setTimeout> | null = null;
-const previewTimers = new Map<string, number>();
+export const previewTimers = new Map<string, number>();
 let hostStart: Promise<boolean> | null = null;
 let hydration: Promise<void> | null = null;
 /** Background workspace trust mirroring launched during hydration; awaited before opening/starting sessions. */
@@ -185,8 +182,8 @@ export function recordVisualDiff(
  * choosing an agent for a new one) awaits this first instead of acting on a
  * detection that has not happened yet.
  */
-let detectionInFlight: Promise<void> | null = null;
-const detectionSettled = () => detectionInFlight?.catch(() => {}) ?? Promise.resolve();
+export let detectionInFlight: Promise<void> | null = null;
+export const detectionSettled = () => detectionInFlight?.catch(() => {}) ?? Promise.resolve();
 /** A model listing already on its way for this agent/session; a second caller shares it. */
 let modelsInFlight: { key: string; promise: Promise<void> } | null = null;
 let providerWrites: Promise<unknown> = Promise.resolve();
@@ -281,7 +278,7 @@ export const message = (error: unknown) => error instanceof Error ? error.messag
  * keep their own wording); append one more recovery sentence without leaving
  * a stray or doubled period.
  */
-const sentenceAfter = (text: string, sentence: string) => {
+export const sentenceAfter = (text: string, sentence: string) => {
   const trimmed = text.trimEnd();
   return `${trimmed}${/[.!?]$/.test(trimmed) ? " " : ". "}${sentence}`;
 };
@@ -374,7 +371,7 @@ export async function runGitMutation(
 }
 
 export const draftKey = (state: Pick<AppStore, "selectedSessionId" | "selectedWorkspaceId">) => state.selectedSessionId ? `thread:${state.selectedSessionId}` : `project:${state.selectedWorkspaceId}`;
-const defaults = (state: Pick<Settings, "defaultModel" | "defaultProviderId" | "defaultApprovalMode" | "defaultEffort">): SessionConfig => ({
+export const defaults = (state: Pick<Settings, "defaultModel" | "defaultProviderId" | "defaultApprovalMode" | "defaultEffort">): SessionConfig => ({
   agentId: "harness",
   ...(state.defaultModel.trim() ? { modelId: state.defaultModel.trim(), providerId: state.defaultProviderId } : {}),
   approvalMode: state.defaultApprovalMode,
@@ -878,14 +875,14 @@ function parkApproval(thread: Thread, request: ApprovalRequest): Thread {
 }
 
 /** Clear the slot and surface the newest waiter, if any. */
-function advanceApprovals(thread: Thread): Thread {
+export function advanceApprovals(thread: Thread): Thread {
   const queued = [...(thread.queuedApprovals ?? [])];
   const next = queued.pop() ?? null;
   return { ...thread, pendingApproval: next, queuedApprovals: queued };
 }
 
 /** Drop one approval wherever it sits (resolved elsewhere), advancing the slot when hit. */
-function dropApproval(thread: Thread, approvalId: string): { thread: Thread; slotted: boolean } {
+export function dropApproval(thread: Thread, approvalId: string): { thread: Thread; slotted: boolean } {
   const queued = (thread.queuedApprovals ?? []).filter((item) => item.approvalId !== approvalId);
   if (thread.pendingApproval?.approvalId !== approvalId) return { thread: { ...thread, queuedApprovals: queued }, slotted: false };
   const next = queued[queued.length - 1] ?? null;
@@ -897,7 +894,7 @@ function countsForTokenSpeed(item: TranscriptItem): boolean {
   return item.kind === "agentMessage" || item.kind === "reasoning";
 }
 
-function applyItem(thread: Thread, incoming: TranscriptItem): Thread {
+export function applyItem(thread: Thread, incoming: TranscriptItem): Thread {
   const buffered = pendingDeltas.get(incoming.itemId);
   if (buffered) {
     pendingDeltas.delete(incoming.itemId);
@@ -955,7 +952,7 @@ export function scheduleDraft(get: () => AppStore) {
 }
 
 /** Persist now and drop the pending debounce, so a later fire cannot re-save a cleared composer. */
-function flushDraft(get: () => AppStore) {
+export function flushDraft(get: () => AppStore) {
   if (!draftTimer) return;
   clearTimeout(draftTimer);
   draftTimer = null;
@@ -1009,7 +1006,7 @@ function recordUsage(get: () => AppStore, set: (patch: Partial<AppStore>) => voi
 }
 
 /** A thread's estimated USD spend at its model's catalog price; undefined when off or unpriced. */
-function threadSpendUsd(state: Pick<AppStore, "models" | "spendCapUsd">, thread: Pick<Thread, "config" | "usage">): number | undefined {
+export function threadSpendUsd(state: Pick<AppStore, "models" | "spendCapUsd">, thread: Pick<Thread, "config" | "usage">): number | undefined {
   if (!state.spendCapUsd || state.spendCapUsd <= 0) return undefined;
   const cost = state.models.find((model) => model.modelId === thread.config?.modelId)?.cost;
   return usageSpendUsd(thread.usage, cost);
@@ -1347,7 +1344,7 @@ export function turnPromptTokens(thread: Pick<Thread, "usage" | "turnStartPrompt
   return now == null ? undefined : Math.max(0, now - (thread.turnStartPrompt ?? 0));
 }
 
-const cacheTokens = (usage?: TokenUsage | null) => (usage?.cacheReadTokens ?? 0) + (usage?.cacheWriteTokens ?? 0);
+export const cacheTokens = (usage?: TokenUsage | null) => (usage?.cacheReadTokens ?? 0) + (usage?.cacheWriteTokens ?? 0);
 
 /** Cached prompt tokens read or written since the turn started; providers that cache count them apart from the prompt. */
 function turnCacheTokens(thread: Pick<Thread, "usage" | "turnStartCache">): number {
@@ -1595,7 +1592,7 @@ export function beginWorkspaceSelection(
 }
 
 
-function finishTurn(thread: Thread, turnId?: string): Partial<Thread> {
+export function finishTurn(thread: Thread, turnId?: string): Partial<Thread> {
   if (thread.turnStartedAt == null) return { tokenSpeed: undefined };
   const finishedAt = Date.now();
   const reported = turnTokens(thread);
@@ -1611,7 +1608,7 @@ function finishTurn(thread: Thread, turnId?: string): Partial<Thread> {
   };
 }
 
-function settleItems(items: TranscriptItem[], outcome: "cancelled" | "failed" | "interrupted", includeAgents = false) {
+export function settleItems(items: TranscriptItem[], outcome: "cancelled" | "failed" | "interrupted", includeAgents = false) {
   const status = outcome === "failed" ? "failed" : "cancelled";
   return items.map((item) => item.status !== "inProgress" || (!includeAgents && (item.kind === "workflow" || item.kind === "subagent")) ? item : { ...item, status });
 }
@@ -1636,7 +1633,7 @@ async function drainSessionConfig(get: () => AppStore, set: (patch: Partial<AppS
 }
 
 /** Apply a config patch to one open thread's session, live in the store. */
-async function applyThreadConfig(get: () => AppStore, set: (patch: Partial<AppStore>) => void, thread: Thread, patch: Partial<SessionConfig>) {
+export async function applyThreadConfig(get: () => AppStore, set: (patch: Partial<AppStore>) => void, thread: Thread, patch: Partial<SessionConfig>) {
   const state = get();
   const sessionId = thread.sessionId;
   const update = (changes: Partial<Thread>) => set({ threads: get().threads.map((item) => item.sessionId === sessionId ? { ...item, ...changes } : item) });
@@ -2201,24 +2198,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     }
   },
 
-  setSessionConfig: async (patch) => {
-    const state = get();
-    const thread = currentThread(state);
-    if (state.starting || state.submitting || thread?.status === "running" || thread?.opening || thread?.snapshotPending || thread?.rewindPending) return;
-    if (!thread) {
-      const key = draftKey(state);
-      const previous = state.drafts[key]?.config ?? defaults(state);
-      const next = fitEffort({ ...previous, ...patch }, state.models);
-      if (patch.modelId !== undefined && patch.orchestrator == null) next.orchestrator = null;
-      next.approvalMode = approvalModeForAgent("harness", next.approvalMode);
-      set({ drafts: { ...state.drafts, [key]: { text: state.composer, images: state.images, refs: state.contextRefs, config: next } } });
-      // A newly picked model is described, so its effort levels show before the thread exists.
-      if (patch.modelId) void get().refreshModels();
-      return;
-    }
-    await applyThreadConfig(get, set, thread, patch);
-  },
-
+  ...createTurnsSlice(set, get),
   ...createThreadsSlice(set, get),
   ...createContextXRaySlice(set, get),
   confirmDialog: null,
@@ -2362,13 +2342,6 @@ export const useAppStore = create<AppStore>((set, get) => ({
     return suggestInFlight;
   },
 
-  openLastThread: async () => {
-    const state = get();
-    const pool = state.showAllWorkspaces ? state.threads : state.threads.filter((thread) => thread.workspacePath === currentWorkspace(state)?.path);
-    const last = pool.filter((thread) => !thread.archived).sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))[0];
-    if (last) await get().selectThread(last.sessionId);
-  },
-
   setThreadSearch: (value) => set({ threadSearch: value }),
   setThreadSearchOpen: (open) => {
     if (open && get().sidebarCollapsed) get().setSidebarCollapsed(false);
@@ -2377,512 +2350,10 @@ export const useAppStore = create<AppStore>((set, get) => ({
   terminalOpen: false,
   setTerminalOpen: (open) => set({ terminalOpen: open, ...(open ? { dockOpen: false, dockExpanded: false, browserOpen: false } : {}) }),
   ...createBrowserSlice(set, get),
-  selectThreadAt: async (index) => {
-    const target = workspaceThreads(get())[index];
-    if (target && target.sessionId !== get().selectedSessionId) await get().selectThread(target.sessionId);
-  },
-  selectAdjacentThread: async (delta) => {
-    const ordered = workspaceThreads(get());
-    if (!ordered.length) return;
-    const at = ordered.findIndex((thread) => thread.sessionId === get().selectedSessionId);
-    const target = ordered[at < 0 ? (delta > 0 ? 0 : ordered.length - 1) : (at + delta + ordered.length) % ordered.length];
-    if (target.sessionId !== get().selectedSessionId) await get().selectThread(target.sessionId);
-  },
   recentCommands: [],
   noteCommand: (id) => { set({ recentCommands: rememberCommand(get().recentCommands, id) }); scheduleMemory(get); },
   setOffline: (offline) => set({ offline }),
   setShowArchived: (show) => set({ showArchived: show }),
-  openBeside: async (sessionId) => {
-    const current = get().selectedSessionId;
-    if (!current || current === sessionId) return;
-    if (!get().threads.some((item) => item.sessionId === sessionId)) return;
-    // The thread being left moves to the left pane; the chosen one opens focused.
-    await get().selectThread(sessionId);
-    if (get().selectedSessionId === sessionId) set({ split: { sessionId: current, side: "left" } });
-  },
-  focusSplit: async () => {
-    const split = get().split;
-    if (split) await get().selectThread(split.sessionId);
-  },
-  closeSplit: () => set({ split: null }),
-
-  selectThread: async (sessionId) => {
-    const thread = get().threads.find((item) => item.sessionId === sessionId);
-    if (!thread) return;
-    const workspace = get().workspaces.find((item) => item.path === thread.workspacePath);
-    if (!workspace) return;
-    // Choosing the other pane's thread moves focus there and leaves both panes
-    // where they are; with no thread to hand back (a draft) the split closes.
-    const split = get().split;
-    if (split?.sessionId === sessionId) {
-      const previous = get().selectedSessionId;
-      set({ split: previous ? { sessionId: previous, side: split.side === "left" ? "right" : "left" } : null });
-    }
-    const workspaceChanged = get().selectedWorkspaceId !== workspace.id;
-    const viewChanged = get().selectedSessionId !== sessionId;
-    const scope = activeWorkspace(get())?.grantId;
-    ++versions.selection;
-    ++versions.review;
-    if (viewChanged) ++versions.contextXRay;
-    set({ ...switchDraft(get(), workspace.id, sessionId), error: null, review: null, reviewError: null, reviewLoading: null, ...(viewChanged ? { browserState: null, browserFrame: null, browserBusy: false, browserError: null, contextXRayOpen: false, contextXRay: null, contextXRayLoading: false, contextXRayError: null } : {}), ...(workspaceChanged || get().reviewScope === "lastTurn" ? { diffTabs: null, diffActive: null } : {}), ...(workspaceChanged ? { git: null, gitError: null, gitGraph: null, gitGraphLoading: null, gitGraphError: null, reviewBase: "" } : {}), threads: get().threads.map((item) => item.sessionId === sessionId ? { ...item, unread: false } : item) });
-    scheduleMemory(get);
-    if (workspaceChanged) void get().refreshGit();
-    else rescope(get, set, scope);
-    if (get().preview || thread.opening) return;
-    if (thread.opened) {
-      void get().refreshTurnSnapshots(sessionId);
-      if (!get().models.length) void get().refreshModels();
-      return;
-    }
-    // Same fail-closed rule as every other session entry point: a stale
-    // native binding must not let an ungranted workspace keep opening threads.
-    const home = threadScope(get(), thread) ?? workspace;
-    if (!home.grantId && isTauri()) {
-      set({ threads: get().threads.map((item) => item.sessionId === sessionId ? { ...item, error: UNGRANTED_ERROR } : item) });
-      return;
-    }
-    const update = (patch: Partial<Thread>) => set({ threads: get().threads.map((item) => item.sessionId === sessionId ? { ...item, ...patch } : item) });
-    update({ opening: true, error: null, ...(thread.items.length ? {} : { historyExhausted: false }) });
-    try {
-      await trustMirrored;
-      await Promise.all([
-        get().applyHarnessRules(),
-        get().applyHarnessLimits(),
-        get().applyHarnessHooks(),
-        get().applyHarnessDiagnostics(),
-        get().applyHarnessFallbacks(),
-        get().applyHarnessWorkingStyle(),
-      ]);
-      // A reopened thread keeps the app's permission mode; pass it directly and
-      // request inline history to avoid per-item IPC storms and a trailing RPC.
-      const approvalMode = approvalModeForAgent("harness", thread.config?.approvalMode);
-      type ResumeResult = {
-        agentConfig?: AgentSessionConfig;
-        alreadyOpen?: boolean;
-        history?: { cursor: string | null; exhausted: boolean; items?: TranscriptItem[]; routes?: Array<{ turnId: string; route: OrchestratorRoute }> };
-      };
-      const opened = await bridge<ResumeResult>("resumeSession", {
-        agentId: "harness",
-        sessionId,
-        ...(approvalMode ? { approvalMode } : {}),
-        historyLimit: TRANSCRIPT_PAGE_SIZE,
-        inlineHistory: true,
-      });
-      void get().refreshTurnSnapshots(sessionId);
-      // A reconnect keeps the window the user already expanded; the page cursor
-      // from this resume describes only the newest page.
-      const latest = get().threads.find((item) => item.sessionId === sessionId) ?? thread;
-      const inlineItems = opened.history?.items;
-      const inlineRoutes = opened.history?.routes;
-      let mergedItems: TranscriptItem[] | undefined;
-      if (inlineItems?.length) {
-        const byId = new Map<string, TranscriptItem>();
-        for (const existing of latest.items) byId.set(existing.itemId, existing);
-        for (const incoming of inlineItems) {
-          const prior = byId.get(incoming.itemId);
-          byId.set(incoming.itemId, prior ? { ...prior, ...incoming } : incoming);
-        }
-        mergedItems = [...byId.values()];
-      }
-      let mergedRoutes = latest.routes;
-      if (inlineRoutes?.length) {
-        mergedRoutes = { ...(latest.routes ?? {}) };
-        for (const entry of inlineRoutes) mergedRoutes[entry.turnId] = entry.route;
-      }
-      const exhausted = opened.history && !thread.items.length ? opened.history.exhausted : latest.historyExhausted;
-      const firstUser = exhausted !== false && mergedItems ? mergedItems.find((item) => item.kind === "userMessage" && item.text) : undefined;
-      update({
-        opened: true,
-        config: { ...thread.config, ...agentConfigPatch(opened.agentConfig), agentId: "harness", ...(approvalMode ? { approvalMode } : {}) },
-        modes: opened.agentConfig?.modes ?? thread.modes,
-        ...(mergedItems ? { items: mergedItems, title: latest.customTitle ? latest.title : firstUser?.text ? titleFromText(firstUser.text) : latest.title } : {}),
-        ...(mergedRoutes && inlineRoutes?.length ? { routes: mergedRoutes } : {}),
-        ...(opened.history && !thread.items.length ? { historyCursor: opened.history.cursor, historyExhausted: opened.history.exhausted, historyFailed: false, historyLoading: false } : {}),
-      });
-      // The picker keeps showing the last catalog meanwhile; opening does not wait on it.
-      if (get().selectedSessionId === sessionId && !get().models.length) void get().refreshModels();
-    } catch (error) {
-      update({ error: describeError("Could not open the thread", error), opened: false });
-    } finally { update({ opening: false }); }
-  },
-
-  newThread: async () => {
-    if (get().starting) return;
-    const workspace = currentWorkspace(get());
-    if (!workspace) { set({ error: "Add a workspace folder first." }); return; }
-    if (!workspace.grantId && isTauri() && !get().preview) { set({ error: UNGRANTED_ERROR }); return; }
-    // A new thread is the workspace draft until its first send starts the
-    // session (sendPrompt → createThread). Starting one here left an empty
-    // "New thread" row and a live CLI session behind whenever nothing was sent.
-    // The version bump also stops a launch restore from pulling the user back.
-    ++versions.selection;
-    const scope = activeWorkspace(get())?.grantId;
-    if (get().selectedSessionId) {
-      const projectKey = `project:${workspace.id}`;
-      const next = switchDraft(get(), workspace.id, null);
-      // Like a fresh session, the draft starts from the defaults rather than
-      // whatever agent or model an earlier draft left behind.
-      ++versions.contextXRay;
-      set({ ...next, drafts: { ...next.drafts, [projectKey]: { ...next.drafts[projectKey], text: next.composer, images: next.images, config: undefined } }, browserState: null, browserFrame: null, browserBusy: false, browserError: null, contextXRayOpen: false, contextXRay: null, contextXRayLoading: false, contextXRayError: null, error: null });
-      scheduleMemory(get);
-      if (!get().models.length) void get().refreshModels();
-      rescope(get, set, scope);
-    }
-    set({ restoringSession: null, composerFocus: get().composerFocus + 1 });
-  },
-
-  selectNextAttentionThread: async () => {
-    const state = get();
-    const rank = new Map(state.workspaces.map((workspace, index) => [workspace.path, index]));
-    const ordered = state.threads
-      .filter((thread) => !thread.archived && !thread.sideChat && rank.has(thread.workspacePath))
-      .sort((a, b) => rank.get(a.workspacePath)! - rank.get(b.workspacePath)! || Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || (b.order ?? 0) - (a.order ?? 0));
-    const next = nextAttentionThread(ordered, state.selectedSessionId);
-    if (next && next.sessionId !== state.selectedSessionId) await get().selectThread(next.sessionId);
-  },
-
-  createThread: async () => {
-    // Which agent a new thread uses depends on detection; at launch it may still be running.
-    // Capture the workspace before that wait. A switch during it used to be
-    // overwritten: the version bump happened afterwards, so the new session
-    // was created in whichever folder was current and the user was pulled onto it.
-    const workspace = currentWorkspace(get());
-    if (!workspace) { set({ error: "Add a workspace folder first." }); return null; }
-    const versionBeforeDetection = versions.selection;
-    if (detectionInFlight) await detectionSettled();
-    if (versions.selection !== versionBeforeDetection) return null;
-    if (get().starting) return null;
-    if (get().selectedWorkspaceId !== workspace.id) return null;
-    if (!workspace.grantId && isTauri() && !get().preview) { set({ error: UNGRANTED_ERROR }); return null; }
-    const version = ++versions.selection;
-    const scope = activeWorkspace(get())?.grantId;
-    const sourceKey = draftKey(get());
-    const fromProject = !get().selectedSessionId;
-    const config = fromProject ? get().drafts[sourceKey]?.config ?? defaults(get()) : defaults(get());
-    set({ starting: true, error: null });
-    const agentId: AgentId = "harness";
-    const approvalMode = approvalModeForAgent(agentId, config.approvalMode);
-    try {
-      let thread: Thread;
-      const existingCount = get().threads.filter((t) => t.workspacePath === workspace.path && /^(New thread|Untitled thread)/.test(t.title)).length;
-      const title = existingCount === 0 ? "New thread" : `New thread ${existingCount + 1}`;
-      // The worktree exists before the session does, so the agent starts in it.
-      // A session that then fails to start takes its empty worktree with it.
-      const wanted = fromProject ? get().drafts[sourceKey]?.worktree : undefined;
-      const made = !wanted ? undefined : get().preview ? mockWorktree(wanted.base) : await gitWorktreeCreate(workspace.grantId ?? "preview", wanted.base);
-      const worktree: ThreadWorktree | undefined = made && { grantId: made.grantId, path: made.path, branch: made.branch, base: made.base, workspaceId: workspace.id };
-      const notice = made?.warning ? { notice: { level: "warning" as const, message: made.warning } } : {};
-      if (get().preview) {
-        thread = { sessionId: `preview-${uid()}`, agentId, workspacePath: workspace.path, worktree, title, order: Date.now(), updatedAt: new Date().toISOString(), status: "idle", unread: false, items: [], opened: true, historyExhausted: true, config: { ...config, agentId, mode: "build" }, modes: HARNESS_MODES, ...notice };
-      } else {
-        // Only hand over a model the catalog listed.
-        const ownModel = get().models.some((model) => model.modelId === config.modelId);
-        const mode = config.mode ?? get().agentModes[agentId]?.defaultMode;
-        // Orchestrator replaces the manual model and effort. A draft switched in
-        // the composer carries its own answer; otherwise Settings decides.
-        const orchestrator = config.orchestrator !== undefined ? config.orchestrator ?? undefined : orchestratorStart(get());
-        await trustMirrored;
-        await Promise.all([
-          get().applyHarnessRules(),
-          get().applyHarnessLimits(),
-          get().applyHarnessHooks(),
-          get().applyHarnessDiagnostics(),
-          get().applyHarnessFallbacks(),
-          get().applyHarnessWorkingStyle(),
-        ]);
-      await get().applyHarnessFallbacks();
-      await get().applyHarnessWorkingStyle();
-        let opened: { sessionId: string; agentConfig?: AgentSessionConfig };
-        try {
-          opened = await bridge<{ sessionId: string; agentConfig?: AgentSessionConfig }>("startSession", { agentId, grantId: worktree?.grantId ?? workspace.grantId ?? undefined, ...(orchestrator ? { orchestrator } : { modelId: ownModel ? config.modelId : undefined, reasoningEffort: config.effort }), ...(mode ? { mode } : {}), ...(approvalMode ? { approvalMode } : {}) });
-        } catch (error) {
-          if (worktree) await gitWorktreeRemove(worktree.grantId).catch(() => {});
-          throw error;
-        }
-        thread = { sessionId: opened.sessionId, agentId, workspacePath: workspace.path, worktree, title, order: Date.now(), updatedAt: new Date().toISOString(), status: "idle", unread: false, items: [], opened: true, historyExhausted: true, config: { ...config, ...agentConfigPatch(opened.agentConfig), ...(approvalMode ? { approvalMode } : {}), agentId }, modes: opened.agentConfig?.modes, ...notice };
-      }
-      const opened = { sessionId: thread.sessionId };
-      set({ threads: [thread, ...get().threads] });
-      scheduleMemory(get);
-      if (version === versions.selection) {
-        const draft = { text: get().composer, images: get().images, refs: get().contextRefs, config };
-        set(switchDraft(get(), workspace.id, opened.sessionId));
-        // The Local or Worktree choice stays with the workspace for the next new thread.
-        if (fromProject) set({ composer: draft.text, images: draft.images, contextRefs: draft.refs ?? [], drafts: { ...get().drafts, [sourceKey]: { text: "", images: [], refs: [], config, worktree: get().drafts[sourceKey]?.worktree }, [`thread:${opened.sessionId}`]: draft } });
-        rescope(get, set, scope);
-      }
-      return opened.sessionId;
-    } catch (error) {
-      set({ error: sentenceAfter(describeError("Could not start the thread", error), "Your draft is unchanged.") });
-      return null;
-    } finally { set({ starting: false }); }
-  },
-
-  sendPrompt: async (options) => {
-    const initial = get();
-    let sessionId = options?.sessionId ?? initial.selectedSessionId;
-    const active = initial.threads.find((thread) => thread.sessionId === sessionId);
-    if (options?.sessionId && (!active || active.status === "running")) return false;
-    const background = sessionId !== initial.selectedSessionId;
-    const sourceKey = sessionId ? `thread:${sessionId}` : draftKey(initial);
-    const draft = background ? initial.drafts[sourceKey] : undefined;
-    const workspace = background ? threadScope(initial, active) : currentWorkspace(initial);
-    if (initial.starting || initial.submitting || active?.opening || active?.configPending || active?.snapshotPending || active?.rewindPending) return false;
-    // Harness accepts busy sends; preview keeps the Stop-to-send lock.
-    const busySend = active?.status === "running" && !initial.preview;
-    if (active?.status === "running" && !busySend) return false;
-    if (!workspace) { set({ error: "Open a workspace before sending." }); return false; }
-    if (background && !draft) return false;
-    const rawText = draft?.text ?? initial.composer;
-    const text = rawText.trim();
-    const images = draft?.images ?? initial.images;
-    const refs = draft ? draft.refs ?? [] : initial.contextRefs;
-    if (!text && !images.length && !refs.length) return false;
-    if (active && initial.spendCapUsd) {
-      const spend = threadSpendUsd(initial, active);
-      if (spend != null && spend >= initial.spendCapUsd) {
-        set({ error: `This thread has reached its estimated spend cap (${formatCost(spend)}). Raise the cap in Settings → Agent or start a new thread.` });
-        return false;
-      }
-    }
-    const payload = composePrompt(text, refs);
-    // Persist the draft now: a pending debounce firing mid-send would be fine
-    // (it reads get() at fire time), but this guarantees it lands before the
-    // composer is cleared on success.
-    flushDraft(get);
-    set({ submitting: true, error: null });
-    // The composer empties the moment the message is sent, not when the agent
-    // acknowledges it: starting a session or a turn can take seconds, and text
-    // left sitting there reads as a send that did not happen. The message is
-    // held here and put back if it turns out it never went. Busy sends and the
-    // shell escape keep their own text-matched retry handling.
-    const held = !busySend ? { text: rawText, images, refs } : null;
-    let delivered = false;
-    if (held) {
-      set({ ...(!background ? { composer: "", images: [], contextRefs: [] } : {}), drafts: { ...initial.drafts, [sourceKey]: { ...initial.drafts[sourceKey], text: "", images: [], refs: [] } }, ...(!sessionId && initial.selectedWorkspaceId ? { pendingSend: { workspaceId: initial.selectedWorkspaceId, text: text || payload, images } } : {}) });
-    }
-    const putBack = () => {
-      if (!held || delivered) return;
-      const key = sessionId ? `thread:${sessionId}` : sourceKey;
-      const live = get();
-      if (draftKey(live) === key) {
-        if (!live.composer && !live.images.length && !live.contextRefs.length) set({ composer: held.text, images: held.images, contextRefs: held.refs });
-      } else if (!live.drafts[key]?.text && !live.drafts[key]?.images?.length) {
-        set({ drafts: { ...live.drafts, [key]: { ...live.drafts[key], text: held.text, images: held.images, refs: held.refs } } });
-      }
-      scheduleMemory(get);
-    };
-    try {
-      if (!sessionId) {
-        // The session belongs to this send even if the user has moved to another
-        // thread while it started: the message follows it there instead of being
-        // stranded in the workspace draft.
-        sessionId = held ? await get().createThread().finally(() => set({ pendingSend: null })) : await get().createThread();
-      }
-      if (!sessionId) return false;
-      const thread = get().threads.find((item) => item.sessionId === sessionId);
-      // Say why it did not open when the open attempt recorded a reason: the
-      // generic line hid a fork that the native side had refused to bind.
-      if (!thread?.opened && !get().preview) throw new Error(thread?.error || "Thread is not open. Select it again to reconnect before sending.");
-      await get().applyHarnessRules();
-      await get().applyHarnessLimits();
-      await get().applyHarnessHooks();
-      await get().applyHarnessDiagnostics();
-      await get().applyHarnessFallbacks();
-      await get().applyHarnessWorkingStyle();
-      // A leading `/selector` invokes a session skill for real: the typed
-      // spelling matches the catalog verbatim (unknown stays plain text),
-      // and the invocation travels as a structured skill part.
-      const invocation = parseSkillInvocation(text);
-      const skill = thread && invocation
-        ? (thread.skills ?? []).find((row) => row.selector.replace(/^\//, "").toLowerCase() === invocation.selector.replace(/^\//, "").toLowerCase())
-        : undefined;
-      const skillPart = skill ? { selector: skill.selector, ...(invocation!.args ? { arguments: invocation!.args } : {}) } : undefined;
-      if (busySend && thread) {
-        await sendBusyTurn(sessionId, options?.disposition ?? "queue", skillPart ? composePrompt("", refs) : payload, text, images, skillPart, thread.agentId, options?.shape);
-        return true;
-      }
-      const previousOutcome = thread?.lastOutcome;
-      const userItem: TranscriptItem = { itemId: uid(), kind: "userMessage", status: "completed", text: text || payload, images, refs, recordedAt: new Date().toISOString(), optimistic: !get().preview, ...(get().preview ? { turnId: `preview-turn-${uid()}` } : {}) };
-      set({ threads: get().threads.map((item) => item.sessionId === sessionId ? { ...applyItem(item, userItem), status: "running", error: null, activeTurnId: get().preview ? userItem.turnId : null, cancelRequested: false, activity: "working", lastOutcome: undefined, recoveryDismissed: false, turnStartedAt: Date.now(), turnStartOutput: item.usage?.outputTokens ?? 0, turnStartPrompt: item.usage?.promptTokens ?? 0, turnStartCache: cacheTokens(item.usage), turnStats: undefined, tokenSpeed: undefined, turnCalls: [], ...(options?.resetTaskState ? { goal: null } : {}) } : item) });
-      try {
-        if (get().preview) {
-          // The preview streams a reply through the same delta path as the host
-          // (bursty chunks, buffered per frame) so reveal and scroll motion can be
-          // seen and tuned without a provider.
-          const id = sessionId;
-          const replyId = uid();
-          const bursts = previewReplyBursts(PREVIEW_REPLY);
-          let next = 0;
-          const running = () => get().threads.find((item) => item.sessionId === id)?.status === "running";
-          const finish = () => {
-            previewTimers.delete(id);
-            flushDeltas();
-            set({ threads: get().threads.map((item) => item.sessionId === id && item.status === "running" ? { ...applyItem(item, { itemId: replyId, kind: "agentMessage", status: "completed", turnId: userItem.turnId, recordedAt: new Date().toISOString(), text: PREVIEW_REPLY }), status: "idle", lastTurnId: userItem.turnId, lastOutcome: "completed", activeTurnId: null, unread: get().selectedSessionId !== id, activity: undefined } : item) });
-          };
-          const tick = () => {
-            if (!running()) { previewTimers.delete(id); return; }
-            if (next >= bursts.length) { finish(); return; }
-            const burst = bursts[next++];
-            for (const delta of burst.chunks) bufferDelta({ sessionId: id, itemId: replyId, delta });
-            previewTimers.set(id, window.setTimeout(tick, burst.wait));
-          };
-          previewTimers.set(id, window.setTimeout(() => {
-            if (!running()) { previewTimers.delete(id); return; }
-            set({ threads: get().threads.map((item) => item.sessionId === id ? applyItem(item, { itemId: replyId, kind: "agentMessage", status: "inProgress", turnId: userItem.turnId, text: "" }) : item) });
-            tick();
-          }, 1400));
-        } else {
-          const result = await bridge<{ turnId: string; deduped?: boolean }>("sendTurn", { agentId: "harness", sessionId, text: skillPart ? composePrompt("", refs) : payload, reasoningEffort: thread?.config?.effort, images: images.map(({ mediaType, base64Data }) => ({ mediaType, base64Data })), ...(skillPart ? { skill: skillPart } : {}), ...(options?.shape ? { forcedShape: options.shape } : {}), ...(options?.continueTask ? { continueTask: true } : {}) });
-          const latest = get().threads.find((item) => item.sessionId === sessionId);
-          if (latest?.status === "running" && latest.lastTurnId !== result.turnId) {
-            set({ threads: get().threads.map((item) => item.sessionId === sessionId ? { ...item, activeTurnId: result.turnId, pendingTurnKey: null, notice: result.deduped ? { level: "info", message: "Resumed the pending turn instead of sending a duplicate." } : item.notice } : item) });
-            if (latest.cancelRequested) await cancelSession(sessionId, result.turnId);
-          } else {
-            set({ threads: get().threads.map((item) => item.sessionId === sessionId ? { ...item, pendingTurnKey: null } : item) });
-          }
-        }
-        recordPrompt(workspace.id, text);
-        delivered = true;
-      } catch (error) {
-        // The classified reason (host detail + recovery) belongs on screen —
-        // the title alone used to answer "what happened" with "Send failed".
-        set({ threads: get().threads.map((item) => item.sessionId === sessionId ? { ...item, items: item.items.filter((entry) => entry.itemId !== userItem.itemId), status: "error", activeTurnId: null, pendingTurnKey: null, cancelRequested: false, activity: undefined, error: describeError("Send failed", error), lastOutcome: previousOutcome } : item) });
-        // The catalog moved under us: refresh it so the next pick is real.
-        if ((error as Error & { code?: string })?.code === "skillNotFound") void get().refreshSkills(sessionId).catch(() => {});
-      }
-    } catch (error) { set({ error: describeError("Send failed", error) }); }
-    finally { putBack(); set({ submitting: false }); }
-    return delivered;
-  },
-
-  stopTurn: async () => {
-    const thread = currentThread(get());
-    if (!thread || thread.status !== "running" || thread.cancelRequested) return;
-    set({ threads: get().threads.map((item) => item.sessionId === thread.sessionId ? { ...item, cancelRequested: true, error: null,
-      approvalFeedback: item.approvalFeedback?.map((entry) => entry.state === "queued" ? { ...entry, state: "failed" as const, error: "Turn stopped. Feedback was not sent." } : entry),
-    } : item) });
-    if (get().preview) {
-      window.clearTimeout(previewTimers.get(thread.sessionId));
-      previewTimers.delete(thread.sessionId);
-      set({ threads: get().threads.map((item) => item.sessionId === thread.sessionId ? {
-        ...item,
-        ...finishTurn(item, item.activeTurnId ?? item.lastTurnId),
-        status: "idle",
-        lastOutcome: "cancelled",
-        activeTurnId: null,
-        lastTurnId: item.activeTurnId ?? item.lastTurnId,
-        pendingApproval: null,
-        queuedApprovals: [],
-        cancelRequested: false,
-        activity: undefined,
-        items: settleItems(item.items, "cancelled", true),
-      } : item) });
-    } else {
-      // Stop drains the queue too: queued turns would otherwise launch the
-      // moment the active turn dies, contradicting the user's stop.
-      const queued = thread.queuedTurns ?? [];
-      if (queued.length) {
-        await Promise.allSettled(queued.map((entry) => bridge("unqueueTurn", { sessionId: thread.sessionId, turnId: entry.turnId, agentId: thread.agentId })));
-        set({ threads: get().threads.map((item) => item.sessionId === thread.sessionId ? { ...item, queuedTurns: [] } : item) });
-      }
-      await cancelSession(thread.sessionId, thread.activeTurnId ?? undefined);
-      // If the stop never reached the host (cancel delivery failed, no terminal event coming),
-      // don't strand the thread: park it idle with the key retained so the next send dedupes.
-      const stuck = get().threads.find((item) => item.sessionId === thread.sessionId);
-      if (stuck?.status === "running" && !stuck.cancelRequested) {
-        const parked = stuck.pendingTurnKey
-          ? "Stop may not have reached the agent. Retry is safe — it resumes the pending turn."
-          : "Stop may not have reached the agent. Check the thread before retrying.";
-        set({ threads: get().threads.map((item) => item.sessionId === thread.sessionId ? { ...item, status: "idle", activity: undefined, error: parked, notice: null } : item) });
-      }
-    }
-  },
-
-  unqueueTurn: async (turnId) => {
-    const thread = currentThread(get());
-    if (!thread || get().preview) return;
-    if (!(thread.queuedTurns ?? []).some((entry) => entry.turnId === turnId)) return;
-    try {
-      await bridge("unqueueTurn", { sessionId: thread.sessionId, turnId, agentId: thread.agentId });
-      set({ threads: get().threads.map((item) => item.sessionId === thread.sessionId ? { ...item, queuedTurns: (item.queuedTurns ?? []).filter((entry) => entry.turnId !== turnId) } : item) });
-    } catch (error) {
-      // A failed reclaim usually means the turn already launched: its
-      // turnStarted event promotes it, so the entry is left to reconcile.
-      set({ threads: get().threads.map((item) => item.sessionId === thread.sessionId ? { ...item, notice: { level: "warning", message: describeError("Could not reclaim the queued turn", error) } } : item) });
-    }
-  },
-
-  pickApprovalScope: (approvalId, choiceId) => {
-    set({ threads: get().threads.map((item) => item.pendingApproval?.approvalId === approvalId ? { ...item, approvalScope: { approvalId, choiceId } } : item) });
-  },
-
-  decide: async (approvalId, choiceId, feedback) => {
-    const thread = get().threads.find((item) => item.pendingApproval?.approvalId === approvalId || item.queuedApprovals?.some((queued) => queued.approvalId === approvalId));
-    if (!thread || thread.approvalPending || thread.cancelRequested) return;
-    const approval = [thread.pendingApproval, ...(thread.queuedApprovals ?? [])].find((request) => request?.approvalId === approvalId);
-    const choice = approval?.availableChoices.find((option) => option.choiceId === choiceId);
-    if (!choice || (approval?.expiresAt != null && approval.expiresAt <= Date.now())) return;
-    const explanation = choice.decision.startsWith("denied") ? feedback?.trim() : undefined;
-    const update = (patch: Partial<Thread>) => set({ threads: get().threads.map((item) => item.sessionId === thread.sessionId ? { ...item, ...patch } : item) });
-    const settle = () => set({ threads: get().threads.map((item) => {
-      if (item.sessionId !== thread.sessionId) return item;
-      return item.pendingApproval?.approvalId === approvalId ? advanceApprovals(item) : dropApproval(item, approvalId).thread;
-    }) });
-    update({ approvalPending: true, error: null });
-    try {
-      if (!choice.decision.startsWith("denied")) await get().applyHarnessRules();
-      if (!get().preview) await bridge("decideApproval", { approvalId, choiceId, sessionId: thread.sessionId });
-      settle();
-      if (explanation) {
-        set({ threads: get().threads.map((item) => item.sessionId === thread.sessionId ? {
-          ...item, approvalFeedback: [...(item.approvalFeedback ?? []), { id: uid(), text: explanation, state: "queued" as const }],
-        } : item) });
-        await deliverApprovalFeedback(thread.sessionId);
-      }
-    } catch (error) {
-      if (/no (longer )?pending approval/i.test(message(error))) {
-        // Decided elsewhere (or already settled): drop it and surface the next waiter.
-        set({ threads: get().threads.map((item) => item.sessionId === thread.sessionId ? { ...dropApproval(item, approvalId).thread, notice: { level: "info", message: "That approval was already resolved." } } : item) });
-      } else update({ error: sentenceAfter(describeError("Approval failed", error), "Try again or stop the turn.") });
-    }
-    finally { update({ approvalPending: false }); }
-  },
-
-  reclaimApprovalFeedback: (sessionId, id) => {
-    const state = get();
-    const thread = state.threads.find((item) => item.sessionId === sessionId);
-    const feedback = thread?.approvalFeedback?.find((entry) => entry.id === id);
-    if (!feedback || feedback.state === "sending") return;
-    const key = `thread:${sessionId}`;
-    const selected = state.selectedSessionId === sessionId;
-    const draft = selected ? { text: state.composer, images: state.images, refs: state.contextRefs } : state.drafts[key];
-    const text = [draft?.text, feedback.text].filter(Boolean).join("\n\n");
-    set({ ...(selected ? { composer: text } : {}),
-      drafts: { ...state.drafts, [key]: { ...state.drafts[key], ...draft, text, images: draft?.images ?? [] } },
-      threads: state.threads.map((item) => item.sessionId === sessionId ? { ...item, approvalFeedback: item.approvalFeedback?.filter((entry) => entry.id !== id) } : item),
-    });
-    scheduleMemory(get);
-  },
-
-  respondUserInput: async (sessionId, userInputId, response) => {
-    const thread = get().threads.find((item) => item.sessionId === sessionId);
-    if (!thread || thread.userInputPending || !thread.userInputs?.some((request) => request.userInputId === userInputId)) return;
-    const update = (patch: Partial<Thread>) => set({ threads: get().threads.map((item) => item.sessionId === sessionId ? { ...item, ...patch } : item) });
-    update({ userInputPending: userInputId, error: null });
-    try {
-      await get().applyHarnessRules();
-      await get().applyHarnessLimits();
-      await get().applyHarnessHooks();
-      await get().applyHarnessDiagnostics();
-      await get().applyHarnessFallbacks();
-      await get().applyHarnessWorkingStyle();
-      if (!get().preview) await bridge("respondUserInput", { sessionId, userInputId, response });
-      update({ userInputs: get().threads.find((item) => item.sessionId === sessionId)?.userInputs?.filter((request) => request.userInputId !== userInputId) });
-    } catch (error) { update({ error: sentenceAfter(describeError("Could not respond", error), "Your answer is retained; retry or cancel the question.") }); }
-    finally { update({ userInputPending: undefined }); }
-  },
-
   scheduleGitRefresh: () => {
     const state = get();
     if (state.preview) return;
@@ -2909,31 +2380,6 @@ export const useAppStore = create<AppStore>((set, get) => ({
   },
 
   ...createArenaSlice(set, get),
-  retryLast: async () => {
-    const thread = currentThread(get());
-    if (!thread || thread.status === "running" || get().submitting) return;
-    const last = [...thread.items].reverse().find((item) => item.kind === "userMessage");
-    if (!last?.text && !last?.images?.length && !last?.refs?.length) return;
-    set({ composer: last.text ?? "", images: last.images ?? [], contextRefs: last.refs ?? [] });
-    await get().sendPrompt({ resetTaskState: true });
-  },
-  continueThread: async () => {
-    const thread = currentThread(get());
-    if (!thread || thread.status === "running" || thread.opening || get().submitting || thread.recoveryDismissed) return;
-    if (!thread.opened && !get().preview) {
-      await get().selectThread(thread.sessionId);
-      const reopened = currentThread(get());
-      if (!reopened?.opened || reopened.sessionId !== thread.sessionId || reopened.status === "running" || get().submitting) return;
-    }
-    set({ composer: continuationPrompt(thread.agentId, thread.lastOutcome), images: [], contextRefs: [] });
-    await get().sendPrompt({ sessionId: thread.sessionId, continueTask: true });
-  },
-  stopRecovery: () => {
-    const thread = currentThread(get());
-    if (!thread || thread.status === "running" || thread.lastOutcome !== "interrupted" || thread.recoveryDismissed) return;
-    set({ threads: get().threads.map((item) => item.sessionId === thread.sessionId ? { ...item, recoveryDismissed: true } : item) });
-    scheduleMemory(get);
-  },
   exitPreview: async () => {
     if (!get().preview) return;
     for (const timer of previewTimers.values()) window.clearTimeout(timer);
@@ -3080,7 +2526,7 @@ function settleEndedTurn(sessionId: string, turnId?: string | null) {
  * steer folds it into the running turn, replace interrupts and starts over.
  * Runs under sendPrompt's submitting guard; clears the draft on success.
  */
-async function sendBusyTurn(sessionId: string, disposition: "queue" | "steer" | "replace", payload: string, text: string, images: ComposerImage[], skill?: { selector: string; arguments?: string }, agentId?: AgentId, shape?: OrchestratorShape) {
+export async function sendBusyTurn(sessionId: string, disposition: "queue" | "steer" | "replace", payload: string, text: string, images: ComposerImage[], skill?: { selector: string; arguments?: string }, agentId?: AgentId, shape?: OrchestratorShape) {
   const state = useAppStore.getState();
   const thread = state.threads.find((item) => item.sessionId === sessionId);
   if (!thread) return;
@@ -3169,7 +2615,7 @@ async function sendBusyTurn(sessionId: string, disposition: "queue" | "steer" | 
 }
 
 /** Send only after a denial is acknowledged, scoped to its original thread. */
-async function deliverApprovalFeedback(sessionId: string): Promise<void> {
+export async function deliverApprovalFeedback(sessionId: string): Promise<void> {
   const state = useAppStore.getState();
   const thread = state.threads.find((item) => item.sessionId === sessionId);
   if (!thread || thread.cancelRequested || (!thread.opened && !state.preview) || thread.approvalFeedback?.some((entry) => entry.state === "sending")) return;
@@ -3232,7 +2678,7 @@ async function deliverApprovalFeedback(sessionId: string): Promise<void> {
   await deliverApprovalFeedback(sessionId);
 }
 
-function recordPrompt(workspaceId: string | null | undefined, text: string) {
+export function recordPrompt(workspaceId: string | null | undefined, text: string) {
   if (!workspaceId) return;
   const state = useAppStore.getState();
   const promptHistory = rememberPrompt(state.promptHistory, workspaceId, text);
@@ -3261,7 +2707,7 @@ export function releaseThreadSessions(sessionIds: string[], stopped: Promise<unk
   });
 }
 
-async function cancelSession(sessionId: string, turnId?: string) {
+export async function cancelSession(sessionId: string, turnId?: string) {
   try {
     const answer = await bridge<{ status?: string } | undefined>("cancelTurn", { agentId: useAppStore.getState().threads.find((thread) => thread.sessionId === sessionId)?.agentId, sessionId, ...(turnId ? { turnId } : {}) });
     // The turn's end always arrives as its own event; this only says so when it has not yet. `stopping` means a tool is
@@ -3282,7 +2728,7 @@ async function cancelSession(sessionId: string, turnId?: string) {
  * stale item.
  */
 /** What the browser preview streams back: prose, emphasis, inline code, a list, a fenced block and a table — every shape a real reply takes mid-stream. */
-const PREVIEW_REPLY = `This is the **browser preview**, so the reply is simulated — but it streams through the same path as a real one, a few tokens at a time.
+export const PREVIEW_REPLY = `This is the **browser preview**, so the reply is simulated — but it streams through the same path as a real one, a few tokens at a time.
 
 ## What happens next
 
@@ -3308,7 +2754,7 @@ export function greet(name: string) {
 That's everything — preview replies end here.`;
 
 /** Cut a reply into the bursty rhythm of a real stream: a few small chunks at once, then a short, uneven pause. */
-function previewReplyBursts(text: string): Array<{ chunks: string[]; wait: number }> {
+export function previewReplyBursts(text: string): Array<{ chunks: string[]; wait: number }> {
   const bursts: Array<{ chunks: string[]; wait: number }> = [];
   let seed = 7;
   const rand = () => { seed = (seed * 9301 + 49297) % 233280; return seed / 233280; };
@@ -3328,7 +2774,7 @@ function previewReplyBursts(text: string): Array<{ chunks: string[]; wait: numbe
 const deltaBuffer = new Map<string, Map<string, { text: string; output: string }>>();
 let deltaFlushScheduled = false;
 
-function bufferDelta(data: { sessionId: string; itemId: string; delta: string; field?: string }) {
+export function bufferDelta(data: { sessionId: string; itemId: string; delta: string; field?: string }) {
   const field = !data.field || data.field === "text" ? "text" as const : data.field === "output" ? "output" as const : null;
   if (!field) return;
   let session = deltaBuffer.get(data.sessionId);
@@ -3342,7 +2788,7 @@ function bufferDelta(data: { sessionId: string; itemId: string; delta: string; f
   else setTimeout(flushDeltas, 16);
 }
 
-function flushDeltas() {
+export function flushDeltas() {
   deltaFlushScheduled = false;
   if (!deltaBuffer.size) return;
   const buffered = [...deltaBuffer];
@@ -3888,7 +3334,7 @@ export function rescope(get: () => AppStore, set: (patch: Partial<AppStore>) => 
 }
 
 /** The selected workspace's threads as the sidebar lists them: pinned first, then newest position first. */
-function workspaceThreads(state: Pick<AppStore, "threads" | "workspaces" | "selectedWorkspaceId">): Thread[] {
+export function workspaceThreads(state: Pick<AppStore, "threads" | "workspaces" | "selectedWorkspaceId">): Thread[] {
   const path = currentWorkspace(state)?.path;
   return state.threads
     .filter((thread) => thread.workspacePath === path && !thread.archived && !thread.sideChat)
@@ -3940,7 +3386,7 @@ export function readyAgents(state: Pick<AppStore, "agents">): AgentInfo[] {
   return state.agents.filter((agent) => agent.found && agent.authenticated);
 }
 
-function agentConfigPatch(config?: AgentSessionConfig): Partial<SessionConfig> {
+export function agentConfigPatch(config?: AgentSessionConfig): Partial<SessionConfig> {
   if (!config) return {};
   return {
     ...(config.modelId ? { modelId: config.modelId, providerId: config.modelId.includes("/") ? config.modelId.split("/")[0] : undefined } : {}),
@@ -3952,7 +3398,7 @@ function agentConfigPatch(config?: AgentSessionConfig): Partial<SessionConfig> {
 }
 
 /** Keeps the effort inside the tiers the selected model supports. */
-function fitEffort(config: SessionConfig, models: Model[]): SessionConfig {
+export function fitEffort(config: SessionConfig, models: Model[]): SessionConfig {
   if (!config.effort) return config;
   return { ...config, effort: clampTier(config.effort, tiersFor(modelFor(models, config))) };
 }
