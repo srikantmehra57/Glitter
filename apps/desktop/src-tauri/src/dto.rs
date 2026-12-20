@@ -267,6 +267,10 @@ struct StartSessionOrchestratorModels {
     small: Option<StartSessionOrchestratorModel>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     router: Option<StartSessionOrchestratorModel>,
+    /// The optional Blind reviewer (Differentiation 4.1). Its model family is
+    /// checked by the harness, which owns the family rules.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    auditor: Option<StartSessionOrchestratorModel>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -1297,6 +1301,9 @@ fn check_start_orchestrator(method: &str, orchestrator: &StartSessionOrchestrato
     if let Some(router) = &orchestrator.models.router {
         check_orchestrator_model(method, "router", router)?;
     }
+    if let Some(auditor) = &orchestrator.models.auditor {
+        check_orchestrator_model(method, "auditor", auditor)?;
+    }
     Ok(())
 }
 
@@ -1902,8 +1909,8 @@ pub fn validate_params(method: &str, params: &Value) -> Result<Value, String> {
         }
         "orchestratorProbe" => {
             let parsed: OrchestratorProbeParams = parse(method, body)?;
-            if !matches!(parsed.role.as_str(), "router" | "lead" | "builder" | "small") {
-                return Err(format!("Invalid {method} parameters: role must be router, lead, builder or small."));
+            if !matches!(parsed.role.as_str(), "router" | "lead" | "builder" | "small" | "auditor") {
+                return Err(format!("Invalid {method} parameters: role must be router, lead, builder, small or auditor."));
             }
             required(method, "providerId", &parsed.provider_id)?;
             capped(method, "providerId", &parsed.provider_id, PROVIDER_LIMIT)?;
@@ -2511,6 +2518,10 @@ mod tests {
         assert!(validate_params("testModel", &json!({ "agentId": "harness", "modelId": "a/m", "providerKeys": {} })).is_err());
         assert!(validate_params("orchestratorProbe", &json!({ "agentId": "muse", "role": "builder", "providerId": "anthropic", "modelId": "anthropic/m" })).is_err());
         assert!(validate_params("orchestratorProbe", &json!({ "agentId": "harness", "role": "judge", "providerId": "anthropic", "modelId": "anthropic/m" })).is_err());
+        assert!(
+            validate_params("orchestratorProbe", &json!({ "agentId": "harness", "role": "auditor", "providerId": "openai", "modelId": "openai/gpt-5" })).is_ok(),
+            "the Blind reviewer has its own check"
+        );
         assert!(validate_params("orchestratorProbe", &json!({ "agentId": "harness", "role": "builder", "providerId": "", "modelId": "anthropic/m" })).is_err());
         assert!(validate_params("orchestratorProbe", &json!({ "agentId": "harness", "role": "builder", "providerId": "anthropic", "modelId": "" })).is_err());
         assert!(validate_params("orchestratorProbe", &json!({ "agentId": "harness", "role": "builder", "providerId": "anthropic", "modelId": "m", "refresh": "yes" })).is_err());
@@ -2538,6 +2549,20 @@ mod tests {
         )
         .is_err());
         assert!(validate_params("startSession", &json!({ "agentId": "harness", "orchestrator": { "models": { "lead": { "modelId": "anthropic/lead" }, "builder": { "modelId": "deepseek/build" }, "judge": { "modelId": "deepseek/build" } } } })).is_err());
+        // The Blind reviewer is an optional role with the same model shape; the harness checks its family.
+        let audited = json!({ "models": { "lead": { "modelId": "anthropic/lead" }, "builder": { "modelId": "deepseek/build" }, "auditor": { "modelId": "openai/gpt-5", "providerId": "openai" } } });
+        assert!(validate_params("startSession", &json!({ "agentId": "harness", "orchestrator": audited })).is_ok());
+        assert!(validate_params("setOrchestrator", &json!({ "agentId": "harness", "sessionId": "h-1", "orchestrator": audited })).is_ok());
+        assert!(validate_params("startSession", &json!({ "agentId": "harness", "orchestrator": { "models": { "lead": { "modelId": "anthropic/lead" }, "builder": { "modelId": "deepseek/build" }, "auditor": { "modelId": "unslashed" } } } })).is_err());
+        assert!(
+            validate_params(
+                "startSession",
+                &json!({ "agentId": "harness", "orchestrator": { "models": { "lead": { "modelId": "anthropic/lead" }, "builder": { "modelId": "deepseek/build" }, "auditor": { "modelId": "openai/gpt-5", "providerId": "anthropic" } } } })
+            )
+            .is_err(),
+            "an auditor's providerId must match its model id"
+        );
+        assert!(validate_params("startSession", &json!({ "agentId": "harness", "orchestrator": { "models": { "lead": { "modelId": "anthropic/lead" }, "builder": { "modelId": "deepseek/build" }, "auditor": { "modelId": "openai/gpt-5", "effort": "high" } } } })).is_err());
         // A live switch carries the same role block; absent means off, and it stays built-in only.
         let live = validate_params("setOrchestrator", &json!({ "agentId": "harness", "sessionId": "h-1", "orchestrator": orchestrator.clone() })).expect("switch on");
         assert_eq!(live["orchestrator"]["goal"], json!("balanced"));

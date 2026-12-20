@@ -314,13 +314,14 @@ export function canonicalWorkspaceRoot(workspaceRoot: string, file = settingsFil
 }
 
 const ORCHESTRATOR_GOALS = ["cost", "balanced", "output"] as const;
-const ORCHESTRATOR_ROLES = ["lead", "builder", "small", "router"] as const;
+const ORCHESTRATOR_ROLES = ["lead", "builder", "small", "router", "auditor"] as const;
 
 /**
  * Read the app's Orchestrator start block without importing desktop code into
  * the harness bundle. This mirrors the desktop normalization field for field:
  * malformed roles are dropped, Small-task falls back to Builder, Router falls
- * back to Small-task, and an incomplete Lead/Builder pair yields no default.
+ * back to Small-task, the Blind reviewer has no fallback, and an incomplete
+ * Lead/Builder pair yields no default. The harness checks the reviewer's family.
  */
 function orchestratorDefault(settings: Record<string, unknown>): AppDefaults["orchestrator"] {
   if (settings.orchestratorEnabled !== true) return undefined;
@@ -348,6 +349,7 @@ function orchestratorDefault(settings: Record<string, unknown>): AppDefaults["or
     ...(assignments.builder ? { builder: assignments.builder } : {}),
     ...(small ? { small } : {}),
     ...(router ? { router } : {}),
+    ...(assignments.auditor ? { auditor: assignments.auditor } : {}),
   };
   if (!models.lead || !models.builder) return undefined;
   const goal = ORCHESTRATOR_GOALS.includes(settings.orchestratorGoal as (typeof ORCHESTRATOR_GOALS)[number])

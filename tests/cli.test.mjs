@@ -330,6 +330,13 @@ test('app defaults come from the app settings file, and unusable ones are droppe
       router: { modelId: 'google/gemini-router', providerId: 'google' },
     },
   }, 'persisted defaults resolve Small-task from Builder like the app');
+  const audited = JSON.parse(await readFile(file, 'utf8'));
+  audited.settings.orchestratorModels.auditor = { modelId: ' google/gemini-3-pro ', providerId: 'google' };
+  await writeFile(file, JSON.stringify(audited));
+  assert.deepEqual(appDefaults(file).orchestrator.models.auditor, { modelId: 'google/gemini-3-pro', providerId: 'google' }, 'the Blind reviewer carries over, with no fallback');
+  audited.settings.orchestratorModels.auditor = { modelId: '' };
+  await writeFile(file, JSON.stringify(audited));
+  assert.equal('auditor' in appDefaults(file).orchestrator.models, false, 'an empty Blind reviewer is dropped, not filled in');
   await disableOrchestrator(file);
   assert.equal(appDefaults(file).orchestrator, undefined, 'a disabled Orchestrator default is never applied implicitly');
   async function disableOrchestrator(path) {

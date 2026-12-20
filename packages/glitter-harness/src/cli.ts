@@ -795,7 +795,8 @@ function orchestratorSummary(orchestrator: Json | null): string {
     const value = models[name] as Json | undefined;
     return typeof value?.modelId === "string" ? safeText(value.modelId) : "—";
   };
-  return `on (${safeText(typeof orchestrator.goal === "string" ? orchestrator.goal : "balanced")}: lead ${role("lead")}, builder ${role("builder")}, small ${role("small")}, router ${role("router")})`;
+  const auditor = typeof (models.auditor as Json | undefined)?.modelId === "string" ? `, blind reviewer ${role("auditor")}` : "";
+  return `on (${safeText(typeof orchestrator.goal === "string" ? orchestrator.goal : "balanced")}: lead ${role("lead")}, builder ${role("builder")}, small ${role("small")}, router ${role("router")}${auditor})`;
 }
 
 function mcpScopeOf(parts: string[]): { scope: McpScope; rest: string[] } | null {

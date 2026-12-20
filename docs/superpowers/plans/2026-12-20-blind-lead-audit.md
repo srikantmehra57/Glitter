@@ -3,9 +3,16 @@
 Created 2026-12-20. **Reviewed the same day:** every open question settled as
 proposed (see the end).
 
-**Status (2026-12-20): steps 1 and 2 done.** One addition while building: an
-audit that fails validation (most often evidence that cites no file or
-command) gets one retry naming the errors before it counts as unreadable.
+**Status (2026-12-20): steps 1–3 done.** Changes from the design, made while
+building:
+
+- An audit that fails validation (most often evidence that cites no file or
+  command) gets one retry naming the errors before it counts as unreadable.
+- `dto.rs` checks only the reviewer's shape, like every other role's. The
+  family rules live once, in the harness, whose normalizer every session start
+  and Orchestrator change passes through, so the app shows the same message.
+- The CLI copies the app's role normalization field by field, so it needed the
+  reviewer added to its role list, not just a test.
 
 ## The problem, in this codebase
 
@@ -58,8 +65,8 @@ The Lead's review of a Builder's work is not independent today:
   its siblings, kimi, glm, minimax and nemotron. A name that matches no family,
   or more than one (a distill such as `deepseek-r1-distill-qwen`), is
   **unknown**. Settings refuse an auditor whose family is the Builder's or
-  unknown, with a message that names it. The app, the harness normalizer and
-  `dto.rs` all check it.
+  unknown, with a message that names it. The harness normalizer checks it, and
+  the app shows the same words beside its picker.
 
 **What the auditor sees.** A fresh `auxiliaryCall`, never the Lead's session.
 The prompt holds only:
@@ -146,8 +153,8 @@ that 4.2 deferred.
    pass, a fix that the repair resolves, an invalid audit, an unavailable
    auditor, and a block before routing.
 3. Bridge, native and CLI: the auditor in `check_start_orchestrator` and the
-   probe role list (`dto.rs`), with parity tests. The CLI already passes the
-   orchestrator block through, so it needs only a test.
+   probe role list (`dto.rs`), with tests, and the reviewer in the CLI's copy
+   of the app's role normalization and its `/orchestrator` summary.
 4. App: the Blind reviewer picker and its probe row in `OrchestratorPanel.tsx`,
    the family error, and the `audit` stage and reason labels in
    `lib/orchestrator.ts`. Also the trajectory card and the receipt section;
