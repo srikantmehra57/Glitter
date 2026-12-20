@@ -208,12 +208,14 @@ export type DoneContract = {
   maxChangedFiles: number | null;
   /** Fail when the turn edited a protected file (after approval). */
   protectedUntouched: boolean;
+  /** Fail when the thread's browser logged new console or network errors during the turn. */
+  noNewBrowserErrors: boolean;
 };
 
 export const DONE_CONTRACT_MAX_CHECKS = 5;
 export const DONE_CONTRACT_COMMAND_LIMIT = 512;
 export const DONE_CONTRACT_MAX_FILES_LIMIT = 1_000;
-export const DISABLED_DONE_CONTRACT: DoneContract = { enabled: false, checks: [], maxChangedFiles: null, protectedUntouched: true };
+export const DISABLED_DONE_CONTRACT: DoneContract = { enabled: false, checks: [], maxChangedFiles: null, protectedUntouched: true, noNewBrowserErrors: false };
 
 /** Why a check command cannot be used, or null. The same rule as Arena verification. */
 export function doneCheckProblem(command: string): string | null {
@@ -241,6 +243,7 @@ export function normalizeDoneContract(value: unknown): DoneContract {
     checks,
     maxChangedFiles,
     protectedUntouched: source.protectedUntouched !== false,
+    noNewBrowserErrors: source.noNewBrowserErrors === true,
   };
 }
 

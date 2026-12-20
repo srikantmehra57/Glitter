@@ -3,6 +3,7 @@
 // helpers over them. Collaborators import from here, never from host.ts, so
 // there is no runtime import cycle.
 import type { SeenFile } from "./edit-delta.js";
+import type { BrowserConsoleError, BrowserErrorMark, BrowserNetworkError } from "../browser-types.js";
 import {
   UNKNOWN_CONTEXT_WINDOW,
   type CacheCallSnapshot,
@@ -446,6 +447,8 @@ export type HostLimits = {
   homeDir?: string;
   /** Internal Orchestrator tuning for the evaluator and tests; never exposed in Settings. */
   tuning?: unknown;
+  /** Console and network errors the thread's browser logged in this turn (or since `since`), for the Done contract's browser gate. Undefined when no page was watched. */
+  browserErrors?: (info: { sessionId: string; turnId: string; workspaceRoot: string; since?: BrowserErrorMark }) => { consoleErrors: BrowserConsoleError[]; networkErrors: BrowserNetworkError[]; mark: BrowserErrorMark } | undefined;
   /** Optional post-edit feedback (such as newly logged browser runtime errors) appended to edit results. */
   postEditFeedback?: (info: { sessionId: string; turnId: string; workspaceRoot: string; path: string }) => string | Promise<string>;
 };

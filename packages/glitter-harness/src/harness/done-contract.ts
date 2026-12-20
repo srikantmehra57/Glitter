@@ -10,7 +10,7 @@ export const DONE_RETRY_ROUNDS = 2;
 export const DONE_OUTPUT_TAIL = 1_500;
 
 export type GateResult = {
-  gate: "check" | "maxChangedFiles" | "protectedUntouched";
+  gate: "check" | "maxChangedFiles" | "protectedUntouched" | "browserErrors";
   label: string;
   ok: boolean;
   detail: string;
@@ -41,7 +41,7 @@ function tail(text: string, max = DONE_OUTPUT_TAIL): string {
 }
 
 /** Run every gate of an enabled contract. Checks run one at a time; a stop ends them. */
-export async function runGates(contract: DoneContract, input: { files: readonly ChangedFile[]; isProtected: (path: string) => boolean; run: VerifyRun; signal: AbortSignal }): Promise<GateResult[]> {
+export async function runGates(contract: DoneContract, input: { files: readonly ChangedFile[]; isProtected: (path: string) => boolean; run: VerifyRun; signal: AbortSignal; browserErrors?: () => { count: number; output: string } | undefined }): Promise<GateResult[]> {
   const results: GateResult[] = [];
   if (contract.maxChangedFiles !== null) {
     const count = input.files.length;
@@ -59,6 +59,16 @@ export async function runGates(contract: DoneContract, input: { files: readonly 
       label: "Protected files untouched",
       ok: !touched.length,
       detail: touched.length ? `Edited: ${touched.map((path) => JSON.stringify(path)).join(", ")}.` : "No protected file was edited.",
+    });
+  }
+  if (contract.noNewBrowserErrors) {
+    const found = input.browserErrors?.();
+    results.push({
+      gate: "browserErrors",
+      label: "No new browser errors",
+      ok: !found || found.count === 0,
+      detail: !found ? "No browser page was watched in this turn." : found.count ? `${found.count} new console or network error${found.count === 1 ? "" : "s"} in the browser.` : "No new console or network errors.",
+      ...(found?.count ? { output: tail(found.output) } : {}),
     });
   }
   for (const command of contract.checks) {

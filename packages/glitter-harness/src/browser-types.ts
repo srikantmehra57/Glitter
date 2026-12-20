@@ -93,3 +93,6 @@ export type BrowserEvent = "browserState" | "browserFrame" | "browserVisualDiff"
 export function browserViewKey(root: string, sessionId?: string | null): string {
   return sessionId ? `${root}\u0000${sessionId}` : root;
 }
+
+/** A point in a page's console and network error logs, so a later read returns only what came after. */
+export type BrowserErrorMark = { logSeq: number; networkSeq: number };

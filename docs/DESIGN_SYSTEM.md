@@ -1315,7 +1315,8 @@ diagnostics, saving a connection and similar confirmations use the same toast.
   **Memory and automation** — Memory › (saved memories by scope, a form to add
   one, and clearing a scope after a confirmation), Hooks ›, Diagnostics › and
   Done contract › (for the open workspace: an on switch, **Protected files stay
-  untouched**, an optional **Most files changed** limit with a `files` unit,
+  untouched**, **No new browser errors**, an optional **Most files changed**
+  limit with a `files` unit,
   then the checks and a form to add one, laid out like Diagnostics; with no
   workspace open it says so and offers nothing to set).
   A sub-page whose settings failed to load or apply shows **Needs attention**

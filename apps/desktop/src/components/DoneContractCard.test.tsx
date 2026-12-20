@@ -3,7 +3,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { DoneContractCard } from "./DoneContractCard";
 import type { DoneContract } from "../lib/doneContract";
 
-const contract: DoneContract = { enabled: true, checks: ["npm test", "npm run lint"], maxChangedFiles: null, protectedUntouched: true };
+const contract: DoneContract = { enabled: true, checks: ["npm test", "npm run lint"], maxChangedFiles: null, protectedUntouched: true, noNewBrowserErrors: false };
 
 function mount(props: Partial<Parameters<typeof DoneContractCard>[0]> = {}) {
   const onChange = vi.fn();
@@ -49,7 +49,13 @@ describe("DoneContractCard", () => {
     expect(toggle).not.toBeChecked();
     expect(commandInput()).toBeDisabled();
     fireEvent.click(toggle);
-    expect(onChange).toHaveBeenCalledWith({ enabled: true, checks: [], maxChangedFiles: null, protectedUntouched: true });
+    expect(onChange).toHaveBeenCalledWith({ enabled: true, checks: [], maxChangedFiles: null, protectedUntouched: true, noNewBrowserErrors: false });
+  });
+
+  it("turns the browser-errors check on", () => {
+    const { onChange } = mount();
+    fireEvent.click(screen.getByRole("switch", { name: "No new browser errors" }));
+    expect(onChange).toHaveBeenCalledWith({ ...contract, noNewBrowserErrors: true });
   });
 
   it("asks for a workspace when none is open", () => {

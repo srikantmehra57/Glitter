@@ -52,6 +52,7 @@ export function DoneContractCard({ workspaceName, contract, onChange, syncError,
     <Group label={`Done contract for ${workspaceName}`} footer={`Applies to Build turns in ${workspaceName} that change files. If a check fails, the agent sees the result and gets two more tries; then the turn ends as Not done, with a receipt.`}>
       <SwitchRow setting="done-contract-enabled" label="Check work before it counts as done" help="Runs the checks below when the agent finishes a turn that changed files." checked={enabled} onChange={(on) => onChange({ ...current, enabled: on })} />
       <SwitchRow setting="done-contract-protected" label="Protected files stay untouched" help="Fails the turn if it edited a protected file, even after approval." checked={current.protectedUntouched} disabled={!enabled} onChange={(on) => onChange({ ...current, protectedUntouched: on })} />
+      <SwitchRow setting="done-contract-browser" label="No new browser errors" help="Fails the turn if the thread's browser logged new console or network errors during it. A retry counts only what it logged." checked={current.noNewBrowserErrors} disabled={!enabled} onChange={(on) => onChange({ ...current, noNewBrowserErrors: on })} />
       <Row setting="done-contract-max-files" label={<label htmlFor="done-contract-max-files">Most files changed</label>} help="Leave empty for no limit.">
         <span className="limit-input">
           <input

@@ -3,7 +3,7 @@
 Created 2026-12-20. **Reviewed the same day:** per workspace, and retry up to
 two extra rounds before Not done, both as proposed.
 
-**Status (2026-12-20): steps 1–3 done; step 4 (browser errors) open.** One
+**Status (2026-12-20): all four steps done.** One
 change from the design, made while building: the terminal stays `completed` and
 the outcome carries `done: { ok, rounds }`, because the app, CLI, ACP and evals
 all branch on terminals (see DECISIONS.md). A Lead-guided turn is checked once

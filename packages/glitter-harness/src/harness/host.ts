@@ -101,6 +101,7 @@ import {
 import type { TurnKernel } from "./turn-kernel.js";
 import { seenFilesDelta, snapshotSeenFiles, type ExcludedPath } from "./edit-delta.js";
 import { DONE_RETRY_ROUNDS, gateFeedback, receiptMarkdown, runGates, type DoneReceipt } from "./done-contract.js";
+import type { BrowserErrorMark } from "../browser-types.js";
 import { LeadGuidedRunner } from "./lead-guided-turn.js";
 import { LeadSessions } from "./lead-sessions.js";
 import { TurnRouter } from "./turn-router.js";
@@ -1464,7 +1465,7 @@ export class HarnessHost {
   setDoneContract(workspaceRoot: string, contract: unknown): DoneContract {
     const normalized = normalizeDoneContract(contract);
     const key = this.contractRoot(workspaceRoot);
-    if (normalized.enabled && (normalized.checks.length || normalized.maxChangedFiles !== null || normalized.protectedUntouched)) this.doneContracts.set(key, normalized);
+    if (normalized.enabled && (normalized.checks.length || normalized.maxChangedFiles !== null || normalized.protectedUntouched || normalized.noNewBrowserErrors)) this.doneContracts.set(key, normalized);
     else this.doneContracts.delete(key);
     return normalized;
   }
@@ -1488,10 +1489,23 @@ export class HarnessHost {
     const contract = this.doneContracts.get(this.contractRoot(live.meta.workspaceRoot));
     const changed = () => (live.turnEdits?.turnId === turnId ? [...live.turnEdits.files].map(([path, delta]) => ({ path, ...delta })) : []);
     if (!contract || !changed().length) return undefined;
+    // Browser errors are counted from the turn's start, then from the last check: a retry is judged on what it logged.
+    let browserMark: BrowserErrorMark | undefined;
+    const browserErrors = () => {
+      const found = this.limits.browserErrors?.({ sessionId: live.meta.sessionId, turnId, workspaceRoot: live.meta.workspaceRoot, ...(browserMark ? { since: browserMark } : {}) });
+      if (!found) return undefined;
+      browserMark = found.mark;
+      const lines = [
+        ...found.consoleErrors.map((error) => `console ${error.level}: ${error.text}${error.location ? ` (${error.location})` : ""}`),
+        ...found.networkErrors.map((error) => `${error.method} ${error.url} → ${error.status}${error.detail ? ` ${error.detail}` : ""}`),
+      ];
+      return { count: lines.length, output: lines.join("\n") };
+    };
     const evaluate = async () => {
       this.notice(live, "info", "Checking this workspace's Done contract…");
       return runGates(contract, {
         files: changed(),
+        browserErrors,
         isProtected: (path) => Boolean(this.protected.matches(path)),
         signal,
         run: (command) => this.commands.runVerifyCommand({ workspaceRoot: live.meta.workspaceRoot, command }).catch((error: unknown) => ({ ok: false, exitCode: 1, timedOut: false, durationMs: 0, output: error instanceof Error ? error.message : String(error) })),

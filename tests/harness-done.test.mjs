@@ -14,10 +14,10 @@ import {
   seededStore,
 } from './helpers/harness.mjs';
 
-const gated = async (replies, contract) => {
+const gated = async (replies, contract, limits) => {
   const root = await workspace();
   const { calls, fetchImpl } = anthropicStub(replies);
-  const { instance, events } = host(fetchImpl, new SessionStore(await seededStore()));
+  const { instance, events } = host(fetchImpl, new SessionStore(await seededStore()), limits);
   if (contract) instance.setDoneContract(root, { enabled: true, ...contract });
   const { sessionId } = await instance.startSession({ workspaceRoot: root, modelId: 'anthropic/claude-sonnet-9', approvalMode: 'allowAll' });
   const turn = async (text) => {
@@ -115,6 +115,41 @@ test('4.2: the contract is per workspace and a disabled contract is removed', as
   const { root, instance } = await gated([], { checks: ['npm test'] });
   const other = await workspace();
   await writeFile(join(other, 'x.txt'), 'x');
-  assert.deepEqual(instance.setDoneContract(root, { enabled: false, checks: ['npm test'] }), { enabled: false, checks: ['npm test'], maxChangedFiles: null, protectedUntouched: true });
-  assert.deepEqual(instance.setDoneContract(other, { enabled: true, checks: ['npm test', 'npm test', 'bad\ncommand', 7], maxChangedFiles: 0 }), { enabled: true, checks: ['npm test'], maxChangedFiles: null, protectedUntouched: true }, 'duplicates, multi-line commands and a zero limit are dropped');
+  assert.deepEqual(instance.setDoneContract(root, { enabled: false, checks: ['npm test'] }), { enabled: false, checks: ['npm test'], maxChangedFiles: null, protectedUntouched: true, noNewBrowserErrors: false });
+  assert.deepEqual(instance.setDoneContract(other, { enabled: true, checks: ['npm test', 'npm test', 'bad\ncommand', 7], maxChangedFiles: 0 }), { enabled: true, checks: ['npm test'], maxChangedFiles: null, protectedUntouched: true, noNewBrowserErrors: false }, 'duplicates, multi-line commands and a zero limit are dropped');
+});
+
+test('4.2: new browser errors fail the turn, and a retry is judged on what it logged', async () => {
+  const asked = [];
+  const limits = {
+    browserErrors: (info) => {
+      asked.push(info.since ?? null);
+      return info.since
+        ? { consoleErrors: [], networkErrors: [], mark: { logSeq: 3, networkSeq: 1 } }
+        : { consoleErrors: [{ level: 'error', text: 'TypeError: x is undefined', location: 'app.js:3' }], networkErrors: [{ method: 'GET', url: 'http://localhost/api', status: 500, detail: '' }], mark: { logSeq: 2, networkSeq: 1 } };
+    },
+  };
+  const { calls, turn, receipt } = await gated([
+    () => toolReply('w1', 'write_file', { path: 'app.js', content: 'broken\n' }),
+    () => textReply('Done.'),
+    () => textReply('Fixed and reloaded.'),
+  ], { protectedUntouched: false, noNewBrowserErrors: true }, limits);
+  const outcome = await turn('Fix the page');
+  assert.deepEqual(outcome.params.done, { ok: true, rounds: 1 });
+  const feedback = JSON.stringify(calls[2].body.messages.at(-1));
+  assert.match(feedback, /Failed: No new browser errors — 2 new console or network errors in the browser\./);
+  assert.match(feedback, /TypeError: x is undefined \(app\.js:3\)/);
+  assert.match(feedback, /GET http:\/\/localhost\/api → 500/);
+  assert.deepEqual(asked, [null, { logSeq: 2, networkSeq: 1 }], 'the retry counts from the first check');
+  assert.equal(receipt().receipt.gates[0].detail, 'No new console or network errors.');
+});
+
+test('4.2: without a watched browser page the browser gate passes and says why', async () => {
+  const { turn, receipt } = await gated([
+    () => toolReply('w1', 'write_file', { path: 'a.txt', content: 'a\n' }),
+    () => textReply('Done.'),
+  ], { protectedUntouched: false, noNewBrowserErrors: true });
+  const outcome = await turn('Write a.txt');
+  assert.equal(outcome.params.done.ok, true);
+  assert.equal(receipt().receipt.gates[0].detail, 'No browser page was watched in this turn.');
 });

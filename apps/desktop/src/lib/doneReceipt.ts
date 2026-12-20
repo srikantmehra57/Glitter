@@ -2,7 +2,7 @@ import type { TranscriptItem } from "./types";
 
 /** One gate on a Done receipt, as the harness reported it (Differentiation 4.2). */
 export type DoneGateView = {
-  gate: "check" | "maxChangedFiles" | "protectedUntouched";
+  gate: "check" | "maxChangedFiles" | "protectedUntouched" | "browserErrors";
   label: string;
   ok: boolean;
   detail: string;
@@ -18,7 +18,7 @@ export type DoneReceiptView = {
   markdown: string;
 };
 
-const GATES = new Set(["check", "maxChangedFiles", "protectedUntouched"]);
+const GATES = new Set(["check", "maxChangedFiles", "protectedUntouched", "browserErrors"]);
 const isRecord = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === "object" && !Array.isArray(value);
 const count = (value: unknown) => (typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.floor(value) : 0);
 

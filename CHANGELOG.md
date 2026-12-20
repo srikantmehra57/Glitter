@@ -18,7 +18,8 @@ superseded, including the retired Muse and ACP integrations.
 - **Done contracts.** Settings → Agent → Done contract sets, per workspace,
   what a turn that changed files must pass before it counts as done: checks
   that must exit 0 (run offline in the workspace sandbox), an optional limit on
-  files changed, and protected files left untouched. If a check fails, the
+  files changed, protected files left untouched, and no new console or network
+  errors in the thread's browser. If a check fails, the
   agent sees the result and gets two more tries. The turn then closes with a
   receipt card showing each check's proof and the changed files, and
   **Copy as Markdown** gives a proof-of-work summary for a pull request. A turn

@@ -679,6 +679,8 @@ struct HarnessDoneContractParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     max_changed_files: Option<u32>,
     protected_untouched: bool,
+    #[serde(default)]
+    no_new_browser_errors: bool,
 }
 
 const DONE_CHECKS_LIMIT: usize = 5;
@@ -2218,7 +2220,7 @@ mod tests {
             ("harnessDiagnostics", json!({ "agentId": "harness", "enabled": true, "rules": [] })),
             (
                 "harnessDoneContract",
-                json!({ "agentId": "harness", "grantId": "wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "enabled": true, "checks": ["npm test"], "maxChangedFiles": 20, "protectedUntouched": true }),
+                json!({ "agentId": "harness", "grantId": "wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "enabled": true, "checks": ["npm test"], "maxChangedFiles": 20, "protectedUntouched": true, "noNewBrowserErrors": true }),
             ),
             ("harnessDoneContract", json!({ "agentId": "harness", "grantId": "wg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "enabled": false, "checks": [], "protectedUntouched": false })),
             ("harnessDiagnostics", json!({ "agentId": "harness", "enabled": false, "rules": [{ "extensions": [".d.ts"], "command": "echo hi\nexit 0" }] })),

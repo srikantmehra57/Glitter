@@ -3381,5 +3381,7 @@ must respect. Don't log routine changes here; they belong in git history and
   - Plan mode, delegated children, cancelled turns and turns that end on a
     question are not checked.
   - The CLI reads the same per-workspace contract from the settings file.
-  - Still open: a gate for new browser console errors, which needs a host
-    hook into the browser like `postEditFeedback`.
+  - **No new browser errors** (off by default) reads the thread's page through
+    the `browserErrors` host hook: errors since the turn began, then only since
+    the previous check, so a retry is judged on what it logged. A turn with no
+    watched page passes it and says why.

@@ -512,10 +512,10 @@ test('post-edit diagnostics keep only rules with extensions and a command', asyn
 
 test('a Done contract reaches the host with the root the native side resolved, and needs one', async () => {
   await withBridge(async (bridge) => {
-    const response = await bridge.request('harnessDoneContract', { workspaceRoot: '/repo', enabled: true, checks: ['npm test'], maxChangedFiles: 10, protectedUntouched: true });
-    assert.deepEqual(response.result, { workspaceRoot: '/repo', enabled: true, checks: ['npm test'], maxChangedFiles: 10, protectedUntouched: true });
+    const response = await bridge.request('harnessDoneContract', { workspaceRoot: '/repo', enabled: true, checks: ['npm test'], maxChangedFiles: 10, protectedUntouched: true, noNewBrowserErrors: true });
+    assert.deepEqual(response.result, { workspaceRoot: '/repo', enabled: true, checks: ['npm test'], maxChangedFiles: 10, protectedUntouched: true, noNewBrowserErrors: true });
     const loose = await bridge.request('harnessDoneContract', { workspaceRoot: '/repo', enabled: 'yes', checks: 'npm test' });
-    assert.deepEqual(loose.result, { workspaceRoot: '/repo', enabled: false, checks: [], maxChangedFiles: null, protectedUntouched: true });
+    assert.deepEqual(loose.result, { workspaceRoot: '/repo', enabled: false, checks: [], maxChangedFiles: null, protectedUntouched: true, noNewBrowserErrors: false });
     const rootless = await bridge.request('harnessDoneContract', { enabled: true, checks: [] });
     assert.match(rootless.error ?? '', /needs its workspace/);
   });

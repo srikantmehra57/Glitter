@@ -1,7 +1,7 @@
 import type { Subject } from "./harness/permission/grants.js";
 import type { Extension, HookTable } from "./harness/registry.js";
 import type { ToolDefinition, ToolProduced } from "./harness/tools.js";
-import { BROWSER_ACTIONS, browserViewKey, type BrowserAction, type BrowserControlInput, type BrowserControlResult } from "./browser-types.js";
+import { BROWSER_ACTIONS, browserViewKey, type BrowserAction, type BrowserConsoleError, type BrowserControlInput, type BrowserControlResult, type BrowserErrorMark, type BrowserNetworkError } from "./browser-types.js";
 import { isUiFilePath } from "./browser-visual-format.js";
 
 export { browserViewKey };
@@ -151,6 +151,7 @@ export interface LazyBrowserManager {
   recordUiEdit?(root: string, sessionId: string | undefined, turnId: string, path: string): void;
   onTurnComplete?(root: string, sessionId: string | undefined, turnId: string): void;
   postEditFeedback?(root: string, sessionId: string | undefined, turnId: string, path: string): string;
+  turnErrors?(root: string, sessionId: string | undefined, turnId: string, since?: BrowserErrorMark): { consoleErrors: BrowserConsoleError[]; networkErrors: BrowserNetworkError[]; mark: BrowserErrorMark } | undefined;
 }
 
 /** Observe build turns on an already-loaded browser manager without ever launching Chromium on demand. */

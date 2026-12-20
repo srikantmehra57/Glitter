@@ -8,6 +8,7 @@ import type { Extension } from "./harness/registry.js";
 import type { ToolDefinition, ToolProduced } from "./harness/tools.js";
 import type {
   BrowserConsoleError,
+  BrowserErrorMark,
   BrowserControlInput,
   BrowserControlResult,
   BrowserElementInspection,
@@ -101,6 +102,9 @@ type TurnVisualState = {
   editedFiles: Set<string>;
   reportedLogSeq: number;
   reportedNetworkSeq: number;
+  /** Where this turn's errors start, for the Done contract's browser gate. */
+  startLogSeq: number;
+  startNetworkSeq: number;
 };
 type View = { root: string; sessionId?: string; key: string };
 type Session = {
@@ -825,6 +829,8 @@ export class BrowserManager {
       editedFiles: new Set(),
       reportedLogSeq: session.logSeq,
       reportedNetworkSeq: session.networkErrorSeq,
+      startLogSeq: session.logSeq,
+      startNetworkSeq: session.networkErrorSeq,
     };
     session.turnVisual = tracker;
     void this.enqueue(session.view, async () => {
@@ -870,6 +876,19 @@ export class BrowserManager {
         if (session.turnVisual === tracker) session.turnVisual = undefined;
       }
     }).catch(() => {});
+  }
+
+  /**
+   * Console and network errors this thread's page logged since its turn began,
+   * or since `since`, for the Done contract's browser gate (Differentiation
+   * 4.2). Undefined when the page was not being watched for this turn.
+   */
+  turnErrors(root: string, sessionId: string | undefined, turnId: string, since?: BrowserErrorMark): { consoleErrors: BrowserConsoleError[]; networkErrors: BrowserNetworkError[]; mark: BrowserErrorMark } | undefined {
+    const session = this.sessions.get(browserViewKey(root, sessionId));
+    const tracker = session?.turnVisual;
+    if (!session || session.closing || !tracker || tracker.turnId !== turnId) return undefined;
+    const { consoleErrors, networkErrors } = this.collectErrorsSince(session, since?.logSeq ?? tracker.startLogSeq, since?.networkSeq ?? tracker.startNetworkSeq);
+    return { consoleErrors, networkErrors, mark: { logSeq: session.logSeq, networkSeq: session.networkErrorSeq } };
   }
 
   postEditFeedback(root: string, sessionId: string | undefined, turnId: string, path: string): string {

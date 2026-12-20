@@ -56,6 +56,7 @@ const harness = new HarnessHost((event, payload) => emit(event, payload), undefi
     threadChannel: true,
     ...(process.env.GLITTER_SNAPSHOT_BARRIER === "1" ? { snapshotBarrier: waitForSnapshot } : {}),
     postEditFeedback: ({ sessionId, turnId, workspaceRoot, path }) => browser?.postEditFeedback(workspaceRoot, harness.visibleSessionId(sessionId), turnId, path) ?? "",
+    browserErrors: ({ sessionId, turnId, workspaceRoot, since }) => browser?.turnErrors(workspaceRoot, harness.visibleSessionId(sessionId), turnId, since),
   },
   (sessionId) => harnessAuthorizations.get(sessionId));
 const chatGptNativeWaiters = new Map<string, (params: Record<string, unknown>) => void>();
@@ -630,6 +631,7 @@ async function dispatchHarness(method: string, params: Record<string, unknown>) 
         checks: Array.isArray(params.checks) ? params.checks : [],
         maxChangedFiles: typeof params.maxChangedFiles === "number" ? params.maxChangedFiles : null,
         protectedUntouched: params.protectedUntouched !== false,
+        noNewBrowserErrors: params.noNewBrowserErrors === true,
       });
     }
     case "harnessWorkingStyle":
