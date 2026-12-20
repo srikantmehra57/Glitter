@@ -6,7 +6,9 @@ import { planReviewQuestion, type Asked } from "./questions.js";
 import { canonicalize } from "./tools.js";
 import { type ChatMessage, type ImagePart, type SystemPrompt, type ToolCall, type ToolSchema } from "./wire.js";
 import { ASK_LEAD_TOOL, LEAD_CONSULT_INSTRUCTIONS, leadConsultPrompt, stuckConsultPrompt } from "./orchestrator/consult.js";
-import { parseContextPack, parsePlan, parseReviewNotes, type BuildReport, type ContextPack, type OrchestratorPlan, type ReviewNotes } from "./orchestrator/handoffs.js";
+import { parseAuditNotes, parseContextPack, parsePlan, parseReviewNotes, type BuildReport, type ContextPack, type OrchestratorPlan, type ReviewNotes } from "./orchestrator/handoffs.js";
+import { AUDIT_INSTRUCTIONS, auditAsReview, auditCounts, auditPrompt, auditReferences, auditRetryPrompt, auditSummary, type AuditEvidence } from "./orchestrator/audit.js";
+import { modelFamily } from "./orchestrator/families.js";
 import { planMarkdown } from "./orchestrator/plan-mode.js";
 import { builderInstructions, LEAD_PLAN_INSTRUCTIONS, LEAD_PLAN_READ_INSTRUCTIONS, LEAD_REVIEW_INSTRUCTIONS, leadExecutionNote, leadPlanPrompt, leadPlanReadPrompt, leadPlanRetryPrompt, leadReviewPrompt, repairInstructions } from "./orchestrator/prompts.js";
 import { SCOUT_INSTRUCTIONS, scoutPackSummary, scoutPrompt, scoutRetryPrompt } from "./orchestrator/scout.js";
@@ -25,6 +27,7 @@ import type {
 } from "./orchestrator/types.js";
 
 import {
+  browserErrorLines,
   type StageRoute,
   type BuildObservations,
   type Live,
@@ -105,6 +108,8 @@ class LeadGuidedTurn {
   private readonly stuckState = createStuckState();
   private builderTouched = false;
   private builderOpen = false;
+  /** Blind audits run so far this turn: the first review, then the one after a repair. */
+  private auditRound = 0;
   private readonly observations: BuildObservations = { files: new Map(), checks: [], patches: [], commands: [] };
   // Set by `run` before the stages that read them.
   private objective = "";
@@ -619,8 +624,12 @@ class LeadGuidedTurn {
     return undefined;
   }
 
-  /** One Lead review of the build. Undefined when the review is unusable or unavailable. */
+  /**
+   * One review of the build: the Blind reviewer's audit when the policy chose
+   * one, otherwise the Lead's own. Undefined when it is unusable or unavailable.
+   */
   private async review(answer: string, report: BuildReport): Promise<ReviewNotes | undefined> {
+    if (this.decision.audit) return this.audit(report);
     const { live, record, signal, input, decision } = this;
     const reviewSystem = this.host.stageSystem(input.system, LEAD_REVIEW_INSTRUCTIONS);
     try {
@@ -655,7 +664,85 @@ class LeadGuidedTurn {
     }
   }
 
-  /** The build report, the Lead's review and, when it requires changes, one repair and a second review. */
+  /** The evidence the Blind reviewer judges, all of it recorded by the harness. */
+  private auditEvidence(report: BuildReport): AuditEvidence {
+    const { live } = this;
+    const found = this.host.limits.browserErrors?.({ sessionId: live.meta.sessionId, turnId: this.input.turnId, workspaceRoot: live.meta.workspaceRoot });
+    return {
+      request: this.objective,
+      plan: { goal: this.plan.goal, acceptanceCriteria: this.plan.acceptanceCriteria, constraints: this.plan.constraints },
+      files: [...this.observations.files].map(([path, delta]) => ({ path, ...delta })),
+      diff: report.diff,
+      commands: this.observations.commands,
+      ...(found ? { browserErrors: browserErrorLines(found) } : {}),
+    };
+  }
+
+  /**
+   * The Blind reviewer's audit: a fresh call outside every session, on the
+   * recorded evidence only (`auditEvidence`), with the request's images. A
+   * reply that fails validation gets one retry naming the errors. An audit that
+   * stays unreadable or cannot run leaves the build standing with a warning,
+   * never a review by the Lead of its own plan.
+   */
+  private async audit(report: BuildReport): Promise<ReviewNotes | undefined> {
+    const { live, record, signal, input, decision } = this;
+    const auditor = this.settings.roles.auditor;
+    if (!auditor) return undefined;
+    const round: 1 | 2 = this.auditRound === 0 ? 1 : 2;
+    this.auditRound += 1;
+    const families = { family: modelFamily(auditor.modelId) ?? "unknown", builderFamily: modelFamily(this.builder.modelId) ?? "unknown" };
+    const entry = (outcome: "pass" | "changes-required" | "invalid" | "unavailable", counts = { met: 0, unmet: 0, unverified: 0 }, reference?: string) => {
+      record.audits ??= [];
+      record.audits.push({ providerId: auditor.providerId, modelId: auditor.modelId, round, ...families, outcome, ...counts, ...(reference ? { reference } : {}) });
+    };
+    const evidence = this.auditEvidence(report);
+    const options = { criteria: this.plan.acceptanceCriteria.length, references: auditReferences(evidence) };
+    const call = (messages: ChatMessage[]) => this.host.auxiliaryCall({
+      live,
+      signal,
+      routeId: input.routeId,
+      record,
+      role: "auditor",
+      stage: "audit",
+      model: auditor,
+      effort: decision.efforts.lead ?? "high",
+      // The stable base keeps the workspace's instruction files; no volatile thread state.
+      system: { stable: input.system.stable, volatile: AUDIT_INSTRUCTIONS },
+      messages,
+    });
+    const first: ChatMessage = { role: "user", content: [{ type: "text", text: auditPrompt(evidence) }, ...this.host.currentImages(live)] };
+    try {
+      let reply = await call([first]);
+      let notes = parseAuditNotes(reply.text, options);
+      if (!notes.ok) {
+        reply = await call([first, reply.message, { role: "user", content: [{ type: "text", text: auditRetryPrompt(notes.errors) }] }]);
+        notes = parseAuditNotes(reply.text, options);
+      }
+      if (!notes.ok) {
+        this.host.reason(record, "audit:invalid");
+        record.fallbacks.push("audit:invalid");
+        entry("invalid");
+        this.host.notice(live, "warning", "The Blind reviewer's audit could not be read, so the build stands without review notes.");
+        return undefined;
+      }
+      record.reviewCount += 1;
+      this.host.reason(record, `audit:${notes.value.outcome}`);
+      const reference = this.host.emitHandoff(live, "orchestratorReview", auditSummary(notes.value, this.plan.acceptanceCriteria, auditor.modelId));
+      record.references.reviewNotes = reference;
+      entry(notes.value.outcome, auditCounts(notes.value), reference);
+      return auditAsReview(notes.value);
+    } catch (error) {
+      if (signal.aborted) throw error;
+      this.host.reason(record, "audit:unavailable");
+      record.fallbacks.push("audit:unavailable");
+      entry("unavailable");
+      this.host.notice(live, "warning", `The Blind reviewer could not audit the build: ${error instanceof Error ? error.message : String(error)}`);
+      return undefined;
+    }
+  }
+
+  /** The build report, the review and, when it requires changes, one repair and a second review. */
   private async reviewAndRepair(): Promise<Exit | undefined> {
     const { live, record, builder, decision } = this;
     let report = this.host.buildReport(this.observations, this.text);
@@ -664,7 +751,7 @@ class LeadGuidedTurn {
     const notes = await this.review(this.text, report);
     if (notes?.outcome !== "changes-required") return undefined;
     if (!(decision.repairBudget > 0 && this.remaining > 0)) {
-      this.host.notice(live, "warning", `The Lead reviewed the build and requires fixes: ${notes.fixes.join("; ").slice(0, 500)}`);
+      this.host.notice(live, "warning", `${this.reviewer()} reviewed the build and requires fixes: ${notes.fixes.join("; ").slice(0, 500)}`);
       return undefined;
     }
     try {
@@ -679,13 +766,17 @@ class LeadGuidedTurn {
         record.references.buildReport = this.host.emitHandoff(live, "orchestratorBuildReport", this.host.reportSummary(report, "Build report after repair"));
         const again = await this.review(this.text, report);
         if (again?.outcome === "changes-required") {
-          this.host.notice(live, "warning", `The Lead still requires fixes: ${again.fixes.join("; ").slice(0, 500)}`);
+          this.host.notice(live, "warning", `${this.reviewer()} still requires fixes: ${again.fixes.join("; ").slice(0, 500)}`);
         }
       }
     } catch (error) {
       return this.builderFailed(error);
     }
     return undefined;
+  }
+
+  private reviewer(): string {
+    return this.decision.audit ? "The Blind reviewer" : "The Lead";
   }
 
   private async finish(): Promise<TurnOutcome> {

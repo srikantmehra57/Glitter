@@ -4,7 +4,8 @@ import { missingProvider } from "./model-catalog.js";
 import { effortTiers, resolveProvider, splitModelId } from "./providers.js";
 import { isChecklistNote } from "./checklist.js";
 import { isTruncatedStop } from "./wire.js";
-import { PROBE_VERSION, findProbe, probeNeeded, recordProbe, roleCapabilitiesFromProbes, type ProbeRole } from "./orchestrator/probes.js";
+import { PROBE_VERSION, auditorCapabilitiesFromProbes, findProbe, probeNeeded, recordProbe, roleCapabilitiesFromProbes, type ProbeRole } from "./orchestrator/probes.js";
+import { crossFamily } from "./orchestrator/families.js";
 import { parseRouterAssessment } from "./orchestrator/assessment.js";
 import { catalogCapabilities } from "./orchestrator/capabilities.js";
 import { resolveEffortTarget } from "./orchestrator/effort.js";
@@ -80,6 +81,7 @@ export class TurnRouter {
         catalog: await this.roleCatalogCapabilities(settings),
       }),
       tuning: this.host.tuning,
+      ...(settings.roles.auditor ? { auditor: await this.auditorStanding(settings, settings.roles.auditor) } : {}),
       ...(requiredCapabilities.length ? { requiredCapabilities } : {}),
       ...(routed.decided ? { preRoute: routed } : assessment ? { assessment } : { routerFailure: failure ?? "unavailable" }),
     });
@@ -125,6 +127,7 @@ export class TurnRouter {
     const small = settings.roles.small;
     // Small-task shares the Builder's check only when it is the same model.
     if (small.providerId !== settings.roles.builder.providerId || small.modelId !== settings.roles.builder.modelId) targets.push({ role: "small", ...small });
+    if (settings.roles.auditor) targets.push({ role: "auditor", ...settings.roles.auditor });
     const missing = targets.filter((target) => probeNeeded(this.host.checks.probes, target));
     if (!missing.length) return false;
     await Promise.all(missing.map(async (target) => {
@@ -147,12 +150,25 @@ export class TurnRouter {
 
   /** Catalog capabilities are added only to roles that already passed their check. */
   async roleCatalogCapabilities(settings: OrchestratorSettings): Promise<Partial<Record<OrchestratorRole, OrchestratorCapability[]>>> {
-    const forModel = async (modelId: string) => {
-      const { providerId, model } = splitModelId(modelId);
-      const listed = await this.host.models.listedFor(modelId);
-      return catalogCapabilities({ modelId, contextLimit: this.host.models.windowFor(providerId, model, listed?.contextLimit) });
+    return {
+      lead: await this.catalogFor(settings.roles.lead.modelId),
+      builder: await this.catalogFor(settings.roles.builder.modelId),
+      small: await this.catalogFor(settings.roles.small.modelId),
     };
-    return { lead: await forModel(settings.roles.lead.modelId), builder: await forModel(settings.roles.builder.modelId), small: await forModel(settings.roles.small.modelId) };
+  }
+
+  private async catalogFor(modelId: string): Promise<OrchestratorCapability[]> {
+    const { providerId, model } = splitModelId(modelId);
+    const listed = await this.host.models.listedFor(modelId);
+    return catalogCapabilities({ modelId, contextLimit: this.host.models.windowFor(providerId, model, listed?.contextLimit) });
+  }
+
+  /** The Blind reviewer's standing for the policy: its check, its capabilities, and whether its family differs from the Builder's. */
+  private async auditorStanding(settings: OrchestratorSettings, auditor: OrchestratorModel) {
+    return {
+      ...auditorCapabilitiesFromProbes({ auditor, store: this.host.checks.probes, catalog: await this.catalogFor(auditor.modelId) }),
+      crossFamily: crossFamily(auditor.modelId, settings.roles.builder.modelId),
+    };
   }
 
   /** The single-stage shapes: one model runs the turn. Lead-guided is staged. */

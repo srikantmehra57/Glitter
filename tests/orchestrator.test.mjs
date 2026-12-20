@@ -22,6 +22,7 @@ export { approvedPlanFromHistory, pendingPlanFromHistory, planMarkdown, MAX_PLAN
 export { probeRequest, validateProbeResponse, runProbe, createProbeStore, findProbe, probeNeeded, probePassed, recordProbe, roleCapabilitiesFromProbes, auditorCapabilitiesFromProbes, PROBE_VERSION, PROBE_FILE, PROBE_CONTENT, PROBE_DONE, ROUTER_PROBE_ASSESSMENT, AUDITOR_PROBE_NOTES } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/orchestrator/probes.ts'))};
 export { normalizeOrchestratorSettings, auditorFamilyErrors } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/orchestrator/settings.ts'))};
 export { modelFamily, crossFamily } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/orchestrator/families.ts'))};
+export { auditPrompt, auditReferences, auditSummary, auditAsReview } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/orchestrator/audit.ts'))};
 export { resolveEffortTarget } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/orchestrator/effort.ts'))};
 export { routerEnvelope, ROUTER_SYSTEM, MAX_ROUTER_ENVELOPE_CHARS } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/orchestrator/router.ts'))};
 export { sanitizeHistory } from ${JSON.stringify(resolve('packages/glitter-harness/src/harness/orchestrator/history.ts'))};
@@ -40,7 +41,8 @@ const {
   approvedPlanFromHistory, pendingPlanFromHistory, planMarkdown, MAX_PLAN_MARKDOWN_CHARS,
   probeRequest, validateProbeResponse, runProbe, createProbeStore, findProbe, probeNeeded, probePassed, recordProbe, roleCapabilitiesFromProbes, auditorCapabilitiesFromProbes,
   PROBE_VERSION, PROBE_FILE, PROBE_CONTENT, PROBE_DONE, ROUTER_PROBE_ASSESSMENT, AUDITOR_PROBE_NOTES,
-  normalizeOrchestratorSettings, auditorFamilyErrors, modelFamily, crossFamily, resolveEffortTarget, routerEnvelope, ROUTER_SYSTEM, MAX_ROUTER_ENVELOPE_CHARS,
+  normalizeOrchestratorSettings, auditorFamilyErrors, modelFamily, crossFamily,
+  auditPrompt, auditReferences, auditSummary, auditAsReview, resolveEffortTarget, routerEnvelope, ROUTER_SYSTEM, MAX_ROUTER_ENVELOPE_CHARS,
   sanitizeHistory, catalogCapabilities, LONG_CONTEXT_MIN,
 } = await import(pathToFileURL(outfile).href);
 
@@ -1109,4 +1111,33 @@ test('the Blind reviewer takes Lead-guided reviews and blocks the turn when it c
   assert.equal('audits' in createRouteRecord({ routeId: 'route-plain', goal: 'output', decision: route({ goal: 'output', assessment: complex }), roles }), false);
   const blocked = createRouteRecord({ routeId: 'route-blocked', goal: 'output', decision: unprobed, roles });
   assert.ok(blocked.fallbacks.includes('capability:auditor:audit'));
+});
+
+test('the audit prompt shows only recorded evidence and marks commands that may write', () => {
+  const evidence = {
+    request: 'Fix the parser.',
+    plan: { goal: 'Parse empty input.', acceptanceCriteria: ['Empty input returns []', 'npm test passes'], constraints: ['Keep the API.'] },
+    files: [{ path: 'src/parse.ts', added: 3, removed: 1 }],
+    diff: '--- a/src/parse.ts\n+++ b/src/parse.ts\n+  if (!input) return [];',
+    commands: [{ command: 'npm test -- --grep parse', exitCode: 0, output: 'ok 3 tests' }, { command: 'cat src/parse.ts', exitCode: 0, output: '' }],
+    browserErrors: ['console error: boom (app.js:1)'],
+  };
+  const prompt = auditPrompt(evidence);
+  assert.match(prompt, /0\. Empty input returns \[\]\n1\. npm test passes/);
+  assert.match(prompt, /- Keep the API\./);
+  assert.match(prompt, /src\/parse\.ts \(\+3\/-1\)/);
+  assert.match(prompt, /\$ npm test -- --grep parse\nexit 0 · may have written files\nok 3 tests/);
+  assert.match(prompt, /\$ cat src\/parse\.ts\nexit 0\n\(no output\)/, 'a read-only command is not marked');
+  assert.match(prompt, /1 new console or network error since the turn began[\s\S]*- console error: boom/);
+  assert.match(auditPrompt({ ...evidence, browserErrors: [] }), /no new console or network errors/);
+  assert.match(auditPrompt({ ...evidence, browserErrors: undefined, files: [], commands: [] }), /edit tools: none\.[\s\S]*Commands run: none\.[\s\S]*no page was watched/);
+  assert.deepEqual(auditReferences(evidence), ['src/parse.ts', 'parse.ts', 'npm test -- --grep parse', 'npm test', 'cat src/parse.ts', 'browser']);
+  const notes = { kind: 'audit-notes', version: 1, outcome: 'changes-required', criteria: [{ index: 1, verdict: 'unmet', evidence: 'npm test exited 1.' }, { index: 0, verdict: 'unverified', evidence: 'No check covers it.' }], fixes: ['Fix the test.'] };
+  assert.equal(auditSummary(notes, evidence.plan.acceptanceCriteria, 'openai/gpt-5'), [
+    'Blind review · openai/gpt-5: changes-required',
+    '? 1. Empty input returns [] — unverified: No check covers it.',
+    '✗ 2. npm test passes — unmet: npm test exited 1.',
+    'Fixes: Fix the test.',
+  ].join('\n'));
+  assert.deepEqual(auditAsReview(notes), { kind: 'review-notes', version: 1, outcome: 'changes-required', fixes: ['Fix the test.'] });
 });

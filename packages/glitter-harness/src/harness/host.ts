@@ -78,6 +78,7 @@ import {
   MODES,
   APPROVAL_MODES,
   MAX_STEPS,
+  browserErrorLines,
   MAX_EXTENDED_STEPS,
   MAX_QUEUED_TURNS,
   MAX_STEERING,
@@ -1495,10 +1496,7 @@ export class HarnessHost {
       const found = this.limits.browserErrors?.({ sessionId: live.meta.sessionId, turnId, workspaceRoot: live.meta.workspaceRoot, ...(browserMark ? { since: browserMark } : {}) });
       if (!found) return undefined;
       browserMark = found.mark;
-      const lines = [
-        ...found.consoleErrors.map((error) => `console ${error.level}: ${error.text}${error.location ? ` (${error.location})` : ""}`),
-        ...found.networkErrors.map((error) => `${error.method} ${error.url} → ${error.status}${error.detail ? ` ${error.detail}` : ""}`),
-      ];
+      const lines = browserErrorLines(found);
       return { count: lines.length, output: lines.join("\n") };
     };
     const evaluate = async () => {
@@ -2586,6 +2584,7 @@ export class HarnessHost {
       itemId: (...args) => this.itemId(...args),
       itemPresentation: (...args) => this.itemPresentation(...args),
       leadTurn: (...args) => this.leads.leadTurn(...args),
+      auxiliaryCall: (...args) => this.leads.auxiliaryCall(...args),
       get limits() { return host.limits; },
       markStarted: (...args) => this.markStarted(...args),
       mintTurnId: (...args) => this.mintTurnId(...args),

@@ -37,7 +37,7 @@ export class LeadSessions {
     signal: AbortSignal;
     routeId: string;
     record: RouteRecord;
-    role: OrchestratorRole;
+    role: OrchestratorRole | "auditor";
     stage: OrchestratorStage;
     model: OrchestratorModel;
     effort: EffortTarget;

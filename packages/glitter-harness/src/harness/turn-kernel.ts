@@ -10,6 +10,7 @@ import type { LeadSessions } from "./lead-sessions.js";
 
 export type TurnKernel = {
   accumulateUsage: HarnessHost["accumulateUsage"];
+  auxiliaryCall: LeadSessions["auxiliaryCall"];
   appendBuilderMessage: LeadSessions["appendBuilderMessage"];
   appendLeadMessage: LeadSessions["appendLeadMessage"];
   appendThreadAnswer: LeadSessions["appendThreadAnswer"];

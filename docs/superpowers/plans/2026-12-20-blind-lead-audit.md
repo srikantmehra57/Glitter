@@ -3,6 +3,10 @@
 Created 2026-12-20. **Reviewed the same day:** every open question settled as
 proposed (see the end).
 
+**Status (2026-12-20): steps 1 and 2 done.** One addition while building: an
+audit that fails validation (most often evidence that cites no file or
+command) gets one retry naming the errors before it counts as unreadable.
+
 ## The problem, in this codebase
 
 The Lead's review of a Builder's work is not independent today:

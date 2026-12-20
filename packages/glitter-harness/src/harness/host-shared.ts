@@ -181,7 +181,16 @@ export type SkillInvocation = { selector: string; arguments?: string };
 export type OpenTask = { shape: OrchestratorShape; assessment?: RouterAssessment };
 
 /** The role a routed turn executes as, for one model call's accounting. */
-export type CallRoute = { routeId: string; role: OrchestratorRole; stage: OrchestratorStage; effort?: string };
+/** The role a model call served; the Blind reviewer is tagged `auditor`. */
+export type CallRoute = { routeId: string; role: OrchestratorRole | "auditor"; stage: OrchestratorStage; effort?: string };
+
+/** One line per browser console or network error, as the Done contract and the blind audit show them. */
+export function browserErrorLines(found: { consoleErrors: readonly BrowserConsoleError[]; networkErrors: readonly BrowserNetworkError[] }): string[] {
+  return [
+    ...found.consoleErrors.map((error) => `console ${error.level}: ${error.text}${error.location ? ` (${error.location})` : ""}`),
+    ...found.networkErrors.map((error) => `${error.method} ${error.url} → ${error.status}${error.detail ? ` ${error.detail}` : ""}`),
+  ];
+}
 
 /** A plan or review call: its own message list, no transcript items and no thread context reading. */
 export type CallOptions = { messages?: readonly ChatMessage[]; emitText?: boolean; emitContext?: boolean; partials?: PartialStreams };
