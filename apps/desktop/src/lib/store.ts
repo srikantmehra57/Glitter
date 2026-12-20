@@ -10,6 +10,7 @@ import { effectiveProtectedPaths, normalizeHarnessRules, normalizeWorkspaceHarne
 import { normalizeHarnessLimits } from "./harnessLimits";
 import { normalizeHarnessHooks } from "./harnessHooks";
 import { normalizeHarnessDiagnostics } from "./harnessDiagnostics";
+import { normalizeWorkspaceDoneContracts } from "./doneContract";
 import { normalizeHarnessFallbacks } from "./harnessFallbacks";
 import { normalizeOutputStyleId, normalizeOutputStyles } from "./outputStyles";
 import { type LineComment } from "./lineComments";
@@ -153,6 +154,8 @@ let harnessHooksQueue: Promise<void> = Promise.resolve();
 /** The post-edit diagnostics the running bridge was last told. A new process starts with none. */
 let harnessDiagnosticsApplied: string | null = null;
 let harnessDiagnosticsQueue: Promise<void> = Promise.resolve();
+let doneContractsApplied: string | null = null;
+let doneContractsQueue: Promise<void> = Promise.resolve();
 /** The fallback chain the running bridge was last told. A new process starts with none. */
 let harnessFallbacksApplied: string | null = null;
 let harnessFallbacksQueue: Promise<void> = Promise.resolve();
@@ -627,6 +630,8 @@ export type AppStore = Settings & {
   harnessHooksError: string | null;
   /** Post-edit diagnostics the bridge could not apply at the last call. */
   harnessDiagnosticsError: string | null;
+  /** Why the Done contracts could not be applied, or null. */
+  doneContractsError: string | null;
   /** Fallback models the bridge could not apply at the last call. */
   harnessFallbacksError: string | null;
   harnessWorkingStyleError: string | null;
@@ -638,6 +643,8 @@ export type AppStore = Settings & {
   applyHarnessHooks: (force?: boolean) => Promise<void>;
   /** Tell the harness host the saved post-edit diagnostics. Never rejects: a send proceeds with the previous diagnostics. */
   applyHarnessDiagnostics: (force?: boolean) => Promise<void>;
+  /** Send each workspace's Done contract to the harness (Differentiation 4.2). */
+  applyDoneContracts: (force?: boolean) => Promise<void>;
   /** Tell the harness host the saved fallback chain. Never rejects: a send proceeds with the previous chain. */
   applyHarnessFallbacks: (force?: boolean) => Promise<void>;
   /** Send Lean Loop's on/off to the Harness; every model gets it from its next turn. */
@@ -1711,6 +1718,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   harnessLimitsError: null,
   harnessHooksError: null,
   harnessDiagnosticsError: null,
+  doneContractsError: null,
   harnessFallbacksError: null,
   harnessWorkingStyleError: null,
   ...createLayoutSlice(set, get),
@@ -1895,6 +1903,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const limitsUpdate = "harnessLimits" in patch ? get().applyHarnessLimits(true) : null;
     const hooksUpdate = "harnessHooks" in patch ? get().applyHarnessHooks(true) : null;
     const diagnosticsUpdate = "harnessDiagnostics" in patch ? get().applyHarnessDiagnostics(true) : null;
+    const doneContractsUpdate = "workspaceDoneContracts" in patch ? get().applyDoneContracts(true) : null;
     const fallbacksUpdate = "harnessFallbacks" in patch ? get().applyHarnessFallbacks(true) : null;
     const workingStyleUpdate = "leanLoop" in patch || "outputStyles" in patch || "outputStyleId" in patch ? get().applyHarnessWorkingStyle(true) : null;
     const settings = settingsFields(get());
@@ -1910,7 +1919,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     if ("shortcutOverrides" in patch) void setMenuShortcuts(menuAccelerators(settings.shortcutOverrides ?? {})).catch((error) => log.warn("shortcuts.menu_failed", { error: message(error) }));
     if (rulesUpdate) await rulesUpdate;
     if (limitsUpdate) await limitsUpdate;
-    await Promise.all([hooksUpdate, diagnosticsUpdate, fallbacksUpdate, workingStyleUpdate]);
+    await Promise.all([hooksUpdate, diagnosticsUpdate, doneContractsUpdate, fallbacksUpdate, workingStyleUpdate]);
     // Only the workspace draft shows the chips. A toggle from an open thread
     // must not start a suggestion turn in the background.
     if (patch.suggestionsEnabled === true && get().selectedSessionId == null && !get().restoringSession) void get().refreshSuggestions(true);
@@ -2043,6 +2052,39 @@ export const useAppStore = create<AppStore>((set, get) => ({
     };
     const operation = harnessDiagnosticsQueue.then(apply);
     harnessDiagnosticsQueue = operation;
+    await operation;
+  },
+
+  applyDoneContracts: async (force = false) => {
+    if (get().preview) return;
+    if (force) doneContractsApplied = null;
+    // Only workspaces with a grant can be named to the native side; a contract
+    // reaches the harness once its workspace has been opened in this run.
+    const snapshot = () => {
+      const contracts = normalizeWorkspaceDoneContracts(get().workspaceDoneContracts);
+      return get().workspaces.filter((workspace) => workspace.grantId && contracts[workspace.path]).map((workspace) => ({ grantId: workspace.grantId!, contract: contracts[workspace.path] }));
+    };
+    const apply = async () => {
+      try {
+        for (;;) {
+          const generation = harnessRulesGeneration;
+          const scoped = snapshot();
+          const signature = JSON.stringify(scoped);
+          if (doneContractsApplied === signature) return;
+          await Promise.all(scoped.map(({ grantId, contract }) => bridge("harnessDoneContract", { agentId: "harness", grantId, ...contract })));
+          if (generation !== harnessRulesGeneration) throw new Error("The agent connection restarted while applying Done contracts.");
+          doneContractsApplied = signature;
+          if (JSON.stringify(snapshot()) !== signature) continue;
+          set({ doneContractsError: null });
+          return;
+        }
+      } catch (error) {
+        doneContractsApplied = null;
+        set({ doneContractsError: sentenceAfter(describeError("Could not apply the Done contracts", error), "Open threads may still use the previous contracts.") });
+      }
+    };
+    const operation = doneContractsQueue.then(apply);
+    doneContractsQueue = operation;
     await operation;
   },
 
@@ -2632,6 +2674,7 @@ export async function deliverApprovalFeedback(sessionId: string): Promise<void> 
     await useAppStore.getState().applyHarnessLimits();
     await useAppStore.getState().applyHarnessHooks();
     await useAppStore.getState().applyHarnessDiagnostics();
+    await useAppStore.getState().applyDoneContracts();
     await useAppStore.getState().applyHarnessFallbacks();
     let steered = false;
     if (thread.status === "running" && !state.preview) {
@@ -2865,6 +2908,7 @@ export function bindBridgeEvents() {
       harnessLimitsApplied = null;
       harnessHooksApplied = null;
       harnessDiagnosticsApplied = null;
+      doneContractsApplied = null;
       harnessFallbacksApplied = null;
       harnessWorkingStyleApplied = null;
       // The Harness runs inside the agent process, so its exit ends every

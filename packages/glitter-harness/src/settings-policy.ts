@@ -244,6 +244,18 @@ export function normalizeDoneContract(value: unknown): DoneContract {
   };
 }
 
+/** Most workspaces that keep a Done contract in one settings document. */
+export const DONE_CONTRACT_WORKSPACE_LIMIT = 200;
+
+/** Done contracts by canonical workspace root; a relative or control-character path is never a key. */
+export function normalizeWorkspaceDoneContracts(value: unknown): Record<string, DoneContract> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  return Object.fromEntries(Object.entries(value)
+    .filter(([path]) => path.startsWith("/") && !/[\u0000-\u001f\u007f-\u009f]/.test(path))
+    .slice(0, DONE_CONTRACT_WORKSPACE_LIMIT)
+    .map(([path, contract]) => [path, normalizeDoneContract(contract)]));
+}
+
 export function normalizeHarnessDiagnostics(value: unknown): DiagnosticsSettings {
   if (!value || typeof value !== "object" || Array.isArray(value)) return { enabled: false, rules: [] };
   const source = value as Record<string, unknown>;
@@ -373,6 +385,8 @@ export type SettingsPolicy = {
   limits: HarnessLimits;
   hooks: UserHook[];
   diagnostics: DiagnosticsSettings;
+  /** Done contracts by canonical workspace root (Differentiation 4.2). */
+  doneContracts: Record<string, DoneContract>;
   fallbacks: string[];
   /** Lean Loop, the working style every model gets. On unless the settings turn it off. */
   leanLoop: boolean;
@@ -408,6 +422,7 @@ export function normalizeSettingsPolicy(raw: unknown): SettingsPolicy {
     limits,
     hooks,
     diagnostics,
+    doneContracts: normalizeWorkspaceDoneContracts(source.workspaceDoneContracts),
     fallbacks,
     leanLoop: source.leanLoop !== false,
     outputStyles,

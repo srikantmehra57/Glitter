@@ -63,6 +63,7 @@ document should be corrected.
 | Enhance | Rewriting the open draft as a detailed prompt (Enhance prompt, `/enhance`, ⌘E). Not “improve”, “magic” or “AI rewrite” |
 | Hand off / Handoff | Starting a new thread from a brief of this one: the brief is the new thread's first message and all it knows. Not “sub session”, “spawn” or “child thread” |
 | Suggested thread | A separate task the agent offers as a new thread, shown as a card under its answer. It never starts on its own |
+| Done contract / Done receipt | A workspace's checks a Build turn that changed files must pass before it counts as done, and the card that closes such a turn with each check's proof. A turn that fails them is **Not done**, not failed: the turn itself ended normally. Not “gate” in the UI, “CI” or “quality check” |
 
 An approval requested by a delegated run names that run in the approval card.
 Its decisions apply to that call only, so the card does not offer an
@@ -279,7 +280,9 @@ engine Glitter ships in, has no `corner-shape`, so `apps/desktop/squircle.mjs`
 (a PostCSS pass in the Vite build) draws the same curve: after each rule that
 sets a radius it adds a twin that shrinks the circular radius to 0.53 of it, a
 circle that sits just inside the squircle, and a zero-specificity `clip-path:
-shape()` trims the hairline slivers between the two. The clip reaches far past
+shape()` trims the hairline slivers between the two. The shape is written once
+per clip rule; a twin only opens its gate (`--sq-on: border-box`), which keeps
+the startup stylesheet near 100KB instead of 1MB. The clip reaches far past
 the box, so shadows, focus rings and overflowing content are untouched; only
 content that crosses an element's own corner loses a sliver under 0.5px.
 Engines with neither feature keep circular arcs at the base values.
@@ -649,6 +652,20 @@ so a settled turn never wears a paused one.
    one quiet line with **Show**. The choice is kept with the thread. Only the
    top-level agent of a desktop thread can offer threads (it is told to keep to
    three a turn), and nothing starts until the user says so.
+4. **Done receipts.** A turn the workspace's Done contract checked closes with
+   a receipt card after its answer and before any suggested thread, on the
+   same borderless `--chat-fill` surface and dealt in the same way. The kicker
+   reads **Done** with a `--success` check or **Not done** with a `--danger`
+   cross. The title says **Done contract met** or how many checks failed, and
+   one `--secondary` line gives the files changed with `+added −removed` in
+   tabular `--tertiary` figures, plus any extra rounds. **Show details**
+   (the suggestion chevron) opens a `--chat-fill-band` panel: one row per check
+   with a 12px check or cross, the label (a command as inline code in the
+   interface face), the result and its duration in `--tertiary`, and for a
+   failed check its output tail in a bounded `--font-code` output well; then
+   the changed files. A Not done receipt opens with
+   its details shown, a Done receipt folded. The foot's **Copy as Markdown**
+   copies the proof-of-work summary and reads **Copied** for a moment.
 
 A user message or settled answer with a real `recordedAt` shows its local
 24-hour **HH:mm** in the sans with the full date and time on hover. Missing or
@@ -1022,7 +1039,10 @@ line even when the host supplies no usage or edit summary, so Review always
 opens the Changes pane. Undo appears only when a saved file state lets it run;
 the strip never explains why it is absent. Only an Undo or Reapply that failed
 adds a line. An undone turn reads **Undone** in place of Done, and its button
-offers Reapply. Usage stays attached to the matching latest turn. Reported usage
+offers Reapply. A turn whose Done receipt says Not done reads **Not done** in
+place of Done, with the **Ended early** dashed circle and a title naming the
+receipt; it is still a completed turn, so it never gets the failed recovery
+block. Usage stays attached to the matching latest turn. Reported usage
 reads as input and output (`12K in · 3.1K out`); a reply-only estimate keeps its
 `~` and says tokens. The final token speed uses the live local estimate, with
 its explanation on hover. Cost estimates keep `≈`. A host that reports no per-turn
@@ -1096,7 +1116,7 @@ that what the agent may do and how a run behaves each have a name to look for.
 | 1 | Appearance | Theme, Accent color, Dark style, Font; Interface zoom, Reduce motion; sidebar Density, Translucency, Tint; Thinking animation | — |
 | 2 | Models | Providers; Default model and Reasoning effort for new threads | A provider's page · Add a provider · Connect · Fallback models · Orchestrator · Web search |
 | 2 | Permissions | Approvals for new threads; Trust this workspace | Protected files · Allow & deny rules |
-| 2 | Agent | Lean Loop; Spend cap per thread | Lean Loop · Run limits · Memory · Hooks · Diagnostics |
+| 2 | Agent | Lean Loop; Spend cap per thread | Lean Loop · Run limits · Memory · Hooks · Diagnostics · Done contract |
 | 2 | Extensions | Discover, Installed, Sources | (the extension's own detail) |
 | 3 | Usage | Tokens and estimated spend on this Mac | — |
 | 3 | About | Version, updates, status, help and privacy | — |
@@ -1293,7 +1313,11 @@ diagnostics, saving a connection and similar confirmations use the same toast.
   is a guide, not a controlled test.) **Limits** — Spend cap per thread inline, and Run limits › (steps
   per turn and per delegated run, approval expiry, the retry budget).
   **Memory and automation** — Memory › (saved memories by scope, a form to add
-  one, and clearing a scope after a confirmation), Hooks › and Diagnostics ›.
+  one, and clearing a scope after a confirmation), Hooks ›, Diagnostics › and
+  Done contract › (for the open workspace: an on switch, **Protected files stay
+  untouched**, an optional **Most files changed** limit with a `files` unit,
+  then the checks and a form to add one, laid out like Diagnostics; with no
+  workspace open it says so and offers nothing to set).
   A sub-page whose settings failed to load or apply shows **Needs attention**
   on its row, on either page.
 - **Extensions**: a bar of three tabs — **Discover**, **Installed** and

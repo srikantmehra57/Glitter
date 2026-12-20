@@ -3176,7 +3176,12 @@ must respect. Don't log routine changes here; they belong in git history and
   spans 9999px past the box and removes only the four slivers between that
   circle and the squircle. A single cubic per corner fits the superellipse to
   0.5% of the radius; WebKit's output matches Chromium's native squircle to
-  anti-aliasing.
+  anti-aliasing. The clip is gated: `--sq-on` is registered with no initial
+  value, a curved twin sets it to `border-box`, and the clip rule reads
+  `clip-path: var(--sq-on) shape(…)`, which is invalid (so `none`) wherever no
+  curved twin applies or the round opt-out list reset the gate to `initial`.
+  The shape text therefore appears once per clip rule rather than in every
+  twin, which took the startup stylesheet from 1.07MB to about a tenth of that.
 - **Reason:** A mask was tried first, but WebKit clips a masked element to its
   border box even with `mask-clip: no-clip`, which drops shadows, focus rings
   and overflowing menus. A clip that reaches past the box keeps all three, and
@@ -3347,3 +3352,34 @@ must respect. Don't log routine changes here; they belong in git history and
     restart or on a fork the next turn has no baseline and says nothing until
     the model touches the files again. Answers to the model's questions
     continue the same turn and carry no notice.
+
+### A Done contract checks a turn without redefining how it ended
+
+- **Date:** 2026-12-20
+- **Context:** Differentiation 4.2, designed and reviewed in
+  `docs/superpowers/plans/2026-12-20-done-contracts.md`: per workspace, and a
+  failure gets the agent two more tries before the turn is Not done.
+- **Decision:** A workspace's Done contract (up to five checks that must exit
+  0, an optional changed-files limit, protected files untouched) is set in
+  Settings → Agent and keyed by workspace path. The app sends it with the
+  workspace's grant, and the native side resolves the root. It runs when a
+  Build turn that changed files through its edit tools ends, through the
+  Arena's sandboxed, offline `runVerifyCommand`. On a manual turn, failing
+  results go back to the model as labeled data for up to two extra rounds
+  inside the turn's step limit; a Lead-guided turn is checked once after its
+  review. Every checked turn ends with a `doneReceipt` item, and its outcome
+  carries `done: { ok, rounds }`.
+- **Why:** The terminal stays `completed`. The app, the CLI, ACP clients and the
+  evals all branch on terminals, and the turn did end normally; Not done is the
+  contract's verdict, not a crash. Checking only turns that changed files keeps
+  questions and read-only turns free of slow test runs.
+- **Consequences:**
+  - The completion line reads **Not done** for such a turn and the receipt
+    shows each check's proof; the run is never marked failed for it.
+  - Changed files are the turn's edit-tool changes. A change made only through
+    the shell is not counted, and the receipt says "through the edit tools".
+  - Plan mode, delegated children, cancelled turns and turns that end on a
+    question are not checked.
+  - The CLI reads the same per-workspace contract from the settings file.
+  - Still open: a gate for new browser console errors, which needs a host
+    hook into the browser like `postEditFeedback`.

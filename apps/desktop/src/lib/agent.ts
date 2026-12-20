@@ -128,6 +128,10 @@ function buildStep(item: TranscriptItem): AgentStep {
     const title = item.kind === "orchestratorPlan" ? "Lead plan" : item.kind === "orchestratorContextPack" ? "Context pack" : item.kind === "orchestratorBuildReport" ? "Build report" : item.kind === "orchestratorReview" ? "Lead review" : "Lead guidance";
     return { id: item.itemId, kind: "other", status: itemStatus(item.status), title, detail: item.text || item.fallbackText, item };
   }
+  if (item.kind === "doneReceipt") {
+    // Not done is the contract's verdict, not a failed run: the card says so, the run status stays the turn's own.
+    return { id: item.itemId, kind: "other", status: "completed", title: item.status === "failed" ? "Not done" : "Done", item };
+  }
   if (item.kind === "systemMessage") {
     return { id: item.itemId, kind: "error", status: "failed", title: "System", detail: item.text || item.fallbackText, item };
   }

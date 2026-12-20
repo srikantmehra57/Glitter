@@ -140,6 +140,7 @@ export const createArenaSlice = (set: StoreApi<AppStore>["setState"], get: Store
           get().applyHarnessLimits(),
           get().applyHarnessHooks(),
           get().applyHarnessDiagnostics(),
+          get().applyDoneContracts(),
           get().applyHarnessFallbacks(),
           get().applyHarnessWorkingStyle(),
         ]);

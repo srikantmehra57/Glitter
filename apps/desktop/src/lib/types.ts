@@ -25,6 +25,7 @@ export const SIDEBAR_DENSITIES = ["standard", "comfortable", "compact"] as const
 export type SidebarDensity = (typeof SIDEBAR_DENSITIES)[number];
 export const THINKING_ORBS = ["auto", "working", "searching", "solving", "listening", "connecting", "weaving", "composing", "breathing", "shaping"] as const;
 export type ThinkingOrbStyle = (typeof THINKING_ORBS)[number];
+import type { DoneContract } from "./doneContract";
 import type { UserInputRequest, UserInputResponse, UserInputAnswer } from "../../../../packages/glitter-harness/src/protocol";
 export type { UserInputRequest, UserInputResponse, UserInputAnswer };
 import type { BrowserConsoleError, BrowserControlInput, BrowserControlResult, BrowserDiffImage, BrowserElementBox, BrowserElementInspection, BrowserFrame, BrowserImage, BrowserNetworkError, BrowserState, BrowserStateEvent, BrowserViewport, BrowserVisualBaseline, BrowserVisualDiff, BrowserVisualRegion } from "../../../../packages/glitter-harness/src/browser-types";
@@ -469,6 +470,8 @@ export type SubagentResult = {
 export type TranscriptItem = {
   /** taskChecklist: the latest whole list for its turn. */
   plan?: PlanItem[];
+  /** doneReceipt: the harness's receipt, as sent; read through `doneReceiptOf`, which checks its shape. */
+  receipt?: unknown;
   images?: ComposerImage[];
   refs?: ContextRef[];
   optimistic?: boolean;
@@ -812,6 +815,8 @@ export type Settings = {
   harnessHooks?: UserHook[];
   /** Post-edit diagnostics for the built-in agent: sandbox commands matched to edited file extensions. */
   harnessDiagnostics?: DiagnosticsSettings;
+  /** Done contracts by workspace path: what a Build turn that changed files must pass (Differentiation 4.2). */
+  workspaceDoneContracts?: Record<string, DoneContract>;
   /** Run limits for the built-in agent: step caps, approval patience and the retry budget. Absent means the defaults. */
   harnessLimits?: HarnessLimits;
   /** Stop a thread after its estimated USD spend reaches this amount; 0 turns the cap off. */
@@ -884,6 +889,7 @@ export const DEFAULT_SETTINGS: Settings = {
   workspaceHarnessRules: {},
   harnessHooks: [],
   harnessDiagnostics: { enabled: false, rules: [] },
+  workspaceDoneContracts: {},
   harnessLimits: DEFAULT_HARNESS_LIMITS,
   spendCapUsd: 0,
   harnessFallbacks: [],

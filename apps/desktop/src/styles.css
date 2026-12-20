@@ -208,7 +208,7 @@
    `corner-shape`; macOS WebKit, the engine Glitter ships in, gets the same
    curve from the build-time clip in squircle.mjs. Circles opt back out of both,
    or they would turn into rounded squares. The opt-out also closes the clip
-   gate (`--sq-clip: none`): the shape() raster WebKit pays for on every paint
+   gate (`--sq-on: initial`): the shape() raster WebKit pays for on every paint
    is skipped wherever the winning corner is round, not squircle. */
 @supports (corner-shape: squircle) or (clip-path: shape(from 0 0, line to 0 0)) {
   :root { --r-sm: 10px; --r-md: 15px; --r-lg: 20px; --r-xl: 26px; --r-pill: 15px; }
@@ -218,7 +218,7 @@
   .usage-dot, .context-dot, .send, .boot-seam, .live-pill i, .thread-mark::before, .welcome-meta > span + span::before, .approval-icon, .plan-mark, .profile-avatar, .msg-state-dot, .typing-dots i, .msg.agent.writing .prose *::after, .jump-latest-dot, .receipt-icon, .system-note-icon, .orchestrator-icon {
     corner-shape: round;
     --sq-k: 1 !important; --sq-tl: 0px !important; --sq-tr: 0px !important; --sq-br: 0px !important; --sq-bl: 0px !important;
-    --sq-clip: none !important;
+    --sq-on: initial !important;
   }
 }
 /* WebKit re-rasterizes a shape()-clipped container on every scroll/stream frame.
@@ -228,7 +228,7 @@
   .workspace-frame {
     --frame-radius: 16px;
     --sq-k: 1 !important; --sq-tl: 0px !important; --sq-tr: 0px !important; --sq-br: 0px !important; --sq-bl: 0px !important;
-    --sq-clip: none !important;
+    --sq-on: initial !important;
   }
 }
 
@@ -4895,6 +4895,31 @@ dialog.arena-dialog { width: min(760px, calc(100% - 32px)); padding: 0; overflow
 .suggestion-line > svg { flex: none; }
 .suggestion-line-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .suggestion-line-text span { color: var(--secondary); }
+
+/* ── Done receipt (Differentiation 4.2) ───────────────────────────────
+   Closes a turn the workspace's Done contract checked, after its answer.
+   Same surface as a suggested thread; Not done opens with its failures shown. */
+.done-receipt { margin-left: var(--indent); border-radius: var(--r-lg); background: var(--chat-fill); overflow: hidden; animation: card-deal var(--dur-3) var(--ease-out); }
+.done-receipt-head { display: flex; flex-direction: column; gap: 4px; padding: 12px 14px 4px; }
+.done-receipt-kicker { display: inline-flex; align-items: center; gap: 6px; color: var(--tertiary); font-size: var(--text-2xs); font-weight: var(--weight-medium); letter-spacing: var(--label-tracking); text-transform: uppercase; }
+.done-receipt.ok .done-receipt-kicker svg { color: var(--success); }
+.done-receipt.failed .done-receipt-kicker svg { color: var(--danger); }
+.done-receipt-title { margin: 2px 0 0; color: var(--ink); font-size: var(--text-md); font-weight: var(--weight-semibold); line-height: 1.4; overflow-wrap: anywhere; }
+.done-receipt-meta { margin: 0; color: var(--secondary); font-size: var(--text-sm); line-height: 1.5; }
+.done-receipt-delta { color: var(--tertiary); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
+.done-receipt-body { display: flex; flex-direction: column; gap: 8px; margin: 6px 14px 2px; padding: 10px 12px; border-radius: var(--r-md); background: var(--chat-fill-band); }
+.done-receipt-gates, .done-receipt-files { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.done-receipt-gates li { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }
+.done-receipt-mark { display: inline-flex; flex: none; margin-top: 3px; }
+.done-receipt-gates li.ok .done-receipt-mark { color: var(--success); }
+.done-receipt-gates li.failed .done-receipt-mark { color: var(--danger); }
+.done-receipt-gate { display: flex; flex-direction: column; gap: 2px; min-width: 0; color: var(--ink); font-size: var(--text-sm); overflow-wrap: anywhere; }
+.done-receipt-gate code, .done-receipt-files code { font-size: var(--text-sm); }
+.done-receipt-detail { color: var(--tertiary); font-size: var(--text-xs); }
+.done-receipt-output { max-height: 160px; margin: 4px 0 0; padding: 8px 10px; overflow: auto; border-radius: var(--r-sm); background: var(--chat-fill); color: var(--secondary); font-family: var(--font-code); font-size: var(--text-xs); line-height: 1.5; white-space: pre-wrap; }
+.done-receipt-files li { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; min-width: 0; color: var(--secondary); }
+.done-receipt-files code { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.done-receipt-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 6px 10px 10px 8px; }
 
 /* ── Split view (D4.18) ────────────────────────────────────────────────
    A second thread beside the focused one. Both panes share the panel; the

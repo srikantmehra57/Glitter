@@ -45,7 +45,7 @@ export const SETTINGS_TAB_KEYWORDS: Record<SettingsTab, string> = {
   Appearance: "theme dark light accent color font zoom motion sidebar orb",
   Models: "provider api key add model test custom endpoint default effort fallback orchestrator web search chatgpt",
   Permissions: "approvals permission mode rules allow deny protected files trust sandbox",
-  Agent: "lean loop working style instructions limits spend cap steps run memory hooks diagnostics automation",
+  Agent: "lean loop working style instructions limits spend cap steps run memory hooks diagnostics done contract checks automation",
   Extensions: "plugins skills mcp servers store github",
   Usage: "tokens spend cost cache",
   About: "version logs privacy support sandbox diagnostics",
@@ -73,6 +73,7 @@ export const SETTINGS_SUBPAGES: Record<string, { tab: SettingsTab; title: string
   memory: { tab: "Agent", title: "Memory", description: "What the agent keeps between threads." },
   hooks: { tab: "Agent", title: "Hooks", description: "Run a command after a tool finishes, such as a formatter." },
   diagnostics: { tab: "Agent", title: "Diagnostics", description: "Send linter and compiler errors back to the agent after it edits a file." },
+  "done-contract": { tab: "Agent", title: "Done contract", description: "What a turn that changed files must pass before it counts as done in this workspace." },
 };
 
 /**
@@ -118,6 +119,7 @@ export const SETTINGS_OUTLINE: Partial<Record<SettingsTab, readonly SettingsPlac
     { id: "memory", title: "Memory", page: "memory" },
     { id: "hooks", title: "Hooks", page: "hooks" },
     { id: "diagnostics", title: "Diagnostics", page: "diagnostics" },
+    { id: "done-contract", title: "Done contract", page: "done-contract" },
   ],
 };
 
@@ -241,6 +243,8 @@ export const SETTINGS_INDEX: readonly SettingsSearchEntry[] = [
   { id: "new-hook", tab: "Agent", stack: ["hooks"], target: "new-hook", title: "New hook", keywords: "hooks add command after tool formatter prettier" },
   { id: "diagnostics", tab: "Agent", stack: ["diagnostics"], title: "Diagnostics", keywords: "diagnostics linter lint typecheck compiler errors after edits" },
   { id: "diagnostics-enabled", tab: "Agent", stack: ["diagnostics"], target: "diagnostics-enabled", title: "Run diagnostics after edits", keywords: "diagnostics lint typecheck on off" },
+  { id: "done-contract", tab: "Agent", stack: ["done-contract"], title: "Done contract", keywords: "done contract checks tests verify gates receipt proof of work not done" },
+  { id: "done-contract-enabled", tab: "Agent", stack: ["done-contract"], target: "done-contract-enabled", title: "Check work before it counts as done", keywords: "done contract checks tests on off" },
   // Extensions, Usage, About
   { id: "extensions", tab: "Extensions", page: true, title: "Extensions", keywords: "plugins skills mcp servers marketplace github store install sources discover installed connectors" },
   { id: "usage", tab: "Usage", page: true, title: "Usage", keywords: "tokens cost spend cache model workspace trajectory turns stats" },

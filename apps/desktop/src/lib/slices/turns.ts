@@ -178,6 +178,7 @@ export const createTurnsSlice = (set: StoreApi<AppStore>["setState"], get: Store
         get().applyHarnessLimits(),
         get().applyHarnessHooks(),
         get().applyHarnessDiagnostics(),
+        get().applyDoneContracts(),
         get().applyHarnessFallbacks(),
         get().applyHarnessWorkingStyle(),
       ]);
@@ -315,6 +316,7 @@ export const createTurnsSlice = (set: StoreApi<AppStore>["setState"], get: Store
           get().applyHarnessLimits(),
           get().applyHarnessHooks(),
           get().applyHarnessDiagnostics(),
+          get().applyDoneContracts(),
           get().applyHarnessFallbacks(),
           get().applyHarnessWorkingStyle(),
         ]);
@@ -416,6 +418,7 @@ export const createTurnsSlice = (set: StoreApi<AppStore>["setState"], get: Store
       await get().applyHarnessLimits();
       await get().applyHarnessHooks();
       await get().applyHarnessDiagnostics();
+      await get().applyDoneContracts();
       await get().applyHarnessFallbacks();
       await get().applyHarnessWorkingStyle();
       // A leading `/selector` invokes a session skill for real: the typed
@@ -603,6 +606,7 @@ export const createTurnsSlice = (set: StoreApi<AppStore>["setState"], get: Store
       await get().applyHarnessLimits();
       await get().applyHarnessHooks();
       await get().applyHarnessDiagnostics();
+      await get().applyDoneContracts();
       await get().applyHarnessFallbacks();
       await get().applyHarnessWorkingStyle();
       if (!get().preview) await bridge("respondUserInput", { sessionId, userInputId, response });

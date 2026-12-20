@@ -372,6 +372,8 @@ function mockBridge(method: string, params: Record<string, unknown>): unknown {
       return { applied: true, hooks: Array.isArray(params.hooks) ? params.hooks.length : 0 };
     case "harnessDiagnostics":
       return { applied: true, rules: Array.isArray(params.rules) ? params.rules.length : 0 };
+    case "harnessDoneContract":
+      return { enabled: params.enabled === true, checks: Array.isArray(params.checks) ? params.checks : [], maxChangedFiles: typeof params.maxChangedFiles === "number" ? params.maxChangedFiles : null, protectedUntouched: params.protectedUntouched !== false };
     case "harnessFallbacks":
       return { fallbacks: Array.isArray(params.models) ? params.models : [] };
     case "harnessWorkingStyle":

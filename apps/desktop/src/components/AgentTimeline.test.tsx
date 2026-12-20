@@ -1071,3 +1071,28 @@ describe("chat polish interactions", () => {
     expect(document.querySelectorAll(".run-date")).toHaveLength(2);
   });
 });
+
+describe("Done receipts (Differentiation 4.2)", () => {
+  beforeEach(resetStore);
+
+  it("closes the turn after its answer, and the answer stays the answer", () => {
+    const t = thread({
+      lastTurnId: "t1",
+      lastOutcome: "completed",
+      items: [
+        item({ itemId: "u1", kind: "userMessage", text: "Fix it", turnId: "t1" }),
+        item({ itemId: "e1", kind: "toolCall", tool: "edit_file", turnId: "t1", args: '{"path":"a.ts"}' }),
+        item({ itemId: "a1", kind: "agentMessage", text: "Fixed the bug.", turnId: "t1" }),
+        { ...item({ itemId: "t1:done", kind: "doneReceipt", status: "failed", turnId: "t1" }), receipt: { ok: false, rounds: 2, gates: [{ gate: "check", label: "npm test", ok: false, detail: "Exited 1.", output: "1 failing" }], files: [{ path: "a.ts", added: 1, removed: 1 }], markdown: "## Not done: Fix it" } } as TranscriptItem,
+      ],
+    });
+    const view = mount(t);
+    const answer = screen.getByRole("article", { name: "Agent reply" });
+    const receipt = screen.getByRole("region", { name: "Not done: 1 of 1 check failed" });
+    expect(answer).toHaveTextContent("Fixed the bug.");
+    expect(answer.compareDocumentPosition(receipt) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(view.container.querySelector(".run")).not.toHaveClass("failed");
+    expect(screen.getByRole("region", { name: "Not done" })).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Done" })).toBeNull();
+  });
+});

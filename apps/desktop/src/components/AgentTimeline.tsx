@@ -16,6 +16,8 @@ import { EditPreview } from "./EditPreview";
 import { Markdown } from "./Markdown";
 import { Collapse } from "./Presence";
 import { ThreadSuggestionCard } from "./ThreadSuggestionCard";
+import { DoneReceiptCard } from "./DoneReceiptCard";
+import { doneReceiptOf } from "../lib/doneReceipt";
 import { threadSuggestionOf } from "../lib/promptCraft";
 import { AgentMessage, AgentNote, selectThreadBusy, UserMessage } from "./ThreadMessage";
 import { paneThread, usePaneSessionId } from "../lib/paneScope";
@@ -396,7 +398,7 @@ function ContextDivider({ step }: { step: AgentStep }) {
 function settledAnswerId(steps: AgentStep[]) {
   for (let index = steps.length - 1; index >= 0; index -= 1) {
     const step = steps[index];
-    if (step.kind === "error" || step.item.kind === "taskChecklist" || hiddenStep(step)) continue;
+    if (step.kind === "error" || step.item.kind === "taskChecklist" || step.item.kind === "doneReceipt" || hiddenStep(step)) continue;
     return step.kind === "message" && step.detail ? step.id : undefined;
   }
   return undefined;
@@ -524,16 +526,19 @@ function ReceiptView({ run, isLast }: { run: AgentRun; isLast: boolean }) {
     // A turn that ended with plan steps still open did not finish its task, so
     // it never reads as Done; the last one offers Continue to pick it up.
     const left = undone ? 0 : openPlanSteps(run);
+    // A turn the workspace's Done contract failed is not Done, whatever else it did (Differentiation 4.2).
+    const notDone = !undone && !left && run.steps.some((step) => step.item.kind === "doneReceipt" && step.item.status === "failed");
     if (!fileCount && !stats && !hasAnswer && !left) return null;
-    const label = undone ? "Undone" : left ? "Ended early" : "Done";
+    const label = undone ? "Undone" : left ? "Ended early" : notDone ? "Not done" : "Done";
     const statusTitle = undone ? "Files restored to their state before this turn. Thread history is kept."
-      : left ? `The agent ended this turn with ${left} plan step${left === 1 ? "" : "s"} still open.` : undefined;
+      : left ? `The agent ended this turn with ${left} plan step${left === 1 ? "" : "s"} still open.`
+        : notDone ? "This turn did not meet the workspace's Done contract. Its receipt says what failed." : undefined;
     return (
-      <section className="receipt completed" aria-label={left ? label : "Done"}>
+      <section className="receipt completed" aria-label={left || notDone ? label : "Done"}>
         <div className="receipt-head">
           {/* An undone turn says so in place of Done; its files are back to their state before it. */}
-          <span className={`receipt-status${undone ? " undone" : left ? " unfinished" : ""}`} title={statusTitle}>
-            <span className="receipt-icon">{undone ? <Undo2 size={11} aria-hidden="true" /> : left ? <CircleDashed size={11} strokeWidth={2.4} aria-hidden="true" /> : <Check size={11} strokeWidth={2.6} aria-hidden="true" />}</span>
+          <span className={`receipt-status${undone ? " undone" : left || notDone ? " unfinished" : ""}`} title={statusTitle}>
+            <span className="receipt-icon">{undone ? <Undo2 size={11} aria-hidden="true" /> : left || notDone ? <CircleDashed size={11} strokeWidth={2.4} aria-hidden="true" /> : <Check size={11} strokeWidth={2.6} aria-hidden="true" />}</span>
             <strong>{label}</strong>
             {left ? <span className="receipt-left">{left} step{left === 1 ? "" : "s"} left</span> : null}
           </span>
@@ -808,6 +813,7 @@ function RunViewView({ run, header, dateLabel, isLast, hideActiveTrace = false, 
   const after: ReactNode[] = [];
   let answer: ReactNode = null;
   const suggestions: ReactNode[] = [];
+  const receipts: ReactNode[] = [];
   let buffer: AgentStep[] = [];
   let placed = false;
   const subagents = run.steps.filter((step) => step.kind === "subagent");
@@ -825,6 +831,12 @@ function RunViewView({ run, header, dateLabel, isLast, hideActiveTrace = false, 
         flush();
         push(<div key={step.id} className="run-inline"><PlanView items={step.item.plan} live={live && step.item.status === "inProgress"} outcome={step.item.status} /></div>);
       }
+      continue;
+    }
+    // A Done contract's receipt closes the turn after its answer (Differentiation 4.2).
+    if (step.item.kind === "doneReceipt") {
+      const receipt = doneReceiptOf(step.item);
+      if (receipt) receipts.push(<DoneReceiptCard key={step.id} receipt={receipt} />);
       continue;
     }
     if (hiddenStep(step)) continue;
@@ -864,11 +876,12 @@ function RunViewView({ run, header, dateLabel, isLast, hideActiveTrace = false, 
         </div>
       ) : null}
       {blocks}
-      {work.length || answer || after.length || suggestions.length ? (
+      {work.length || answer || after.length || receipts.length || suggestions.length ? (
         <div className="agent-turn">
           {work}
           {answer}
           {after}
+          {receipts}
           {suggestions.length ? <div className="suggestion-list">{suggestions}</div> : null}
         </div>
       ) : null}

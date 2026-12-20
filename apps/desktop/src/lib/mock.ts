@@ -394,6 +394,23 @@ export const MOCK_THREADS: Thread[] = [
         recordedAt: new Date(Date.now() - 900_000).toISOString(),
         text: "Settings now stack the nav above the pane below 480px; the 16px composer buffer is untouched and the SettingsModal tests pass.",
       },
+      {
+        itemId: "orch-done",
+        kind: "doneReceipt",
+        status: "failed",
+        turnId: "turn-orch",
+        receipt: {
+          ok: false,
+          rounds: 2,
+          gates: [
+            { gate: "protectedUntouched", label: "Protected files untouched", ok: true, detail: "No protected file was edited." },
+            { gate: "check", label: "npm run test:ui", ok: true, detail: "Exited 0.", command: "npm run test:ui", exitCode: 0, durationMs: 21400 },
+            { gate: "check", label: "npm run check:a11y", ok: false, detail: "Exited 1.", command: "npm run check:a11y", exitCode: 1, durationMs: 3100, output: "SettingsModal.tsx: the narrow-layout toggle has no accessible name\n1 problem" },
+          ],
+          files: [{ path: "apps/desktop/src/settings.css", added: 12, removed: 3 }],
+          markdown: "## Not done: Make Settings usable on a narrow window\n\n### Done contract\n- ✅ Protected files untouched — No protected file was edited.\n- ✅ `npm run test:ui` — Exited 0. (21.4s)\n- ❌ `npm run check:a11y` — Exited 1. (3.1s)\n\nTook 2 extra rounds after a failing gate.\n\n### Changed files\n- `apps/desktop/src/settings.css` (+12 −3)",
+        },
+      },
     ],
   },
   {

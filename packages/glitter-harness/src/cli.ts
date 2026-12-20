@@ -116,6 +116,7 @@ export async function main(argv: string[]): Promise<number> {
       host.setLimits(next.limits);
       host.setHooks(next.hooks);
       host.setDiagnostics(next.diagnostics);
+      host.setDoneContract(workspaceRoot, next.doneContracts[workspaceRoot] ?? null);
       host.setFallbacks(next.fallbacks);
       host.setWorkingStyle({ leanLoop: next.leanLoop, outputStyles: next.outputStyles, outputStyleId: next.outputStyleId });
     },
