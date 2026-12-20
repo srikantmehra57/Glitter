@@ -84,9 +84,10 @@ bridge-parity/background-shell/mcp-sse suites all green.
       unused test variables)
 - [x] Add `cargo clippy --all-targets -- -D warnings` to `verify` — done
       2026-12-20 as `npm run check:clippy`; CI's separate clippy step removed
-- [ ] Add `cargo fmt --check` to `verify` — open: the crate has never been
-      rustfmt-formatted (about 1,260 hunks), so it needs a one-off reformat
-      commit or a `rustfmt.toml` closer to the current style first
+- [x] Add `cargo fmt --check` to `verify` — done 2026-12-20 as
+      `npm run check:fmt`: `rustfmt.toml` at width 200 (closest to the
+      existing style), one formatting-only commit listed in
+      `.git-blame-ignore-revs`
 
 ## Phase 5 — Structural debt (each step independently shippable; do after green)
 

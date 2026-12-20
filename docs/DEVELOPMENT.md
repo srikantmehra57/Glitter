@@ -46,6 +46,7 @@ The macOS DMG target shells out to `create-dmg` (`brew install create-dmg`). Wit
 | `npm run preview` | Build the renderer and serve it with `vite preview` (mock data) |
 | `npm run typecheck` | `tsc --noEmit` for the bridge and the renderer |
 | `npm run lint` | oxlint over `apps/desktop/src` and `packages/glitter-harness/src` (config in `.oxlintrc.json`); errors fail, warnings are reported |
+| `npm run check:fmt` | `cargo fmt --check` with `src-tauri/rustfmt.toml` (width 200); run `cargo fmt` in `apps/desktop/src-tauri` to fix |
 | `npm run check:clippy` | `cargo clippy --all-targets --no-deps -- -D warnings`; must pass on both the CI toolchain (1.90) and current stable |
 | `npm test` | Node test suite (`tests/*.test.mjs`) |
 | `npm run test:ui` | Vitest + Testing Library DOM tests (`apps/desktop/src/**/*.test.tsx`) |
@@ -81,9 +82,14 @@ are not linted yet.
 `npm run check:clippy` treats clippy warnings as errors. Static checking is
 also strict TypeScript (`strict`; the renderer adds `noUnusedLocals` and
 `noUnusedParameters`) plus the source-level checks in `tests/` and `scripts/`
-(hooks-after-return, accessible names, contrast, copy). There is no Prettier or
-rustfmt gate: match the formatting of the file you're editing, and don't
-reformat unrelated code.
+(hooks-after-return, accessible names, contrast, copy).
+
+Rust is formatted by rustfmt (`npm run check:fmt`; `src-tauri/rustfmt.toml`
+sets `max_width = 200` and `use_small_heuristics = "Max"`). The one-off
+reformat is listed in `.git-blame-ignore-revs`; run
+`git config blame.ignoreRevsFile .git-blame-ignore-revs` so local `git blame`
+skips it. There is no Prettier gate for TypeScript: match the formatting of
+the file you're editing, and don't reformat unrelated code.
 
 ## Tests
 

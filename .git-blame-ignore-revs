@@ -1,0 +1,4 @@
+# Formatting-only commits for `git blame` to skip. GitHub reads this file;
+# locally: git config blame.ignoreRevsFile .git-blame-ignore-revs
+# Format the Rust crate with rustfmt (rustfmt.toml, max_width = 200)
+4dabbac2d969e36ca4d95ee84c5d002529f95f77

@@ -284,7 +284,7 @@ and verifies its SHA-256. On macOS, install the result as the single
 **Test:**
 
 ```bash
-npm run verify       # every gate: versions, types, lint, Node + DOM + Rust tests,
+npm run verify       # every gate: versions, types, lint, rustfmt, Node + DOM + Rust tests,
                      # a11y, contrast, audit, chunk budget, all three builds, clippy
 ```
 
@@ -300,7 +300,7 @@ keychain. The optional development and signing variables are listed in
 |---|---|
 | `npm run dev` / `dev:ui` / `dev:website` | Run the app, the UI preview, or the site |
 | `npm run typecheck` | TypeScript for the bridge and the UI |
-| `npm run lint` · `npm run check:clippy` | oxlint for the bridge and UI sources; clippy with warnings as errors |
+| `npm run lint` · `check:fmt` · `check:clippy` | oxlint for the bridge and UI sources; rustfmt; clippy with warnings as errors |
 | `npm test` · `npm run test:ui` · `npm run test:native` | Node, DOM and Rust tests |
 | `npm run check:versions` · `check:a11y` · `check:contrast` | Manifest agreement, accessible names, WCAG AA contrast of every theme and accent |
 | `npm run verify` | All local gates, in sequence |
