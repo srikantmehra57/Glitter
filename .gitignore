@@ -13,6 +13,8 @@ apps/desktop/src-tauri/binaries/
 .env.*
 !.env.example
 *.local
+# Claude Code's local preview config for this checkout
+.claude/launch.json
 
 # Logs, caches, test output
 *.log
