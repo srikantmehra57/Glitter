@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
 import {
-  Activity, BellRing, Check, CircleDashed, CircleDot, ChevronRight, CircleAlert, CircleSlash, Copy, Eye, FilePen, FileText, FoldVertical, Globe, Info, Lightbulb, ListChecks,
+  Activity, BellRing, Check, CircleDashed, CircleDot, ChevronRight, CircleAlert, CircleSlash, Copy, Eye, FilePen, FileText, FoldVertical, Globe, History, Info, Lightbulb, ListChecks,
   LoaderCircle, Play, RotateCcw, Search, SquareTerminal, Target, Undo2, Workflow, Wrench, X,
 } from "lucide-react";
 import { ACTIVITY_KINDS, activitySummary, activityTitle, agentCounts, backgroundAgents, estimateRunHeight, groupAgentRuns, openPlanSteps, parseWorkflowMessage, relativeToWorkspace, runSummary, showTerminalReceipt, stabilizeRuns, withoutSupersededChecklists, type AgentState, type AgentRun, type AgentStep, type AgentStepKind, type AgentStepStatus, type VirtualWindow } from "../lib/agent";
@@ -465,6 +465,7 @@ function ReceiptView({ run, isLast }: { run: AgentRun; isLast: boolean }) {
   const snapshotPending = useAppStore((state) => paneThread(state, paneId)?.snapshotPending);
   const snapshotError = useAppStore((state) => paneThread(state, paneId)?.snapshotError?.turnId === run.turnId ? paneThread(state, paneId)?.snapshotError?.message : undefined);
   const restoreSnapshot = useAppStore((state) => state.restoreSnapshot);
+  const openStepTimeline = useAppStore((state) => state.openStepTimeline);
   const agentName = AGENT_LABELS[agentId];
   const stats = useAppStore((state) => completedTurnStats(paneThread(state, paneId), run, isLast));
   const costModel = useAppStore((state) => {
@@ -514,7 +515,9 @@ function ReceiptView({ run, isLast }: { run: AgentRun; isLast: boolean }) {
   const changed = snapshot?.state === "ready" || snapshot?.state === "undone" ? snapshot.files : summary.changed;
   const fileCount = changed.length;
   const undone = snapshot?.state === "undone";
+  const hasStepCheckpoints = Boolean(snapshot?.steps?.some((step) => step.state === "ready" || step.state === "undone"));
   const snapshotActions = <>
+    {hasStepCheckpoints && sessionId && run.turnId ? <button type="button" className="ghost-btn small" title="Scrub through this turn’s saved tool checkpoints and branch from any step" onClick={() => openStepTimeline(sessionId, run.turnId!)}><History size={12} aria-hidden="true" />Timeline</button> : null}
     {snapshot && fileCount > 0 && ["ready", "undone"].includes(snapshot.state) && sessionId && run.turnId ? <button type="button" className="ghost-btn small" disabled={busy || !!snapshotPending} title={undone ? "Restore this turn’s saved changes" : "Restore the file state from before this turn"} onClick={() => void restoreSnapshot(sessionId, run.turnId!)}><Undo2 size={12} aria-hidden="true" />{snapshotPending === run.turnId ? "Restoring…" : undone ? "Reapply" : "Undo"}</button> : null}
   </>;
   // Undo appears only when it can run. Why it cannot (no saved state, a large

@@ -239,6 +239,55 @@ test('D4.13: a side chat is hidden, read-only, and discarded without touching it
   await instance.stop();
 });
 
+test('5.1: forkSession cuts cleanly after one tool call and keeps parallel tool pairing valid', async () => {
+  const root = await workspace();
+  const branchRoot = await workspace();
+  const store = new SessionStore(await seededStore());
+  const parallelReply = [
+    { type: 'message_start', message: { usage: { input_tokens: 100 } } },
+    { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'c1', name: 'write_file' } },
+    { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: JSON.stringify({ path: 'a.txt', content: 'first\n' }) } },
+    { type: 'content_block_stop', index: 0 },
+    { type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: 'c2', name: 'write_file' } },
+    { type: 'content_block_delta', index: 1, delta: { type: 'input_json_delta', partial_json: JSON.stringify({ path: 'b.txt', content: 'second\n' }) } },
+    { type: 'content_block_stop', index: 1 },
+    { type: 'message_delta', delta: { stop_reason: 'tool_use' }, usage: { output_tokens: 20 } },
+    { type: 'message_stop' },
+  ];
+  const { instance, events } = host(anthropicStub([
+    () => parallelReply,
+    () => textReply('both written'),
+  ]).fetchImpl, store);
+  const { sessionId } = await instance.startSession({ workspaceRoot: root, modelId: 'anthropic/claude-sonnet-9', approvalMode: 'allowAll' });
+  await instance.sendTurn({ sessionId, text: 'write both files' });
+  await settled(events, 1);
+  const sourceBefore = await readFile(join(store.sessionsDir, `${sessionId}.jsonl`), 'utf8');
+  const firstTool = events.find(({ event, payload }) => event === 'item' && payload.item.itemId.endsWith(':tool:c1') && payload.item.status === 'completed');
+  assert.ok(firstTool, 'first tool completed');
+  const forked = await instance.forkSession({
+    sessionId,
+    workspaceRoot: root,
+    cutAfterItemId: firstTool.payload.item.itemId,
+    targetWorkspaceRoot: branchRoot,
+  });
+  const forkMeta = await store.meta(forked.sessionId);
+  assert.equal(forkMeta.workspaceRoot, branchRoot);
+  assert.match(forkMeta.title ?? '', /\(branch\)$/);
+  const forkRead = await store.read(forked.sessionId);
+  assert.equal(forkRead.checkpoint.turn?.state ?? 'closed', 'closed');
+  assert.equal(forkRead.items.some((item) => item.itemId.endsWith(':tool:c1')), true, 'kept cut tool item');
+  assert.equal(forkRead.items.some((item) => item.itemId.endsWith(':tool:c2')), false, 'dropped later sibling item');
+  const lastToolMsg = forkRead.messages.at(-1);
+  assert.equal(lastToolMsg.role, 'tool');
+  assert.deepEqual(lastToolMsg.results.map((r) => [r.id, Boolean(r.isError)]), [['c1', false], ['c2', true]]);
+  assert.equal(await readFile(join(store.sessionsDir, `${sessionId}.jsonl`), 'utf8'), sourceBefore, 'source log stays byte-identical');
+  await assert.rejects(
+    instance.forkSession({ sessionId, workspaceRoot: root, cutAfterItemId: 's:t:tool:absent' }),
+    /no longer in this thread/,
+  );
+  await instance.stop();
+});
+
 test('fork cancels in-progress items and refuses an unsettled or damaged source', async () => {
   const root = await workspace();
   const directory = await seededStore();

@@ -62,6 +62,7 @@ const storeReplacements = {
     export const turnSnapshots=async(...args)=>globalThis.listSnapshots?.(...args) ?? [];
     export const restoreTurnSnapshot=async(...args)=>globalThis.restoreSnapshot?.(...args);
     export const rewindSnapshotStep=async(...args)=>globalThis.rewindStep?.(...args);
+    export const gitWorktreeBranchStep=async(...args)=>globalThis.branchStep?.(...args);
     export const forgetTurnSnapshots=async()=>{};
     export const gitWorktreeCreate=async(...args)=>globalThis.createWorktree?.(...args) ?? {grantId:'wt-grant',path:'/worktrees/a',branch:'muse/a',base:'main'};
     export const gitWorktreeRemove=async(...args)=>globalThis.removeWorktree?.(...args) ?? {branch:null,branchKept:false};

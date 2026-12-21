@@ -600,6 +600,24 @@ export async function rewindSnapshotStep(grantId: string, sessionId: string, sna
   return invoke<SnapshotRestore>("turn_snapshot_rewind_step", { grantId, sessionId, snapshotId, itemId });
 }
 
+/** Immutable file diff for one saved tool checkpoint (`scope`: `"step"` or `"turn"`). */
+export async function turnSnapshotStepReview(
+  grantId: string,
+  sessionId: string,
+  snapshotId: string,
+  itemId: string,
+  scope: "step" | "turn" = "step",
+): Promise<GitReview> {
+  if (!isTauri()) {
+    return {
+      files: [{ path: "preview.ts", status: "M", added: 1, removed: 1 }],
+      diff: `diff --git a/preview.ts b/preview.ts\n--- a/preview.ts\n+++ b/preview.ts\n@@ -1 +1 @@\n-const step = "${scope}";\n+const step = "${itemId}";\n`,
+      truncated: false,
+    };
+  }
+  return invoke<GitReview>("turn_snapshot_step_review", { grantId, sessionId, snapshotId, itemId, scope });
+}
+
 export async function forgetTurnSnapshots(grantId: string, sessionId: string): Promise<void> {
   if (!isTauri()) return;
   return invoke<void>("turn_snapshots_forget", { grantId, sessionId });
@@ -782,6 +800,17 @@ export async function readWorkspaceFile(grantId: string, path: string): Promise<
 export async function gitWorktreeCreate(grantId: string, base: string): Promise<Omit<ThreadWorktree, "workspaceId"> & { warning?: string }> {
   if (!isTauri()) return mockWorktree(base);
   return invoke("git_worktree_create", { grantId, base: base || null });
+}
+
+/** Create a linked worktree checked out at one saved tool step's file state. */
+export async function gitWorktreeBranchStep(
+  grantId: string,
+  sessionId: string,
+  snapshotId: string,
+  itemId: string,
+): Promise<Omit<ThreadWorktree, "workspaceId"> & { warning?: string }> {
+  if (!isTauri()) return mockWorktree("step");
+  return invoke("git_worktree_branch_step", { grantId, sessionId, snapshotId, itemId });
 }
 
 /** Apply a worktree's changes to the workspace folder it came from, all or nothing. */

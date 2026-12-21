@@ -8,6 +8,7 @@ import { ArenaDialog } from "./components/ArenaDialog";
 import { CommandPalette } from "./components/CommandPalette";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { ContextXRayDialog } from "./components/ContextXRayDialog";
+import { StepTimelineDialog } from "./components/StepTimelineDialog";
 import { HandoffDialog } from "./components/HandoffDialog";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { ImageViewer } from "./components/ImageViewer";
@@ -224,6 +225,7 @@ export default function App() {
   const workspaceDialogOpen = useAppStore((s) => Boolean(s.workspaceDialog));
   const confirmDialog = useAppStore((s) => s.confirmDialog);
   const contextXRayOpen = useAppStore((s) => s.contextXRayOpen);
+  const stepTimelineOpen = useAppStore((s) => Boolean(s.stepTimelineTarget));
   const arenaOpen = useAppStore((s) => s.arenaOpen);
   const viewerOpen = useAppStore((s) => Boolean(s.viewer));
   const handoffOpen = usePromptCraft((c) => Boolean(c.handoff && !c.handoff.headless));
@@ -302,6 +304,7 @@ export default function App() {
         <Presence open={Boolean(trustDialog)}><ErrorBoundary pane="trust" label="Workspace trust" onClose={() => useAppStore.getState().closeTrustDialog()}><TrustModal /></ErrorBoundary></Presence>
         <Presence open={handoffOpen}><ErrorBoundary pane="handoff" label="Hand off" onClose={() => closeHandoff()}><HandoffDialog /></ErrorBoundary></Presence>
         <Presence open={contextXRayOpen}><ErrorBoundary pane="context-xray" label="Context X-Ray" onClose={() => useAppStore.getState().closeContextXRay()}><ContextXRayDialog /></ErrorBoundary></Presence>
+        <Presence open={stepTimelineOpen}><ErrorBoundary pane="step-timeline" label="Step timeline" onClose={() => useAppStore.getState().closeStepTimeline()}><StepTimelineDialog /></ErrorBoundary></Presence>
         <Presence open={arenaOpen}><ErrorBoundary pane="arena" label="The scorecard" onClose={() => useAppStore.getState().closeArena()}><ArenaDialog /></ErrorBoundary></Presence>
         <Presence open={Boolean(confirmDialog)}><ErrorBoundary pane="confirm" label="This confirmation" onClose={() => useAppStore.getState().resolveConfirm(false)}><ConfirmDialog /></ErrorBoundary></Presence>
         {/* Optional guidance: if it crashes it simply stays away (the crash is logged). */}

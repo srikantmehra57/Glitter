@@ -622,6 +622,12 @@ export type TurnSnapshot = {
   createdAt: number;
   steps?: ToolStepSnapshot[];
 };
+/** Open target for the Execution Flight Recorder (Differentiation 5.1). */
+export type StepTimelineTarget = {
+  sessionId: string;
+  turnId: string;
+  itemId?: string;
+};
 /**
  * A thread's own git worktree: a separate checkout on its own branch, with its
  * own native grant. The thread's session, files and Changes all live here

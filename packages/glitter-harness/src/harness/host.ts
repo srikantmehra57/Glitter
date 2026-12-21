@@ -847,7 +847,7 @@ export class HarnessHost {
    * (the app carries that over) and restores no files: it is a conversation
    * operation, not a file operation.
    */
-  async forkSession(options: { sessionId: string; workspaceRoot: string; cutTurnId?: string; childSessionId?: string; sideChat?: boolean }) {
+  async forkSession(options: { sessionId: string; workspaceRoot: string; cutTurnId?: string; cutAfterItemId?: string; targetWorkspaceRoot?: string; childSessionId?: string; sideChat?: boolean }) {
     if (this.stopping) throw new Error("Harness is stopping.");
     const sourceId = options.childSessionId ?? options.sessionId;
     const meta = await this.store.meta(sourceId);
@@ -858,6 +858,7 @@ export class HarnessHost {
     } else if (meta.delegation) {
       throw new Error("A delegated child conversation is forked through its parent, not on its own.");
     }
+    if (options.cutTurnId && options.cutAfterItemId) throw new Error("Choose either a turn or a tool call to branch from.");
     if ([options.sessionId, sourceId].some((id) => this.opening.has(id) || this.closing.has(id) || this.deleting.has(id))) throw new Error("This thread is opening, closing or being deleted. Try again.");
     const source = this.sessions.get(sourceId);
     if (source && (source.prompting || source.compacting || source.question || source.pendingPlan || source.approvedPlan || source.builder)) throw new Error("Wait for the thread to finish its turn or pending question before forking.");
@@ -866,8 +867,8 @@ export class HarnessHost {
     const sideChat = options.sideChat === true;
     const forkMeta: SessionMeta = {
       sessionId: `h-${randomUUID()}`,
-      workspaceRoot: meta.workspaceRoot,
-      title: sideChat ? `Side chat · ${meta.title ?? "Untitled thread"}`.slice(0, 200) : meta.title ? `${meta.title} (fork)` : null,
+      workspaceRoot: options.targetWorkspaceRoot ?? meta.workspaceRoot,
+      title: sideChat ? `Side chat · ${meta.title ?? "Untitled thread"}`.slice(0, 200) : meta.title ? `${meta.title} (${options.cutAfterItemId ? "branch" : "fork"})` : null,
       ...(meta.customTitle ? { customTitle: true } : {}),
       createdAt: now,
       updatedAt: now,
@@ -877,7 +878,10 @@ export class HarnessHost {
       ...(!sideChat && meta.orchestrator ? { orchestrator: meta.orchestrator } : {}),
       ...(sideChat ? { sideChat: true } : {}),
     };
-    await this.store.fork(sourceId, forkMeta, options.cutTurnId);
+    await this.store.fork(sourceId, forkMeta, {
+      ...(options.cutTurnId ? { cutTurnId: options.cutTurnId } : {}),
+      ...(options.cutAfterItemId ? { cutAfterItemId: options.cutAfterItemId } : {}),
+    });
     return { sessionId: forkMeta.sessionId };
   }
 

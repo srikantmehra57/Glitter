@@ -83,6 +83,7 @@ import {
   type PluginLibrary,
   type PluginUpdate,
   type SettingsTab,
+  type StepTimelineTarget,
   type BrowserControlInput,
   type BrowserControlResult,
   type BrowserElementInspection,
@@ -687,6 +688,13 @@ export type AppStore = Settings & {
   rewindLast: () => Promise<void>;
   /** Restore workspace files to the checkpoint captured at one tool call inside a turn. */
   rewindToStep: (sessionId: string, turnId: string, itemId: string) => Promise<boolean>;
+  /** Execution Flight Recorder modal state (Differentiation 5.1). */
+  stepTimelineTarget: StepTimelineTarget | null;
+  stepTimelineBranching: boolean;
+  stepTimelineError: string | null;
+  openStepTimeline: (sessionId: string, turnId: string, itemId?: string) => void;
+  closeStepTimeline: () => void;
+  branchFromStep: (sessionId: string, turnId: string, itemId: string) => Promise<string | null>;
   compactThread: () => Promise<void>;
   /** Context X-Ray modal state: live token breakdown, cache diagnostics, and surgical evictions. */
   contextXRayOpen: boolean;

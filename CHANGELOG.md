@@ -15,6 +15,14 @@ superseded, including the retired Muse and ACP integrations.
 
 ### Added
 
+- **Scrubbable step timeline and branch from step.** Completed turns with saved
+  per-tool checkpoints now offer **Timeline** beside Undo and Review. Scrub
+  through each checkpoint to inspect its file diff (**This step** or **Through
+  this step**), command output, any stuck signals, and turn usage. **Branch
+  from here** creates a new Git worktree at that step's exact file state, forks
+  the conversation right after that tool call and its result, and opens the new
+  branch alongside in split view without touching the source workspace or
+  thread.
 - **Keep a correction as a lesson.** After a turn that acted on your line
   comments, an edited and resent message, or (with the Orchestrator) a stuck
   loop, the turn offers once to save the correction as a memory for the

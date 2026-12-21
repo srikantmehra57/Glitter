@@ -1288,6 +1288,79 @@ impl Snapshots {
         Ok(super::GitReview { files, diff, truncated, base_commit: None, head_commit: None })
     }
 
+    /// Immutable diff for one step checkpoint. `scope == "turn"` compares the
+    /// turn's starting tree against the step; `"step"` compares the previous
+    /// step (or turn start for step 0) against the step. Never scans or writes
+    /// the workspace; grant/root/session/retention checks match `review()`.
+    pub fn step_review(&self, grant: &str, root: &Path, session: &str, snapshot_id: &str, item_id: &str, scope: &str) -> Result<super::GitReview, String> {
+        if !valid_id(snapshot_id) {
+            return Err("That snapshot reference is invalid.".into());
+        }
+        let turn = self
+            .records
+            .get(snapshot_id)
+            .filter(|record| record.kind != "step" && record.grant == grant && record.root == root && record.info.session_id == session)
+            .ok_or("That snapshot does not belong to this workspace and thread.")?;
+        if now().saturating_sub(turn.info.created_at) > RETENTION_SECONDS {
+            return Err("This saved file state has expired.".into());
+        }
+        if !matches!(turn.info.state.as_str(), "ready" | "undone") {
+            return Err(turn.info.reason.clone().unwrap_or_else(|| "The turn's saved file state is not ready.".into()));
+        }
+        let turn_before = turn.before.as_deref().ok_or("This turn has no saved before state.")?;
+        let mut steps: Vec<&Record> = self.records.values().filter(|record| record.kind == "step" && record.parent_id.as_deref() == Some(snapshot_id)).collect();
+        steps.sort_by_key(|record| (record.info.created_at, record.item_id.clone().unwrap_or_default()));
+        let index = steps.iter().position(|record| record.item_id.as_deref() == Some(item_id)).ok_or("That tool call has no saved file state in this turn.")?;
+        let step = steps[index];
+        if !matches!(step.info.state.as_str(), "ready" | "undone") {
+            return Err(step.info.reason.clone().unwrap_or_else(|| "This step's saved file state is not ready.".into()));
+        }
+        let target = step.before.as_deref().ok_or("This step has no saved state.")?;
+        let base = if scope == "turn" || index == 0 { turn_before } else { steps[index - 1].before.as_deref().unwrap_or(turn_before) };
+        let metadata_args = |mode: &'static str| vec!["diff", mode, "-z", "--no-ext-diff", "--no-textconv", "--no-renames", base, target, "--"];
+        let (names, names_cut) = super::run_git_command_capped(self.cmd(root)?, &metadata_args("--name-status"), super::DIFF_LIMIT)?;
+        let (counts, counts_cut) = super::run_git_command_capped(self.cmd(root)?, &metadata_args("--numstat"), super::DIFF_LIMIT)?;
+        let (mut diff, diff_cut) = super::run_git_command_capped(
+            self.cmd(root)?,
+            &["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "-U3", "--src-prefix=a/", "--dst-prefix=b/", base, target, "--"],
+            super::DIFF_LIMIT,
+        )?;
+        let mut truncated = names_cut || counts_cut || diff_cut;
+        let files = super::review_files(&names, &counts, &mut truncated);
+        if truncated {
+            diff.push_str("\n…truncated");
+        }
+        Ok(super::GitReview { files, diff, truncated, base_commit: None, head_commit: None })
+    }
+
+    /// Raw binary patch from the turn's end state back to one step checkpoint,
+    /// used to materialize a branched worktree at step `k` without touching the
+    /// source workspace.
+    pub(crate) fn step_patch(&self, grant: &str, root: &Path, session: &str, snapshot_id: &str, item_id: &str) -> Result<Vec<u8>, String> {
+        if !valid_id(snapshot_id) {
+            return Err("That snapshot reference is invalid.".into());
+        }
+        let turn = self
+            .records
+            .get(snapshot_id)
+            .filter(|record| record.kind != "step" && record.grant == grant && record.root == root && record.info.session_id == session)
+            .ok_or("That snapshot does not belong to this workspace and thread.")?;
+        if now().saturating_sub(turn.info.created_at) > RETENTION_SECONDS {
+            return Err("This saved file state has expired.".into());
+        }
+        let step = self
+            .records
+            .values()
+            .find(|record| record.kind == "step" && record.parent_id.as_deref() == Some(snapshot_id) && record.item_id.as_deref() == Some(item_id))
+            .ok_or("That tool call has no saved file state in this turn.")?;
+        if step.info.state != "ready" {
+            return Err(step.info.reason.clone().unwrap_or_else(|| "This step cannot be branched from right now.".into()));
+        }
+        let after = step.after.as_deref().ok_or("The turn's saved end state is unavailable.")?;
+        let target = step.before.as_deref().ok_or("This step's saved state is unavailable.")?;
+        self.git(root, &["diff", "--binary", "--full-index", "--no-ext-diff", "--no-textconv", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", "-U3", after, target, "--"], &[])
+    }
+
     fn recover_restore(&self, record: &mut Record) {
         let Some(next) = record.restore_to.clone() else {
             return;
@@ -1635,6 +1708,35 @@ mod tests {
         assert!(result.conflicts.is_empty());
         assert_eq!(std::fs::read(f.root.join("a.txt")).unwrap(), b"step one\n");
         assert_eq!(std::fs::read(f.root.join("b.txt")).unwrap(), b"before\n");
+    }
+
+    #[test]
+    fn step_review_and_step_patch_show_deltas_and_rewind_bytes_without_touching_workspace() {
+        let mut f = Fixture::new(false);
+        f.write("a.txt", b"base-a\n");
+        f.write("b.txt", b"base-b\n");
+        f.begin("s1", "t1");
+        f.write("a.txt", b"step-1\n");
+        f.step("s1", "t1", "s1:t1:tool:w1");
+        f.write("b.txt", b"step-2\n");
+        f.step("s1", "t1", "s1:t1:tool:w2");
+        let turn = f.end("s1", "t1");
+        let s1_step = f.store.step_review("grant", &f.root, "s1", &turn.snapshot_id, "s1:t1:tool:w1", "step").unwrap();
+        assert!(s1_step.diff.contains("-base-a\n+step-1"));
+        assert!(!s1_step.diff.contains("step-2"));
+        let s2_step = f.store.step_review("grant", &f.root, "s1", &turn.snapshot_id, "s1:t1:tool:w2", "step").unwrap();
+        assert!(s2_step.diff.contains("-base-b\n+step-2"));
+        assert!(!s2_step.diff.contains("step-1"));
+        let s2_turn = f.store.step_review("grant", &f.root, "s1", &turn.snapshot_id, "s1:t1:tool:w2", "turn").unwrap();
+        assert!(s2_turn.diff.contains("-base-a\n+step-1"));
+        assert!(s2_turn.diff.contains("-base-b\n+step-2"));
+        let patch = String::from_utf8(f.store.step_patch("grant", &f.root, "s1", &turn.snapshot_id, "s1:t1:tool:w1").unwrap()).unwrap();
+        assert!(patch.contains("-step-2\n+base-b"), "{patch}");
+        assert!(f.store.step_review("wrong", &f.root, "s1", &turn.snapshot_id, "s1:t1:tool:w1", "step").is_err());
+        assert!(f.store.step_review("grant", &f.root, "s1", &turn.snapshot_id, "s1:t1:tool:missing", "step").is_err());
+        assert!(f.store.step_patch("grant", &f.root, "other", &turn.snapshot_id, "s1:t1:tool:w1").is_err());
+        assert_eq!(std::fs::read(f.root.join("a.txt")).unwrap(), b"step-1\n");
+        assert_eq!(std::fs::read(f.root.join("b.txt")).unwrap(), b"step-2\n");
     }
 
     #[test]

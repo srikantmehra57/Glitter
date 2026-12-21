@@ -5,7 +5,7 @@ import type { StoreApi } from "zustand";
 import { browserViewKey } from "../../../../../packages/glitter-harness/src/browser-types";
 import { TRANSCRIPT_PAGE_SIZE } from "../../../../../packages/glitter-harness/src/protocol";
 import { mergeHistoryItems, messageRewindBoundary } from "../agent";
-import { bridge, gitSnapshot, restoreTurnSnapshot, rewindSnapshotStep, turnSnapshots } from "../bridge";
+import { bridge, gitSnapshot, gitWorktreeBranchStep, restoreTurnSnapshot, rewindSnapshotStep, turnSnapshots } from "../bridge";
 import { describeError } from "../errors";
 import { uid } from "../format";
 import { type SessionPreview, type Thread, type TranscriptItem } from "../types";
@@ -47,7 +47,13 @@ type ThreadKeys =
   | "closeChild"
   | "refreshTurnSnapshots"
   | "restoreSnapshot"
-  | "rewindToStep";
+  | "rewindToStep"
+  | "stepTimelineTarget"
+  | "stepTimelineBranching"
+  | "stepTimelineError"
+  | "openStepTimeline"
+  | "closeStepTimeline"
+  | "branchFromStep";
 
 export const createThreadsSlice = (set: StoreApi<AppStore>["setState"], get: StoreApi<AppStore>["getState"]): Pick<AppStore, ThreadKeys> => ({
   renameThread: (sessionId, title) => {
@@ -530,5 +536,67 @@ export const createThreadsSlice = (set: StoreApi<AppStore>["setState"], get: Sto
     } catch (error) { update({ snapshotError: { turnId, message: describeError(restored ? "Files restored; Changes could not refresh" : "Rewind to this step failed", error) } }); }
     finally { update({ snapshotPending: undefined }); }
     return restored;
+  },
+
+  stepTimelineTarget: null,
+  stepTimelineBranching: false,
+  stepTimelineError: null,
+  openStepTimeline: (sessionId, turnId, itemId) => set({ stepTimelineTarget: { sessionId, turnId, ...(itemId ? { itemId } : {}) }, stepTimelineError: null }),
+  closeStepTimeline: () => set({ stepTimelineTarget: null, stepTimelineError: null }),
+
+  branchFromStep: async (sessionId, turnId, itemId) => {
+    const state = get();
+    const source = state.threads.find((item) => item.sessionId === sessionId);
+    const workspace = source ? threadScope(state, source) : undefined;
+    const snapshot = source?.snapshots?.[turnId];
+    const step = snapshot?.steps?.find((entry) => entry.itemId === itemId);
+    if (!source || !workspace || !snapshot || !step || step.state !== "ready") return null;
+    if (source.status === "running") {
+      set({ stepTimelineError: "Wait for the turn to finish before branching from a step." });
+      return null;
+    }
+    if (state.stepTimelineBranching) return null;
+    const preview = state.preview;
+    set({ stepTimelineBranching: true, stepTimelineError: null });
+    try {
+      if (!preview && !workspace.grantId) throw new Error(UNGRANTED_ERROR);
+      const worktree = await gitWorktreeBranchStep(workspace.grantId ?? "", sessionId, snapshot.snapshotId, itemId);
+      const opened = preview
+        ? { sessionId: `preview-branch-${uid()}` }
+        : await bridge<{ sessionId: string }>("forkSession", {
+            agentId: "harness",
+            sessionId,
+            cutAfterItemId: itemId,
+            targetGrantId: worktree.grantId,
+          });
+      const stepIndex = source.items.findIndex((item) => item.itemId === itemId);
+      const previewItems = stepIndex >= 0 ? source.items.slice(0, stepIndex + 1) : [...source.items];
+      const branched: Thread = {
+        sessionId: opened.sessionId,
+        agentId: source.agentId,
+        workspacePath: source.workspacePath,
+        worktree: { ...worktree, workspaceId: state.workspaces.find((item) => item.path === source.workspacePath)?.id ?? workspace.id },
+        title: source.title ? `${source.title} (branch)` : "Branch",
+        order: Date.now(),
+        updatedAt: new Date().toISOString(),
+        status: "idle",
+        unread: false,
+        items: preview ? previewItems : [],
+        opened: preview,
+        historyExhausted: preview,
+        config: { ...source.config },
+        modes: source.modes,
+        forkedFrom: { sessionId: source.sessionId, title: source.title || "Untitled thread" },
+      };
+      set({ threads: [branched, ...get().threads], stepTimelineTarget: null, stepTimelineError: null });
+      scheduleMemory(get);
+      await get().openBeside(opened.sessionId);
+      return opened.sessionId;
+    } catch (error) {
+      set({ stepTimelineError: describeError("Could not branch from this step", error) });
+      return null;
+    } finally {
+      set({ stepTimelineBranching: false });
+    }
   },
 });

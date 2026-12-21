@@ -2302,6 +2302,45 @@ fn git_worktree_handoff_applies_everything_or_nothing() {
 }
 
 #[test]
+fn git_worktree_branch_step_materializes_step_tree_and_keeps_source_byte_identical() {
+    let (state, grant, dir, store) = worktree_fixture("branch-step");
+    let canon = dir.canonicalize().expect("canon");
+    let snap_dir = dir.parent().unwrap().join(format!("snaps-{}", uuid::Uuid::new_v4().simple()));
+    state.sessions.lock().unwrap().insert("s-1".into(), grant.clone());
+    let turn = {
+        let mut snaps = state.snapshots.lock().unwrap();
+        snaps.open(snap_dir.clone()).unwrap();
+        snaps.prepare("t1", &grant, &canon, "s-1", Some("t1"), None);
+        snaps.event("turnStarted", &json!({ "sessionId": "s-1", "turnId": "t1" }), Some((&grant, &canon)));
+        snaps.prepare_mutation(&grant, &canon, "s-1", "t1");
+        std::fs::write(canon.join("app.txt"), "step one\n").unwrap();
+        snaps.capture_step(&grant, &canon, "s-1", "t1", "s-1:t1:tool:w1").unwrap();
+        std::fs::write(canon.join("later.txt"), "step two\n").unwrap();
+        snaps.capture_step(&grant, &canon, "s-1", "t1", "s-1:t1:tool:w2").unwrap();
+        snaps.event("turnCompleted", &json!({ "sessionId": "s-1", "turnId": "t1" }), Some((&grant, &canon))).pop().unwrap()
+    };
+    let head_before = run_git(&canon, &["rev-parse", "HEAD"]).unwrap();
+    let made = git_worktree_branch_step_inner(&state, &store, &snap_dir, &grant, "s-1", &turn.snapshot_id, "s-1:t1:tool:w1").expect("branch step");
+    let branch_root = PathBuf::from(&made.path);
+    assert!(is_same_repo_worktree(&state, &store, &grant, &made.grant_id));
+    assert_eq!(std::fs::read_to_string(branch_root.join("app.txt")).unwrap(), "step one\n");
+    assert!(!branch_root.join("later.txt").exists(), "step two's file is absent at step one");
+    // Source workspace stayed byte-identical.
+    assert_eq!(std::fs::read_to_string(canon.join("app.txt")).unwrap(), "step one\n");
+    assert_eq!(std::fs::read_to_string(canon.join("later.txt")).unwrap(), "step two\n");
+    assert_eq!(run_git(&canon, &["rev-parse", "HEAD"]).unwrap(), head_before);
+    // An unrelated grant is refused for cross-worktree fork checks.
+    let (other_state, other_grant, other_dir, other_store) = worktree_fixture("branch-other");
+    assert!(!is_same_repo_worktree(&other_state, &store, &other_grant, &made.grant_id));
+    let _ = git_worktree_remove_with_options(&state, &store, &made.grant_id, true);
+    let _ = std::fs::remove_dir_all(&snap_dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&store);
+    let _ = std::fs::remove_dir_all(&other_dir);
+    let _ = std::fs::remove_dir_all(&other_store);
+}
+
+#[test]
 fn git_worktree_removal_keeps_a_branch_with_its_own_commits() {
     let (state, grant, dir, store) = worktree_fixture("commits");
     run_git(&dir, &["branch", "release"]).expect("branch");

@@ -696,6 +696,8 @@ async function dispatchHarness(method: string, params: Record<string, unknown>) 
         sessionId,
         workspaceRoot,
         cutTurnId: typeof params.cutTurnId === "string" ? params.cutTurnId : undefined,
+        cutAfterItemId: typeof params.cutAfterItemId === "string" ? params.cutAfterItemId : undefined,
+        targetWorkspaceRoot: typeof params.targetWorkspaceRoot === "string" ? params.targetWorkspaceRoot : undefined,
         childSessionId: typeof params.childSessionId === "string" ? params.childSessionId : undefined,
         ...(params.sideChat === true ? { sideChat: true } : {}),
       });

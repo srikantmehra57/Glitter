@@ -144,6 +144,12 @@ pub fn changes_for_path(repo: &Path, dir: &Path, rel_path: &str) -> Result<Optio
     build_worktree_patch(dir, &base, Some(&scoped))
 }
 
+/// Working-tree-only patch against `HEAD` for all paths (covers staged,
+/// unstaged, untracked, and deletions without altering the worktree's real index).
+pub fn dirty_patch(dir: &Path) -> Result<Option<Vec<u8>>, String> {
+    build_worktree_patch(dir, "HEAD", None)
+}
+
 /// Working-tree-only patch against `HEAD` for one path (covers untracked new
 /// files without altering the worktree's real index).
 pub fn untracked_file_patch(dir: &Path, rel_path: &str) -> Result<Option<Vec<u8>>, String> {

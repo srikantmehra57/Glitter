@@ -321,6 +321,25 @@ async fn turn_snapshot_rewind_step<R: Runtime>(app: AppHandle<R>, grant_id: Stri
     .await
 }
 
+/// Immutable diff for one step checkpoint (`scope`: `"step"` or `"turn"`).
+#[tauri::command]
+async fn turn_snapshot_step_review<R: Runtime>(app: AppHandle<R>, grant_id: String, session_id: String, snapshot_id: String, item_id: String, scope: Option<String>) -> Result<GitReview, String> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let root = snapshot_owner(&state, &grant_id, &session_id)?;
+        let _write = git_write_lock();
+        let mut snapshots = state.snapshots.lock().map_err(|_| "Snapshot storage is unavailable.")?;
+        snapshots.open(app.path().app_data_dir().map_err(|_| "Snapshot storage is unavailable.")?.join("turn-snapshots"))?;
+        snapshot_owner(&state, &grant_id, &session_id)?;
+        let mode = match scope.as_deref() {
+            Some("turn") => "turn",
+            _ => "step",
+        };
+        snapshots.step_review(&grant_id, &root, &session_id, &snapshot_id, &item_id, mode)
+    })
+    .await
+}
+
 #[tauri::command]
 async fn turn_snapshots_forget<R: Runtime>(app: AppHandle<R>, grant_id: String, session_id: String) -> Result<(), String> {
     blocking(move || {
@@ -1500,9 +1519,11 @@ pub fn run() {
                 turn_snapshots,
                 turn_snapshot_restore,
                 turn_snapshot_rewind_step,
+                turn_snapshot_step_review,
                 turn_snapshots_forget,
                 git::git_init,
                 git::git_worktree_create,
+                git::git_worktree_branch_step,
                 git::git_worktree_remove,
                 git::git_worktree_handoff,
                 git::git_worktree_cherry_pick,

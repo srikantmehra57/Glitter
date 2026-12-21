@@ -1808,6 +1808,18 @@ verification output, diff counts, spend, and optional browser snapshot
 thumbnails alongside **Inspect**, **Cherry-pick**, **Compare split**, **Re-verify**, **Adopt to
 Local**, **Discard**, and **Discard losing worktrees** controls.
 
+**Step timeline** (`StepTimelineDialog`, 760px, `.step-timeline-dialog`) opens
+from the **Timeline** action on a completed turn receipt whenever the turn has
+saved per-tool checkpoints. A borderless modal on `--pop-bg` holds a recessed
+scrubber (Previous/Next buttons, range slider, and numbered step chips), a
+metadata strip (tool, path/command, exit code, duration, any turn `stuck:`
+signals, and route-level turn usage), a **This step / Through this step** diff
+range toggle over `DiffLines`, and a bounded output well when present. Its
+footer pairs **Rewind files to here** with **Branch from here**, which creates
+a derived Git worktree at that step's tree, forks the thread right after that
+tool call and its result, and opens the branch alongside in split view without
+changing the source workspace or thread.
+
 ---
 
 ## State patterns

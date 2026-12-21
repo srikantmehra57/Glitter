@@ -376,6 +376,12 @@ struct ForkSessionParams {
     session_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cut_turn_id: Option<String>,
+    /// Cut right after one recorded tool item and its tool result (branch-from-step).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cut_after_item_id: Option<String>,
+    /// Derived worktree grant for the branched session; validated natively.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    target_grant_id: Option<String>,
     /// A delegated child to promote through its parent's authority.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     child_session_id: Option<String>,
@@ -1650,6 +1656,15 @@ pub fn validate_params(method: &str, params: &Value) -> Result<Value, String> {
             let parsed: ForkSessionParams = parse(method, body)?;
             check_id(method, "sessionId", &parsed.session_id)?;
             check_maybe_id(method, "cutTurnId", parsed.cut_turn_id.as_deref())?;
+            if let Some(item_id) = parsed.cut_after_item_id.as_deref() {
+                check_id(method, "cutAfterItemId", item_id)?;
+            }
+            if let Some(target_grant) = parsed.target_grant_id.as_deref() {
+                check_id(method, "targetGrantId", target_grant)?;
+            }
+            if parsed.cut_turn_id.is_some() && parsed.cut_after_item_id.is_some() {
+                return Err(format!("Invalid {method} parameters: choose either cutTurnId or cutAfterItemId."));
+            }
             if let Some(child) = parsed.child_session_id.as_deref() {
                 check_id(method, "childSessionId", child)?;
             }
@@ -2314,6 +2329,11 @@ mod tests {
         assert!(validate_params("exportSession", &json!({ "sessionId": "s", "workspaceRoot": "/etc" })).is_err());
         assert!(validate_params("exportSession", &json!({ "sessionId": "s", "format": "pdf" })).is_err());
         assert!(validate_params("forkSession", &json!({ "sessionId": "s", "workspaceRoot": "/etc" })).is_err());
+        assert!(validate_params("forkSession", &json!({ "sessionId": "s", "targetWorkspaceRoot": "/etc" })).is_err());
+        assert!(validate_params("forkSession", &json!({ "sessionId": "s", "cutTurnId": "t-1", "cutAfterItemId": "s:t-1:tool:c1" })).is_err());
+        assert!(validate_params("forkSession", &json!({ "sessionId": "s", "cutAfterItemId": "" })).is_err());
+        assert!(validate_params("forkSession", &json!({ "sessionId": "s", "targetGrantId": "" })).is_err());
+        assert!(validate_params("forkSession", &json!({ "sessionId": "s", "cutAfterItemId": "s:t-1:tool:c1", "targetGrantId": "wg-1" })).is_ok());
         assert!(validate_params("forkSession", &json!({ "sessionId": "s", "childSessionId": "" })).is_err());
         assert!(validate_params("forkSession", &json!({ "sessionId": "s", "childSessionId": 7 })).is_err());
         assert!(validate_params("forkSession", &json!({ "sessionId": "s", "childSessionId": "x".repeat(ID_LIMIT + 1) })).is_err());

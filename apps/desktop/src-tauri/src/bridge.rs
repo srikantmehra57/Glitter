@@ -904,7 +904,19 @@ pub(crate) fn bridge_request_impl<R: Runtime>(state: &AppState, app: &AppHandle<
         let root = grant_root(state, &grant_id)?;
         let object = params.as_object_mut().ok_or("Bridge parameters must be an object")?;
         object.insert("workspaceRoot".into(), Value::String(root.to_string_lossy().into_owned()));
-        call_grant = Some(grant_id);
+        let mut bound_grant = grant_id.clone();
+        if method == "forkSession" {
+            if let Some(target_grant) = object.remove("targetGrantId").and_then(|value| value.as_str().map(str::to_string)) {
+                let store = worktree_store_for(app, state, &target_grant)?;
+                if !is_same_repo_worktree(state, &store, &grant_id, &target_grant) {
+                    return Err("A branched thread must target a worktree derived from the same repository.".into());
+                }
+                let target_root = grant_root(state, &target_grant)?;
+                object.insert("targetWorkspaceRoot".into(), Value::String(target_root.to_string_lossy().into_owned()));
+                bound_grant = target_grant;
+            }
+        }
+        call_grant = Some(bound_grant);
     }
     if matches!(method.as_str(), "suggest" | "statusLineRun" | "verifyWorkspace") {
         // Suggestions, verification, and status-line commands are grant-scoped:

@@ -681,16 +681,27 @@ export class SessionStore {
 
   /**
    * Clone a settled thread's canonical records into a new session, optionally
-   * cutting before a turn (edit-and-resend / fork-from-here). The source is
-   * never changed. Running state is not copied: an open turn or a pending
-   * question refuses the fork, in-progress items become cancelled, and the
-   * transient flags a read stamps on tool calls are stripped. The kept records
-   * are projected by the normal reader, so compaction, settled steers and tool
-   * pairing stay correct up to the cut.
+   * cutting before a turn (`cutTurnId`) or right after one tool call and its
+   * tool result (`cutAfterItemId`). The source is never changed. Running state
+   * is not copied: an open turn or a pending question refuses the fork,
+   * in-progress items become cancelled, and the transient flags a read stamps
+   * on tool calls are stripped. The kept records are projected by the normal
+   * reader, so compaction, settled steers and tool pairing stay correct up to
+   * the cut.
    */
-  fork(sourceId: string, meta: SessionMeta, cutTurnId?: string): Promise<void> {
+  fork(sourceId: string, meta: SessionMeta, cut?: string | { cutTurnId?: string; cutAfterItemId?: string }): Promise<void> {
     this.file(sourceId);
     this.file(meta.sessionId);
+    const cutTurnId = typeof cut === "string" ? cut : cut?.cutTurnId;
+    const cutAfterItemId = typeof cut === "object" ? cut?.cutAfterItemId : undefined;
+    if (cutTurnId && cutAfterItemId) throw new Error("Choose either a turn or a tool call to branch from.");
+    let cutCallId: string | undefined;
+    if (cutAfterItemId) {
+      const marker = ":tool:";
+      const at = cutAfterItemId.lastIndexOf(marker);
+      cutCallId = at >= 0 ? cutAfterItemId.slice(at + marker.length) : undefined;
+      if (!cutCallId) throw new Error("That tool call cannot be branched from.");
+    }
     return this.serial(() => this.withWriter(meta.sessionId, async () => {
       const { question, checkpoint, damaged } = await this.read(sourceId, { requirePresent: true });
       if (damaged) throw new Error("This thread's saved conversation is damaged or unreadable; it cannot be forked.");
@@ -703,7 +714,15 @@ export class SessionStore {
       const flush = () => { for (const record of pending) kept.push(cleanForkRecord(record)); pending = []; };
       let unreadable = 0;
       let badLast = false;
-      let foundCut = !cutTurnId;
+      let foundCut = !cutTurnId && !cutAfterItemId;
+      let seenCutItem = false;
+      let lastAssistantCalls: ToolCall[] = [];
+      const dropCallIds = new Set<string>();
+      const toolCallIdOf = (raw: unknown): string | undefined => {
+        if (typeof raw !== "string") return undefined;
+        const at = raw.lastIndexOf(":tool:");
+        return at >= 0 ? raw.slice(at + ":tool:".length) : undefined;
+      };
       const recoverChecklist = legacyChecklistReader();
       for await (const line of this.lines(this.file(sourceId))) {
         if (!line.trim()) continue;
@@ -720,17 +739,59 @@ export class SessionStore {
           continue;
         }
         flush();
+        if (cutAfterItemId && record.type === "message" && record.message.role === "assistant") {
+          lastAssistantCalls = record.message.toolCalls ?? [];
+        }
+        if (cutAfterItemId && record.type === "item" && record.item.itemId === cutAfterItemId && !seenCutItem) {
+          seenCutItem = true;
+          const idx = lastAssistantCalls.findIndex((call) => call.id === cutCallId);
+          if (idx >= 0) {
+            for (const sibling of lastAssistantCalls.slice(idx + 1)) dropCallIds.add(sibling.id);
+          }
+        }
+        if (seenCutItem && record.type === "item") {
+          const itemCallId = toolCallIdOf(record.item.itemId);
+          if (itemCallId && dropCallIds.has(itemCallId)) continue;
+        }
+        if (cutAfterItemId && seenCutItem && record.type === "message" && record.message.role === "tool" && cutCallId) {
+          const hasCut = record.message.results.some((entry) => entry.id === cutCallId);
+          if (hasCut) {
+            const results = record.message.results.map((entry) => dropCallIds.has(entry.id)
+              ? { id: entry.id, name: entry.name, output: "Skipped: branched before this tool call.", isError: true as const }
+              : entry);
+            const present = new Set(results.map((entry) => entry.id));
+            for (const call of lastAssistantCalls) {
+              if (!present.has(call.id)) {
+                results.push({ id: call.id, name: call.name, output: "Skipped: branched before this tool call.", isError: true as const });
+              }
+            }
+            kept.push(cleanForkRecord({ type: "message", message: { role: "tool", results } }));
+            foundCut = true;
+            break;
+          }
+        }
         if (FORK_KEEP.has(record.type)) kept.push(cleanForkRecord(record));
         const checklist = recoverChecklist(record);
         if (checklist) kept.push(cleanForkRecord({ type: "item", item: checklist }));
       }
       if (badLast) unreadable += 1;
       if (unreadable) throw new Error("This thread's saved conversation is damaged or unreadable; it cannot be forked.");
-      if (!foundCut) throw new Error("That message is no longer in this thread; it cannot be forked from.");
+      if (!foundCut) {
+        throw new Error(cutAfterItemId
+          ? "That tool call is no longer in this thread; it cannot be branched from."
+          : "That message is no longer in this thread; it cannot be forked from.");
+      }
       flush();
+      const filtered = dropCallIds.size
+        ? kept.filter((record) => {
+          if (record.type !== "item") return true;
+          const itemCallId = toolCallIdOf(record.item.itemId);
+          return !itemCallId || !dropCallIds.has(itemCallId);
+        })
+        : kept;
       await this.changeIndex(async (index) => {
         await mkdir(this.sessionsDir, { recursive: true, mode: 0o700 });
-        await writeFile(this.file(meta.sessionId), kept.length ? `${kept.map((record) => JSON.stringify(record)).join("\n")}\n` : "", { mode: 0o600 });
+        await writeFile(this.file(meta.sessionId), filtered.length ? `${filtered.map((record) => JSON.stringify(record)).join("\n")}\n` : "", { mode: 0o600 });
         index.set(meta.sessionId, meta);
       });
     }));

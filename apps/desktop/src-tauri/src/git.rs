@@ -977,6 +977,105 @@ pub(crate) fn git_worktree_create_inner(state: &AppState, store: &Path, grant_id
     Ok(WorktreeGrant { grant_id: grant.grant_id, path: grant.path, branch: created.branch, base: created.base, warning: grant.warning })
 }
 
+/// True when `target_grant_id` is a derived worktree of the same repository as
+/// `source_grant_id` (which may itself be the repository or a sibling worktree).
+pub(crate) fn is_same_repo_worktree(state: &AppState, store: &Path, source_grant_id: &str, target_grant_id: &str) -> bool {
+    let Ok(source_root) = grant_root(state, source_grant_id) else {
+        return false;
+    };
+    let Ok(target_root) = grant_root(state, target_grant_id) else {
+        return false;
+    };
+    let origin = if source_root.starts_with(store) {
+        let Some(repo) = worktree_origin(state, store, &source_root) else {
+            return false;
+        };
+        repo
+    } else {
+        source_root
+    };
+    let home = worktrees::repo_store(store, &origin);
+    target_root.parent() == Some(home.as_path())
+}
+
+/// Create a linked worktree checked out at one saved tool step's file state
+/// and mint a derived grant for it. The source workspace, index, and HEAD are
+/// never modified.
+#[tauri::command]
+pub async fn git_worktree_branch_step(app: AppHandle, grant_id: String, session_id: String, snapshot_id: String, item_id: String) -> Result<WorktreeGrant, String> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let store = worktree_store_for(&app, &state, &grant_id)?;
+        let snapshots_dir = app.path().app_data_dir().map_err(|_| "Snapshot storage is unavailable.")?.join("turn-snapshots");
+        git_worktree_branch_step_inner(&state, &store, &snapshots_dir, &grant_id, &session_id, &snapshot_id, &item_id)
+    })
+    .await
+}
+
+pub(crate) fn git_worktree_branch_step_inner(
+    state: &AppState,
+    store: &Path,
+    snapshots_dir: &Path,
+    grant_id: &str,
+    session_id: &str,
+    snapshot_id: &str,
+    item_id: &str,
+) -> Result<WorktreeGrant, String> {
+    let source_root = snapshot_owner(state, grant_id, session_id)?;
+    let repo_root = if source_root.starts_with(store) {
+        worktree_origin(state, store, &source_root).ok_or("The workspace this worktree came from is not open. Re-open it, then try again.")?
+    } else {
+        source_root.clone()
+    };
+    let _write = git_write_lock();
+    snapshot_owner(state, grant_id, session_id)?;
+    if run_git_read(&source_root, &["rev-parse", "--is-inside-work-tree"]).map(|out| out.trim() == "true") != Ok(true) {
+        return Err("Branching from a step needs a Git repository. Initialize one in Changes first.".into());
+    }
+    if !run_git_read(&source_root, &["rev-parse", "--show-prefix"])?.trim().is_empty() {
+        return Err("Branching from a step needs the workspace folder to be the repository root.".into());
+    }
+    let patch = {
+        let mut snapshots = state.snapshots.lock().map_err(|_| "Snapshot storage is unavailable.")?;
+        snapshots.open(snapshots_dir.to_path_buf())?;
+        snapshots.step_patch(grant_id, &source_root, session_id, snapshot_id, item_id)?
+    };
+    let source_head = run_git_read(&source_root, &["rev-parse", "--verify", "HEAD^{commit}"]).map_err(|_| "Commit at least once before branching from a step.")?.trim().to_string();
+    let source_dirty = worktrees::dirty_patch(&source_root)?;
+    record_workspace_mutation(&repo_root);
+    record_workspace_mutation(store);
+    let created = worktrees::create(&repo_root, store, Some(&source_head))?;
+    if grant_root(state, grant_id).ok().as_ref() != Some(&source_root) || !created.path.starts_with(store) {
+        let _ = worktrees::remove_with_options(Some(&repo_root), &created.path, true, true);
+        return Err("Workspace access changed while creating the worktree.".into());
+    }
+    if let Some(dirty) = source_dirty {
+        if let Err(err) = run_git_stdin_bytes(&created.path, &["apply", "--binary", "--whitespace=nowarn", "-"], &dirty) {
+            let _ = worktrees::remove_with_options(Some(&repo_root), &created.path, true, true);
+            return Err(format!("Could not copy the workspace state into the new worktree: {err}"));
+        }
+    }
+    if !patch.is_empty() {
+        if run_git_stdin_bytes(&created.path, &["apply", "--check", "--binary", "--whitespace=nowarn", "-"], &patch).is_err() {
+            let _ = worktrees::remove_with_options(Some(&repo_root), &created.path, true, true);
+            return Err("Files changed since this turn finished, so this step cannot be branched cleanly. The workspace was not changed.".into());
+        }
+        if let Err(err) = run_git_stdin_bytes(&created.path, &["apply", "--binary", "--whitespace=nowarn", "-"], &patch) {
+            let _ = worktrees::remove_with_options(Some(&repo_root), &created.path, true, true);
+            return Err(format!("Could not apply the step checkpoint to the new worktree: {err}"));
+        }
+    }
+    let grant = match mint_grant(state, created.path.clone()) {
+        Ok(grant) => grant,
+        Err(err) => {
+            let _ = worktrees::remove_with_options(Some(&repo_root), &created.path, true, true);
+            return Err(err);
+        }
+    };
+    native_log("info", "worktree.branch_step", &format!("git worktree branched from step for grant {} as {}", grant_tag(grant_id), grant_tag(&grant.grant_id)));
+    Ok(WorktreeGrant { grant_id: grant.grant_id, path: grant.path, branch: created.branch, base: created.base, warning: grant.warning })
+}
+
 /// Grants whose roots are worktrees of the repository at `root`.
 pub(crate) fn derived_grants(grants: &HashMap<String, PathBuf>, store: &Path, root: &Path) -> Vec<(String, PathBuf)> {
     let home = worktrees::repo_store(store, root);
