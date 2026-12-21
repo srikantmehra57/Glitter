@@ -1,6 +1,6 @@
 # Differentiation & Feature Roadmap (`DIFFERENTIATION_PLAN.md`)
 
-**Status: finished (2026-12-21).** Initiatives 1–5 and 7 are implemented and verified (`npm run verify` green on commit `ca251cc`); Initiative 6 (`6.1`) was decided not to build on 2026-12-20.
+**Status: finished (2026-12-21).** Initiatives 1–5 and 7 are implemented and verified (`npm run verify` green on commit `ddd8650`); Initiative 6 (`6.1`) was decided not to build on 2026-12-20.
 
 A forward roadmap for features that turn Glitter's existing primitives—vendor-neutral multi-role orchestration, native per-tool snapshots and worktrees, a shared live Playwright browser, an owned request fitter and usage ledger, and a Rust + Seatbelt trust boundary—into capabilities competing harnesses lack or structurally will not build.
 
