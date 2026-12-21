@@ -2674,6 +2674,17 @@ must respect. Don't log routine changes here; they belong in git history and
   does not replace the mode the app stored.
 - **Consequences:** The old Auto-review and Ask-me rows are gone from the menu.
   What an agent CLI does without asking is still outside the app's reach.
+- **Update (2026-12-21, Antigravity alignment):** `onRequest` (**Request
+  Review**) now auto-runs ordinary offline shell commands when the OS sandbox is
+  available (`sandboxAvailable === true`), while still asking when no sandbox is
+  available or for risky, online, web, MCP, browser, and protected-path calls.
+  `guarded` (**Auto**) now asks for web search as well as web fetch (matching
+  Antigravity's Ask default for Web) while keeping online commands gated so
+  `credentialRoots()` stay denied on auto-run commands. `allowAll` (**Turbo**)
+  keeps Glitter's hard-blocked `dangerGuard`, `gitControlGuard`, protected-path
+  prompts on edit tools, deny rules, pre-tool blocking hooks, Plan mode, and
+  sandboxed/offline workspace commands. One-line descriptions in `types.ts`
+  reflect these exact boundaries.
 
 ### MCP servers are user configuration, synced all or nothing
 

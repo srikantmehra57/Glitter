@@ -263,8 +263,9 @@ test('web fetches ask per origin and searches follow the mode', () => {
   assert.equal(decide({ kind: 'web', subject: page, mode: 'onRequest', planMode: true, grants: [scopes[0].grant] }).kind, 'allow', 'an origin grant covers it, in Plan mode too');
   assert.equal(decide({ kind: 'web', subject: { kind: 'web', origin: 'https://other.example' }, mode: 'onRequest', planMode: false, grants: [scopes[0].grant] }).kind, 'ask');
   const query = { kind: 'web', origin: '', search: true };
-  assert.equal(decide({ kind: 'web', subject: query, mode: 'guarded', planMode: false, grants: [] }).kind, 'allow', 'Auto searches');
-  assert.equal(decide({ kind: 'web', subject: query, mode: 'onRequest', planMode: false, grants: [] }).kind, 'ask', 'Ask asks');
+  assert.equal(decide({ kind: 'web', subject: query, mode: 'guarded', planMode: false, grants: [] }).kind, 'ask', 'Auto asks before a web search');
+  assert.equal(decide({ kind: 'web', subject: query, mode: 'onRequest', planMode: false, grants: [] }).kind, 'ask', 'Request Review asks before a web search');
+  assert.equal(decide({ kind: 'web', subject: query, mode: 'allowAll', planMode: false, grants: [] }).kind, 'allow', 'Turbo allows web search');
   assert.equal(decide({ kind: 'web', subject: page, mode: 'denyUnmatched', planMode: false, grants: [] }).kind, 'deny');
 });
 
@@ -330,7 +331,9 @@ test('a thread grant covers only the subject it names', () => {
 test('the policy asks for shell commands and Plan mode refuses them in every mode', () => {
   const ask = (command, extra = {}) => decide({ kind: 'shell', subject: { kind: 'command', command }, mode: 'promptUnmatched', planMode: false, grants: [], ...extra });
   assert.equal(ask('git status', { mode: 'denyUnmatched' }).kind, 'deny');
-  assert.equal(ask('git diff', { mode: 'onRequest' }).kind, 'ask');
+  assert.equal(ask('git diff', { mode: 'onRequest', sandboxAvailable: false }).kind, 'ask');
+  assert.equal(ask('git diff', { mode: 'onRequest', sandboxAvailable: true }).kind, 'allow', 'Request Review auto-runs ordinary offline commands inside the sandbox');
+  assert.equal(ask('rm -rf dist', { mode: 'onRequest', sandboxAvailable: true }).kind, 'ask', 'risky commands still ask inside the sandbox');
   assert.equal(ask('cat outside-link', { mode: 'onRequest' }).kind, 'ask');
   for (const mode of ['denyUnmatched', 'promptUnmatched', 'onRequest', 'guarded', 'allowAll']) {
     assert.equal(ask('touch plan-marker', { mode, planMode: true }).kind, 'deny', mode);
@@ -383,7 +386,7 @@ test('Ask does not execute a symlink read or Git helper before approval', async 
   git('config', 'diff.external', './diff-helper');
   const { calls, fetchImpl } = bashTurns(['cat outside-link', 'git diff']);
   const { instance, events } = host(fetchImpl, new SessionStore(await seededStore()));
-  const { sessionId } = await instance.startSession({ workspaceRoot: root, approvalMode: 'onRequest' });
+  const { sessionId } = await instance.startSession({ workspaceRoot: root, approvalMode: 'promptUnmatched' });
   for (let index = 0; index < 2; index += 1) {
     await instance.sendTurn({ sessionId, text: `inspect ${index}` });
     await until(events, () => events.filter(({ event }) => event === 'approval').length > index || events.filter(({ event }) => event === 'turnCompleted').length > index);
@@ -689,7 +692,7 @@ test('a deny added during approval refuses the pending call and does not retain 
     () => textReply('done'),
   ]);
   const { instance, events } = host(fetchImpl, new SessionStore(await seededStore()));
-  const { sessionId } = await instance.startSession({ workspaceRoot: root, approvalMode: 'onRequest' });
+  const { sessionId } = await instance.startSession({ workspaceRoot: root, approvalMode: 'promptUnmatched' });
   await instance.sendTurn({ sessionId, text: 'make a file' });
   const approval = await until(events, ({ event }) => event === 'approval');
   assert.ok(approval);
@@ -758,7 +761,7 @@ test('workspace allow rules do not grant commands in another workspace', async (
   const { instance, events } = host(fetchImpl, new SessionStore(await seededStore()), { approvalChannel: false });
   instance.setPermissionRules([{ effect: 'allow', rule: 'Bash(touch local.txt)' }], undefined, root);
   for (const [index, workspaceRoot] of [root, other].entries()) {
-    const { sessionId } = await instance.startSession({ workspaceRoot, approvalMode: 'onRequest' });
+    const { sessionId } = await instance.startSession({ workspaceRoot, approvalMode: 'promptUnmatched' });
     await instance.sendTurn({ sessionId, text: 'create local' });
     await settled(events, index + 1);
   }
@@ -805,7 +808,7 @@ test('a workspace deny added during approval refuses the pending call without ke
     () => textReply('done'),
   ]);
   const { instance, events } = host(fetchImpl, new SessionStore(await seededStore()));
-  const { sessionId } = await instance.startSession({ workspaceRoot: root, approvalMode: 'onRequest' });
+  const { sessionId } = await instance.startSession({ workspaceRoot: root, approvalMode: 'promptUnmatched' });
   await instance.sendTurn({ sessionId, text: 'make a file' });
   const approval = await until(events, ({ event }) => event === 'approval');
   instance.setPermissionRules([{ effect: 'deny', rule: 'Bash(touch denied.txt)' }], undefined, root);

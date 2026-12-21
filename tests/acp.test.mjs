@@ -101,7 +101,7 @@ test('D4.7/D3.7.8: initialize advertises load and list; session/new returns conf
   assert.deepEqual(byId.model.options.map((option) => option.value), ['anthropic/claude-sonnet', 'openai/gpt-5']);
   assert.equal(byId.effort.currentValue, 'high');
   assert.equal(byId.mode.currentValue, 'build');
-  assert.equal(byId.permission.currentValue, 'onRequest');
+  assert.equal(byId.permission.currentValue, 'promptUnmatched');
   input.end();
 });
 

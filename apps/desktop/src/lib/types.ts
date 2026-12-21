@@ -948,10 +948,10 @@ export const APPROVAL_LABELS: Record<ApprovalMode, string> = {
 
 export const APPROVAL_DESCRIPTIONS: Record<ApprovalMode, string> = {
   denyUnmatched: "Reads files. Changes nothing.",
-  promptUnmatched: "Run commands in sandbox; ask before sensitive operations.",
+  promptUnmatched: "Ask before running commands or sensitive operations.",
   onRequest: "Run commands in sandbox; ask before sensitive operations.",
-  guarded: "Automatically decide if commands run.",
-  allowAll: "Run all commands without restrictions.",
+  guarded: "Run safe offline commands in sandbox; ask for web, MCP, network, or risks.",
+  allowAll: "Run shell commands unsandboxed (deny rules and hard blocks still apply).",
 };
 
 /** Composer and Settings order, strictest to most permissive. */

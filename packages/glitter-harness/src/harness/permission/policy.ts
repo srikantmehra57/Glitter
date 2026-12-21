@@ -20,6 +20,8 @@ export type PolicyInput = {
   grants: readonly Grant[];
   /** The protected-path pattern an edit's path falls under (Settings → Agent), if any. */
   protectedPath?: (path: string) => string | undefined;
+  /** True when the OS write/network sandbox can run on this host; lets Request Review auto-run ordinary offline commands inside it. */
+  sandboxAvailable?: boolean;
 };
 
 export type Verdict =
@@ -68,8 +70,10 @@ export function decide(input: PolicyInput): Verdict {
   const risks = subject.kind === "command" ? assessCommand(subject.command).filter((risk) => risk.level === "ask") : [];
   if (risks.length) return { kind: "ask", scopes: [], risk: risks.map((risk) => risk.reason).join(" ") };
   // Auto, but not reckless: the ask-level risks above are the brakes, and
-  // everything else runs. A risky call is still offered no grant.
-  if (mode === "guarded") return { kind: "allow" };
+  // everything else runs. Request Review follows Antigravity: ordinary offline
+  // commands run automatically inside the sandbox when one is available, and
+  // ask when no sandbox can enforce isolation. A risky call is offered no grant.
+  if (mode === "guarded" || (mode === "onRequest" && input.sandboxAvailable === true && kind === "shell")) return { kind: "allow" };
   if (covers(input.grants, subject)) return { kind: "allow" };
   return { kind: "ask", scopes: scopesFor(subject) };
 }
@@ -92,15 +96,14 @@ function decideOnline(input: PolicyInput, subject: Extract<Subject, { kind: "com
 }
 
 /**
- * A web fetch reaches an origin of the model's choosing, so a URL could carry
- * workspace data out: it asks per origin in Ask and Auto. A search goes to the
- * provider the user keyed, so Auto runs it and Ask asks once per thread.
- * Reading is not editing, so Plan mode follows the same rules.
+ * A web fetch reaches an origin of the model's choosing, and a search sends
+ * a query outside this Mac. Following Antigravity, both ask in Request Review
+ * and Auto unless covered by a grant or Allow rule; Turbo allows them. Reading
+ * is not editing, so Plan mode follows the same rules.
  */
 function decideWeb(input: PolicyInput, subject: Extract<Subject, { kind: "web" }>): Verdict {
   if (input.mode === "denyUnmatched") return { kind: "deny", reason: "The thread is read-only: web access is refused. Ask the user to change the permission mode if this is needed." };
   if (input.mode === "allowAll") return { kind: "allow" };
-  if (subject.search && input.mode === "guarded") return { kind: "allow" };
   if (covers(input.grants, subject)) return { kind: "allow" };
   return { kind: "ask", scopes: scopesFor(subject) };
 }

@@ -418,3 +418,14 @@ test('macOS seatbelt integration: H8 the shell cannot write protected files, and
   assert.equal(await readFile(join(root, '.env'), 'utf8'), 'x');
   assert.equal(existsSync(join(root, 'config.txt')), false);
 });
+
+test('macOS seatbelt integration: Turbo shell runs unsandboxed', integration, async () => {
+  const root = await workspace();
+  const spawned = spawnShell(root, 'printf turbo-ok', true, undefined, { unsandboxed: true });
+  let output = '';
+  spawned.child.stdout.on('data', (chunk) => { output += chunk.toString('utf8'); });
+  const code = await new Promise((done) => spawned.child.on('exit', done));
+  assert.equal(code, 0);
+  assert.equal(output, 'turbo-ok');
+  assert.equal(spawned.isolation.osSandbox, 'unavailable');
+});

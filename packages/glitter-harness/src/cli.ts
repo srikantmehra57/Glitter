@@ -29,7 +29,10 @@ type CliSkillInvocation = { selector: string; arguments?: string };
 type ApprovalEvent = { approvalId: string; sessionId: string; toolName: string; rawArgs?: string; subject?: { kind?: string; path?: string; risk?: string }; availableChoices?: Array<{ choiceId: string; label: string; scopeLabel?: string; decision?: string }> };
 const CLI_HISTORY_PAGE_SIZE = 20;
 
-const PERMISSION_OF: Record<string, PermissionName> = Object.fromEntries(Object.entries(PERMISSIONS).map(([name, mode]) => [mode, name as PermissionName]));
+const PERMISSION_OF: Record<string, PermissionName> = {
+  ...Object.fromEntries(Object.entries(PERMISSIONS).map(([name, mode]) => [mode, name as PermissionName])),
+  onRequest: "ask",
+};
 
 /** Persist an OAuth token change emitted by the host, without ever rendering its credential fields. */
 function persistMcpOAuthEvent(event: string, payload: Json, args: CliArgs): void {
@@ -163,7 +166,7 @@ export async function main(argv: string[]): Promise<number> {
       };
       acpServer = new AcpServer({
         host: acpHost,
-        approvalMode: args.permission ? PERMISSIONS[args.permission] : defaults.approvalMode ?? "onRequest",
+        approvalMode: args.permission ? PERMISSIONS[args.permission] : defaults.approvalMode ?? "promptUnmatched",
         modelId: args.model ?? defaults.modelId,
         effort: args.effort ?? defaults.effort,
         validateWorkspace: (cwd) => workspaceProblem(cwd),
@@ -174,9 +177,9 @@ export async function main(argv: string[]): Promise<number> {
       return 0;
     }
 
-    const configuredMode = args.permission ? PERMISSIONS[args.permission] : defaults.approvalMode ?? "onRequest";
+    const configuredMode = args.permission ? PERMISSIONS[args.permission] : defaults.approvalMode ?? "promptUnmatched";
     // An app-wide default is not explicit consent to an unattended CLI run.
-    const approvalMode = args.print && configuredMode === "allowAll" && args.permission !== "full-access" ? "onRequest" : configuredMode;
+    const approvalMode = args.print && configuredMode === "allowAll" && args.permission !== "full-access" ? "promptUnmatched" : configuredMode;
     const opened = await session.open({
       workspaceRoot,
       approvalMode,
@@ -358,7 +361,7 @@ export class Session {
   workspaceRoot = "";
   modelId = "";
   mode = "build";
-  approvalMode = "onRequest";
+  approvalMode = "promptUnmatched";
   /** The live thread's Orchestrator block, mirrored from host config events. */
   orchestrator: Json | null = null;
   /** A message restored by /rewind, sent when the user submits an empty prompt. */

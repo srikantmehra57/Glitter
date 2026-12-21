@@ -58,7 +58,7 @@ test('arguments select chat, headless and listing runs', () => {
   assert.equal(parseArgs(['-C', '/tmp/x', '-c']).continueLast, true);
   assert.equal(parseArgs(['--', '-p', 'literal']).prompt, '-p literal');
   assert.equal(parseArgs(['-h']).command, 'help');
-  assert.equal(PERMISSIONS.ask, 'onRequest');
+  assert.equal(PERMISSIONS.ask, 'promptUnmatched');
   assert.equal(PERMISSIONS['read-only'], 'denyUnmatched');
 });
 

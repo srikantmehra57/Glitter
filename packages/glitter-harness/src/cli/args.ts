@@ -51,9 +51,9 @@ export type CliArgs = {
 };
 
 /** CLI permission names and the Harness approval modes they select (the app's labels, kebab-cased). */
-export const PERMISSIONS: Record<PermissionName, "denyUnmatched" | "onRequest" | "guarded" | "allowAll"> = {
+export const PERMISSIONS: Record<PermissionName, "denyUnmatched" | "promptUnmatched" | "guarded" | "allowAll"> = {
   "read-only": "denyUnmatched",
-  ask: "onRequest",
+  ask: "promptUnmatched",
   auto: "guarded",
   "full-access": "allowAll",
 };

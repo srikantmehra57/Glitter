@@ -290,7 +290,7 @@ export class AcpServer {
           textItems: new Map(),
           toolItems: new Set(),
           config: { modelId: this.options.modelId, effort: this.options.effort, mode: "build", ...opened.agentConfig },
-          approvalMode: this.options.approvalMode ?? "onRequest",
+          approvalMode: this.options.approvalMode ?? "promptUnmatched",
         };
         this.sessions.set(opened.sessionId, session);
         return { sessionId: opened.sessionId, configOptions: await this.configOptions(session) };
@@ -384,7 +384,7 @@ export class AcpServer {
       textItems: new Map(),
       toolItems: new Set(),
       config: {},
-      approvalMode: this.options.approvalMode ?? "onRequest",
+      approvalMode: this.options.approvalMode ?? "promptUnmatched",
     };
     if (!existing) this.sessions.set(sessionId, session);
     session.replaying = true;

@@ -5,6 +5,7 @@ import { dirname, relative, sep } from "node:path";
 import type { Grant, Subject } from "./permission/grants.js";
 import { runGuards } from "./permission/guards.js";
 import { decide, type Verdict } from "./permission/policy.js";
+import { osSandboxAvailable } from "../isolation.js";
 import { type TurnContributions } from "./registry.js";
 import { DELEGATE_READONLY_PROFILE } from "./delegation.js";
 import { confine, executeTool, prepareTool } from "./tools.js";
@@ -50,7 +51,8 @@ export class ToolRunner {
     const grantOwner = kind === "browser" ? this.host.surface(live) : live;
     // Guards first, in every mode: the policy below never sees a call they refused.
     const refusal = subject ? runGuards([...turn.guards, this.host.scopedRules(live).guard], { toolName: call.name, kind, subject }) : "A permission check failed, so this call was refused.";
-    const verdict: Verdict = refusal || !subject ? { kind: "deny", reason: refusal ?? "" } : decide({ kind, toolName: call.name, subject, mode: live.approvalMode, planMode: live.meta.mode === "plan", grants: [...grantOwner.grants, ...this.host.rules.grants, ...this.host.scopedRules(live).grants], protectedPath: this.host.protected.matches });
+    const sandboxAvailable = osSandboxAvailable();
+    const verdict: Verdict = refusal || !subject ? { kind: "deny", reason: refusal ?? "" } : decide({ kind, toolName: call.name, subject, mode: live.approvalMode, planMode: live.meta.mode === "plan", grants: [...grantOwner.grants, ...this.host.rules.grants, ...this.host.scopedRules(live).grants], protectedPath: this.host.protected.matches, sandboxAvailable });
     if (verdict.kind === "deny") {
       const output = noted(verdict.reason);
       this.host.emitItem(live, { ...base, status: "failed", failureReason: output, visibleOutput: output }, true);
@@ -77,7 +79,7 @@ export class ToolRunner {
         return { id: call.id, name: call.name, output, isError: true };
       }
       if (latest.kind === "browser" && (latest.origin !== subject.origin || latest.control !== subject.control)) {
-        const refreshed = decide({ kind, subject: latest, mode: live.approvalMode, planMode: live.meta.mode === "plan", grants: [...grantOwner.grants, ...approvedGrants, ...this.host.rules.grants, ...this.host.scopedRules(live).grants], protectedPath: this.host.protected.matches });
+        const refreshed = decide({ kind, subject: latest, mode: live.approvalMode, planMode: live.meta.mode === "plan", grants: [...grantOwner.grants, ...approvedGrants, ...this.host.rules.grants, ...this.host.scopedRules(live).grants], protectedPath: this.host.protected.matches, sandboxAvailable });
         if (refreshed.kind === "deny") {
           const output = noted(refreshed.reason);
           this.host.emitItem(live, { ...base, status: "failed", failureReason: output, visibleOutput: output }, true);

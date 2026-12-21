@@ -35,8 +35,8 @@ test('permission labels are the app modes, the same for every agent', () => {
     allowAll: 'Turbo',
   });
   assert.equal(types.APPROVAL_DESCRIPTIONS.onRequest, 'Run commands in sandbox; ask before sensitive operations.');
-  assert.equal(types.APPROVAL_DESCRIPTIONS.guarded, 'Automatically decide if commands run.');
-  assert.equal(types.APPROVAL_DESCRIPTIONS.allowAll, 'Run all commands without restrictions.');
+  assert.equal(types.APPROVAL_DESCRIPTIONS.guarded, 'Run safe offline commands in sandbox; ask for web, MCP, network, or risks.');
+  assert.equal(types.APPROVAL_DESCRIPTIONS.allowAll, 'Run shell commands unsandboxed (deny rules and hard blocks still apply).');
   assert.equal(types.approvalModeForAgent('harness', 'guarded'), 'guarded');
   assert.equal(types.approvalModeForAgent('muse', 'guarded'), 'guarded');
   assert.equal(types.approvalModeForAgent('grok', 'guarded'), 'guarded');

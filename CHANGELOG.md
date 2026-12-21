@@ -13,6 +13,16 @@ licence terms.
 Entries record changes as they landed. Some describe behavior since
 superseded, including the retired Muse and ACP integrations.
 
+### Changed
+
+- **Permission modes aligned with Antigravity.** **Request Review** now runs
+  ordinary offline shell commands automatically inside the OS sandbox when
+  available (and asks when no sandbox can enforce isolation), while still asking
+  before risky, online, web, MCP, browser, and protected-path actions. **Auto**
+  now asks before web searches as well as web fetches (matching Antigravity's
+  Web prompt default) while keeping online commands gated. **Turbo** descriptions
+  now state plainly that deny rules and hard blocks still apply.
+
 ### Added
 
 - **Save turns as evals and Replay Lab.** Completed turn receipts offer **Save
