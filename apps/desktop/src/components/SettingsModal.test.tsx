@@ -127,6 +127,64 @@ describe("Settings: the shell", () => {
     expect(screen.queryByRole("button", { name: /^Back to/ })).toBeNull();
   });
 
+  it("backs up one level with the back button, ⌘[ or a mouse's back button, but not from a text field", () => {
+    seedStore({ settingsTab: "Models", settingsStack: ["add-provider", "connect:anthropic"] });
+    render(<SettingsModal />);
+    const back = screen.getByRole("button", { name: "Back to Add a provider" });
+    expect(back.getAttribute("data-tooltip")).toMatch(/^Back {2}(⌘\[|Ctrl\+\[)$/);
+    // The crumbs only jump; the one way "back" is the button.
+    expect(within(screen.getByRole("navigation", { name: "Breadcrumb" })).queryByRole("button", { name: /^Back to/ })).toBeNull();
+    fireEvent.click(back);
+    expect(useAppStore.getState().settingsStack).toEqual(["add-provider"]);
+    expect(screen.getByRole("button", { name: "Back to Models" })).toBeInTheDocument();
+
+    const body = document.querySelector<HTMLElement>(".settings-body")!;
+    // A field keeps ⌘[ for its text, and ⇧⌘[ is a different chord.
+    fireEvent.keyDown(search(), { key: "[", code: "BracketLeft", metaKey: true });
+    fireEvent.keyDown(body, { key: "{", code: "BracketLeft", metaKey: true, shiftKey: true });
+    expect(useAppStore.getState().settingsStack).toEqual(["add-provider"]);
+    fireEvent.keyDown(body, { key: "[", code: "BracketLeft", metaKey: true });
+    expect(useAppStore.getState().settingsStack).toEqual([]);
+    expect(screen.queryByRole("button", { name: /^Back to/ })).toBeNull();
+    // On the page itself there is nowhere further back; Settings stays open.
+    fireEvent.keyDown(body, { key: "[", code: "BracketLeft", metaKey: true });
+    expect(useAppStore.getState()).toMatchObject({ settingsOpen: true, settingsTab: "Models", settingsStack: [] });
+
+    act(() => useAppStore.getState().setSettingsStack(["fallbacks"]));
+    fireEvent.mouseUp(body, { button: 3 });
+    expect(useAppStore.getState().settingsStack).toEqual([]);
+  });
+
+  it("comes back to where the page was left, focused on the row that went deeper", () => {
+    seedStore({ settingsTab: "Agent" });
+    render(<SettingsModal />);
+    const scrollTo = vi.mocked(Element.prototype.scrollTo);
+    const body = document.querySelector<HTMLElement>(".settings-body")!;
+    Object.defineProperty(body, "scrollTop", { configurable: true, value: 320 });
+    const agent = () => within(screen.getByRole("region", { name: "Agent" }));
+    // This row's own id differs from the page it opens; the click is what is remembered.
+    fireEvent.click(agent().getByRole("button", { name: /Instructions and effect/ }));
+    expect(useAppStore.getState().settingsStack).toEqual(["lean-loop"]);
+    expect(scrollTo).toHaveBeenLastCalledWith(0, 0);
+    fireEvent.click(screen.getByRole("button", { name: "Back to Agent" }));
+    expect(scrollTo).toHaveBeenLastCalledWith(0, 320);
+    expect(document.activeElement).toBe(agent().getByRole("button", { name: /Instructions and effect/ }));
+
+    // A sub-page opened from elsewhere (the rail, search, the composer) returns to its own row.
+    act(() => useAppStore.getState().setSettingsOpen(true, "Agent", ["hooks"]));
+    fireEvent.click(screen.getByRole("button", { name: "Back to Agent" }));
+    expect(scrollTo).toHaveBeenLastCalledWith(0, 0);
+    expect(document.activeElement).toBe(agent().getByRole("button", { name: /^Hooks/ }));
+  });
+
+  it("jumps up several levels from a crumb, to the row the way down began", () => {
+    seedStore({ settingsTab: "Models", settingsStack: ["add-provider", "connect:anthropic"], providerStatus: [{ id: "anthropic", configured: true, keyHint: null, baseUrl: null }] });
+    render(<SettingsModal />);
+    fireEvent.click(within(screen.getByRole("navigation", { name: "Breadcrumb" })).getByRole("button", { name: "Go to Models" }));
+    expect(useAppStore.getState().settingsStack).toEqual([]);
+    expect(document.activeElement).toHaveAttribute("data-setting", "add-provider");
+  });
+
   it("clears a sub-page when another place is chosen", () => {
     seedStore({ settingsTab: "Models", settingsStack: ["fallbacks"] });
     render(<SettingsModal />);
@@ -326,8 +384,13 @@ describe("Settings: General", () => {
     fireEvent.keyDown(capture, { key: "k", code: "KeyK", metaKey: true });
     expect(screen.getByRole("alert")).toHaveTextContent("already used by Command palette");
     expect(useAppStore.getState().shortcutOverrides).toEqual({});
+    // ⌘[ is Settings' own way back: while capturing it is refused, not taken as Back.
+    fireEvent.keyDown(capture, { key: "[", code: "BracketLeft", metaKey: true });
+    expect(screen.getByRole("alert")).toHaveTextContent("reserved");
+    expect(useAppStore.getState().settingsStack).toEqual(["shortcuts"]);
     fireEvent.keyDown(capture, { key: "u", code: "KeyU", metaKey: true });
     await vi.waitFor(() => expect(useAppStore.getState().shortcutOverrides).toEqual({ find: "mod+KeyU" }));
+    expect(screen.getByText("Back in Settings")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Reset Find in thread to its default" }));
     await vi.waitFor(() => expect(useAppStore.getState().shortcutOverrides).toEqual({}));

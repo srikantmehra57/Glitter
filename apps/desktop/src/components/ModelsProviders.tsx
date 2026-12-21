@@ -101,7 +101,7 @@ function ModelsRoot({ draft, edit, push }: Pick<SettingsPageProps, "draft" | "ed
           onClick={() => push(`provider:${CHATGPT_PROVIDER_ID}`)} />
         {connected.filter((provider) => provider.id !== CHATGPT_PROVIDER_ID).map((provider) => {
           const count = counts[provider.id];
-          return <NavRow key={provider.id} icon={<ProviderMark id={provider.id} size={26} name={provider.custom ? provider.name : undefined} />} label={provider.name}
+          return <NavRow key={provider.id} setting={`provider:${provider.id}`} icon={<ProviderMark id={provider.id} size={26} name={provider.custom ? provider.name : undefined} />} label={provider.name}
             help={modelsLine(count)}
             value={s.modelLibrary !== null && !count ? <span className="row-attention"><TriangleAlert size={12} aria-hidden="true" />Add a model</span> : undefined}
             onClick={() => push(`provider:${provider.id}`)} />;
@@ -232,7 +232,7 @@ function ProviderPage({ id, draft, edit, replace, notify }: { id: string; draft:
 
   if (!provider) return <>
     <PageHero title="Provider" description="This provider is no longer connected." />
-    <Group label="Provider"><NavRow label="Back to Models" onClick={() => replace([])} /></Group>
+    <Group label="Provider"><NavRow label="Choose another provider" onClick={() => replace([])} /></Group>
   </>;
 
   const runTest = async (model: Model) => {
@@ -466,10 +466,10 @@ function AddProviderPage({ push }: { push: (page: string) => void }) {
       ]} />
     </div>
     {customMatch ? <Group label="Custom endpoint">
-      <NavRow icon={<span className="row-add"><Plus size={14} aria-hidden="true" /></span>} label="Custom endpoint" help="Any OpenAI-compatible or Anthropic Messages API" value={<span className="row-pill">Your URL</span>} onClick={() => push("connect:custom")} />
+      <NavRow setting="connect:custom" icon={<span className="row-add"><Plus size={14} aria-hidden="true" /></span>} label="Custom endpoint" help="Any OpenAI-compatible or Anthropic Messages API" value={<span className="row-pill">Your URL</span>} onClick={() => push("connect:custom")} />
     </Group> : null}
     {groups.map((group) => <Group key={group.label} title={group.label}>
-      {group.providers.map((provider) => <NavRow key={provider.id} icon={<ProviderMark id={provider.id} size={26} />} label={provider.name} help={provider.detail}
+      {group.providers.map((provider) => <NavRow key={provider.id} setting={`connect:${provider.id}`} icon={<ProviderMark id={provider.id} size={26} />} label={provider.name} help={provider.detail}
         value={<span className="row-pill">{provider.local ? "Local" : providerFixedWire(provider.id) === "anthropic" ? "Anthropic" : "OpenAI"}</span>}
         onClick={() => push(`connect:${provider.id}`)} />)}
     </Group>)}

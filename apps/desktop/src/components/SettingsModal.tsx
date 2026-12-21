@@ -1,12 +1,14 @@
 import { Fragment, lazy, Suspense, useDeferredValue, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { Bot, ChevronRight, Contrast, Info, Layers3, LayoutGrid, ShieldCheck, X } from "lucide-react";
+import { Bot, ChevronLeft, ChevronRight, Contrast, Info, Layers3, LayoutGrid, ShieldCheck, X } from "lucide-react";
 import { useModalDialog } from "../lib/dialogFocus";
 import { describeError } from "../lib/errors";
+import { isMacPlatform } from "../lib/format";
 import { settingsFields } from "../lib/settingsPersistence";
 import { SETTINGS_NAV_GROUPS, SETTINGS_OUTLINE, SETTINGS_SUBPAGES, SETTINGS_TAB_COPY, SETTINGS_TAB_LABELS, matchRanges, settingsEntryPath, settingsPlaceFor, settingsSearch, type SettingsPlace, type SettingsSearchEntry } from "../lib/settingsNav";
 import { CHATGPT_PROVIDER, customProviders, providerName } from "../lib/providers";
 import { motionReduced } from "../lib/presence";
+import { SETTINGS_BACK_CHORD, chordLabel, chordOf } from "../lib/shortcuts";
 import { useAppStore } from "../lib/store";
 import type { Settings, SettingsTab } from "../lib/types";
 import { MeasureGlyph, SearchGlyph, SettingsGlyph } from "./Glyph";
@@ -70,6 +72,25 @@ export function providerPage(view: string | null) {
 
 type PageMotion = "tab" | "push" | "pop";
 
+/** The page a tab and its open sub-pages name, as the page renders it. */
+const pageKeyOf = (tab: SettingsTab, stack: readonly string[]) => `${tab}\u0000${stack.join("\u0001")}`;
+
+/**
+ * Where a page was left when a deeper one opened over it: how far it had
+ * scrolled and the row (its `data-setting`) that opened `page`. Going back
+ * returns to both.
+ */
+type Return = { key: string; page: string; scroll: number; opener: string | null };
+
+const FOCUSABLE = "button, input, select, textarea, [tabindex='0']";
+
+/** A field the user types into, where ⌘[ stays with the text. */
+function typesText(target: EventTarget | null) {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) return true;
+  return target instanceof HTMLInputElement && !["checkbox", "radio", "range", "button", "submit", "reset", "color", "file"].includes(target.type);
+}
+
 /**
  * Where the page goes once it has rendered: a row (`data-setting`) or a group
  * (`data-setting-section`), tried in order. A search result lights it and
@@ -127,7 +148,7 @@ export function SettingsModal() {
   const view = stack.length ? stack[stack.length - 1] : null;
   // The rail moves at once; the page it opens renders a beat later, so a click
   // on a heavy page (Models, Usage) never holds up the frame that answers it.
-  const pageKey = useDeferredValue(`${tab}\u0000${stack.join("\u0001")}`);
+  const pageKey = useDeferredValue(pageKeyOf(tab, stack));
   const [pageTab, pageStackKey] = pageKey.split("\u0000") as [SettingsTab, string];
   const pageStack = pageStackKey ? pageStackKey.split("\u0001") : [];
   const pageView = pageStack.length ? pageStack[pageStack.length - 1] : null;
@@ -145,9 +166,37 @@ export function SettingsModal() {
     // Every setting is a preference and saves at once.
     void s.commitSettings(patch).catch((error) => setNotice(describeError("Could not save settings", error)));
   };
-  const push = (page: string) => s.setSettingsStack([...useAppStore.getState().settingsStack, page]);
+  // trail[depth] is where the page at that depth was left when a deeper one
+  // opened; returning is the trip back under way until that page renders.
+  const trail = useRef<Array<Return | undefined>>([]);
+  const returning = useRef<Return | null>(null);
+  // The row a click on the page came from, for the push it may make.
+  const clicked = useRef<string | null>(null);
+  useEffect(() => { trail.current = []; }, [tab, s.settingsOpen]);
+  const push = (page: string) => {
+    const { settingsTab, settingsStack: current } = useAppStore.getState();
+    trail.current[current.length] = { key: pageKeyOf(settingsTab, current), page, scroll: bodyRef.current?.scrollTop ?? 0, opener: clicked.current };
+    s.setSettingsStack([...current, page]);
+  };
   const replace = (next: string[]) => s.setSettingsStack(next);
-  const pop = () => s.setSettingsStack(useAppStore.getState().settingsStack.slice(0, -1));
+  /** Back up to the level `depth` (0 is the page itself), to where it was left. */
+  const goBack = (depth: number) => {
+    const { settingsTab, settingsStack: current } = useAppStore.getState();
+    if (depth < 0 || depth >= current.length) return;
+    const next = current.slice(0, depth);
+    const key = pageKeyOf(settingsTab, next);
+    const left = trail.current[depth];
+    const known = left?.key === key;
+    // The row that opened the page being left, if that page is still the one it opened (a
+    // connected provider replaces Add a provider), else the page's own row.
+    returning.current = { key, page: current[depth], scroll: known ? left.scroll : 0, opener: known && left.page === current[depth] ? left.opener : null };
+    trail.current.length = depth;
+    setLanding(null);
+    s.setSettingsStack(next);
+  };
+  const pop = () => goBack(useAppStore.getState().settingsStack.length - 1);
+  const mac = isMacPlatform();
+  const backKeys = chordLabel(SETTINGS_BACK_CHORD, mac);
   const close = () => { setNotice(""); s.setSettingsOpen(false); };
 
   const results = settingsSearch(search).slice(0, 12);
@@ -195,7 +244,24 @@ export function SettingsModal() {
   }, [s.settingsOpen]);
 
   useLayoutEffect(() => {
-    bodyRef.current?.scrollTo?.(0, 0);
+    const body = bodyRef.current;
+    const back = returning.current;
+    if (back && back.key === pageKey) {
+      // Back where the page was left: its scroll, and focus on the row that went
+      // deeper, so the way down is where the user's eyes and keys already are.
+      returning.current = null;
+      body?.scrollTo?.(0, back.scroll);
+      syncScrolled(back.scroll > 40);
+      let row: HTMLElement | null = null;
+      for (const id of [back.opener, back.page]) { if (id && (row = findLanding(body, id))) break; }
+      const control = row?.matches(FOCUSABLE) ? row : row?.querySelector<HTMLElement>(FOCUSABLE);
+      (control ?? body?.querySelector<HTMLElement>("#settings-page-title"))?.focus({ preventScroll: true });
+      return;
+    }
+    // A trip back the user has since turned away from is over.
+    const state = useAppStore.getState();
+    if (back && pageKeyOf(state.settingsTab, state.settingsStack) !== back.key) returning.current = null;
+    body?.scrollTo?.(0, 0);
     syncScrolled(false);
   }, [pageKey, s.settingsOpen]);
 
@@ -239,7 +305,20 @@ export function SettingsModal() {
     actions={pageTab === "Usage" && !pageView ? <div className="usage-page-actions" ref={setUsageActionsHost} /> : undefined}
   />;
 
-  return <dialog ref={dialog} className="settings-dialog" tabIndex={-1} aria-labelledby="settings-title" aria-hidden={!s.settingsOpen} onCancel={(event) => { event.preventDefault(); close(); }} onClose={() => s.setSettingsOpen(false)}>
+  return <dialog ref={dialog} className="settings-dialog" tabIndex={-1} aria-labelledby="settings-title" aria-hidden={!s.settingsOpen} onCancel={(event) => { event.preventDefault(); close(); }} onClose={() => s.setSettingsOpen(false)}
+    onKeyDown={(event) => {
+      // ⌘[ backs up a level, except in a field where the keys belong to the text.
+      if (event.defaultPrevented || event.nativeEvent.isComposing || chordOf(event.nativeEvent) !== SETTINGS_BACK_CHORD || typesText(event.target)) return;
+      if (!useAppStore.getState().settingsStack.length) return;
+      event.preventDefault();
+      pop();
+    }}
+    // A mouse's back button does the same.
+    onMouseUp={(event) => {
+      if (event.button !== 3 || !useAppStore.getState().settingsStack.length) return;
+      event.preventDefault();
+      pop();
+    }}>
     <nav className="settings-nav" aria-label="Settings pages">
       <div className="settings-titlebar" data-tauri-drag-region />
       <h1 id="settings-title" className="visually-hidden">Settings</h1>
@@ -289,22 +368,27 @@ export function SettingsModal() {
     </nav>
     <div className="settings-main">
       <div ref={topbarRef} className="settings-topbar" data-tauri-drag-region>
-        {stack.length ? <nav className="settings-crumbs" aria-label="Breadcrumb">
-          <ol>
-            {[null, ...stack.slice(0, -1)].map((page, depth) => {
-              const name = titleOf(page, tab);
-              const parent = depth === stack.length - 1;
-              return <li key={`${depth}:${page ?? ""}`}>
-                <button type="button" aria-label={parent ? `Back to ${parentTitle}` : `Go to ${name}`} onClick={parent ? pop : () => s.setSettingsStack(stack.slice(0, depth))}>{name}</button>
-                <ChevronRight size={12} aria-hidden="true" />
-              </li>;
-            })}
-            <li aria-current="page"><span>{title}</span></li>
-          </ol>
-        </nav> : <span className="settings-topbar-title" aria-hidden="true">{title}</span>}
+        {stack.length ? <div className="settings-way-back">
+          <button type="button" className="icon-btn settings-back" aria-label={`Back to ${parentTitle}`} data-tooltip={`Back  ${backKeys}`} data-tooltip-align="start" aria-keyshortcuts={mac ? "Meta+[" : "Control+["} onClick={pop}><ChevronLeft size={16} aria-hidden="true" /></button>
+          <nav className="settings-crumbs" aria-label="Breadcrumb">
+            <ol>
+              {[null, ...stack.slice(0, -1)].map((page, depth) => {
+                const name = titleOf(page, tab);
+                return <li key={`${depth}:${page ?? ""}`}>
+                  <button type="button" aria-label={`Go to ${name}`} onClick={() => goBack(depth)}>{name}</button>
+                  <ChevronRight size={12} aria-hidden="true" />
+                </li>;
+              })}
+              <li aria-current="page"><span>{title}</span></li>
+            </ol>
+          </nav>
+        </div> : <span className="settings-topbar-title" aria-hidden="true">{title}</span>}
         <button type="button" className="settings-done" aria-label="Close settings" data-tooltip="Close  Esc" data-tooltip-align="end" onClick={close}>Done</button>
       </div>
-      <div ref={bodyRef} className={`settings-body settings-page-${pageTab.toLowerCase()}${pageView ? " is-sub" : ""}`} role="region" aria-labelledby="settings-page-title" tabIndex={-1} onScroll={(event) => syncScrolled(event.currentTarget.scrollTop > 40)}>
+      <div ref={bodyRef} className={`settings-body settings-page-${pageTab.toLowerCase()}${pageView ? " is-sub" : ""}`} role="region" aria-labelledby="settings-page-title" tabIndex={-1} onScroll={(event) => syncScrolled(event.currentTarget.scrollTop > 40)}
+        // A row's click is noted on the way down and forgotten on the way up, so a push it makes knows its row.
+        onClickCapture={(event) => { clicked.current = (event.target as Element).closest?.("[data-setting]")?.getAttribute("data-setting") ?? null; }}
+        onClick={() => { clicked.current = null; }}>
         <div key={pageKey} className={`settings-page is-${motion}`}>
           {hero}
           {pageTab === "General" ? <GeneralPage {...page} /> : null}

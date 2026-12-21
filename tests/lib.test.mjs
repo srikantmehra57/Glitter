@@ -879,7 +879,7 @@ test('the shortcut table has distinct defaults, and rebinding refuses conflicts 
   assert.equal(lib.actionFor('mod+KeyF', overrides), undefined, 'the old chord is released');
   assert.match(lib.bindingProblem('find', 'mod+KeyK'), /already used by Command palette/);
   assert.equal(lib.bindingProblem('palette', 'mod+KeyF', overrides), null, 'a released chord can be taken');
-  for (const reserved of ['mod+KeyC', 'mod+KeyV', 'mod+KeyQ', 'mod+Digit3', 'mod+KeyY', 'mod+Backspace', 'mod+KeyG', 'mod+Tab']) assert.match(lib.bindingProblem('find', reserved), /reserved/, reserved);
+  for (const reserved of ['mod+KeyC', 'mod+KeyV', 'mod+KeyQ', 'mod+Digit3', 'mod+KeyY', 'mod+Backspace', 'mod+KeyG', 'mod+Tab', lib.SETTINGS_BACK_CHORD]) assert.match(lib.bindingProblem('find', reserved), /reserved/, reserved);
   assert.match(lib.bindingProblem('find', 'shift+KeyF'), /Use ⌘ or Ctrl/);
 
   assert.equal(lib.chordLabel('mod+shift+KeyF', true), '⌘⇧F'); assert.equal(lib.chordLabel('mod+alt+KeyA', true), '⌘⌥A');

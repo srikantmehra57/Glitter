@@ -41,8 +41,12 @@ export type ShortcutId = keyof typeof REMAPPABLE;
 export const SHORTCUT_IDS = Object.keys(REMAPPABLE) as ShortcutId[];
 export type ShortcutOverrides = Partial<Record<ShortcutId, Chord>>;
 
+/** Back up one level in Settings, as in the Mac's own System Settings and Finder. Not rebindable. */
+export const SETTINGS_BACK_CHORD: Chord = "mod+BracketLeft";
+
 /** Shortcuts with a fixed meaning: text entry, approvals, and chords the OS or the webview owns. */
 export const FIXED_SHORTCUTS: Array<{ group: ShortcutGroup; label: string; keys: string; plain?: boolean }> = [
+  { group: "General", label: "Back in Settings", keys: "[" },
   { group: "Threads", label: "Next / previous match", keys: "G / ⇧G" },
   { group: "Threads", label: "Go to thread 1–9", keys: "1–9" },
   { group: "Threads", label: "Next / previous thread", keys: "Ctrl+Tab / Ctrl+⇧Tab", plain: true },
@@ -59,7 +63,7 @@ export const FIXED_SHORTCUTS: Array<{ group: ShortcutGroup; label: string; keys:
 /** Chords that keep their meaning: editing, quitting, the fixed shortcuts above. */
 const RESERVED = new Set([
   ...["KeyC", "KeyV", "KeyX", "KeyA", "KeyZ", "KeyQ", "KeyW", "KeyH", "KeyM", "KeyY", "KeyG", "Backspace", "Tab", "Enter"].map((code) => `mod+${code}`),
-  "mod+shift+KeyZ", "mod+shift+KeyY", "mod+shift+KeyG", "mod+shift+Tab",
+  "mod+shift+KeyZ", "mod+shift+KeyY", "mod+shift+KeyG", "mod+shift+Tab", SETTINGS_BACK_CHORD,
   ...Array.from({ length: 9 }, (_, index) => `mod+Digit${index + 1}`),
 ]);
 
@@ -121,7 +125,7 @@ export function actionFor(chord: Chord, overrides: ShortcutOverrides = {}): Shor
 /** Why `chord` cannot be bound to `id`, or null when it can. */
 export function bindingProblem(id: ShortcutId, chord: Chord, overrides: ShortcutOverrides = {}): string | null {
   if (!isChord(chord)) return "Use ⌘ or Ctrl with a letter, digit, function key or punctuation key.";
-  if (RESERVED.has(chord)) return "That shortcut is reserved for editing, approvals or thread switching.";
+  if (RESERVED.has(chord)) return "That shortcut is reserved for editing, approvals or moving around the app.";
   const taken = SHORTCUT_IDS.find((other) => other !== id && bindingFor(other, overrides) === chord);
   return taken ? `That shortcut is already used by ${REMAPPABLE[taken].label}.` : null;
 }

@@ -1125,11 +1125,21 @@ open.
 - **Top bar** of the page, `--titlebar-height` tall and draggable, is a
   three-column grid. On a page, the current title sits in the centre and fades
   in once the page scrolls past its own heading, with a 14px fade under the
-  bar. On a sub-page a **breadcrumb** takes the leading side instead: every
-  level above is a quiet button in `--secondary` (the one directly above is
-  named **Back to …** for assistive technology), split by 12px chevrons, and
-  the current page ends it in `--ink` weight 600. **Done** is trailing, a
-  quiet capsule in `--nav-fill` (Esc does the same).
+  bar. On a sub-page the leading side is the way back up instead: a **back
+  button** (the shared 28px `icon-btn`, a 16px left chevron in `--secondary`
+  with `--r-md` corners, named **Back to …** after the level above, tooltip
+  **Back ⌘[**), then a **breadcrumb**: every level above is a quiet button in
+  `--secondary` (**Go to …**, jumping straight there), split by 12px
+  chevrons, and the current page ends it in `--ink` weight 600. ⌘[ (Ctrl+[
+  elsewhere) and a mouse's back button do what the back button does, except
+  in a text field, where ⌘[ stays with the text; it is reserved, so it cannot
+  be rebound. Going back, by any of these, returns the shallower page to the
+  scroll it was left at and puts focus on the row that opened the page just
+  left (its `data-setting`; provider and connect rows carry
+  `provider:<id>` and `connect:<id>`), so the way down is where the user's
+  eyes and keys already are; a pointer trip shows no focus ring. **Done** is
+  trailing, a quiet capsule in `--nav-fill` (Esc does the same, from any
+  level).
 - **Reading column**: centred, 660px wide (820px for Usage and Extensions),
   with `4px 40px 96px` padding and a stable scrollbar gutter.
 
