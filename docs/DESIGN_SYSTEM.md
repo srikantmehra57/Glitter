@@ -1820,6 +1820,16 @@ a derived Git worktree at that step's tree, forks the thread right after that
 tool call and its result, and opens the branch alongside in split view without
 changing the source workspace or thread.
 
+**Replay Lab** (`ReplayLabDialog`, 820px, `.replay-lab-dialog`) opens from
+**Save as eval** on a completed turn receipt, `/replay`, or the Command Palette.
+A borderless modal on `--pop-bg` switches between **Suite** (add, edit, select,
+and delete local per-workspace eval cases with title, prompt, base branch or
+commit, and offline verification command) and **Matrix** (1–4 variants across
+model, Output Style, Orchestrator goal, and optional base/`AGENTS.md` revision
+ref under an explicit USD spend cap). Runs execute sequentially in disposable
+Git worktrees and report aggregated pass rate, average latency, total spend, and
+expandable per-cell verification output.
+
 ---
 
 ## State patterns

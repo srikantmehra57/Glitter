@@ -15,6 +15,14 @@ superseded, including the retired Muse and ACP integrations.
 
 ### Added
 
+- **Save turns as evals and Replay Lab.** Completed turn receipts offer **Save
+  as eval** to capture the prompt, base commit/branch, and offline check command
+  into a local per-workspace suite (also opened via `/replay` or the Command
+  Palette). Run saved benchmarks sequentially across up to 4 variants (model,
+  Output Style, Orchestrator goal, or optional base/`AGENTS.md` revision ref) in
+  disposable Git worktrees under an explicit USD spend cap, comparing pass rate,
+  average latency, spend, and verification output without modifying the active
+  workspace.
 - **Scrubbable step timeline and branch from step.** Completed turns with saved
   per-tool checkpoints now offer **Timeline** beside Undo and Review. Scrub
   through each checkpoint to inspect its file diff (**This step** or **Through

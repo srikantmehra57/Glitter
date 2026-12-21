@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
 import {
-  Activity, BellRing, Check, CircleDashed, CircleDot, ChevronRight, CircleAlert, CircleSlash, Copy, Eye, FilePen, FileText, FoldVertical, Globe, History, Info, Lightbulb, ListChecks,
+  Activity, BellRing, Check, CircleDashed, CircleDot, ChevronRight, CircleAlert, CircleSlash, Copy, Eye, FilePen, FileText, FlaskConical, FoldVertical, Globe, History, Info, Lightbulb, ListChecks,
   LoaderCircle, Play, RotateCcw, Search, SquareTerminal, Target, Undo2, Workflow, Wrench, X,
 } from "lucide-react";
 import { ACTIVITY_KINDS, activitySummary, activityTitle, agentCounts, backgroundAgents, estimateRunHeight, groupAgentRuns, openPlanSteps, parseWorkflowMessage, relativeToWorkspace, runSummary, showTerminalReceipt, stabilizeRuns, withoutSupersededChecklists, type AgentState, type AgentRun, type AgentStep, type AgentStepKind, type AgentStepStatus, type VirtualWindow } from "../lib/agent";
@@ -19,6 +19,7 @@ import { ThreadSuggestionCard } from "./ThreadSuggestionCard";
 import { DoneReceiptCard } from "./DoneReceiptCard";
 import { LessonOfferLine } from "./LessonOffer";
 import { doneReceiptOf } from "../lib/doneReceipt";
+import { draftEvalFromTurn } from "../lib/repoEvals";
 import { threadSuggestionOf } from "../lib/promptCraft";
 import { AgentMessage, AgentNote, selectThreadBusy, UserMessage } from "./ThreadMessage";
 import { paneThread, usePaneSessionId } from "../lib/paneScope";
@@ -466,6 +467,10 @@ function ReceiptView({ run, isLast }: { run: AgentRun; isLast: boolean }) {
   const snapshotError = useAppStore((state) => paneThread(state, paneId)?.snapshotError?.turnId === run.turnId ? paneThread(state, paneId)?.snapshotError?.message : undefined);
   const restoreSnapshot = useAppStore((state) => state.restoreSnapshot);
   const openStepTimeline = useAppStore((state) => state.openStepTimeline);
+  const openReplayLab = useAppStore((state) => state.openReplayLab);
+  const workspaceDoneContract = useAppStore((state) => workspacePath ? state.workspaceDoneContracts?.[workspacePath] : undefined);
+  const headCommit = useAppStore((state) => state.git?.branch);
+  const threadItems = useAppStore((state) => paneThread(state, paneId)?.items ?? []);
   const agentName = AGENT_LABELS[agentId];
   const stats = useAppStore((state) => completedTurnStats(paneThread(state, paneId), run, isLast));
   const costModel = useAppStore((state) => {
@@ -516,7 +521,9 @@ function ReceiptView({ run, isLast }: { run: AgentRun; isLast: boolean }) {
   const fileCount = changed.length;
   const undone = snapshot?.state === "undone";
   const hasStepCheckpoints = Boolean(snapshot?.steps?.some((step) => step.state === "ready" || step.state === "undone"));
+  const canSaveEval = Boolean(sessionId && run.turnId && workspacePath && threadItems.some((item) => item.turnId === run.turnId && item.kind === "userMessage" && item.text?.trim()));
   const snapshotActions = <>
+    {canSaveEval ? <button type="button" className="ghost-btn small" title="Save this turn as a local Replay Lab benchmark" onClick={() => openReplayLab("suite", draftEvalFromTurn({ workspacePath: workspacePath!, sessionId: sessionId!, turnId: run.turnId!, items: threadItems, headCommit, doneContract: workspaceDoneContract }))}><FlaskConical size={12} aria-hidden="true" />Save as eval</button> : null}
     {hasStepCheckpoints && sessionId && run.turnId ? <button type="button" className="ghost-btn small" title="Scrub through this turn’s saved tool checkpoints and branch from any step" onClick={() => openStepTimeline(sessionId, run.turnId!)}><History size={12} aria-hidden="true" />Timeline</button> : null}
     {snapshot && fileCount > 0 && ["ready", "undone"].includes(snapshot.state) && sessionId && run.turnId ? <button type="button" className="ghost-btn small" disabled={busy || !!snapshotPending} title={undone ? "Restore this turn’s saved changes" : "Restore the file state from before this turn"} onClick={() => void restoreSnapshot(sessionId, run.turnId!)}><Undo2 size={12} aria-hidden="true" />{snapshotPending === run.turnId ? "Restoring…" : undone ? "Reapply" : "Undo"}</button> : null}
   </>;

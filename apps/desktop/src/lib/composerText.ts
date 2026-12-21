@@ -226,6 +226,7 @@ export const BUILTIN_COMMANDS: BuiltinCommand[] = [
   { name: "enhance", hint: "Rewrite this draft as a detailed prompt" },
   { name: "handoff", hint: "Continue in another thread from a brief of this one", needs: "thread" },
   { name: "race", hint: "Race 2–3 models in isolated worktrees" },
+  { name: "replay", hint: "Open Replay Lab to benchmark saved turns" },
 ];
 
 /** The built-ins that apply to what is open. Commands that could do nothing are left out, not disabled. */

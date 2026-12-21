@@ -112,6 +112,8 @@ import { createModelsSlice } from "./slices/models";
 import { createLayoutSlice } from "./slices/layout";
 import { createLessonsSlice } from "./slices/lessons";
 import type { LessonKind, LessonLedger, LessonOffer } from "./lessons";
+import { createReplayLabSlice, recordReplayCall, settleReplayTurn, type ReplayLabTab } from "./slices/replayLab";
+import type { RepoEvalCase, RepoEvalRun, RepoEvalVariant } from "./repoEvals";
 import { createThreadsSlice } from "./slices/threads";
 import { createWorkspacesSlice } from "./slices/workspaces";
 import { createComposerSlice } from "./slices/composer";
@@ -805,6 +807,21 @@ export type AppStore = Settings & {
   lessonOffers: Record<string, LessonOffer>;
   /** Saved lessons and routed turns' stuck-signal counts by workspace path, for the trend. Kept with session memory. */
   lessonLedger: LessonLedger;
+  /** Local saved turn benchmarks per workspace for Replay Lab (Differentiation 7.1). */
+  repoEvals: RepoEvalCase[];
+  replayLabOpen: boolean;
+  replayLabTab: ReplayLabTab;
+  replayDraft: Partial<RepoEvalCase> | null;
+  replayRun: RepoEvalRun | null;
+  replayBusy: boolean;
+  replayError: string | null;
+  openReplayLab: (tab?: ReplayLabTab, draft?: Partial<RepoEvalCase> | null) => void;
+  closeReplayLab: () => void;
+  setReplayLabTab: (tab: ReplayLabTab) => void;
+  saveRepoEval: (input: { id?: string; workspacePath?: string; title: string; prompt: string; baseCommit: string; verifyCommand: string; sourceSessionId?: string; sourceTurnId?: string }) => string | null;
+  deleteRepoEval: (id: string) => void;
+  startReplayRun: (input: { caseIds: string[]; variants: RepoEvalVariant[]; spendCapUsd: number | null }) => Promise<string | null>;
+  stopReplayRun: () => Promise<void>;
   /** A draft a Settings page fills in once when it opens: a lesson's rule or diagnostic. */
   settingsPrefill: SettingsPrefill | null;
   offerLesson: (sessionId: string, offer: LessonOffer) => void;
@@ -1234,6 +1251,7 @@ export async function persistMemory(state: AppStore) {
     promptHistory: state.promptHistory,
     lineComments: state.lineComments,
     lessonLedger: state.lessonLedger,
+    repoEvals: state.repoEvals,
     recentCommands: state.recentCommands,
     settingsTab: state.settingsTab,
     dockOpen: state.dockOpen,
@@ -1752,6 +1770,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   harnessWorkingStyleError: null,
   ...createLayoutSlice(set, get),
   ...createLessonsSlice(set, get),
+  ...createReplayLabSlice(set, get),
   selectedWorkspaceId: null,
   selectedSessionId: null,
   threads: [],
@@ -1819,9 +1838,9 @@ export const useAppStore = create<AppStore>((set, get) => ({
             saved.defaultApprovalMode = "onRequest";
             coerced = true;
           }
-          set({ ...DEFAULT_SETTINGS, ...saved, usageLedger, threadMeta: memory.threadMeta, drafts: memory.drafts, promptHistory: memory.promptHistory, lineComments: memory.lineComments, lessonLedger: memory.lessonLedger, recentCommands: memory.recentCommands, settingsTab: memory.settingsTab, dockOpen: memory.dockOpen, dockWidth: memory.dockWidth, zoom: memory.zoom, sidebarCollapsed: memory.sidebarCollapsed, sidebarWidth: memory.sidebarWidth });
+          set({ ...DEFAULT_SETTINGS, ...saved, usageLedger, threadMeta: memory.threadMeta, drafts: memory.drafts, promptHistory: memory.promptHistory, lineComments: memory.lineComments, lessonLedger: memory.lessonLedger, repoEvals: memory.repoEvals, recentCommands: memory.recentCommands, settingsTab: memory.settingsTab, dockOpen: memory.dockOpen, dockWidth: memory.dockWidth, zoom: memory.zoom, sidebarCollapsed: memory.sidebarCollapsed, sidebarWidth: memory.sidebarWidth });
         } else {
-          set({ usageLedger, threadMeta: memory.threadMeta, drafts: memory.drafts, promptHistory: memory.promptHistory, lineComments: memory.lineComments, lessonLedger: memory.lessonLedger, recentCommands: memory.recentCommands, settingsTab: memory.settingsTab, dockOpen: memory.dockOpen, dockWidth: memory.dockWidth, zoom: memory.zoom, sidebarCollapsed: memory.sidebarCollapsed, sidebarWidth: memory.sidebarWidth });
+          set({ usageLedger, threadMeta: memory.threadMeta, drafts: memory.drafts, promptHistory: memory.promptHistory, lineComments: memory.lineComments, lessonLedger: memory.lessonLedger, repoEvals: memory.repoEvals, recentCommands: memory.recentCommands, settingsTab: memory.settingsTab, dockOpen: memory.dockOpen, dockWidth: memory.dockWidth, zoom: memory.zoom, sidebarCollapsed: memory.sidebarCollapsed, sidebarWidth: memory.sidebarWidth });
         }
         // Attachment bytes were never written to the settings document: a
         // draft that came back with only image references must say so, or the
@@ -3096,6 +3115,7 @@ export function bindBridgeEvents() {
       // The turn's own calls, gathered until it finishes and the ledger counts them.
       update(data.sessionId, (thread) => ({ ...thread, turnCalls: [...(thread.turnCalls ?? []), data.call] }));
       syncArenaSpend(data.sessionId);
+      recordReplayCall(data.sessionId, data.call);
     }
     if (event === "route") {
       const data = payload as BridgeEventPayloads["route"];
@@ -3230,6 +3250,7 @@ export function bindBridgeEvents() {
       if (!stopped) maybeNotify(data.sessionId, "Turn failed");
       update(data.sessionId, (thread) => ({ ...thread, ...finishTurn(thread, data.turnId), status: stopped ? "idle" : "error", error: stopped ? null : data.error ?? "Turn stream failed", retry: null, activeTurnId: null, pendingTurnKey: null, items: stopped ? settleItems(thread.items, "cancelled", true) : settleItems(thread.items, "failed"), pendingApproval: null, queuedApprovals: [], userInputs: [], userInputPending: undefined, cancelRequested: false, activity: undefined, lastTurnId: data.turnId, ...(stopped ? { lastOutcome: "cancelled" as const } : {}) }));
       settleArenaTurn(data.sessionId, { cancelled: stopped, failed: !stopped, ...(data.error ? { error: data.error } : {}) });
+      settleReplayTurn(data.sessionId, { cancelled: stopped, failed: !stopped, ...(data.error ? { error: data.error } : {}) });
       if (store.commitDrafting === data.sessionId) useAppStore.setState({ commitDrafting: null });
     }
     if (event === "gapError") {
@@ -3318,6 +3339,11 @@ export function bindBridgeEvents() {
       }));
       recordUsage(useAppStore.getState, useAppStore.setState, data.sessionId);
       settleArenaTurn(data.sessionId, {
+        cancelled,
+        failed,
+        ...(failed ? { error: data.outcome.params?.error?.message ?? data.outcome.params?.reason ?? `Turn ended: ${data.outcome.kind}` } : {}),
+      });
+      settleReplayTurn(data.sessionId, {
         cancelled,
         failed,
         ...(failed ? { error: data.outcome.params?.error?.message ?? data.outcome.params?.reason ?? `Turn ended: ${data.outcome.kind}` } : {}),

@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
-import { Archive, ArrowDown, ArrowUp, Bell, CornerDownLeft, Keyboard, Cpu, FileText, FolderOpen, Gauge, History, Info, Layers, MessageSquare, Minimize2, Monitor, Moon, Pencil, Play, RotateCcw, ShieldCheck, Square, Sun, Swords, TextCursorInput } from "lucide-react";
+import { Archive, ArrowDown, ArrowUp, Bell, CornerDownLeft, Keyboard, Cpu, FileText, FlaskConical, FolderOpen, Gauge, History, Info, Layers, MessageSquare, Minimize2, Monitor, Moon, Pencil, Play, RotateCcw, ShieldCheck, Square, Sun, Swords, TextCursorInput } from "lucide-react";
 import { ComposeGlyph, EnhanceGlyph, HandoffGlyph, PanelGlyph, SearchGlyph, SettingsGlyph, SidebarGlyph, TerminalGlyph } from "./Glyph";
 import { useShallow } from "zustand/react/shallow";
 import { runBuiltinCommand, shortcutText } from "../lib/commands";
@@ -70,6 +70,7 @@ export function CommandPalette() {
     continueThread: state.continueThread,
     retryLast: state.retryLast,
     openArena: state.openArena,
+    openReplayLab: state.openReplayLab,
   })));
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
@@ -98,6 +99,7 @@ export function CommandPalette() {
       { id: "enhance", label: "Enhance prompt", icon: <EnhanceGlyph size={14} />, shortcut: shortcutText("enhance"), keywords: "rewrite detailed draft", hidden: !workspace || !s.composer.trim(), defer: true, run: () => void enhanceDraft() },
       { id: "handoff", label: "Hand off to a new thread", icon: <HandoffGlyph size={14} />, keywords: "brief new thread context handoff", hidden: !thread || Boolean(thread.sideChat), defer: true, run: () => void openHandoff() },
       { id: "race", label: "Race models in worktrees", icon: <Swords size={14} />, keywords: "arena worktree compare models scorecard", hidden: !workspace, defer: true, run: () => s.openArena() },
+      { id: "replay", label: "Open Replay Lab", icon: <FlaskConical size={14} />, keywords: "eval benchmark replay matrix worktree", hidden: !workspace, defer: true, run: () => s.openReplayLab() },
       { id: "rename", label: "Rename thread", icon: <Pencil size={14} />, hidden: !builtin.has("rename"), defer: true, run: act("rename") },
       { id: "status", label: "Thread status", icon: <Info size={14} />, keywords: "context usage session id", hidden: !builtin.has("status"), defer: true, run: act("status") },
       { id: "archive", label: "Archive thread", icon: <Archive size={14} />, shortcut: shortcutText("archive"), hidden: !thread, run: () => { if (thread) s.archiveThread(thread.sessionId); } },

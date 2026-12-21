@@ -55,6 +55,7 @@ export function runBuiltinCommand(name: string): string | undefined {
     case "enhance": void enhanceDraft(); break;
     case "handoff": if (thread && !thread.sideChat) void openHandoff(); break;
     case "race": state.openArena(); break;
+    case "replay": state.openReplayLab(); break;
   }
   return undefined;
 }
