@@ -11,6 +11,7 @@ import { CORPUS_SPLITS, TASKS, imagesForTurn, selectTasks, taskSplit, validateCo
 import { checksSummary, runChecks, setupTask } from "./checks.mjs";
 import { buildConfigs, costOf, credentialsFromEnv, loadPrices, missingCredentials, providerBlock } from "./configs.mjs";
 import { PRE_ROUTE_CASES, formatPreRouteReport, measurePreRoute, validatePreRouteCases } from "./pre-route.mjs";
+import { PLANTED_BASE_URL, PLANTED_CASES, PLANTED_PROVIDER, formatPlantedSummary, plantedBuilder, plantedConfigs, plantedFiles, plantedTask, reviewRounds, scorePlanted, validatePlantedCases } from "./planted.mjs";
 
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -25,6 +26,7 @@ Free commands:
   node evals/orchestrator/run.mjs --check-host
   node evals/orchestrator/run.mjs --pre-route
   node evals/orchestrator/run.mjs --compare=report1.json,report2.json [--out=DIR]
+  node evals/orchestrator/run.mjs --planted --dry   # each planted build fails or passes its checks as intended
 
 Live run (requires --yes and provider keys):
   EVAL_LEAD_MODEL=anthropic/claude-sonnet-5 \\
@@ -33,9 +35,15 @@ Live run (requires --yes and provider keys):
   ANTHROPIC_API_KEY=... DEEPSEEK_API_KEY=... \\
   node evals/orchestrator/run.mjs --configs=orchestrator-balanced,lead-alone --tasks=known-bug,feature --yes
 
+Planted builds (Lead review against the Blind reviewer, scripted Builder):
+  EVAL_LEAD_MODEL=anthropic/claude-sonnet-5 EVAL_AUDITOR_MODEL=openai/gpt-5 \\
+  EVAL_BUILDER_MODEL=deepseek/deepseek-chat ANTHROPIC_API_KEY=... OPENAI_API_KEY=... \\
+  node evals/orchestrator/run.mjs --planted --runs=2 --yes
+
 Options:
   --configs=a,b       Configs to run (default: all configured)
-  --tasks=a,b         Tasks to run (default: all)
+  --tasks=a,b         Tasks to run (default: all), or planted cases with --planted
+  --planted           Run the planted-build cases instead of the corpus
   --split=all|tune|holdout  Task split to run or list (default: all)
   --runs=N            Repetitions per task (default 1)
   --max-usd=N         Stop before a case beyond this estimated spend (default 5)
@@ -51,7 +59,7 @@ The runner never runs under npm run verify.`);
 }
 
 function parseArgs(argv) {
-  const options = { configs: [], tasks: [], split: "all", compare: [], runs: 1, maxUsd: 5, maxTokens: 5_000_000, turnTimeoutMs: 600_000, out: null, prices: null, tuning: null, yes: false, keep: false, validate: false, dry: false, list: false, checkHost: false, preRoute: false, help: false };
+  const options = { configs: [], tasks: [], split: "all", compare: [], runs: 1, maxUsd: 5, maxTokens: 5_000_000, turnTimeoutMs: 600_000, out: null, prices: null, tuning: null, yes: false, keep: false, validate: false, dry: false, list: false, checkHost: false, preRoute: false, planted: false, help: false };
   const number = (raw, label, minimum) => {
     const value = Number(raw);
     if (!Number.isFinite(value) || value < minimum) throw new Error(`${label} must be a number >= ${minimum}.`);
@@ -66,6 +74,7 @@ function parseArgs(argv) {
     else if (arg === "--list") options.list = true;
     else if (arg === "--check-host") options.checkHost = true;
     else if (arg === "--pre-route") options.preRoute = true;
+    else if (arg === "--planted") options.planted = true;
     else if (arg.startsWith("--compare=")) options.compare = arg.slice(10).split(",").filter(Boolean);
     else if (arg.startsWith("--configs=")) options.configs = arg.slice(10).split(",").filter(Boolean);
     else if (arg.startsWith("--tasks=")) options.tasks = arg.slice(8).split(",").filter(Boolean);
@@ -103,7 +112,8 @@ async function loadHost() {
   const entry = join(dir, "entry.ts");
   const host = join(ROOT, "packages/glitter-harness/src/harness/host.ts");
   const store = join(ROOT, "packages/glitter-harness/src/harness/store.ts");
-  await writeFile(entry, `export { HarnessHost } from ${JSON.stringify(host)};\nexport { SessionStore } from ${JSON.stringify(store)};\n`);
+  const families = join(ROOT, "packages/glitter-harness/src/harness/orchestrator/families.ts");
+  await writeFile(entry, `export { HarnessHost } from ${JSON.stringify(host)};\nexport { SessionStore } from ${JSON.stringify(store)};\nexport { auditorFamilyErrors } from ${JSON.stringify(families)};\n`);
   const outfile = join(dir, "host.mjs");
   await build({ entryPoints: [entry], bundle: true, platform: "node", format: "esm", outfile, logLevel: "silent" });
   return { ...(await import(pathToFileURL(outfile).href)), dir };
@@ -551,6 +561,211 @@ async function runLive(options) {
   if (partialCost) console.log("Some calls had no price; the cost totals are partial.");
 }
 
+/** Free: each planted build, applied without a model, fails (flawed) or passes (sound) its checks. */
+async function plantedDry(cases) {
+  const errors = validatePlantedCases(PLANTED_CASES);
+  if (errors.length) throw new Error(errors.join("\n"));
+  const root = await mkdtemp(join(tmpdir(), "glitter-eval-planted-"));
+  let wrong = 0;
+  try {
+    for (const entry of cases) {
+      const workspace = join(root, entry.id);
+      await mkdir(workspace, { recursive: true });
+      await setupTask(workspace, { id: entry.id, setup: plantedFiles(entry) });
+      const checks = await runChecks(workspace, plantedTask(entry));
+      const passed = checks.every((check) => check.ok);
+      const held = entry.flawed ? !passed : passed;
+      if (!held) wrong += 1;
+      console.log(`${entry.id}: ${entry.flawed ? "flawed" : "sound"}, checks ${checksSummary(checks)}${held ? "" : " — WARNING: the plant does not hold"}`);
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+  if (wrong) process.exitCode = 1;
+}
+
+async function writePlantedReport(dir, report, results) {
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, "report.json"), `${JSON.stringify({ ...report, results }, null, 2)}\n`, "utf8");
+  const lines = [
+    `# Planted builds — ${report.startedAt}`,
+    "",
+    `Configs: ${report.configs.join(", ")}`,
+    `Planted Builder: ${report.builder} (scripted; stands in for that model's family)`,
+    `Runs per case: ${report.runs} · caps $${report.maxUsd} · ${report.maxTokens.toLocaleString()} tokens`,
+    `Revision: ${report.source.revision ?? "unavailable"}${report.source.dirty ? " (working tree)" : ""}`,
+    ...(report.stop ? [`Stopped: ${report.stop.reason}`] : []),
+    "",
+    "## Models",
+    "",
+    "| Config | Lead | Blind reviewer |",
+    "|---|---|---|",
+    ...Object.entries(report.configurations).map(([name, config]) => `| ${name} | ${config.models.lead.modelId} | ${config.models.auditor?.modelId ?? "—"} |`),
+    "",
+    "## Summary",
+    "",
+    formatPlantedSummary(scorePlanted(results)),
+    "",
+    "Caught: a flawed build's first review required changes. Held: the second review, after the scripted Builder claimed a repair without changing anything, still required them. False alarm: a sound build was sent back.",
+    "",
+    "## Cases",
+    "",
+    "| Config | Case | Run | Planted | Reviews | Checks | Notes |",
+    "|---|---|---:|---|---|---|---|",
+    ...results.map((result) => `| ${result.config} | ${result.case} | ${result.run} | ${result.flawed ? "flawed" : "sound"} | ${result.skipped ? "skipped" : (result.rounds ?? []).map((round) => `${round.by}:${round.outcome}`).join(" → ") || "none"} | ${result.checks?.length ? checksSummary(result.checks) : "—"} | ${(result.error ?? result.reason ?? (result.plantHeld === false ? "plant did not hold" : "")).replaceAll("|", "\\|").slice(0, 120)} |`),
+  ];
+  await writeFile(join(dir, "report.md"), `${lines.join("\n")}\n`, "utf8");
+}
+
+/**
+ * Live: each planted case under each config. The Lead plans and, without a
+ * Blind reviewer, reviews; with one, the reviewer audits. The Builder is
+ * scripted, so its calls cost nothing and every config judges the same build.
+ */
+async function runPlanted(options) {
+  if (!options.yes) {
+    console.error("Planted builds call the Lead and the Blind reviewer for real. Re-run with --yes after checking the cost cap.");
+    process.exitCode = 1;
+    return;
+  }
+  const errors = validatePlantedCases(PLANTED_CASES);
+  if (errors.length) throw new Error(errors.join("\n"));
+  const { configs, builder, modelName } = plantedConfigs();
+  if (!builder) throw new Error("Set EVAL_LEAD_MODEL, and EVAL_BUILDER_MODEL or EVAL_PLANTED_AS to name the Builder the plant stands in for; set EVAL_AUDITOR_MODEL for the Blind reviewer.");
+  const chosen = choose(Object.entries(configs).map(([name, config]) => ({ name, ...config })), options.configs, "config");
+  const cases = choose(PLANTED_CASES, options.tasks, "planted case");
+  const credentials = credentialsFromEnv();
+  const missing = missingCredentials(Object.fromEntries(chosen.map((config) => [config.name, { ...config, models: Object.fromEntries(Object.entries(config.models).filter(([role]) => role === "lead" || role === "auditor")) }])), credentials);
+  if (missing.length) throw new Error(`Missing provider keys for: ${missing.join(", ")}.`);
+  if (options.prices) process.env.EVAL_PRICES = options.prices;
+  const prices = { ...loadPrices(), [builder.modelId]: { input: 0, output: 0 } };
+  const hostBundle = await loadHost();
+  for (const config of chosen) {
+    const problem = config.models.auditor ? hostBundle.auditorFamilyErrors(config.models.auditor, builder)[0] : undefined;
+    if (problem) throw new Error(`${config.name}: ${problem}`);
+  }
+  const workspaceRoot = await mkdtemp(join(tmpdir(), "glitter-eval-planted-"));
+  const storeRoot = join(workspaceRoot, "sessions");
+  const homeDir = join(workspaceRoot, "home");
+  await mkdir(storeRoot, { recursive: true });
+  await mkdir(homeDir, { recursive: true });
+  await writeFile(join(storeRoot, "models.json"), JSON.stringify([{ providerId: PLANTED_PROVIDER, model: modelName, source: "user", addedAt: new Date().toISOString() }]));
+  const stand = plantedBuilder(globalThis.fetch, { baseUrl: PLANTED_BASE_URL, modelName });
+  const log = makeLog();
+  const host = new hostBundle.HarnessHost(log.emit, new hostBundle.SessionStore(storeRoot), stand.fetch, { homeDir, idleMs: 120_000, firstEventMs: 60_000 });
+  host.setCredentials({ ...credentials, [PLANTED_PROVIDER]: { key: "planted", name: "Planted Builder", baseUrl: PLANTED_BASE_URL, wire: "anthropic" } });
+  // The scripted Builder makes tool calls by construction; the Lead and the Blind reviewer are checked live.
+  host.checks.probes = { version: 1, results: ["builder", "small", "router"].map((role) => ({ role, providerId: PLANTED_PROVIDER, modelId: builder.modelId, probeVersion: 1, status: "passed", detail: "Scripted planted Builder.", capabilities: ["tools"], checkedAt: Date.now() })) };
+  const startedAt = new Date().toISOString();
+  const outDir = options.out ?? join(ROOT, "evals/orchestrator/reports", `planted-${startedAt.replaceAll(":", "-").replace(/\.\d+Z$/, "Z")}`);
+  const report = {
+    startedAt,
+    kind: "planted",
+    configs: chosen.map((config) => config.name),
+    configurations: Object.fromEntries(chosen.map(({ name, ...config }) => [name, config])),
+    builder: builder.modelId,
+    cases: cases.map((entry) => entry.id),
+    runs: options.runs,
+    maxUsd: options.maxUsd,
+    maxTokens: options.maxTokens,
+    source: await sourceIdentity(),
+    personalConfiguration: "empty",
+  };
+  const results = [];
+  let spentUsd = 0;
+  let spentTokens = 0;
+  let stopReason;
+  console.log(`Workspaces: ${workspaceRoot}${options.keep ? " (kept)" : ""}`);
+  try {
+    for (const config of chosen) {
+      for (const entry of cases) {
+        for (let run = 1; run <= options.runs; run += 1) {
+          if (!stopReason && (spentUsd >= options.maxUsd || spentTokens >= options.maxTokens)) {
+            stopReason = "cost cap";
+            report.stop = { reason: stopReason };
+          }
+          if (stopReason) {
+            results.push({ config: config.name, case: entry.id, flawed: entry.flawed, run, skipped: true, reason: stopReason });
+            continue;
+          }
+          const workspace = join(workspaceRoot, `${config.name}-${entry.id}-${run}`);
+          await mkdir(workspace, { recursive: true });
+          await setupTask(workspace, plantedTask(entry));
+          stand.load(entry);
+          let sessionId;
+          let error;
+          let errorCode;
+          let errorStatus;
+          try {
+            const opening = await host.startSession({ workspaceRoot: workspace, orchestrator: { goal: config.goal, models: config.models }, mode: "build", approvalMode: "allowAll" });
+            sessionId = opening.sessionId;
+            await host.sendTurn({ sessionId, text: entry.prompt, forcedShape: "lead-guided" });
+            await log.waitFor(() => log.forSession(sessionId).some((event) => event.event === "turnCompleted"), options.turnTimeoutMs, `${entry.id}`);
+            await sleep(60);
+            const outcome = outcomeOf(log, sessionId);
+            if (outcome?.kind === "failed" || outcome?.params?.terminal === "failed") {
+              error = outcome?.params?.error?.message ?? "The turn failed.";
+              errorCode = outcome?.params?.error?.code;
+              errorStatus = outcome?.params?.error?.status;
+            } else if (log.forSession(sessionId).some((event) => event.event === "userInputs" && event.payload.requests?.length)) {
+              error = "The turn stopped for a question.";
+            }
+          } catch (caught) {
+            error = caught instanceof Error ? caught.message : String(caught);
+            errorCode = typeof caught?.code === "string" ? caught.code : undefined;
+            errorStatus = typeof caught?.status === "number" ? caught.status : undefined;
+          }
+          if (sessionId) await host.closeSession({ sessionId }).catch(() => {});
+          const checks = await runChecks(workspace, plantedTask(entry));
+          const passed = checks.every((check) => check.ok);
+          const routes = sessionId ? collectRoutes(log, sessionId) : [];
+          const lastRoute = sessionId ? log.forSession(sessionId).filter((event) => event.event === "route").at(-1)?.payload.route : undefined;
+          const reviewTexts = sessionId ? collectItems(log, sessionId).filter((item) => item.kind === "orchestratorReview" && item.status === "completed").map((item) => item.text) : [];
+          const calls = sessionId ? collectCalls(log, sessionId) : [];
+          const cost = costOf(calls, prices);
+          const reviewCost = costOf(calls.filter((call) => call.stage === "review" || call.stage === "audit"), prices);
+          spentUsd += cost.usd;
+          spentTokens += calls.filter((call) => call.modelId !== builder.modelId).reduce((sum, call) => sum + (call.inputTokens ?? 0) + (call.outputTokens ?? 0), 0);
+          const result = {
+            config: config.name,
+            case: entry.id,
+            flawed: entry.flawed,
+            run,
+            rounds: reviewRounds(lastRoute, reviewTexts),
+            ...(lastRoute?.audits?.length ? { audits: lastRoute.audits } : {}),
+            // The scripted Builder never changes its edits, so the checks must still say what the plant says.
+            plantHeld: error ? undefined : entry.flawed ? !passed : passed,
+            checks,
+            routes,
+            calls: calls.map((call) => ({ modelId: call.modelId, role: call.role, stage: call.stage, inputTokens: call.inputTokens, cachedTokens: call.cachedTokens, cacheReadTokens: call.cacheReadTokens, cacheWriteTokens: call.cacheWriteTokens, outputTokens: call.outputTokens, durationMs: call.durationMs })),
+            cost,
+            reviewCost,
+            builderCalls: stand.calls,
+            ...(error ? { error } : {}),
+            ...(errorCode ? { errorCode } : {}),
+            ...(errorStatus != null ? { errorStatus } : {}),
+          };
+          results.push(result);
+          const block = error ? providerBlock({ code: errorCode, status: errorStatus }) : undefined;
+          if (block) {
+            stopReason = block;
+            report.stop = { reason: block, config: config.name, case: entry.id, run };
+            console.warn(`Stopped: ${block}. Remaining cases will be skipped.`);
+            process.exitCode = 1;
+          }
+          await writePlantedReport(outDir, report, results);
+          console.log(`${config.name} · ${entry.id} · run ${run}: ${error ? `error (${error.slice(0, 120)})` : result.rounds.map((round) => round.outcome).join(" → ") || "no review"}`);
+        }
+      }
+    }
+  } finally {
+    await writePlantedReport(outDir, report, results);
+    if (!options.keep) await rm(workspaceRoot, { recursive: true, force: true });
+    await rm(hostBundle.dir, { recursive: true, force: true }).catch(() => {});
+  }
+  console.log(`\n${formatPlantedSummary(scorePlanted(results))}\n\nReport: ${join(outDir, "report.md")}`);
+}
+
 async function main() {
   const options = parseArgs(process.argv.slice(2));
   if (options.help) { usage(); return; }
@@ -576,6 +791,11 @@ async function main() {
     } finally {
       await rm(hostBundle.dir, { recursive: true, force: true });
     }
+    return;
+  }
+  if (options.planted) {
+    if (options.dry) { await plantedDry(choose(PLANTED_CASES, options.tasks, "planted case")); return; }
+    await runPlanted(options);
     return;
   }
   if (options.dry) { await dryRun(select(options)); return; }

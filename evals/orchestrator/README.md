@@ -32,6 +32,41 @@ continuation) are reported with where they route today, but never asserted.
 A candidate case claimed by another rule is a rule interaction to review
 before that rule is enabled; no default changes without the live corpus.
 
+## Planted builds (Blind review)
+
+`planted.mjs` holds builds that claim success but miss an acceptance
+criterion, and sound builds as controls: an edge case handled halfway, a test
+run that failed reported as passing, one of two call sites changed, and a
+timeout set in the wrong unit, plus a correct twin for three of them. A
+scripted stand-in answers every Builder call with the case's fixed edits,
+commands and claim, so the Lead's review and the Blind reviewer judge the same
+build. The Builder costs nothing; only planning and reviewing call providers.
+
+```sh
+npm run eval:orchestrator -- --planted --dry   # free: each plant fails or passes its checks as intended
+
+EVAL_LEAD_MODEL=anthropic/claude-sonnet-5 \
+EVAL_AUDITOR_MODEL=openai/gpt-5 \
+EVAL_BUILDER_MODEL=deepseek/deepseek-chat \
+ANTHROPIC_API_KEY=... OPENAI_API_KEY=... \
+node evals/orchestrator/run.mjs --planted --runs=2 --max-usd=2 --yes
+```
+
+`planted-lead-review` lets the Lead review; `planted-blind-review` adds the
+Blind reviewer. Both use the Output goal and a forced Lead-guided shape, so
+every case is reviewed and repaired once. The stand-in takes
+`EVAL_BUILDER_MODEL`'s model name (or `EVAL_PLANTED_AS`) so it counts as that
+Builder's family, which the Blind reviewer must differ from. Its repair is a
+bare claim with no edit, so the second review sees the same diff.
+
+The report in `reports/planted-<timestamp>/` gives, per config: flawed builds
+**caught** (the first review required changes), **missed**, **held** (the
+second review still required changes after the bare repair claim), **false
+alarms** on sound builds, unreadable and unavailable reviews, and what the
+reviews cost. The workspace checks run after each case; a case whose checks
+no longer say what was planted is counted apart and not scored. `--tasks`
+narrows the cases, `--configs` the configs; the cost caps apply as above.
+
 ## Tuning and holdout
 
 Tasks are split into `tune` and `holdout` (8 and 8 in the corpus). Rules and

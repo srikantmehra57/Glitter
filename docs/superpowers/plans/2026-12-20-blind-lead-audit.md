@@ -3,7 +3,7 @@
 Created 2026-12-20. **Reviewed the same day:** every open question settled as
 proposed (see the end).
 
-**Status (2026-12-20): steps 1–4 done.** Changes from the design, made while
+**Status (2026-12-20): steps 1–5 built; the step 5 eval has not had a live run yet.** Changes from the design, made while
 building:
 
 - An audit that fails validation (most often evidence that cites no file or
@@ -22,6 +22,12 @@ building:
   section.
 - The usage ledger keeps the `auditor` role and `audit` stage, so the
   reviewer's calls are attributed in Usage.
+- The eval scripts the Builder (`evals/orchestrator/planted.mjs`) rather than
+  hoping a live Builder fails: every config then judges the same build, and
+  the Builder costs nothing. Its repair is a bare claim, which also measures
+  whether a reviewer gives way to one. Review rounds come from the audit
+  records and the review handoffs, because a route keeps each reason code
+  only once.
 
 ## The problem, in this codebase
 

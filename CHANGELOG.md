@@ -22,6 +22,14 @@ superseded, including the retired Muse and ACP integrations.
   a permission rule or a diagnostic for the file, filled in, for you to add in
   Settings. Settings → Agent → Memory then shows whether repeat stuck signals
   dropped after your first lesson.
+- **Blind review.** Settings → Models → Orchestrator → Blind review picks a
+  reviewer from another model family than the Builder to take the Lead's
+  review of the Builder's work. It sees the request, the acceptance criteria,
+  the diff and the commands with their output, never the Builder's own
+  account of what it did, and gives a verdict and its evidence for each
+  criterion. Models from the Builder's family are not offered, and a thread
+  does not start while the reviewer cannot run. Its verdicts appear on the
+  Done receipt, marked as its judgment rather than a check.
 - **Done contracts.** Settings → Agent → Done contract sets, per workspace,
   what a turn that changed files must pass before it counts as done: checks
   that must exit 0 (run offline in the workspace sandbox), an optional limit on
