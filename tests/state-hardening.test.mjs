@@ -999,10 +999,21 @@ const hydrateStubs = {
   '@tauri-apps/plugin-notification': `export const isPermissionGranted=async()=>true;export const requestPermission=async()=>"granted";export const sendNotification=()=>{};`,
 };
 
+// Every store this file builds saves after a short delay, so one from an earlier test can
+// still write to the shared fake storage after a later test has seeded it. A test that
+// hydrates therefore reads storage that only its own store can reach.
+let seeds = 0;
+async function seededStore(seed) {
+  const slot = `seededDocument${seeds++}`;
+  globalThis[slot] = seed;
+  const plugin = `export class LazyStore { async entries(){ return Object.entries(globalThis.${slot}); } async get(key){ return globalThis.${slot}[key]; } async set(key, value){ globalThis.${slot} = { ...globalThis.${slot}, [key]: value }; } async save(){ throw new Error('the non-atomic plugin writer must not be used'); } }`;
+  const store = await frontendStore(true, { ...hydrateStubs, '@tauri-apps/plugin-store': plugin });
+  return { store, saved: () => globalThis[slot] };
+}
+
 test('a restored store document tells the user which backup was used', async () => {
   globalThis.storeRepair = { status: 'restored', restoredFrom: 'glitter.json.bak' };
-  globalThis.persistedData = { sessionMemory: { version: 1, drafts: { 'thread:s1': { text: 'Recovered draft', images: [] } } } };
-  const store = await frontendStore(true, hydrateStubs);
+  const { store } = await seededStore({ sessionMemory: { version: 1, drafts: { 'thread:s1': { text: 'Recovered draft', images: [] } } } });
   try {
     await store.getState().hydrate();
     assert.equal(store.getState().persistNotice,
@@ -1012,14 +1023,12 @@ test('a restored store document tells the user which backup was used', async () 
     assert.equal(store.getState().persistNotice, null);
   } finally {
     globalThis.storeRepair = undefined;
-    globalThis.persistedData = {};
   }
 });
 
 test('a quarantined store document names the set-aside file and starts empty', async () => {
   globalThis.storeRepair = { status: 'quarantined', quarantinedTo: 'glitter.json.corrupt' };
-  globalThis.persistedData = {};
-  const store = await frontendStore(true, hydrateStubs);
+  const { store } = await seededStore({});
   try {
     await store.getState().hydrate();
     assert.equal(store.getState().persistNotice,
@@ -1032,14 +1041,13 @@ test('a quarantined store document names the set-aside file and starts empty', a
 
 test('a newer session document is left unchanged and the banner says so', async () => {
   globalThis.storeRepair = { status: 'ok' };
-  globalThis.persistedData = {
+  const { store, saved } = await seededStore({
     sessionMemory: {
       version: 99,
       drafts: { 'thread:s1': { text: 'from the future', images: [] } },
       futureOnly: { keep: true },
     },
-  };
-  const store = await frontendStore(true, hydrateStubs);
+  });
   try {
     await store.getState().hydrate();
     assert.equal(store.getState().drafts['thread:s1'].text, 'from the future');
@@ -1047,17 +1055,16 @@ test('a newer session document is left unchanged and the banner says so', async 
     await flushMemorySave();
     assert.match(store.getState().persistNotice, /newer version of Glitter/);
     assert.doesNotMatch(store.getState().persistNotice ?? '', /not being saved locally/);
-    assert.equal(globalThis.persistedData.sessionMemory.version, 99);
-    assert.equal(globalThis.persistedData.sessionMemory.futureOnly.keep, true);
-    assert.equal(globalThis.persistedData.sessionMemory.drafts['thread:s1'].text, 'from the future');
+    assert.equal(saved().sessionMemory.version, 99);
+    assert.equal(saved().sessionMemory.futureOnly.keep, true);
+    assert.equal(saved().sessionMemory.drafts['thread:s1'].text, 'from the future');
     store.getState().dismissPersistNotice();
     store.getState().setDockOpen(true);
     await flushMemorySave();
     assert.equal(store.getState().persistNotice, null, 'dismissing the notice keeps it dismissed');
-    assert.equal(globalThis.persistedData.sessionMemory.version, 99);
+    assert.equal(saved().sessionMemory.version, 99);
   } finally {
     globalThis.storeRepair = undefined;
-    globalThis.persistedData = {};
   }
 });
 
@@ -1075,15 +1082,13 @@ test('an older settings save preserves fields from a newer document', async () =
 
 test('an intact store document raises no recovery banner', async () => {
   globalThis.storeRepair = { status: 'ok' };
-  globalThis.persistedData = { sessionMemory: { version: 1, drafts: { 'thread:s1': { text: 'Ordinary draft', images: [] } } } };
-  const store = await frontendStore(true, hydrateStubs);
+  const { store } = await seededStore({ sessionMemory: { version: 1, drafts: { 'thread:s1': { text: 'Ordinary draft', images: [] } } } });
   try {
     await store.getState().hydrate();
     assert.equal(store.getState().persistNotice, null);
     assert.equal(store.getState().drafts['thread:s1'].text, 'Ordinary draft');
   } finally {
     globalThis.storeRepair = undefined;
-    globalThis.persistedData = {};
   }
 });
 
@@ -2203,8 +2208,7 @@ test('disabling an agent keeps the open thread open and its record intact', asyn
 // attachment survived.
 test('a draft whose image bytes were stripped on save reports what to re-attach', async () => {
   globalThis.storeRepair = { status: 'ok' };
-  globalThis.persistedData = { sessionMemory: { version: 1, drafts: { 'thread:s1': { text: 'with shot', images: [], droppedImages: [{ mediaType: 'image/png', name: 'shot.png' }] } } } };
-  const store = await frontendStore(true, hydrateStubs);
+  const { store } = await seededStore({ sessionMemory: { version: 1, drafts: { 'thread:s1': { text: 'with shot', images: [], droppedImages: [{ mediaType: 'image/png', name: 'shot.png' }] } } } });
   try {
     await store.getState().hydrate();
     assert.match(store.getState().persistNotice, /1 image attachment was not kept across the restart/);
@@ -2219,6 +2223,5 @@ test('a draft whose image bytes were stripped on save reports what to re-attach'
     assert.equal(store.getState().persistNotice, null);
   } finally {
     globalThis.storeRepair = undefined;
-    globalThis.persistedData = {};
   }
 });
