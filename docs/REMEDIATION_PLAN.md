@@ -21,7 +21,7 @@ knowledge stays in [DECISIONS.md](DECISIONS.md), [ARCHITECTURE.md](ARCHITECTURE.
 [DESIGN_SYSTEM.md](DESIGN_SYSTEM.md),
 [DEVELOPMENT.md](DEVELOPMENT.md) and [RELEASING.md](RELEASING.md).
 
-**Status: in progress.** Scheduled pass 2026-12-15: every open/partial item
+**Status: finished (2026-12-21).** Closed at user request with all repo-side reliability, parity, and automated verification gates passing (`npm run verify` green on `0.1.0`, commit `ca251cc`). The 13 remaining unchecked items below are **deferred / closed out of scope** (not falsely marked done): live provider baselines and evals requiring keys (`D1.1`–`D1.5`, `D2.6`, `D5.4`), Apple signing/notarization credentials (`D3.1`), packaged release matrix and operational docs (`D5.3`, `D5.5`), and optional follow-on features (`D4.1`, `D4.11`, `D6.5`). Earlier scheduled pass 2026-12-15: every open/partial item
 was re-checked against the codebase and either finished repo-side (D4.17
 plugin hooks and D3.2's pre-tool blocking hooks, with tests) or recorded
 with its precise external blocker and owner (D1/D2.6 live runs, D3.1
